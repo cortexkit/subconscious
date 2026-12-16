@@ -37,6 +37,7 @@ public static class DaemonKillProbe {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
     [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder image, ref int size);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
@@ -129,9 +130,12 @@ public static class DaemonKillProbe {
         } while (added);
         foreach (var process in tree.Values) {
             if (!process.exited && WaitForSingleObject(process.handle, 0) == 0) {
+                uint exitCode;
+                if (!GetExitCodeProcess(process.handle, out exitCode))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 process.exited = true;
                 process.exitObserved = DateTime.UtcNow.ToFileTimeUtc();
-                Line("exit|" + clock.ElapsedMilliseconds + "|" + process.pid + "|" + process.created);
+                Line("exit|" + clock.ElapsedMilliseconds + "|" + process.pid + "|" + process.created + "|" + exitCode);
             }
         }
     }
@@ -183,8 +187,8 @@ public static class DaemonKillProbe {
             }
             return;
         }
-        // Only the small membership report is written before the timed kill;
-        // per-handle logging would perturb the teardown interval being measured.
+        // Only record job membership before the kill. The full handle dump is
+        // used to diagnose survivors after teardown.
         IntPtr daemon = OpenProcess(0x40, false, daemonPid);
         if (daemon == IntPtr.Zero) { Line("job-probe-error|" + Marshal.GetLastWin32Error()); return; }
         try {

@@ -19,6 +19,7 @@ use tokio::{
 };
 
 const MODULE: &str = "force-kill-crash";
+const STUB_CRASH_EXIT_CODE: u32 = 2;
 const WAIT: Duration = Duration::from_secs(15);
 // The observer is PowerShell, which compiles its C# helper (Add-Type) before it
 // writes observer.ready. On a busy CI runner that start alone can take longer
@@ -48,7 +49,7 @@ impl Iteration {
                         "restart": { "backoff_ms": 100, "max_restarts": 3 },
                         "env": {
                             "FAKE_AFT_MODULE_ID": MODULE,
-                            "FAKE_AFT_CRASH_AFTER_MS": "2500",
+                            "FAKE_AFT_CRASH_ON_REQUEST": "1",
                             "FAKE_AFT_CONTAINMENT_WITNESS": "1",
                             "FAKE_AFT_EVENTS_PATH": root.join("stub-events.jsonl")
                         }
@@ -283,13 +284,26 @@ fn in_daemon_job(probe: &str, process: &Identity) -> bool {
 }
 
 fn exited(probe: &str, process: &Identity) -> bool {
-    probe.lines().any(|line| {
+    exit_code(probe, process).is_some()
+}
+
+fn exit_code(probe: &str, process: &Identity) -> Option<u32> {
+    probe.lines().find_map(|line| {
         let fields: Vec<_> = line.split('|').collect();
-        fields.len() == 4
+        (fields.len() == 5
             && fields[0] == "exit"
             && fields[2] == process.pid.to_string()
-            && fields[3] == process.creation
+            && fields[3] == process.creation)
+            .then(|| fields[4].parse().ok())
+            .flatten()
     })
+}
+
+fn is_alive(process: &Identity) -> bool {
+    subc_os::Process::open(process.pid)
+        .unwrap()
+        .and_then(|handle| handle.observe())
+        .is_some_and(|observation| observation.start_time.to_string() == process.creation)
 }
 
 async fn drain(
@@ -399,7 +413,6 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         "the regression must execute both kill modes"
     );
     let mut attempted = [0_usize; 2];
-    let mut in_window = [0_usize; 2];
     let mut survivor_iterations = 0;
     let mut witness_survivor_iterations = [0_usize; 2];
     let mut stdout_missing_eof = 0;
@@ -454,8 +467,10 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
                 .await
                 .unwrap(),
         );
+        // Only the first generation receives a request. Crashing on delivery,
+        // rather than on a timer, leaves the replacement alive until teardown.
         let call_client = Arc::clone(&client);
-        let identity = BindIdentity::new("kill-regression", "crash-window");
+        let identity = BindIdentity::new("kill-regression", "crash-on-request");
         let call = tokio::spawn(async move {
             call_client
                 .call(
@@ -475,38 +490,22 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
                 .await
         });
         let events = fixture.root.join("stub-events.jsonl");
-        let deadline = Instant::now() + WAIT;
-        // The stub records request_received on delivery, but tool_call only after
-        // the response delay. Its 2.5s crash interrupts the 30s delay, so only the
-        // first event can prove that the request was in flight before the crash.
-        while !fs::read_to_string(&events)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
-                    event["kind"] == "request_received"
-                        && event["body_json"]["name"] == "fake_read"
-                        && event["body_json"]["arguments"]["delay_ms"] == 30_000
-                })
-            })
-        {
-            assert!(
-                !call.is_finished()
-                    && !exited(&fixture.probe(), &first)
-                    && Instant::now() < deadline,
-                "long-running call must reach the stub before its crash{}",
-                fixture.diagnostics()
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
+        let probe = fixture.wait_probe(|probe| exited(probe, &first)).await;
         assert!(
-            !exited(&fixture.probe(), &first),
-            "initial stub must receive the call before crashing"
+            exit_code(&probe, &first) == Some(STUB_CRASH_EXIT_CODE)
+                && fs::read_to_string(&events)
+                    .unwrap_or_default()
+                    .lines()
+                    .any(|line| {
+                        serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                            event["kind"] == "request_received"
+                                && event["body_json"]["name"] == "fake_read"
+                                && event["body_json"]["arguments"]["delay_ms"] == 30_000
+                        })
+                    }),
+            "initial stub must receive the call and crash with exit code {STUB_CRASH_EXIT_CODE}{}",
+            fixture.diagnostics()
         );
-        fixture.wait_probe(|probe| exited(probe, &first)).await;
-        // Schedule the daemon's hard kill 1800ms after the initial stub's
-        // observed exit, not after a later restart or client/diagnostic work.
-        let crash_observed = Instant::now();
         let probe = fixture
             .wait_probe(|probe| stubs(probe, pid).len() >= 2)
             .await;
@@ -536,23 +535,20 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         // Record which modules belong to the daemon's kill-on-close job before
         // the daemon dies. The probe closes its temporary Job Object handles
         // before acknowledging readiness, or it would itself keep the job alive.
-        tokio::time::sleep_until(crash_observed + Duration::from_millis(1200)).await;
         fs::write(fixture.root.join("prepare"), "prepare").unwrap();
         fixture.wait_file("prepared").await;
         let (daemon_creation, daemon_exit) = watch_daemon_exit(pid).await;
-        tokio::time::sleep_until(crash_observed + Duration::from_millis(1800)).await;
         let at_kill = fixture.probe();
         assert!(in_daemon_job(&at_kill, &replacement_witness),
             "replacement's parked grandchild must belong to the daemon's current job: {replacement_witness:?}{}", fixture.diagnostics());
-        let generation_shape = stubs(&at_kill, pid).len() == 2 && !exited(&at_kill, &replacement);
-        let kill_delay_ms = crash_observed.elapsed().as_millis();
-        let sampled = (1000..2200).contains(&kill_delay_ms) && generation_shape;
+        // Check the process handles rather than the absence of an exit record:
+        // the observer can be descheduled while the processes keep running.
+        assert!(
+            stubs(&at_kill, pid).len() == 2 && is_alive(&replacement) && is_alive(&replacement_witness),
+            "iteration={iteration} mode={mode_name}: expected exactly two stub generations and a live replacement and grandchild before issuing the kill{}",
+            fixture.diagnostics()
+        );
         attempted[mode] += 1;
-        if sampled {
-            in_window[mode] += 1;
-        } else {
-            eprintln!("iteration={iteration} mode={mode_name} outside sampling window: kill_after_crash_ms={kill_delay_ms} expected_two_generations={generation_shape}");
-        }
         let kill = if mode == 0 {
             Some(
                 timeout(
@@ -582,7 +578,6 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         };
         let kill_returned = std::time::Instant::now();
         let daemon = fixture.daemon.as_mut().unwrap();
-        let _ = daemon.start_kill();
         let status = timeout(Duration::from_secs(5), daemon.wait())
             .await
             .unwrap()
@@ -606,6 +601,16 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         );
         fixture.wait_file("probe.done").await;
         let probe = fixture.probe();
+        let replacement_exit = exit_code(&probe, &replacement);
+        // A self-crash between the liveness check and the kill taking effect
+        // must not count as a successful kill of the replacement generation.
+        assert!(
+            stubs(&probe, pid).len() == 2
+                && replacement_exit.is_some()
+                && replacement_exit != Some(STUB_CRASH_EXIT_CODE),
+            "iteration={iteration} mode={mode_name}: expected exactly two stub generations and the replacement to exit without self-crashing, replacement_exit={replacement_exit:?}{}",
+            fixture.diagnostics()
+        );
         let survivors = fs::read_to_string(fixture.root.join("probe.done")).unwrap();
         let first_witness_exited = exited(&probe, &first_witness);
         let replacement_witness_exited = exited(&probe, &replacement_witness);
@@ -653,7 +658,7 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
             || "TerminateProcess".to_owned(),
             |output| output.status.to_string(),
         );
-        println!("iteration={iteration}/{iterations} mode={mode_name} daemon={pid} daemon_creation={daemon_creation} first={first:?} first_grandchild={first_witness:?} first_grandchild_exited={first_witness_exited} replacement={replacement:?} replacement_grandchild={replacement_witness:?} replacement_grandchild_exited={replacement_witness_exited} kill_after_crash_ms={kill_delay_ms} sampled={sampled} kill={kill_status} stdout_eof={} stderr_eof={} stdout_from_kill_return_us={stdout_kill_return_us:?} stderr_from_kill_return_us={stderr_kill_return_us:?} stdout_from_daemon_exit_us={stdout_daemon_us:?} stderr_from_daemon_exit_us={stderr_daemon_us:?}\n{}",
+        println!("iteration={iteration}/{iterations} mode={mode_name} daemon={pid} daemon_creation={daemon_creation} first={first:?} first_grandchild={first_witness:?} first_grandchild_exited={first_witness_exited} replacement={replacement:?} replacement_exit={replacement_exit:?} replacement_grandchild={replacement_witness:?} replacement_grandchild_exited={replacement_witness_exited} kill={kill_status} stdout_eof={} stderr_eof={} stdout_from_kill_return_us={stdout_kill_return_us:?} stderr_from_kill_return_us={stderr_kill_return_us:?} stdout_from_daemon_exit_us={stdout_daemon_us:?} stderr_from_daemon_exit_us={stderr_daemon_us:?}\n{}",
             stdout_at.is_some(), stderr_at.is_some(), transitions.join("\n"));
         let passed = survivors == "0"
             && first_witness_exited
@@ -682,9 +687,8 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         // returning the call's error must not close the harness's connection.
         drop(client);
     }
-    let required = attempted.map(|count| (count * 4).div_ceil(5));
-    let summary = format!("summary iterations={iterations} taskkill_tree_attempted={} taskkill_tree_in_window={} taskkill_tree_required={} daemon_only_attempted={} daemon_only_in_window={} daemon_only_required={} taskkill_tree_grandchild_survivor_iterations={} daemon_only_grandchild_survivor_iterations={} survivor_iterations={survivor_iterations} stdout_missing_eof={stdout_missing_eof} stderr_missing_eof={stderr_missing_eof} stdout_kill_return_us=({}) stderr_kill_return_us=({}) stdout_daemon_exit_us=({}) stderr_daemon_exit_us=({})",
-        attempted[0], in_window[0], required[0], attempted[1], in_window[1], required[1],
+    let summary = format!("summary iterations={iterations} taskkill_tree_attempted={} daemon_only_attempted={} taskkill_tree_grandchild_survivor_iterations={} daemon_only_grandchild_survivor_iterations={} survivor_iterations={survivor_iterations} stdout_missing_eof={stdout_missing_eof} stderr_missing_eof={stderr_missing_eof} stdout_kill_return_us=({}) stderr_kill_return_us=({}) stdout_daemon_exit_us=({}) stderr_daemon_exit_us=({})",
+        attempted[0], attempted[1],
         witness_survivor_iterations[0], witness_survivor_iterations[1],
         timing_summary(&mut stdout_from_kill_return), timing_summary(&mut stderr_from_kill_return),
         timing_summary(&mut stdout_from_daemon_exit), timing_summary(&mut stderr_from_daemon_exit));
@@ -712,14 +716,4 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         stdout_missing_eof == 0 && stderr_missing_eof == 0,
         "EOF: stdout missing EOF={stdout_missing_eof}, stderr missing EOF={stderr_missing_eof} across {iterations} iterations"
     );
-    for (mode, mode_name) in ["taskkill_tree", "daemon_only"].into_iter().enumerate() {
-        assert!(
-            attempted[mode] > 0 && in_window[mode] >= required[mode],
-            "sampling: {} {}/{} kills in window, need {} and a nonempty sample",
-            mode_name,
-            in_window[mode],
-            attempted[mode],
-            required[mode]
-        );
-    }
 }

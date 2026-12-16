@@ -298,6 +298,21 @@ test("fleet snapshots and sources are known to review and delivery", async () =>
   expect(r.config.state?.state).toBe("active");
 });
 
+test("a fleet layer carries no location and every other layer exactly one", async () => {
+  const { active }: { active: ConfigView } = JSON.parse(readFileSync(join(import.meta.dir,
+    "../../../vectors/config-settings-v1/fleet-layer.get.reply.json"), "utf8"));
+  const [fleet, user] = active.layers;
+  const refused = async (layers: ConfigView["layers"]) => {
+    const r = rig({ review: () => ({ op: "config.review", fields: [], refusals: [] }) });
+    expect(await throwerOf(r.config.review({ op: "config.review", base_generation: active.generation,
+      base: { ...active, layers }, layers }))).toThrow("invalid config layer");
+  };
+  await refused([{ ...fleet!, path: "/home/example/cortexkit/demo.jsonc" }, user!]);
+  await refused([{ ...fleet!, proposal_id: "p1" }, user!]);
+  const { path: _path, ...unlocated } = user!;
+  await refused([fleet!, unlocated as ConfigView["layers"][number]]);
+});
+
 test("not_delivery_target keeps the view without gating or retrying until config.changed refresh", async () => {
   const r = rig();
   r.fail("config.applied", "not_delivery_target");

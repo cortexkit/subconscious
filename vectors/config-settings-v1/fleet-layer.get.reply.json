@@ -1,17 +1,27 @@
 {
   "active": {
-    "effective": {"limit": 12},
-    "generation": 3,
+    "effective": {
+      "limit": 12
+    },
+    "generation": 2,
     "layers": [
       {
         "bytes": "eyJsaW1pdCI6MTJ9",
         "digest": "sha256:dd752d3829d7f1a088ae165ef64035f7e61adb0b39a6ba7d3d782eae0dc960fb",
         "layer": "fleet",
-        "module_id": "sample",
-        "proposal_id": "sample-fleet"
+        "module_id": "demo"
+      },
+      {
+        "bytes": "e30=",
+        "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "layer": "user",
+        "module_id": "demo",
+        "path": "/home/example/cortexkit/demo.jsonc"
       }
     ],
-    "sources": {"/limit": "fleet"},
+    "sources": {
+      "/limit": "fleet"
+    },
     "status": "active"
   },
   "op": "config.get"

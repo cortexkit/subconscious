@@ -41,6 +41,39 @@ fn frame(body: Value) -> Frame {
     .unwrap()
 }
 
+#[test]
+fn config_settings_vectors_fleet_snapshots_omit_local_metadata() {
+    fn check(value: &Value, path: &std::path::Path) {
+        if let Some(layers) = value.get("layers").and_then(Value::as_array) {
+            for layer in layers.iter().filter(|layer| layer["layer"] == "fleet") {
+                for key in ["path", "proposal_id"] {
+                    assert!(
+                        layer.get(key).is_none(),
+                        "{}: fleet snapshot must omit {key}",
+                        path.display(),
+                    );
+                }
+            }
+        }
+        match value {
+            Value::Object(object) => object.values().for_each(|child| check(child, path)),
+            Value::Array(array) => array.iter().for_each(|child| check(child, path)),
+            _ => {}
+        }
+    }
+
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let body = serde_json::from_slice(&std::fs::read(&path).unwrap())
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            check(&body, &path);
+        }
+    }
+}
+
 #[tokio::test]
 async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_named() {
     let handler = ControlHandler::new(Arc::new(Registry::default()));

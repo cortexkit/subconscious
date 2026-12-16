@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.8
+
+- Record the module-facing fleet `config.get` and `config.review` settings samples from the daemon handlers. Fleet snapshots have no local file path or proposal ID. No runtime behavior changed.
+
 ## 0.67.7
 
 - Use `subc`, the settings guard, as the issuer of planned fleet setting records instead of the computer's machine id.

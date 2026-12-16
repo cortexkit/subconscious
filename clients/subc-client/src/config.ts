@@ -260,8 +260,11 @@ function snapshots(value: unknown): ConfigLayerSnapshot[] {
   if (!Array.isArray(value)) throw new Error("invalid config layers");
   return value.map((item) => {
     const layer = record(item);
-    if (typeof layer.module_id !== "string" || typeof layer.layer !== "string"
-      || (typeof layer.path === "string") === (typeof layer.proposal_id === "string")) throw new Error("invalid config layer");
+    if (typeof layer.module_id !== "string" || typeof layer.layer !== "string") throw new Error("invalid config layer");
+    // A fleet snapshot comes from signed fleet records: it has no local file
+    // and no proposal, so it carries neither. Every other layer has exactly one.
+    const located = [layer.path, layer.proposal_id].filter((value) => value !== undefined).length;
+    if (layer.layer === "fleet" ? located !== 0 : located !== 1) throw new Error("invalid config layer");
     for (const key of ["project_id", "workspace_id", "path", "proposal_id"]) {
       if (layer[key] !== undefined && typeof layer[key] !== "string") throw new Error("invalid config layer location");
     }

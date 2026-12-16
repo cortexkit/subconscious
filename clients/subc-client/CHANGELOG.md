@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.4
+
+- Accept fleet settings snapshots in `config.get` and `config.review`. A fleet layer has neither a file path nor a proposal ID, and the reader refused it as an invalid layer. Every other layer still needs exactly one of the two.
+
 ## 0.29.3
 
 - Read optional `CatalogEntry.configured_enabled` to distinguish settings-disabled modules from runtime stops. Older daemons and rows without a configured entry leave it absent.

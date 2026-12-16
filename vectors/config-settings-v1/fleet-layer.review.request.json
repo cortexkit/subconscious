@@ -1,0 +1,44 @@
+{
+  "base": {
+    "effective": {
+      "limit": 12
+    },
+    "generation": 2,
+    "layers": [
+      {
+        "bytes": "eyJsaW1pdCI6MTJ9",
+        "digest": "sha256:dd752d3829d7f1a088ae165ef64035f7e61adb0b39a6ba7d3d782eae0dc960fb",
+        "layer": "fleet",
+        "module_id": "demo"
+      },
+      {
+        "bytes": "e30=",
+        "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "layer": "user",
+        "module_id": "demo",
+        "path": "/home/example/cortexkit/demo.jsonc"
+      }
+    ],
+    "sources": {
+      "/limit": "fleet"
+    },
+    "status": "unstamped"
+  },
+  "base_generation": 2,
+  "layers": [
+    {
+      "bytes": "eyJsaW1pdCI6MTJ9",
+      "digest": "sha256:dd752d3829d7f1a088ae165ef64035f7e61adb0b39a6ba7d3d782eae0dc960fb",
+      "layer": "fleet",
+      "module_id": "demo"
+    },
+    {
+      "bytes": "ewogICJsaW1pdCI6IDQKfQ==",
+      "digest": "sha256:7af53860029a756942b71b0746a37cef0992d026daddf63b6c025fa48eab9b65",
+      "layer": "user",
+      "module_id": "demo",
+      "path": "/home/example/cortexkit/demo.jsonc"
+    }
+  ],
+  "op": "config.review"
+}

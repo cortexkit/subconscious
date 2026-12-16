@@ -7,9 +7,6 @@ refusal examples come from the daemon's declaration validator. Frame headers
 are not included. All module identities, settings and credential references are
 invented. The credential reference is a reference, never a secret.
 
-`fleet-layer.get.reply.json` is an example constructed for the Rust protocol and
-TypeScript SDK tests. The daemon's own fleet samples are under "Fleet settings".
-
 | File | Body |
 | --- | --- |
 | `modules.request.json` | List settings modules |
@@ -297,8 +294,9 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
 
 These bodies come from the daemon's fleet settings code: the record builder
 behind `config.plan` for a `fleet` edit, the decision behind
-`config.fleet_deliver`, and the runtime owner's `config.show` and
-`config.fleet_status`. Records are signed with fixed P-256 test keys, whose
+`config.fleet_deliver`, the replies to `config.show` and
+`config.fleet_status`, and the daemon's module-facing `config.get` and
+`config.review` operations. Records are signed with fixed P-256 test keys, whose
 signatures are deterministic, at a fixed time. The planned record's id and time
 are fixed too; the daemon draws a random id and uses the current time. The
 record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
@@ -316,10 +314,16 @@ the subject.
 | `fleet-deliver-module-missing.json` | A record for a module that isn't installed: `waiting` with `guard_unavailable`, kept for a later install |
 | `fleet-deliver-overridden.json` | A valid setting that this computer's user settings also set: `applied_overridden` |
 | `fleet-deliver-clear.json` | A second-generation `{"clear": true}` record: `applied`, and the fleet value is removed |
+| `fleet-layer.get.reply.json` | A `config.get` reply after the module acknowledges the generation with a delivered fleet limit |
+| `fleet-layer.review.request.json` | A `config.review` request for a local edit to the same limit, with the held fleet snapshot first and the candidate user layer second |
 | `fleet-show.json` | Effective settings with the `fleet` layer document and a `fleet` source |
 | `fleet-show-through-fleet.json` | `config.show` through `fleet`: an applied fleet value and defaults in a marked object, without the local settings layer |
 | `fleet-show-through-fleet-default.json` | `config.show` through `fleet`: a marked setting with no applied fleet value falls back to `default` even though the user set it locally |
 | `fleet-status.json` | The held and pending records for a subject, with state and fleet-records digests of their canonical JSON bytes (RFC 8785) |
+
+The module-facing samples replace the temporary configuration directory in
+user paths with `/home/example`. The fleet snapshot has canonical sorted-key
+JSON bytes and no `path` or `proposal_id` in either message.
 
 Regenerate these samples on Linux from the repository root:
 
@@ -327,7 +331,8 @@ Regenerate these samples on Linux from the repository root:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- fleet_deliver_vectors_match_the_samples fleet_plan_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
-(cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_layer_vectors_match_real_handler_bytes
+(cd vectors/config-settings-v1 && export LC_ALL=C && sha256sum *.json > SHA256SUMS)
 ```
 
 ### Local overrides of spend limits

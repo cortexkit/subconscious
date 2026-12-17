@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.68
+
+- Test: the vault-recovery case no longer bounds how long the successful bootstrap
+  attempt takes; the attempt numbers prove the recovery came on the first retry.
+
 ## 0.13.67
 
 - Test against `subc-daemon` 0.68.1.

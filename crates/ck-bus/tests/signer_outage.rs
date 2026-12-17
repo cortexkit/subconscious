@@ -1327,13 +1327,6 @@ impl ModuleHandler for SwitchableVault {
     }
 }
 
-/// How long a successful bootstrap attempt may take after its period's sleep: it signs
-/// three JWTs through the vault route, pushes and reads back the account JWT and
-/// creates the bucket and streams on a fresh server. Measured at 70 to 120 ms on a
-/// developer machine; the slack absorbs a loaded CI machine while staying under a
-/// second period, so a recovery that took one more retry still fails.
-const BOOT_ATTEMPT_SLACK: Duration = Duration::from_millis(900);
-
 /// Beyond the row's text (see the module comment): the vault refuses, then answers,
 /// and ck-bus recovers on its next retry without a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1410,7 +1403,7 @@ async fn a_refusing_vault_that_answers_again_is_recovered_from_without_a_restart
     let gap = Duration::from_millis(at_ms(&ready) - at_ms(last_down));
     eprintln!(
         "vault answering at {answering_ms}; last refused attempt {} at {}; ready attempt {} at \
-         {}; gap {gap:?} (period {:?}, slack {BOOT_ATTEMPT_SLACK:?})",
+         {}; gap {gap:?} (period {:?})",
         last_down["attempt"],
         at_ms(last_down),
         ready["attempt"],
@@ -1430,9 +1423,14 @@ async fn a_refusing_vault_that_answers_again_is_recovered_from_without_a_restart
         last_down["attempt"].as_u64().map(|attempt| attempt + 1),
         "the first retry after the last refusal boots"
     );
+    // The attempt numbers above already prove the recovery came on the first retry.
+    // The gap only shows that retry waited for its period: both events are logged when
+    // their attempt ends, so the gap also includes the successful attempt's own work
+    // (signing, pushing the account and creating the bucket and streams), which has no
+    // fixed bound on a loaded machine. An upper bound here measured load, not ck-bus.
     assert!(
-        gap >= started.period * 9 / 10 && gap <= started.period + BOOT_ATTEMPT_SLACK,
-        "the recovery came on the next sentinel period: {gap:?}"
+        gap >= started.period * 9 / 10,
+        "the retry waited for its sentinel period: {gap:?}"
     );
     rows_wait_up(&connection_file, &run_root, &ready, started.period).await;
 

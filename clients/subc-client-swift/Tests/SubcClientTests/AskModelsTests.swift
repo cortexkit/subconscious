@@ -4,6 +4,44 @@ import XCTest
 @testable import SubcChatAskSupport
 
 final class AskModelsTests: XCTestCase {
+    func testRevisionAndUpdateTimestampValidation() throws {
+        let base: [String: Any] = ["requestID": "ask-validation", "question": "q", "askedAt": 1]
+        let absent = try decodeAsk(base)
+        XCTAssertNil(absent.revision)
+        XCTAssertNil(absent.answeredRevision)
+        XCTAssertNil(absent.updatedAtMs)
+
+        let valid = try decodeAsk(base.merging([
+            "revision": 2, "answeredRevision": 2, "updatedAtMs": 0,
+        ]) { _, new in new })
+        XCTAssertEqual(valid.revision, 2)
+        XCTAssertEqual(valid.answeredRevision, 2)
+        XCTAssertEqual(valid.updatedAtMs, 0)
+
+        for key in ["revision", "answeredRevision", "updatedAtMs"] {
+            let invalidValues: [Any] = key == "updatedAtMs" ? [NSNull(), -5] : [NSNull(), 0, -1]
+            for value in invalidValues {
+                var object = base
+                object[key] = value
+                XCTAssertThrowsError(try decodeAsk(object), "\(key): \(value)") { error in
+                    let context: DecodingError.Context
+                    switch error {
+                    case DecodingError.valueNotFound(_, let detail): context = detail
+                    case DecodingError.dataCorrupted(let detail): context = detail
+                    default:
+                        return XCTFail("Unexpected error for \(key): \(error)")
+                    }
+                    XCTAssertEqual(context.codingPath.last?.stringValue, key)
+                    if !(value is NSNull) {
+                        guard case DecodingError.dataCorrupted = error else {
+                            return XCTFail("Expected dataCorrupted for \(key): \(value)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testDecodesFullAskRecord() throws {
         let ask = try decodeAsk([
             "requestID": "ask-full",

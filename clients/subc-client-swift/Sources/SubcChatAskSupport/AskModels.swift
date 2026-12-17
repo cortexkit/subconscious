@@ -425,9 +425,24 @@ extension AskRequest {
         answerArtifactIds = try container.decodeIfPresent([String].self, forKey: .answerArtifactIds)
         answerAttachments = try container.decodeIfPresent([AskAttachment].self, forKey: .answerAttachments)
         answerPhotos = try container.decodeIfPresent(Bool.self, forKey: .answerPhotos)
-        revision = try container.decodeIfPresent(Int.self, forKey: .revision)
-        updatedAtMs = try container.decodeIfPresent(Int64.self, forKey: .updatedAtMs)
-        answeredRevision = try container.decodeIfPresent(Int.self, forKey: .answeredRevision)
+        func validatedInteger<T: FixedWidthInteger & Decodable>(
+            _ type: T.Type, forKey key: CodingKeys, minimum: T
+        ) throws -> T? {
+            guard container.contains(key) else { return nil }
+            if try container.decodeNil(forKey: key) {
+                throw DecodingError.valueNotFound(type, .init(
+                    codingPath: container.codingPath + [key], debugDescription: "Expected a non-null integer"))
+            }
+            let value = try container.decode(type, forKey: key)
+            guard value >= minimum else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: key, in: container, debugDescription: "Expected an integer of at least \(minimum)")
+            }
+            return value
+        }
+        revision = try validatedInteger(Int.self, forKey: .revision, minimum: 1)
+        updatedAtMs = try validatedInteger(Int64.self, forKey: .updatedAtMs, minimum: 0)
+        answeredRevision = try validatedInteger(Int.self, forKey: .answeredRevision, minimum: 1)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         round = try container.decodeIfPresent(Int.self, forKey: .round)
         rounds = try container.decodeIfPresent([AskFormRound].self, forKey: .rounds)

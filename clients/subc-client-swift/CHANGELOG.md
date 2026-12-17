@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject present null or non-positive ask revision fields and null or negative update timestamps; omitted fields remain nil.
+
 - User-facing text says Fonso for the partner (Alfonso stays the app name).
 
 - Make `FedKeychainPrivateKeyStore.existingNoisePublicKey() async throws -> Data?` public, so the app can check for this device's Noise key without creating one. It returns nil when no key is stored; a Keychain read failure, an invalid stored item, or a configuration whose Noise query could select the companion item throws. It never writes to the Keychain and doesn't change `noiseKeyProvenance()`. `staticPublicKey()` is unchanged and still creates the key on first load.

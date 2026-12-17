@@ -449,6 +449,10 @@ fn trampoline_entry(args: &[std::ffi::OsString], test_hooks: bool) {
     }
     #[cfg(target_os = "macos")]
     {
+        // This is the first work on the trampoline path. The daemon's first
+        // spawn kept only named slots, so later trampoline opens cannot add
+        // to the module's set even if they reuse an unused slot number.
+        let slots = macos::ModuleSlots::capture();
         if args.len() == 2 && (args[1] == "--probe" || args[1] == "--probe-suspended") {
             #[cfg(feature = "test-support")]
             let missing =
@@ -475,13 +479,13 @@ fn trampoline_entry(args: &[std::ffi::OsString], test_hooks: bool) {
         }
         #[cfg(feature = "test-support")]
         if test_hooks {
-            let error = macos::exec_for_test(&args[1..], suspended)
+            let error = macos::exec_for_test(&args[1..], suspended, slots)
                 .expect_err("SETEXEC cannot return on success");
             eprintln!("ck-subc: own privacy identity refused: {error}");
             std::process::exit(error.exit_code());
         }
         let _ = test_hooks;
-        let error = macos::exec_with_refusal(&args[1..], suspended)
+        let error = macos::exec_with_refusal(&args[1..], suspended, slots)
             .expect_err("SETEXEC cannot return on success");
         eprintln!("ck-subc: own privacy identity refused: {error}");
         std::process::exit(error.exit_code());
@@ -514,6 +518,80 @@ mod macos {
             unix::ffi::OsStrExt,
         },
     };
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn posix_spawn_file_actions_addinherit_np(
+            actions: *mut libc::posix_spawn_file_actions_t,
+            fd: libc::c_int,
+        ) -> libc::c_int;
+    }
+
+    pub(super) struct ModuleSlots([bool; 3]);
+
+    impl ModuleSlots {
+        const FDS: [i32; 3] = [3, 4, 6];
+
+        pub(super) fn capture() -> Result<Self, ExecError> {
+            let mut present = [false; 3];
+            for (fd, keep) in Self::FDS.into_iter().zip(&mut present) {
+                // SAFETY: F_GETFD reads flags, not user memory.
+                #[allow(unsafe_code)]
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                if flags >= 0 {
+                    *keep = flags & libc::FD_CLOEXEC == 0;
+                } else {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EBADF) {
+                        return Err(ExecError::new(123, error));
+                    }
+                }
+            }
+            Ok(Self(present))
+        }
+
+        fn descriptors(&self) -> impl Iterator<Item = i32> + '_ {
+            Self::FDS
+                .into_iter()
+                .zip(self.0)
+                .filter_map(|(fd, present)| present.then_some(fd))
+        }
+    }
+
+    struct InheritActions(libc::posix_spawn_file_actions_t);
+
+    impl InheritActions {
+        #[allow(unsafe_code)]
+        fn new(slots: &ModuleSlots, ack: i32) -> Result<Self, ExecError> {
+            let mut actions = std::mem::MaybeUninit::uninit();
+            // SAFETY: init writes the action handle on success. Once wrapped,
+            // Drop owns destruction even if adding an action fails.
+            let result = unsafe { libc::posix_spawn_file_actions_init(actions.as_mut_ptr()) };
+            if result != 0 {
+                return Err(ExecError::new(123, io::Error::from_raw_os_error(result)));
+            }
+            // SAFETY: successful init initialized the handle.
+            let mut actions = Self(unsafe { actions.assume_init() });
+            for fd in (0..=2).chain(slots.descriptors()).filter(|&fd| fd != ack) {
+                // SAFETY: the initialized action list is uniquely borrowed.
+                let result = unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, fd) };
+                if result != 0 {
+                    return Err(ExecError::new(123, io::Error::from_raw_os_error(result)));
+                }
+            }
+            Ok(actions)
+        }
+    }
+
+    impl Drop for InheritActions {
+        fn drop(&mut self) {
+            // SAFETY: this value owns one initialized action list.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::posix_spawn_file_actions_destroy(&mut self.0)
+            };
+        }
+    }
 
     /// A second pipe, independent of the fd-3 launch-nonce pipe. The trampoline
     /// marks its write end close-on-exec, so EOF means the trampoline either
@@ -626,7 +704,14 @@ mod macos {
         let mut slots = crate::registration_channel::ChildDescriptorSlots::default();
         slots.acknowledgement(ack.into_descriptor()).unwrap();
         slots.install(&mut command);
-        let output = crate::child_spawn::output(&mut command).unwrap();
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output = crate::child_spawn::spawn_keeping(&mut command, &[5])
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -634,15 +719,60 @@ mod macos {
         );
     }
 
+    #[cfg(test)]
+    #[test]
+    fn setexec_closes_descriptor_opened_at_unused_module_slot() {
+        use crate::child_spawn::{macos_tests, spawn_keeping};
+        use std::process::{Command, Stdio};
+
+        const STAGE: &str = "SUBC_TEST_SETEXEC_DESCRIPTOR_STAGE";
+        if std::env::var_os(STAGE).is_some() {
+            let slots = ModuleSlots::capture();
+            // SAFETY: open reads a NUL-terminated path. fd 3 must be free on
+            // entry, since this launch only passed the acknowledgement slot.
+            #[allow(unsafe_code)]
+            let raw = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
+            assert_eq!(
+                raw, 3,
+                "trampoline must open an inheritable fd at an unused slot"
+            );
+            // SAFETY: open returned a new descriptor owned only here.
+            #[allow(unsafe_code)]
+            let _unlisted = unsafe { OwnedFd::from_raw_fd(raw) };
+            let mut args = vec!["5".into()];
+            args.extend(macos_tests::probe_arguments());
+            panic!("{}", exec_with_refusal(&args, false, slots).unwrap_err());
+        }
+
+        let (_ack_reader, ack) = ExecAcknowledgement::pipe().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(macos_tests::isolated_args(
+                "privacy_identity::macos::setexec_closes_descriptor_opened_at_unused_module_slot",
+            ))
+            .env(STAGE, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ack.install_owned(&mut command);
+        let child = spawn_keeping(&mut command, &[5]).unwrap();
+        drop(command);
+        macos_tests::assert_descriptors(&child.wait_with_output().unwrap(), &[0, 1, 2]);
+    }
+
     /// Execute `<ack fd> <program> <args...>` as a new responsible process.
     /// Success never returns. This must run in a freshly exec'd, single-threaded
     /// trampoline, NOT in pre_exec: CString and environment construction allocate.
     pub fn disclaim_exec(args: &[OsString]) -> Result<(), ExecError> {
-        exec_with_refusal(args, false)
+        exec_with_refusal(args, false, ModuleSlots::capture())
     }
 
-    pub(super) fn exec_with_refusal(args: &[OsString], suspended: bool) -> Result<(), ExecError> {
-        let result = exec(args, false, suspended);
+    pub(super) fn exec_with_refusal(
+        args: &[OsString],
+        suspended: bool,
+        slots: Result<ModuleSlots, ExecError>,
+    ) -> Result<(), ExecError> {
+        let result = slots.and_then(|slots| exec(args, false, suspended, &slots));
         if let Err(error) = &result {
             write_refusal_record(args, error);
         }
@@ -653,11 +783,15 @@ mod macos {
     /// environment variable can select another lookup symbol in `ck-subc`.
     #[cfg(feature = "test-support")]
     pub fn disclaim_exec_for_test(args: &[OsString]) -> Result<(), ExecError> {
-        exec_for_test(args, false)
+        exec_for_test(args, false, ModuleSlots::capture())
     }
 
     #[cfg(feature = "test-support")]
-    pub(super) fn exec_for_test(args: &[OsString], suspended: bool) -> Result<(), ExecError> {
+    pub(super) fn exec_for_test(
+        args: &[OsString],
+        suspended: bool,
+        slots: Result<ModuleSlots, ExecError>,
+    ) -> Result<(), ExecError> {
         if std::env::var_os("SUBC_TEST_PRIVACY_CLOSE_ACK_WITHOUT_EXEC").is_some() {
             let fd: i32 = args[0].to_str().unwrap().parse().unwrap();
             // SAFETY: the fixture was handed this descriptor by its supervisor;
@@ -672,11 +806,14 @@ mod macos {
         if let Ok(ms) = std::env::var("SUBC_TEST_PRIVACY_EXEC_DELAY_MS") {
             std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));
         }
-        let result = exec(
-            args,
-            std::env::var_os("SUBC_TEST_PRIVACY_MISSING_SYMBOL").is_some(),
-            suspended,
-        );
+        let result = slots.and_then(|slots| {
+            exec(
+                args,
+                std::env::var_os("SUBC_TEST_PRIVACY_MISSING_SYMBOL").is_some(),
+                suspended,
+                &slots,
+            )
+        });
         if let Err(error) = &result {
             write_refusal_record(args, error);
         }
@@ -734,10 +871,15 @@ mod macos {
         }
     }
 
-    /// The private ABI is confined here. Darwin's SETEXEC preserves the pid,
-    /// group and every non-CLOEXEC descriptor; CLOEXEC_DEFAULT must NOT be used.
+    /// Darwin's SETEXEC preserves the pid and group. CLOEXEC_DEFAULT and
+    /// inherit actions restrict the new image to stdio and the module slots.
     /// Every return is an error: there is deliberately no plain-exec fallback.
-    fn exec(args: &[OsString], missing_symbol: bool, suspended: bool) -> Result<(), ExecError> {
+    fn exec(
+        args: &[OsString],
+        missing_symbol: bool,
+        suspended: bool,
+        slots: &ModuleSlots,
+    ) -> Result<(), ExecError> {
         let disclaim = resolve_disclaim(missing_symbol)?;
         let fd: i32 = args
             .first()
@@ -768,11 +910,12 @@ mod macos {
         let mut envp: Vec<*mut libc::c_char> =
             environment.iter().map(|s| s.as_ptr().cast_mut()).collect();
         envp.push(std::ptr::null_mut());
+        let actions = InheritActions::new(slots, fd)?;
         // SAFETY: RTLD_DEFAULT resolves a fixed, NUL-terminated function name.
         // Darwin's ABI is int(posix_spawnattr_t *, int). All argument/env arrays
         // are NUL-terminated and their backing CStrings live through spawn. The
-        // initialized attr is destroyed on every returning path. SETEXEC with
-        // no file actions retains stdio, fd 3 and the process group in place.
+        // initialized attr is destroyed on every returning path. The live
+        // action list retains the named descriptors at their original numbers.
         #[allow(unsafe_code)]
         unsafe {
             // The acknowledgement survives the first exec but closes on SETEXEC.
@@ -789,6 +932,7 @@ mod macos {
             let result = libc::posix_spawnattr_setflags(
                 &mut attr,
                 (libc::POSIX_SPAWN_SETEXEC
+                    | libc::POSIX_SPAWN_CLOEXEC_DEFAULT
                     | if suspended {
                         libc::POSIX_SPAWN_START_SUSPENDED
                     } else {
@@ -808,7 +952,7 @@ mod macos {
                         libc::posix_spawnp(
                             &mut pid,
                             strings[0].as_ptr(),
-                            std::ptr::null(),
+                            &actions.0,
                             &attr,
                             argv.as_ptr(),
                             envp.as_ptr(),

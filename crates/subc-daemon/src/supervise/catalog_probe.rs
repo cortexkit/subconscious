@@ -308,6 +308,9 @@ fn run_manifest_child(
                     "manifest program changed or the daemon is shutting down",
                 ));
             }
+            #[cfg(target_os = "macos")]
+            let child = subc_os::child_spawn::tokio_spawn_keeping(command, &[5])?;
+            #[cfg(not(target_os = "macos"))]
             let child = subc_os::child_spawn::tokio_spawn(command)?;
             #[cfg(any(target_os = "linux", windows))]
             leader.set(child.id());

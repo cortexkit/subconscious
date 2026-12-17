@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.5
+
+- Keep module connections reading while live project configuration waits for the registry. A full project queue refuses new project gets with retryable `config_busy` and reports incomplete project diagnostics for declarations that already committed.
+
 ## 0.68.4
 
 - User-facing text says Fonso for the partner (Alfonso stays the app name).

@@ -1621,35 +1621,7 @@ pub(crate) mod tests {
         module_id: &str,
         register: bool,
     ) -> (Net, Arc<RegistrationSpawn>, SupervisedModule, ConnectionId) {
-        let handle = rig.handler.supervisor.clone();
-        let supervisor =
-            Supervisor::new_for_test(rig.handler.registry.clone(), RestartPolicy::default())
-                .with_handle(handle.clone())
-                .with_forwarding(rig.handler.forwarding.clone());
-        let module = supervisor
-            .spawn_async(ModuleSpec {
-                script: None,
-                module_id: module_id.into(),
-                program: crate::config_gate::program::native_fixture_for_test(),
-                args: vec!["300".into()],
-                env: Vec::new(),
-                reserved: false,
-                reserved_prefixes: Vec::new(),
-                protocol: ModuleProtocol::Subc,
-                overlap: ModuleOverlap::Safe,
-                carry_containment: false,
-            })
-            .await
-            .unwrap();
-        let spawn = handle.registration_for_test(module_id).unwrap();
-        tokio::time::timeout(Duration::from_secs(6), spawn.wait_launch())
-            .await
-            .expect("network claim fixture launch must settle");
-        assert!(
-            spawn.launch_ready(),
-            "network claim fixture launch failed: {:?}",
-            module.status()
-        );
+        let (spawn, module) = launch_claim_module(rig, module_id).await;
         let mut net = Net::new(rig.router.clone()).await;
         let ping = Frame::build(FrameType::Ping, control_flags(), 0, 0, 2, Vec::new()).unwrap();
         assert_eq!(
@@ -1692,6 +1664,42 @@ pub(crate) mod tests {
             );
         }
         (net, spawn, module, connection)
+    }
+
+    pub(crate) async fn launch_claim_module(
+        rig: &Rig,
+        module_id: &str,
+    ) -> (Arc<RegistrationSpawn>, SupervisedModule) {
+        let handle = rig.handler.supervisor.clone();
+        let supervisor =
+            Supervisor::new_for_test(rig.handler.registry.clone(), RestartPolicy::default())
+                .with_handle(handle.clone())
+                .with_forwarding(rig.handler.forwarding.clone());
+        let module = supervisor
+            .spawn_async(ModuleSpec {
+                script: None,
+                module_id: module_id.into(),
+                program: crate::config_gate::program::native_fixture_for_test(),
+                args: vec!["300".into()],
+                env: Vec::new(),
+                reserved: false,
+                reserved_prefixes: Vec::new(),
+                protocol: ModuleProtocol::Subc,
+                overlap: ModuleOverlap::Safe,
+                carry_containment: false,
+            })
+            .await
+            .unwrap();
+        let spawn = handle.registration_for_test(module_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(6), spawn.wait_launch())
+            .await
+            .expect("network claim fixture launch must settle");
+        assert!(
+            spawn.launch_ready(),
+            "network claim fixture launch failed: {:?}",
+            module.status()
+        );
+        (spawn, module)
     }
 
     pub(crate) async fn net_mint(net: &mut Net, purpose: ClaimPurpose) -> ClaimMintReply {

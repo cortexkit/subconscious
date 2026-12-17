@@ -182,9 +182,9 @@ async fn unstamped_projects_workspace_layer_requires_approval_on_each_pass() {
 async fn get(rig: &CaptureRig, connection: ConnectionId, id: &str) -> Result<ConfigView> {
     let read = rig
         .owner
-        .begin_unstamped_project_get(connection, "a".into(), request(Some(id)))?
+        .prepare_unstamped_project_get(connection, "a".into(), request(Some(id)))?
         .unwrap();
-    let reply = rig.owner.read_unstamped_project(read).await?;
+    let reply = rig.owner.read_unstamped_project(read, None).await?;
     assert!(reply.pending.is_none());
     let view = reply.active.unwrap();
     assert_eq!(view.project_id.as_deref(), Some(id));

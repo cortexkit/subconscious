@@ -12,6 +12,7 @@ use crate::config_gate::{
     },
     settings_fingerprint::ReadVersion,
 };
+use crate::control::ProjectWorkRegistration;
 use std::sync::{Arc, OnceLock};
 use subc_config::{raw_digest, Layer};
 use subc_control::config::ConfigFileError;
@@ -97,6 +98,8 @@ pub(crate) struct UnstampedProjectRead {
     previous: Option<PollInputs>,
 }
 
+pub(crate) struct PreparedProjectGet(UnstampedProjectRead);
+
 pub(crate) struct UnstampedProjectHint {
     pub(crate) connection: ConnectionId,
     pub(crate) module: String,
@@ -143,23 +146,22 @@ impl RuntimeOwner {
             .collect())
     }
 
-    pub(crate) fn begin_unstamped_project_get(
+    pub(crate) fn prepare_unstamped_project_get(
         &self,
         connection: ConnectionId,
         module: String,
         request: ConfigGetRequest,
-    ) -> Result<Option<UnstampedProjectRead>> {
+    ) -> Result<Option<PreparedProjectGet>> {
         let Some(project) = request
             .project_id
             .filter(|_| self.project_settings_enabled())
         else {
             return Ok(None);
         };
-        let mut state = self.lock()?;
+        let state = self.lock()?;
         if state.store.loaded_admission_state().0 != StoreState::Unstamped {
             return Ok(None);
         }
-        state.store_read(ConfigStore::check)?;
         if !live(&state) {
             return Err(superseded());
         }
@@ -175,30 +177,52 @@ impl RuntimeOwner {
                 "unstamped reads have no assigned generation or delivery attempt",
             ));
         }
-        let incarnation = state.authority_incarnation.clone();
-        let projects = &mut state.state.delivery.live_projects;
-        let sequence = projects.next_sequence();
-        projects
-            .slots
-            .entry(connection)
-            .or_default()
-            .entry(project.clone())
-            .or_default();
-        Ok(Some(UnstampedProjectRead {
+        Ok(Some(PreparedProjectGet(UnstampedProjectRead {
             connection,
             module,
             project,
             declaration,
-            incarnation,
-            sequence,
+            incarnation: state.authority_incarnation.clone(),
+            sequence: 0,
             previous: None,
-        }))
+        })))
     }
 
     pub(crate) async fn read_unstamped_project(
         self: &Arc<Self>,
-        read: UnstampedProjectRead,
+        PreparedProjectGet(mut read): PreparedProjectGet,
+        registration: Option<Arc<ProjectWorkRegistration>>,
     ) -> Result<ConfigGetReply> {
+        let session = registration.clone();
+        let read = self
+            .on_blocking(move |owner| {
+                if session
+                    .as_deref()
+                    .is_some_and(|session| !session.is_current())
+                {
+                    return Err(superseded());
+                }
+                let mut state = owner.lock()?;
+                if session
+                    .as_deref()
+                    .is_some_and(ProjectWorkRegistration::is_cancelled)
+                    || !read_is_current(&state, &read)
+                {
+                    return Err(superseded());
+                }
+                state.store_read(ConfigStore::check)?;
+                // Only a running get can subscribe the connection to live observations.
+                let projects = &mut state.state.delivery.live_projects;
+                read.sequence = projects.next_sequence();
+                projects
+                    .slots
+                    .entry(read.connection)
+                    .or_default()
+                    .entry(read.project.clone())
+                    .or_default();
+                Ok(read)
+            })
+            .await?;
         let scope = RegistryScope::new(
             BTreeSet::from([read.project.clone()]),
             BTreeSet::new(),
@@ -211,10 +235,16 @@ impl RuntimeOwner {
             .snapshot_scoped(&read.module, &scope)
             .await;
         self.on_blocking(move |owner| {
+            if registration
+                .as_deref()
+                .is_some_and(|session| !session.is_current())
+            {
+                return Err(superseded());
+            }
             let observation = owner
                 .observe_live_project(&read, revision, &OnceLock::new(), &[])
                 .expect("only polls can reuse an observation");
-            owner.record_live_project(&read, &observation, false)?;
+            owner.record_live_project(&read, &observation, false, registration.as_deref())?;
             let (view, _) = observation.result?;
             Ok(ConfigGetReply::new(Some(view), None))
         })
@@ -265,7 +295,9 @@ impl RuntimeOwner {
                             observations.len() - 1
                         });
                     if let Some(observation) = &observations[index].1 {
-                        if let Ok(Some(hint)) = owner.record_live_project(read, observation, true) {
+                        if let Ok(Some(hint)) =
+                            owner.record_live_project(read, observation, true, None)
+                        {
                             let _ = hints.send(hint);
                         }
                     }
@@ -541,9 +573,12 @@ impl RuntimeOwner {
         read: &UnstampedProjectRead,
         observed: &Observation,
         poll: bool,
+        registration: Option<&ProjectWorkRegistration>,
     ) -> Result<Option<UnstampedProjectHint>> {
         let mut state = self.lock()?;
-        if !read_is_current(&state, read) {
+        if registration.is_some_and(ProjectWorkRegistration::is_cancelled)
+            || !read_is_current(&state, read)
+        {
             return Err(superseded());
         }
         let projects = &mut state.state.delivery.live_projects;

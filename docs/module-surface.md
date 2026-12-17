@@ -129,8 +129,9 @@ The daemon checks the user view, then project views in project-id order, using
 live files on an unstamped install and immutable approved layers on a stamped
 one. At most 16 problems are returned. `more_view_problems` counts confirmed
 problems beyond that limit. `project_scan_incomplete: true` means not all
-project views could be checked, for example because a root was busy or the
-project scan reached its time budget. These members are omitted when not needed.
+project views could be checked, for example because the project work queue was
+full, a root was busy, or the project scan reached its time budget. These
+members are omitted when not needed.
 An old daemon can return just `{"op":"config.declare"}`.
 
 Rust modules can read the diagnostics through
@@ -140,6 +141,8 @@ wait forever on a refused `config.get`: retain the last approved settings if
 available and report the problem in health. If no approved settings are
 available, report the refusal and remain unavailable for work that needs them.
 Never treat a refusal as permission to fall back to unapproved files.
+On a project-scoped `config.get`, `config_busy` means the request was not run.
+You can retry with a new correlation ID and backoff.
 
 ## 3. Registration: `HELLO` and `HELLO_ACK`
 

@@ -1,6 +1,7 @@
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse};
 use subc_protocol::config::{
-    ConfigDeclareReply, ConfigDeclareRequest, ConfigGetRequest, ConfigView, ConfigViewProblem,
+    ConfigDeclareReply, ConfigDeclareRequest, ConfigGetReply, ConfigGetRequest, ConfigView,
+    ConfigViewProblem, ConfigViewProblems,
 };
 
 use super::*;
@@ -11,6 +12,8 @@ mod delivery_worker;
 mod fleet;
 mod pending_settings;
 mod phone;
+pub(crate) mod project_work;
+use project_work::ModuleProjectWork;
 mod recovery;
 mod route_policy;
 mod settings;
@@ -60,12 +63,18 @@ pub(super) fn is_config_op(op: &str) -> bool {
     )
 }
 
-pub(super) fn is_module_config_op(op: &str) -> bool {
-    matches!(op, "config.declare" | "config.get" | "config.applied")
+pub(super) fn module_config_op(op: &str) -> Option<&'static str> {
+    match op {
+        "config.declare" => Some("config.declare"),
+        "config.get" => Some("config.get"),
+        "config.applied" => Some("config.applied"),
+        _ => None,
+    }
 }
 
-struct ModuleConfigLog<'a> {
-    op: &'a str,
+#[derive(Clone)]
+struct ModuleConfigLog {
+    op: &'static str,
     module_id: String,
     connection_id: ConnectionId,
     correlation_id: u64,
@@ -74,7 +83,7 @@ struct ModuleConfigLog<'a> {
     recorded: bool,
 }
 
-impl ModuleConfigLog<'_> {
+impl ModuleConfigLog {
     fn refused(&mut self, code: &str, message: &str) {
         self.refused_view(code, message, None);
     }
@@ -175,6 +184,33 @@ impl ModuleConfigLog<'_> {
             }
         }
     }
+}
+
+struct ModuleConfigReplyTarget {
+    module: String,
+    active: bool,
+    runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+type ModuleConfigReply = (serde_json::Value, Option<ConfigGetReply>);
+
+fn encode_module_get(reply: ConfigGetReply) -> Result<ModuleConfigReply, GateError> {
+    let response = serde_json::to_value(&reply)
+        .map_err(|_| GateError::new("config_unavailable", "could not encode config view"))?;
+    Ok((response, Some(reply)))
+}
+
+fn encode_module_declare(problems: ConfigViewProblems, log: &ModuleConfigLog) -> ModuleConfigReply {
+    for problem in &problems.view_problems {
+        log.declare_problem(problem);
+    }
+    let mut reply = ConfigDeclareReply::new();
+    reply.problems = problems;
+    (
+        serde_json::to_value(reply).expect("declare reply is JSON"),
+        None,
+    )
 }
 
 impl PrivilegedRequest for ConfigControlRequest {
@@ -285,7 +321,8 @@ impl ControlHandler {
         &self,
         ctx: &RouteCtx,
         frame: Frame,
-        op: &str,
+        op: &'static str,
+        project_work: Option<&mut ModuleProjectWork>,
     ) -> Result<Vec<Frame>, RouterError> {
         let started = Instant::now();
         let get =
@@ -303,7 +340,7 @@ impl ControlHandler {
             recorded: false,
         };
         let result = self
-            .handle_module_config_request_inner(ctx, frame, get, &mut log)
+            .handle_module_config_request_inner(ctx, frame, get, &mut log, project_work)
             .await;
         if result.is_err() && !log.recorded {
             log.outcome("backend_error", None);
@@ -316,7 +353,8 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
         get: Option<serde_json::Result<ConfigGetRequest>>,
-        log: &mut ModuleConfigLog<'_>,
+        log: &mut ModuleConfigLog,
+        project_work: Option<&mut ModuleProjectWork>,
     ) -> Result<Vec<Frame>, RouterError> {
         let op = log.op;
         let Some(runtime) = self.config_runtime.clone() else {
@@ -347,7 +385,7 @@ impl ControlHandler {
         let gate = runtime
             .module_gate(&module)
             .map_err(|e| RouterError::backend(0, frame.header.corr, e.to_string()))?;
-        let mut module_guard = Some(gate.lock().await);
+        let mut module_guard = Some(gate.clone().lock_owned().await);
         let active = self
             .registry
             .get_module(&module)
@@ -376,7 +414,94 @@ impl ControlHandler {
         }
         let body = frame.body.clone();
         let connection = ctx.connection_id;
-        let mut delivered_view = None;
+        let target = ModuleConfigReplyTarget {
+            runtime: runtime.clone(),
+            gate,
+            module: module.clone(),
+            active,
+        };
+        let mut prepared = None;
+        if let Some(Ok(request)) = get.as_ref().filter(|request| {
+            runtime.project_settings_enabled()
+                && request
+                    .as_ref()
+                    .is_ok_and(|request| request.project_id.is_some())
+        }) {
+            let request = request.clone();
+            let module_id = module.clone();
+            match log
+                .wait_for_owner(runtime.on_blocking(move |owner| {
+                    owner.prepare_unstamped_project_get(connection, module_id, request)
+                }))
+                .await
+            {
+                Ok(Some(read)) => {
+                    if let Some(work) = project_work {
+                        let Some(slot) = work.try_reserve(self, ctx, &module) else {
+                            let error =
+                                GateError::new("config_busy", "live project config queue is full");
+                            log.refused(&error.code, &error.detail);
+                            // If the connection's outbound queue is full, close the
+                            // connection instead of blocking its reader on this refusal.
+                            let refusal =
+                                self.config_request_error_frame(&frame, op, true, error)?;
+                            if let Err(error) = ctx.egress.try_send(refusal) {
+                                ctx.egress.terminate_ingress();
+                                self.forwarding.request_connection_close(
+                                    connection,
+                                    CloseReason::new("config_reply_unavailable", error.to_string()),
+                                );
+                            }
+                            return Ok(vec![]);
+                        };
+                        drop(module_guard.take());
+                        let control = self.clone();
+                        let ctx = ctx.clone();
+                        let mut log = log.clone();
+                        let registration = slot.registration.clone();
+                        slot.send(async move {
+                            if !control.config_delivery_target_current(
+                                &module,
+                                connection,
+                                active,
+                                frame.header.corr,
+                            )? {
+                                return Ok(vec![]);
+                            }
+                            let result = runtime
+                                .read_unstamped_project(read, Some(registration))
+                                .await
+                                .and_then(encode_module_get);
+                            let guard = if result.is_ok() {
+                                Some(target.gate.clone().lock_owned().await)
+                            } else {
+                                None
+                            };
+                            control
+                                .finish_module_config_reply(
+                                    &ctx, frame, target, result, &mut log, guard,
+                                )
+                                .await
+                        });
+                        return Ok(vec![]);
+                    }
+                    prepared = Some(read);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return self
+                        .finish_module_config_reply(
+                            ctx,
+                            frame,
+                            target,
+                            Err(error),
+                            log,
+                            module_guard,
+                        )
+                        .await
+                }
+            }
+        }
         let result = match op {
             "config.declare" => {
                 let declaration =
@@ -394,15 +519,55 @@ impl ControlHandler {
                             .await;
                         match admitted {
                             Ok(()) => {
-                                // The registry and project roots must not hold up module cutover.
+                                // The local commit is complete before later frames can be read.
                                 drop(module_guard.take());
-                                let mut reply = ConfigDeclareReply::new();
-                                reply.problems =
-                                    runtime.declared_view_problems(module, declaration).await;
-                                for problem in &reply.problems.view_problems {
-                                    log.declare_problem(problem);
+                                let (problems, scan) = runtime
+                                    .declared_view_problems_local(module.clone(), declaration)
+                                    .await;
+                                match (scan, project_work) {
+                                    (Some(scan), Some(work)) => {
+                                        if let Some(slot) = work.try_reserve(self, ctx, &module) {
+                                            let control = self.clone();
+                                            let ctx = ctx.clone();
+                                            let mut log = log.clone();
+                                            let registration = slot.registration.clone();
+                                            slot.send(async move {
+                                                let problems = runtime
+                                                    .scan_declared_view_problems(
+                                                        &module,
+                                                        problems,
+                                                        scan,
+                                                        Some(registration),
+                                                    )
+                                                    .await;
+                                                let result = encode_module_declare(problems, &log);
+                                                control
+                                                    .finish_module_config_reply(
+                                                        &ctx,
+                                                        frame,
+                                                        target,
+                                                        Ok(result),
+                                                        &mut log,
+                                                        None,
+                                                    )
+                                                    .await
+                                            });
+                                            return Ok(vec![]);
+                                        }
+                                        // The declaration already succeeded; the local diagnostics
+                                        // carry project_scan_incomplete until a scan can run.
+                                        Ok(encode_module_declare(problems, log))
+                                    }
+                                    (Some(scan), None) => {
+                                        let problems = runtime
+                                            .scan_declared_view_problems(
+                                                &module, problems, scan, None,
+                                            )
+                                            .await;
+                                        Ok(encode_module_declare(problems, log))
+                                    }
+                                    (None, _) => Ok(encode_module_declare(problems, log)),
                                 }
-                                Ok(serde_json::to_value(reply).expect("declare reply is JSON"))
                             }
                             Err(error) => Err(error),
                         }
@@ -415,23 +580,13 @@ impl ControlHandler {
                     Some(Ok(request)) => {
                         let module_id = module.clone();
                         let get = async {
-                            if runtime.project_settings_enabled() && request.project_id.is_some() {
-                                let request = request.clone();
-                                let module = module_id.clone();
-                                let read = log
-                                    .wait_for_owner(runtime.on_blocking(move |owner| {
-                                        owner.begin_unstamped_project_get(
-                                            connection, module, request,
-                                        )
-                                    }))
-                                    .await?;
-                                if let Some(read) = read {
-                                    // No delivery or module gate may wait on a repository mount.
-                                    drop(module_guard.take());
-                                    let reply = runtime.read_unstamped_project(read).await?;
-                                    module_guard = Some(gate.lock().await);
-                                    return Ok(reply);
-                                }
+                            if let Some(read) = prepared {
+                                // Embedded callers have no connection worker. Even there,
+                                // never hold the module gate while reading a project root.
+                                drop(module_guard.take());
+                                let reply = runtime.read_unstamped_project(read, None).await?;
+                                module_guard = Some(target.gate.clone().lock_owned().await);
+                                return Ok(reply);
                             }
                             log.wait_for_owner(config_work(
                                 runtime.clone(),
@@ -442,19 +597,7 @@ impl ControlHandler {
                             ))
                             .await
                         };
-                        match get.await {
-                            Ok(reply) => {
-                                let encoded = serde_json::to_value(&reply).map_err(|_| {
-                                    GateError::new(
-                                        "config_unavailable",
-                                        "could not encode config view",
-                                    )
-                                });
-                                delivered_view = Some(reply);
-                                encoded
-                            }
-                            Err(error) => Err(error),
-                        }
+                        get.await.and_then(encode_module_get)
                     }
                     _ => Err(GateError::new(
                         "invalid_control_body",
@@ -467,7 +610,7 @@ impl ControlHandler {
                     Ok(request) => {
                         config_work(runtime.clone(), ConfigWake::Delivery, move |owner| {
                             owner.module_applied(connection, &module, request)?;
-                            Ok(serde_json::json!({"op":"config.applied"}))
+                            Ok((serde_json::json!({"op":"config.applied"}), None))
                         })
                         .await
                     }
@@ -482,8 +625,29 @@ impl ControlHandler {
                 "unsupported module configuration operation",
             )),
         };
+        self.finish_module_config_reply(ctx, frame, target, result, log, module_guard)
+            .await
+    }
+
+    async fn finish_module_config_reply(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        target: ModuleConfigReplyTarget,
+        result: Result<ModuleConfigReply, GateError>,
+        log: &mut ModuleConfigLog,
+        mut module_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let ModuleConfigReplyTarget {
+            runtime,
+            gate,
+            module,
+            active,
+        } = target;
+        let connection = ctx.connection_id;
+        let op = log.op;
         match result {
-            Ok(response) => {
+            Ok((response, delivered_view)) => {
                 let response =
                     control_response_body_frame(&frame, &response, "module config response")?;
                 if let Some(view) = delivered_view {
@@ -534,7 +698,7 @@ impl ControlHandler {
                         view.project_id.is_some()
                             && view.status == subc_protocol::config::ConfigStatus::Unstamped
                     }) && !self.config_delivery_target_current(
-                        &registration.manifest.module_id,
+                        &module,
                         connection,
                         active,
                         frame.header.corr,
@@ -566,7 +730,7 @@ impl ControlHandler {
                     // A slow writer may finish after cutover or supersession.
                     // Its receipt must not advance the replacement's attempt.
                     if !self.config_delivery_target_current(
-                        &registration.manifest.module_id,
+                        &module,
                         connection,
                         active,
                         frame.header.corr,
@@ -581,7 +745,7 @@ impl ControlHandler {
                         failed => {
                             if active {
                                 if let Some((generation, attempt)) = selected {
-                                    let module = registration.manifest.module_id.clone();
+                                    let module = module.clone();
                                     let _ = config_work(
                                         runtime.clone(),
                                         ConfigWake::Delivery,
@@ -600,9 +764,15 @@ impl ControlHandler {
                             };
                         }
                     }
-                    let module = registration.manifest.module_id.clone();
+                    let delivered_module = module.clone();
                     let delivered = config_work(runtime.clone(), ConfigWake::None, move |owner| {
-                        owner.module_view_delivered(connection, &module, &view, flushed_at, active)
+                        owner.module_view_delivered(
+                            connection,
+                            &delivered_module,
+                            &view,
+                            flushed_at,
+                            active,
+                        )
                     })
                     .await;
                     if let Err(error) = delivered {
@@ -615,7 +785,6 @@ impl ControlHandler {
                         if error.code == "delivery_expired" {
                             if active {
                                 if let Some((generation, attempt)) = selected {
-                                    let module = registration.manifest.module_id.clone();
                                     let _ = config_work(
                                         runtime.clone(),
                                         ConfigWake::Delivery,

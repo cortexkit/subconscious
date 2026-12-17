@@ -752,6 +752,63 @@ async fn first_party_mark_activation_keeps_epochs_and_routes_and_a_pending_bind_
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn first_party_mark_config_applied_on_reader_precedes_pending_bind_ack() {
+    use crate::server::{config_test_connection_loop, config_test_module_connection_loop};
+
+    async fn recv(stream: &mut tokio::io::DuplexStream) -> Frame {
+        tokio::time::timeout(Duration::from_secs(1), crate::read_frame(stream))
+            .await
+            .expect("the reader must dispatch the frame before the relay deadline")
+            .unwrap()
+            .unwrap()
+    }
+
+    let (_store, owner, prepare_nack) = RuntimeOwner::marked_apply_fixture_for_test();
+    let rig =
+        super::super::claims::tests::rig_with(|handler| handler.with_config_runtime(owner)).await;
+    // Duplex streams keep the paused clock independent of socket readiness.
+    let (spawn, _module) = super::super::claims::tests::launch_claim_module(&rig, "a").await;
+    let (target_id, mut target, target_task) =
+        config_test_module_connection_loop(rig.router.clone());
+    spawn.bind(target_id);
+    crate::write_frame(&mut target, &hello_frame(tool_manifest("a", &[], &[])))
+        .await
+        .unwrap();
+    let hello = recv(&mut target).await;
+    assert_eq!(hello.header.ty, FrameType::HelloAck, "{}", text(&hello));
+    let nack = prepare_nack(target_id, &spawn.authority);
+    let (_, mut opener, opener_task) = config_test_connection_loop(rig.router.clone());
+    crate::write_frame(&mut opener, &open_frame("a", false, None))
+        .await
+        .unwrap();
+    let bind = recv(&mut target).await;
+    assert_eq!(body(&bind)["op"], "route.bind", "{}", text(&bind));
+    assert!(spawn.authority.first_party());
+
+    // Do not wait for the applied reply before sending the ACK: the reader's
+    // frame order alone must make the pending bind see the lowered authority.
+    crate::write_frame(&mut target, &request(nack))
+        .await
+        .unwrap();
+    crate::write_frame(&mut target, &bind_ack_frame(&bind))
+        .await
+        .unwrap();
+    let reply = recv(&mut opener).await;
+    assert_eq!(reply.header.corr, OPEN_CORR);
+    assert_eq!(reply.header.ty, FrameType::Error, "{}", text(&reply));
+    assert_eq!(
+        body(&reply)["code"],
+        subc_protocol::error_codes::STALE_AUTHORITY_EPOCH
+    );
+    assert!(!spawn.authority.first_party());
+    assert_eq!(body(&recv(&mut target).await)["op"], "config.applied");
+    drop(target);
+    drop(opener);
+    target_task.await.unwrap().unwrap();
+    opener_task.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn first_party_mark_lowering_bumps_the_epoch_and_closes_routes_per_recipient() {
     let mut rig = rig().await;

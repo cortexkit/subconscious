@@ -1387,16 +1387,29 @@ impl Router {
     ) -> Result<(), RouterError> {
         // Embedded callers have no socket reader; mark at their ingress instead.
         let first = ctx.egress.first_ingress_frame();
-        self.route_for_connection_ingress(ctx, frame, dispatch_started_at, first)
+        self.route_with_project_work(ctx, frame, dispatch_started_at, first, None)
             .await
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn route_for_connection_ingress(
         &self,
         ctx: &RouteCtx,
         frame: Frame,
         dispatch_started_at: Option<Instant>,
         first: bool,
+    ) -> Result<(), RouterError> {
+        self.route_with_project_work(ctx, frame, dispatch_started_at, first, None)
+            .await
+    }
+
+    pub(crate) async fn route_with_project_work(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        dispatch_started_at: Option<Instant>,
+        first: bool,
+        project_work: Option<&mut crate::control::ModuleProjectWork>,
     ) -> Result<(), RouterError> {
         if ctx.egress.ingress_terminal() {
             return Ok(());
@@ -1411,12 +1424,8 @@ impl Router {
                 frame_type = ?frame.header.ty,
                 "routing control frame"
             );
-            // The connection loop dispatches every control operation directly
-            // except `route.open`, activity writes, held config approvals and
-            // privileged requests. Each
-            // task passes a timestamp captured before
-            // spawn, so slow-dispatch timing includes scheduler delay but no
-            // wait in an application-owned queue.
+            // Offloads such as route.open preserve the ingress timestamp so
+            // slow-dispatch timing includes scheduler delay.
             let dispatch_started_at = (frame.header.ty == FrameType::Request)
                 .then(|| dispatch_started_at.unwrap_or_else(Instant::now));
             // Only review-producing requests need the post-flush receipt hook.
@@ -1424,7 +1433,13 @@ impl Router {
             let review_request = self.control.config_desktop_review_request(&frame);
             let responses = self
                 .control
-                .handle_control_frame_ingress(ctx, frame, dispatch_started_at, first)
+                .handle_control_frame_with_project_work(
+                    ctx,
+                    frame,
+                    dispatch_started_at,
+                    first,
+                    project_work,
+                )
                 .await?;
             for response in responses {
                 let view = if review_request {

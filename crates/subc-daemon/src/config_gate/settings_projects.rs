@@ -14,6 +14,7 @@ use crate::config_gate::{
     settings_fingerprint::ReadVersion,
 };
 use crate::config_store::{ProjectDeliveryState, Tuple};
+use crate::control::ProjectWorkRegistration;
 use std::{
     path::PathBuf,
     sync::{
@@ -350,6 +351,12 @@ struct ProjectUser {
 
 type ProjectUserCapture = (Arc<SettingsCapture>, Arc<BTreeMap<String, ProjectUser>>);
 
+pub(crate) struct DeclaredProjectScan {
+    incarnation: Arc<()>,
+    declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
+    users: ProjectUserCapture,
+}
+
 fn project_user_digest(
     capture: &SettingsCapture,
     module: &str,
@@ -518,11 +525,29 @@ impl RuntimeOwner {
         Ok((capture, project))
     }
 
+    #[cfg(test)]
     pub(crate) async fn declared_view_problems(
         self: &Arc<Self>,
         module: String,
         declaration: ConfigDeclareRequest,
     ) -> ConfigViewProblems {
+        let (problems, scan) = self
+            .declared_view_problems_local(module.clone(), declaration)
+            .await;
+        match scan {
+            Some(scan) => {
+                self.scan_declared_view_problems(&module, problems, scan, None)
+                    .await
+            }
+            None => problems,
+        }
+    }
+
+    pub(crate) async fn declared_view_problems_local(
+        self: &Arc<Self>,
+        module: String,
+        declaration: ConfigDeclareRequest,
+    ) -> (ConfigViewProblems, Option<DeclaredProjectScan>) {
         let declarations = Arc::new(BTreeMap::from([(module.clone(), declaration.clone())]));
         let basis = self
             .on_blocking({
@@ -554,15 +579,37 @@ impl RuntimeOwner {
                 let mut problems = ConfigViewProblems::default();
                 problems.view_problems.push(error.view_problem(None));
                 problems.project_scan_incomplete = self.project_settings_enabled();
-                return problems;
+                return (problems, None);
             }
         };
         let Some((incarnation, settings, users)) =
             basis.filter(|_| self.project_settings_enabled())
         else {
-            return problems;
+            return (problems, None);
         };
         problems.project_scan_incomplete = true;
+        (
+            problems,
+            Some(DeclaredProjectScan {
+                incarnation,
+                declarations,
+                users: (settings, users),
+            }),
+        )
+    }
+
+    pub(crate) async fn scan_declared_view_problems(
+        self: &Arc<Self>,
+        module: &str,
+        mut problems: ConfigViewProblems,
+        basis: DeclaredProjectScan,
+        registration: Option<Arc<ProjectWorkRegistration>>,
+    ) -> ConfigViewProblems {
+        let DeclaredProjectScan {
+            incarnation,
+            declarations,
+            users,
+        } = basis;
         let mut scan = ProjectFileScan {
             track_reused: true,
             ..Default::default()
@@ -588,12 +635,12 @@ impl RuntimeOwner {
             .unwrap_or_default();
         let result = tokio::time::timeout_at(
             deadline,
-            self.scan_project_settings(&declarations, (settings, users), None, previous, &mut scan),
+            self.scan_project_settings(&declarations, users, None, previous, &mut scan),
         )
         .await;
         problems.project_scan_incomplete = !matches!(result, Ok(Ok(()))) || scan.incomplete;
         for project in &scan.registered {
-            let tuple = key(&module, project);
+            let tuple = key(module, project);
             let files = scan.files.get(&tuple).map(|(_, files)| files).or_else(|| {
                 scan.reused
                     .contains(&tuple)
@@ -609,7 +656,7 @@ impl RuntimeOwner {
         if scan.enumerated {
             let _ = tokio::time::timeout_at(
                 deadline,
-                self.publish_project_settings(incarnation, declarations, scan, false),
+                self.publish_project_settings(incarnation, declarations, scan, false, registration),
             )
             .await;
         }
@@ -698,7 +745,7 @@ impl RuntimeOwner {
         } else {
             scan_pass.await?;
         }
-        self.publish_project_settings(incarnation, declarations, scan, all)
+        self.publish_project_settings(incarnation, declarations, scan, all, None)
             .await?;
         if all {
             refresh.full = Some(started);
@@ -802,12 +849,33 @@ impl RuntimeOwner {
         declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
         scan: ProjectFileScan,
         all: bool,
+        registration: Option<Arc<ProjectWorkRegistration>>,
     ) -> Result<()> {
         self.on_blocking(move |owner| {
             let published = owner.polled_snapshot()?;
             if !Arc::ptr_eq(&published.projection.authority_incarnation, &incarnation) {
                 return Ok(());
             }
+            // A declaration's scan can outlive blocking I/O cancellation. Do
+            // not publish it after that connection's declaration is retired.
+            let _session = if let Some(registration) = registration {
+                if !registration.is_current() {
+                    return Ok(());
+                }
+                let state = owner.lock()?;
+                if registration.is_cancelled()
+                    || !Arc::ptr_eq(&state.authority_incarnation, &incarnation)
+                    || !state
+                        .declarations
+                        .get(&registration.connection)
+                        .is_some_and(|(module, request)| declarations.get(module) == Some(request))
+                {
+                    return Ok(());
+                }
+                Some(state)
+            } else {
+                None
+            };
             // If a declaration changed during the capture, retry with its new
             // schema on the next tick rather than publishing obsolete errors.
             let current = project_declarations(&published.projection);

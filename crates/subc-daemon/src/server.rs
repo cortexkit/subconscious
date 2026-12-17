@@ -728,6 +728,7 @@ struct ConnectionTasks {
     routes: JoinSet<Result<(), RouterError>>,
     privileged: JoinSet<Result<(), RouterError>>,
     activity: JoinSet<Result<(), RouterError>>,
+    project_work: crate::control::ModuleProjectWork,
     #[cfg(test)]
     refusal_before_send: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -738,6 +739,7 @@ struct ConnectionTasks {
 impl ConnectionTasks {
     async fn shutdown(&mut self) {
         self.activity.abort_all();
+        self.project_work.shutdown().await;
         self.routes.shutdown().await;
         self.privileged.shutdown().await;
         // Accepted appends belong to the writer queue, not these reply waiters.
@@ -750,9 +752,8 @@ impl ConnectionTasks {
 /// Every accepted TCP connection must complete the key-auth prelude before any
 /// envelope bytes are read by the router. Outbound frames flow through a bounded
 /// [`FrameSink`] drained by one writer task. Inbound dispatch remains serial for
-/// every frame except `route.open`, activity operations and privileged requests;
-/// their bind, file and operator waits run in connection-owned tasks so
-/// unrelated frames can keep flowing.
+/// most frames; route opens, activity and privileged operations, and live
+/// project registry waits run in connection-owned tasks.
 pub async fn handle_connection<S>(
     stream: S,
     router: Arc<Router>,
@@ -1112,6 +1113,29 @@ pub(crate) fn config_test_connection_loop(
     tokio::io::DuplexStream,
     JoinHandle<Result<(), ConnectionError>>,
 ) {
+    config_test_connection_loop_with_origin(router, LocalOrigin::Local)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn config_test_module_connection_loop(
+    router: Arc<Router>,
+) -> (
+    crate::ConnectionId,
+    tokio::io::DuplexStream,
+    JoinHandle<Result<(), ConnectionError>>,
+) {
+    config_test_connection_loop_with_origin(router, LocalOrigin::Tcp)
+}
+
+#[cfg(all(test, unix))]
+fn config_test_connection_loop_with_origin(
+    router: Arc<Router>,
+    origin: LocalOrigin,
+) -> (
+    crate::ConnectionId,
+    tokio::io::DuplexStream,
+    JoinHandle<Result<(), ConnectionError>>,
+) {
     let mut connection = router.begin_connection();
     let id = connection.id();
     let close = connection.take_close_receiver();
@@ -1139,15 +1163,8 @@ pub(crate) fn config_test_connection_loop(
     });
     let task = tokio::spawn(async move {
         let mut tasks = ConnectionTasks::default();
-        let result = connection_loop(
-            &mut read,
-            router,
-            ctx.clone(),
-            close,
-            &mut tasks,
-            LocalOrigin::Local,
-        )
-        .await;
+        let result =
+            connection_loop(&mut read, router, ctx.clone(), close, &mut tasks, origin).await;
         tasks.shutdown().await;
         drop(ctx);
         drop(connection);
@@ -1175,6 +1192,7 @@ where
         routes: route_open_tasks,
         privileged: privileged_tasks,
         activity: activity_tasks,
+        project_work,
         ..
     } = tasks;
     let forwarding = router.forwarding();
@@ -1193,7 +1211,7 @@ where
             finish_route_open_task(result)?;
         }
 
-        // Keep the same read future when a route.open completes: read_frame owns
+        // Keep the same read future when a task completes: read_frame owns
         // partial header/body buffers that would be lost if that future were dropped.
         let read = read_frame(&mut *read_half);
         tokio::pin!(read);
@@ -1223,6 +1241,9 @@ where
                 result = privileged_tasks.join_next(), if !privileged_tasks.is_empty() => {
                     finish_route_open_task(result.expect("non-empty privileged task set"))?;
                 }
+                result = project_work.worker.join_next(), if !project_work.worker.is_empty() => {
+                    finish_route_open_task(result.expect("non-empty project worker task set"))?;
+                }
                 result = &mut read, if can_read => {
                     break match result.map_err(ConnectionError::FrameIo)? {
                         Some(frame) => frame,
@@ -1242,7 +1263,12 @@ where
         if hello && upgrade_admission.borrow().listeners_paused() {
             return Ok(ConnectionLoopExit::PeerClosed);
         }
+        if hello && frame.header.channel == 0 && project_work.registration_ended() {
+            // A transport can register again after its previous session ended.
+            project_work.shutdown().await;
+        }
         if frame.header.channel == 0 && frame.header.ty == subc_protocol::FrameType::Goodbye {
+            project_work.shutdown().await;
             activity_tasks.shutdown().await;
         }
         if let Some((code, message)) = hello_transport_refusal(&origin, &frame) {
@@ -1421,8 +1447,8 @@ where
             continue;
         }
 
-        // Other frames still route serially: routing can backpressure reads,
-        // and a connection close cancels the in-progress route.
+        // Other frames still route serially, including config admission and
+        // commits. Only their live project registry work can enter the FIFO.
         let route_result = tokio::select! {
             biased;
             _ = wait_for_upgrade_listener_pause(&mut upgrade_admission), if hello => {
@@ -1431,7 +1457,7 @@ where
             close = &mut close_receiver => {
                 return Ok(ConnectionLoopExit::CloseRequested(close_reason(close)));
             }
-            result = router.route_for_connection_ingress(&ctx, frame, None, first) => result,
+            result = router.route_with_project_work(&ctx, frame, None, first, Some(project_work)) => result,
         };
 
         if let Err(err) = route_result {
@@ -1577,7 +1603,7 @@ async fn route_open_tail(
     first: bool,
 ) -> Result<(), RouterError> {
     match router
-        .route_for_connection_ingress(&ctx, frame, Some(dispatch_started_at), first)
+        .route_with_project_work(&ctx, frame, Some(dispatch_started_at), first, None)
         .await
     {
         Ok(()) => Ok(()),

@@ -58,6 +58,41 @@ impl RuntimeOwner {
             });
         (rig, owner, supervisor, spec, acknowledge)
     }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn marked_apply_fixture_for_test() -> (
+        impl Drop,
+        std::sync::Arc<Self>,
+        impl FnOnce(ConnectionId, &std::sync::Arc<SpawnAuthorityRecord>) -> ConfigAppliedRequest,
+    ) {
+        let rig = std::sync::Arc::new(policy_rig_for(&[subc_config::ApplyKind::Live]));
+        write(&rig, 1);
+        let owner = std::sync::Arc::new(rig.owner("marked-apply-reader"));
+        let setup = owner.clone();
+        (rig.clone(), owner, move |connection, record| {
+            // Stamp the configuration after registration. Once stamped, the
+            // daemon requires proof that the child runs the approved program;
+            // the test transport does not provide that proof.
+            rig.declare(&setup, INCUMBENT.get());
+            rig.stamp(&setup);
+            applied(&setup, INCUMBENT, &pending(&setup, INCUMBENT), true).unwrap();
+            setup.disconnected(INCUMBENT);
+            record.set_origin_for_test(CallerOrigin::Release);
+            let spawn = launch(&setup, record, true);
+            register(&rig, &setup, connection, &spawn);
+            setup.mark_ready(&spawn).unwrap();
+            ack(&setup, connection);
+            assert!(record.first_party());
+            approve(&rig, &setup, 2);
+            let view = pending(&setup, connection);
+            ConfigAppliedRequest::new(
+                view.generation,
+                view.attempt.unwrap(),
+                ConfigApplyResult::Nack,
+                vec![],
+            )
+        })
+    }
 }
 
 fn released(spawn: u64) -> std::sync::Arc<SpawnAuthorityRecord> {

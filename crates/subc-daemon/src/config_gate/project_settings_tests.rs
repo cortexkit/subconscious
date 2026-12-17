@@ -750,12 +750,12 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     get.project_id = Some("C".into());
     let read = rig
         .owner
-        .begin_unstamped_project_get(ConnectionId::new(10), "a".into(), get)
+        .prepare_unstamped_project_get(ConnectionId::new(10), "a".into(), get)
         .unwrap()
         .unwrap();
     assert!(rig
         .owner
-        .read_unstamped_project(read)
+        .read_unstamped_project(read, None)
         .await
         .unwrap()
         .active

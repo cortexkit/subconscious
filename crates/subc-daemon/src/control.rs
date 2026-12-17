@@ -172,6 +172,9 @@ pub(crate) mod claims;
 #[path = "control/config_advertisement_tests.rs"]
 mod config_advertisement_tests;
 mod config_gate;
+#[cfg(all(test, unix))]
+pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
+pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};
 #[path = "operator_apps/connection.rs"]
 mod peer_identity;
 use caller_attestation::scope_acts_for_another;
@@ -1029,16 +1032,29 @@ impl ControlHandler {
         dispatch_started_at: Option<StdInstant>,
     ) -> Result<Vec<Frame>, RouterError> {
         let first = ctx.egress.first_ingress_frame();
-        self.handle_control_frame_ingress(ctx, frame, dispatch_started_at, first)
+        self.handle_control_frame_with_project_work(ctx, frame, dispatch_started_at, first, None)
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn handle_control_frame_ingress(
         &self,
         ctx: &RouteCtx,
         frame: Frame,
         dispatch_started_at: Option<StdInstant>,
         first: bool,
+    ) -> Result<Vec<Frame>, RouterError> {
+        self.handle_control_frame_with_project_work(ctx, frame, dispatch_started_at, first, None)
+            .await
+    }
+
+    pub(crate) async fn handle_control_frame_with_project_work(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        dispatch_started_at: Option<StdInstant>,
+        first: bool,
+        project_work: Option<&mut ModuleProjectWork>,
     ) -> Result<Vec<Frame>, RouterError> {
         if ctx.egress.ingress_terminal() {
             return Ok(Vec::new());
@@ -1374,13 +1390,19 @@ impl ControlHandler {
                         "provider_declarations are fixed at HELLO; restart the module to change them",
                     )?]);
                 }
-                if let Some(probe) = op
+                if let Some(module_config_op) = op
                     .as_ref()
-                    .filter(|probe| config_gate::is_module_config_op(&probe.op))
+                    .and_then(|probe| config_gate::module_config_op(&probe.op))
                 {
-                    return self
-                        .handle_module_config_request(ctx, frame, &probe.op)
-                        .await;
+                    // Keep the config admission and delivery future off the
+                    // stack shared by other control operations.
+                    return Box::pin(self.handle_module_config_request(
+                        ctx,
+                        frame,
+                        module_config_op,
+                        project_work,
+                    ))
+                    .await;
                 }
                 if let Some(probe) = op
                     .as_ref()

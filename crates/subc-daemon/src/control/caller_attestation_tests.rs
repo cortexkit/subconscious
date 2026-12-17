@@ -223,20 +223,20 @@ async fn next_bind(target: &mut Net) -> Frame {
 }
 
 async fn ack(target: &mut Net, bind: &Frame) {
+    target.send(bind_ack_frame(bind)).await;
+}
+
+fn bind_ack_frame(bind: &Frame) -> Frame {
     let body = serde_json::to_vec(&ModuleControlResponse::RouteBindAck {}).unwrap();
-    target
-        .send(
-            Frame::build(
-                FrameType::Response,
-                control_flags(),
-                0,
-                0,
-                bind.header.corr,
-                body,
-            )
-            .unwrap(),
-        )
-        .await;
+    Frame::build(
+        FrameType::Response,
+        control_flags(),
+        0,
+        0,
+        bind.header.corr,
+        body,
+    )
+    .unwrap()
 }
 
 /// The opener's answer to its `route.open`.

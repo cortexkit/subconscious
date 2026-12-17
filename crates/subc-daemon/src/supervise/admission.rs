@@ -212,6 +212,7 @@ impl Gate {
         spec: &ModuleSpec,
         roster: &ChildRoster,
         identity: Option<containment::LaunchIdentity>,
+        #[cfg(target_os = "macos")] kept_descriptors: Vec<std::os::fd::RawFd>,
         #[cfg(target_os = "linux")] cgroup: Option<(subc_cgroup::Placement, String, PathBuf)>,
     ) -> io::Result<(Child, Admitted)> {
         let work = || {
@@ -220,6 +221,8 @@ impl Gate {
                 spec,
                 roster,
                 identity,
+                #[cfg(target_os = "macos")]
+                kept_descriptors,
                 #[cfg(target_os = "linux")]
                 cgroup,
             )
@@ -239,6 +242,7 @@ impl Gate {
         spec: &ModuleSpec,
         roster: &ChildRoster,
         identity: Option<containment::LaunchIdentity>,
+        #[cfg(target_os = "macos")] kept_descriptors: Vec<std::os::fd::RawFd>,
         #[cfg(target_os = "linux")] cgroup: Option<(subc_cgroup::Placement, String, PathBuf)>,
     ) -> io::Result<(Child, Admitted)> {
         #[cfg(test)]
@@ -270,6 +274,9 @@ impl Gate {
         attempt.spawning = Some(std::thread::spawn(move || {
             subc_os::protect_current_thread().expect("protect admission spawn thread");
             let _runtime = runtime.enter();
+            #[cfg(target_os = "macos")]
+            return subc_os::child_spawn::tokio_spawn_keeping(&mut command, &kept_descriptors);
+            #[cfg(not(target_os = "macos"))]
             subc_os::child_spawn::tokio_spawn(&mut command)
         }));
         #[cfg(test)]

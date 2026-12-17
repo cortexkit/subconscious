@@ -1492,6 +1492,8 @@ pub(super) struct PreparedChild {
     launch_spec: ModuleSpec,
     spawn_admission: Option<crate::config_gate::runtime::SpawnAdmission>,
     pub(super) command: Command,
+    #[cfg(target_os = "macos")]
+    kept_descriptors: Vec<std::os::fd::RawFd>,
     carrying: bool,
     carried: Option<Arc<containment::CarriedContainment>>,
     #[cfg(unix)]
@@ -2379,6 +2381,16 @@ pub(super) fn prepare_child_in_slot(
     }
     // Fill all reserved slots in one allocation-free step, after placement has
     // stopped using descriptors that the fixed slots may replace.
+    #[cfg(target_os = "macos")]
+    let kept_descriptors = [
+        nonce_handoff.as_ref().map(|_| subc_os::LAUNCH_NONCE_FD),
+        registration_channel.as_ref().map(|_| 4),
+        Some(exec_ack.fd()),
+        script_delivery.as_ref().map(|_| 6),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     #[cfg(unix)]
     {
         if let Some(handoff) = nonce_handoff {
@@ -2451,6 +2463,8 @@ pub(super) fn prepare_child_in_slot(
         launch_spec,
         spawn_admission,
         command,
+        #[cfg(target_os = "macos")]
+        kept_descriptors,
         carrying,
         carried: carried.clone(),
         #[cfg(unix)]
@@ -2637,6 +2651,8 @@ pub(super) fn launch_child_in_slot(
                 spec,
                 roster,
                 launch_identity,
+                #[cfg(target_os = "macos")]
+                prepared.kept_descriptors,
                 #[cfg(target_os = "linux")]
                 cgroup_placement
                     .zip(cgroup_path.as_ref())
@@ -2646,12 +2662,15 @@ pub(super) fn launch_child_in_slot(
             )
             .map(|(child, admitted)| (child, Some(admitted))),
         None => {
+            #[cfg(target_os = "macos")]
             let spawned =
-                subc_os::child_spawn::tokio_spawn(&mut command).map(|child| (child, None));
+                subc_os::child_spawn::tokio_spawn_keeping(&mut command, &prepared.kept_descriptors);
+            #[cfg(not(target_os = "macos"))]
+            let spawned = subc_os::child_spawn::tokio_spawn(&mut command);
             // The callback owns all child-only sources. Closing them here is
             // necessary for channel EOF and macOS exec acknowledgement EOF.
             drop(command);
-            spawned
+            spawned.map(|child| (child, None))
         }
     };
     #[cfg(not(any(unix, windows)))]

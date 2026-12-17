@@ -2,6 +2,8 @@
 //! lock exclusively: standard-library stdio pipes use `pipe()` followed by
 //! setting `FD_CLOEXEC`, and a sibling could inherit an end in between. On
 //! Linux, stdio pipes use `pipe2(O_CLOEXEC)`, so spawning can share the lock.
+//! On macOS, the last pre-exec callback also drops unnamed inheritable
+//! descriptors, including ones created without using this lock.
 //! Unix descriptor creation and daemon image replacement take it exclusively.
 //! A guard never survives into an await or a wait on a running process.
 
@@ -445,7 +447,25 @@ fn with_spawn_lock<T>(spawn: impl FnOnce() -> T) -> T {
 }
 
 pub fn spawn(command: &mut process::Command) -> io::Result<process::Child> {
+    #[cfg(target_os = "macos")]
+    return spawn_keeping(command, &[]);
+    #[cfg(not(target_os = "macos"))]
     with_spawn_lock(|| command.spawn())
+}
+
+/// Spawn on macOS, allowing only these descriptors in addition to stdio.
+/// The caller's pre-exec callbacks must place the slots and make them
+/// inheritable. A missing slot is a spawn error.
+#[cfg(target_os = "macos")]
+pub fn spawn_keeping(
+    command: &mut process::Command,
+    keep: &[std::os::fd::RawFd],
+) -> io::Result<process::Child> {
+    with_spawn_lock(|| {
+        let mut sweep = macos::Sweep::prepare(keep)?;
+        let _active = sweep.install(command);
+        command.spawn()
+    })
 }
 
 /// Capture both output streams with null stdin. For custom stdio, call
@@ -464,7 +484,23 @@ pub fn status(command: &mut process::Command) -> io::Result<process::ExitStatus>
 
 #[cfg(feature = "tokio")]
 pub fn tokio_spawn(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    #[cfg(target_os = "macos")]
+    return tokio_spawn_keeping(command, &[]);
+    #[cfg(not(target_os = "macos"))]
     with_spawn_lock(|| command.spawn())
+}
+
+/// Tokio equivalent of [`spawn_keeping`].
+#[cfg(all(feature = "tokio", target_os = "macos"))]
+pub fn tokio_spawn_keeping(
+    command: &mut tokio::process::Command,
+    keep: &[std::os::fd::RawFd],
+) -> io::Result<tokio::process::Child> {
+    with_spawn_lock(|| {
+        let mut sweep = macos::Sweep::prepare(keep)?;
+        let _active = sweep.install(command.as_std_mut());
+        command.spawn()
+    })
 }
 
 #[cfg(feature = "tokio")]
@@ -483,6 +519,165 @@ pub async fn tokio_status(
     command: &mut tokio::process::Command,
 ) -> io::Result<process::ExitStatus> {
     tokio_spawn(command)?.wait().await
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos {
+    use std::{
+        io,
+        marker::PhantomData,
+        os::{fd::RawFd, unix::process::CommandExt},
+        process::Command,
+        ptr,
+        sync::{
+            atomic::{AtomicPtr, Ordering},
+            Arc,
+        },
+    };
+
+    pub(super) struct Sweep {
+        keep: Vec<RawFd>,
+        listed: Vec<libc::proc_fdinfo>,
+        limit: RawFd,
+    }
+
+    impl Sweep {
+        pub(super) fn prepare(keep: &[RawFd]) -> io::Result<Self> {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit writes into a live rlimit. A null buffer and
+            // zero size ask PROC_PIDLISTFDS for the required size in bytes.
+            let bytes = unsafe {
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, ptr::null_mut(), 0)
+            };
+            let entries = (bytes.max(0) as usize).div_ceil(size_of::<libc::proc_fdinfo>());
+            // Allow room for stdio, std's exec-error pipe, and other threads
+            // opening descriptors between the count and fork.
+            let capacity = (entries + 32).min(i32::MAX as usize / size_of::<libc::proc_fdinfo>());
+            Ok(Self {
+                keep: keep.to_vec(),
+                listed: vec![
+                    libc::proc_fdinfo {
+                        proc_fd: 0,
+                        proc_fdtype: 0
+                    };
+                    capacity
+                ],
+                limit: limit.rlim_cur.try_into().unwrap_or(RawFd::MAX),
+            })
+        }
+
+        pub(super) fn install(&mut self, command: &mut Command) -> ActiveSweep<'_> {
+            let active = Arc::new(AtomicPtr::new(ptr::from_mut(self)));
+            let callback = Arc::clone(&active);
+            // SAFETY: the guard keeps the sweep borrowed during spawn and
+            // clears the pointer on return, including unwinding. The command
+            // is exclusively borrowed during spawn, and only the forked child
+            // dereferences the pointer in its own address space. The callback
+            // makes no allocations and acquires no locks.
+            unsafe {
+                command.pre_exec(move || match callback.load(Ordering::Acquire).as_mut() {
+                    Some(sweep) => sweep.run(),
+                    None => Ok(()),
+                });
+            }
+            ActiveSweep {
+                active,
+                _sweep: PhantomData,
+            }
+        }
+
+        fn run(&mut self) -> io::Result<()> {
+            for &fd in &self.keep {
+                if descriptor_flags(fd)? & libc::FD_CLOEXEC != 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EBADF));
+                }
+            }
+            let size = size_of_val(self.listed.as_slice()) as i32;
+            // SAFETY: proc_pidinfo writes at most size bytes into aligned,
+            // initialized integer fields; the return count determines the slice.
+            let bytes = unsafe {
+                libc::proc_pidinfo(
+                    libc::getpid(),
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    self.listed.as_mut_ptr().cast(),
+                    size,
+                )
+            };
+            let entry = libc::PROC_PIDLISTFD_SIZE;
+            if bytes > 0 && bytes < size && bytes % entry == 0 {
+                for descriptor in &self.listed[..(bytes / entry) as usize] {
+                    self.close_unlisted(descriptor.proc_fd)?;
+                }
+            } else {
+                // A full list may have been truncated. An unavailable or
+                // malformed list also cannot establish the descriptor set.
+                for fd in 3..self.limit {
+                    self.close_unlisted(fd)?;
+                }
+            }
+            Ok(())
+        }
+
+        fn close_unlisted(&self, fd: RawFd) -> io::Result<()> {
+            if fd < 3 || self.keep.contains(&fd) {
+                return Ok(());
+            }
+            loop {
+                match descriptor_flags(fd) {
+                    // Exec closes these itself. In particular, std needs its
+                    // private CLOEXEC pipe to report any exec error to the parent.
+                    Ok(flags) if flags & libc::FD_CLOEXEC != 0 => return Ok(()),
+                    Ok(_) => (),
+                    Err(error) if error.raw_os_error() == Some(libc::EBADF) => return Ok(()),
+                    Err(error) => return Err(error),
+                }
+                // SAFETY: the forked child owns this unnamed descriptor. No
+                // other child thread can close it or reuse the number.
+                if unsafe { libc::close(fd) } == 0 {
+                    return Ok(());
+                }
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EINTR) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    pub(super) struct ActiveSweep<'a> {
+        active: Arc<AtomicPtr<Sweep>>,
+        _sweep: PhantomData<&'a mut Sweep>,
+    }
+
+    impl Drop for ActiveSweep<'_> {
+        fn drop(&mut self) {
+            // Command retains pre-exec callbacks across spawns. Only the
+            // callback for the current spawn should run a sweep.
+            self.active.store(ptr::null_mut(), Ordering::Release);
+        }
+    }
+
+    fn descriptor_flags(fd: RawFd) -> io::Result<i32> {
+        loop {
+            // SAFETY: F_GETFD queries flags and takes no pointer argument.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if flags >= 0 {
+                return Ok(flags);
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(error);
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -594,3 +789,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[allow(unsafe_code)]
+pub(crate) mod macos_tests;

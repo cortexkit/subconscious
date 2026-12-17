@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.72
+
+- On macOS, child spawns strip unnamed inherited descriptors and can explicitly keep launch slots. The privacy trampoline also excludes unnamed descriptors when replacing itself with a module.
+
 ## 0.1.71
 
 - Add `child_spawn::spawn_piped_isolated` on macOS: start an absolute program in a fixed absolute directory with an empty environment, connected only by a new stdin pipe and a new stdout pipe, with stderr on `/dev/null`. The child inherits no other descriptor (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and the pipes are created under the exclusive child-creation lock so no spawn through this crate inherits them. The returned `IsolatedChild` kills and reaps an unreaped child on drop.

@@ -95,6 +95,15 @@ set -euo pipefail
 
 STAGING="${CK_STAGING:-$HOME/.local/share/cortexkit/staging}"
 BIN_DIR="${CK_BIN_DIR:-$HOME/.local/share/cortexkit/bin}"
+# The daemon's own binary, the reference for a module's executable kind and signing team. On macOS it runs from the
+# Subconscious.app bundle; elsewhere, or on an older layout, it is ck-subc beside the modules. A caller that points
+# CK_BIN_DIR at its own folder (the tests) gets that folder's ck-subc unless it names CK_APPS_DIR too.
+APPS_DIR="${CK_APPS_DIR:-}"
+[ -n "$APPS_DIR" ] || [ -n "${CK_BIN_DIR:-}" ] || APPS_DIR="$HOME/.local/share/cortexkit/apps"
+DAEMON_BIN="$BIN_DIR/ck-subc"
+if [ -n "$APPS_DIR" ] && [ -x "$APPS_DIR/Subconscious.app/Contents/MacOS/ck-subc" ]; then
+  DAEMON_BIN="$APPS_DIR/Subconscious.app/Contents/MacOS/ck-subc"
+fi
 MODULE=""; STAGED=""; DEST=""; PATH_FACE=""; MARKER=""; CONTROL=""; OLD_CONTROL=""; GONE=""; RESTART=1; REEXEC_SAFE=0; PLACE=0; OLDER=0; MIGRATES=""; NEW_REQUIREMENT=""; ALLOW_UNHARDENED=0; ALLOW_UNSTRIPPED=0; ALLOW_UNSTAMPED=0; INSTALL=0; ROLLBACK=""; RESTORE_STORE=""; TOOL_DEFS=""; ALLOW_DEBUGGABLE=""
 TERMINAL=0
 
@@ -930,7 +939,7 @@ staged_kind=$(file -b "$STAGED" 2>/dev/null | cut -d, -f1)
 kind_ref="$DEST"
 # A first install has no running binary, so the daemon's own binary stands in:
 # a module must be the same kind of executable the host already runs.
-[ "$INSTALL" -eq 1 ] && kind_ref="$BIN_DIR/ck-subc"
+[ "$INSTALL" -eq 1 ] && kind_ref="$DAEMON_BIN"
 live_kind=$(file -b "$kind_ref" 2>/dev/null | cut -d, -f1)
 case "$staged_kind" in
   *"Mach-O"*|*"ELF"*|*"PE32"*) : ;;
@@ -1341,7 +1350,7 @@ if [ "$INSTALL" -eq 1 ] && command -v codesign >/dev/null; then
   else
     # Signed by an identity: it must be the team that signs the daemon itself,
     # so a binary signed by some other developer cannot enter the fleet.
-    daemon_team=$(codesign -dvv "$BIN_DIR/ck-subc" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)
+    daemon_team=$(codesign -dvv "$DAEMON_BIN" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1 || true)
     [ -n "$daemon_team" ] && [ "$daemon_team" != "not set" ] && [ "$staged_team" = "$daemon_team" ] \
       || refuse "staged binary is signed by team [$staged_team], but a first install must be ad-hoc or signed by the daemon's own team [$daemon_team]"
     say "signing posture: $staged_sig(first install: the daemon's team $daemon_team, hardened)"
@@ -1377,7 +1386,7 @@ elif command -v codesign >/dev/null; then
   if [ "$(codesign -dvv "$DEST" 2>&1 | grep -c '^Signature=adhoc')" -gt 0 ] \
     && [ "$(codesign -dvv "$STAGED" 2>&1 | grep -c '^Signature=adhoc')" -eq 0 ]; then
     staged_team=$(codesign -dvv "$STAGED" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)
-    daemon_team=$(codesign -dvv "$BIN_DIR/ck-subc" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)
+    daemon_team=$(codesign -dvv "$DAEMON_BIN" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1 || true)
     staged_ident=$(codesign -dvv "$STAGED" 2>&1 | sed -n 's/^Identifier=//p' | head -1)
     live_ident=$(codesign -dvv "$DEST" 2>&1 | sed -n 's/^Identifier=//p' | head -1)
     [ -n "$daemon_team" ] && [ "$daemon_team" != "not set" ] && [ "$staged_team" = "$daemon_team" ] \

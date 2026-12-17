@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.70
+
+- Serialize child spawns on macOS so concurrent helpers cannot inherit each other's stdio pipes. Linux spawns still share the fork lock.
+
 ## 0.1.69
 
 - Add Windows suspended app creation with held-file identity checks, per-launch job containment, and restricted handle transfer to a recorded process. The retained executable is opened with execute access for the mapped-image comparison, and the requester gets only the extra process query right it needs to repeat that comparison.

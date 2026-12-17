@@ -1,5 +1,8 @@
-//! One fork boundary for daemon and OS helpers. Spawns share the lock, while
-//! Unix descriptor creation and daemon image replacement hold it exclusively.
+//! One fork boundary for daemon and OS helpers. On macOS, spawning holds the
+//! lock exclusively: standard-library stdio pipes use `pipe()` followed by
+//! setting `FD_CLOEXEC`, and a sibling could inherit an end in between. On
+//! Linux, stdio pipes use `pipe2(O_CLOEXEC)`, so spawning can share the lock.
+//! Unix descriptor creation and daemon image replacement take it exclusively.
 //! A guard never survives into an await or a wait on a running process.
 
 #[cfg(unix)]
@@ -427,9 +430,16 @@ mod image {
     }
 }
 
-pub fn spawn(command: &mut process::Command) -> io::Result<process::Child> {
+fn with_spawn_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    let _guard = creation_lock();
+    #[cfg(not(target_os = "macos"))]
     let _guard = FORK_LOCK.read().unwrap_or_else(|error| error.into_inner());
-    command.spawn()
+    spawn()
+}
+
+pub fn spawn(command: &mut process::Command) -> io::Result<process::Child> {
+    with_spawn_lock(|| command.spawn())
 }
 
 /// Capture both output streams with null stdin. For custom stdio, call
@@ -448,8 +458,7 @@ pub fn status(command: &mut process::Command) -> io::Result<process::ExitStatus>
 
 #[cfg(feature = "tokio")]
 pub fn tokio_spawn(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    let _guard = FORK_LOCK.read().unwrap_or_else(|error| error.into_inner());
-    command.spawn()
+    with_spawn_lock(|| command.spawn())
 }
 
 #[cfg(feature = "tokio")]
@@ -473,6 +482,52 @@ pub async fn tokio_status(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn spawns_exclude_sibling_readers_only_on_macos() {
+        use std::{io::Read, io::Write, os::fd::AsRawFd};
+
+        const ISOLATED: &str = "SUBC_TEST_ISOLATED_SPAWN_LOCK";
+        if std::env::var_os(ISOLATED).is_none() {
+            // An unrelated test waiting for the write lock could prevent a
+            // probe from taking a read lock even when spawn only shares it.
+            let result = output(
+                process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "child_spawn::tests::spawns_exclude_sibling_readers_only_on_macos",
+                    ])
+                    .env(ISOLATED, "1"),
+            )
+            .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+
+        let mut command = process::Command::new("/bin/sh");
+        command.args(["-c", "printf ready"]);
+        let (observed, _writer) = io::pipe().unwrap();
+        let (mut ready, mut release) =
+            crate::fork_exec_test::pause_before_exec(&mut command, observed.as_raw_fd()).unwrap();
+        let thread = std::thread::spawn(move || output(&mut command).unwrap());
+
+        // The forked child tells us when the wrapper is still inside spawn.
+        // Probe the read lock a shared sibling would take, without a timeout.
+        ready.read_exact(&mut [0; 8]).unwrap();
+        let sibling_can_share = FORK_LOCK.try_read().is_ok();
+        release.write_all(&[1]).unwrap();
+        let result = thread.join().unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"ready");
+        assert_eq!(sibling_can_share, cfg!(target_os = "linux"));
+    }
 
     #[test]
     fn socket_creation_excludes_child_forks() {

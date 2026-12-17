@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.10
+
+- Claim failures name what they used: a claim that fails after connecting carries the real endpoint and connection file in its existing `Connect` fields instead of `claim binding` and an empty path, and a claim that fails before dialing says so.
+
 ## 0.52.9
 
 - User-facing text says Fonso for the partner (Alfonso stays the app name).

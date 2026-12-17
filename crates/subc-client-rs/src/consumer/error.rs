@@ -1,4 +1,8 @@
-use std::{error::Error, fmt, io, path::PathBuf};
+use std::{
+    error::Error,
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
 use subc_transport::{connection_file, AuthError, ConnectionFileError};
 
@@ -34,7 +38,19 @@ impl ConsumerError {
     pub(crate) fn claim(error: crate::ClaimError) -> Self {
         Self::Connect {
             path: PathBuf::new(),
-            endpoint: "claim binding".into(),
+            endpoint: String::new(),
+            source: io::Error::other(error),
+        }
+    }
+
+    pub(super) fn claim_after_connect(
+        error: crate::ClaimError,
+        path: &Path,
+        endpoint: String,
+    ) -> Self {
+        Self::Connect {
+            path: path.to_path_buf(),
+            endpoint,
             source: io::Error::other(error),
         }
     }
@@ -55,6 +71,26 @@ impl fmt::Display for ConsumerError {
                     "subc connection file '{}' has no endpoint for the requested transport",
                     path.display()
                 )
+            }
+            Self::Connect {
+                path,
+                endpoint,
+                source,
+            } if source
+                .get_ref()
+                .is_some_and(|err| err.is::<crate::ClaimError>()) =>
+            {
+                // The claim runs after the transport is up, so a claim error names the endpoint
+                // and connection file it used; an empty endpoint means it failed before dialing.
+                if endpoint.is_empty() {
+                    write!(f, "subc claim failed before connecting: {source}")
+                } else {
+                    write!(
+                        f,
+                        "subc claim failed for endpoint {endpoint} from '{}': {source}",
+                        path.display()
+                    )
+                }
             }
             Self::Connect {
                 path,

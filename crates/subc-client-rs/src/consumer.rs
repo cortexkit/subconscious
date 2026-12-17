@@ -39,9 +39,8 @@ use crate::{
     ActivityCursor, ActivityQueryRequest, ActivityQueryResponse, ActivitySubscribeRequest,
     ActivitySubscription, RouteHandle,
 };
-use subc_transport::{
-    authenticate_client, connection_file, read_frame, write_frame, ConnectionFileError, FrameIoError,
-};
+use subc_transport::ConnectionFileError;
+use subc_transport::{authenticate_client, connection_file, read_frame, write_frame, FrameIoError};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufWriter},
     net::TcpStream,
@@ -6653,12 +6652,12 @@ async fn open_connection(
             .await
             .map_err(|source| ConsumerError::Auth {
                 path: path.to_path_buf(),
-                endpoint: label,
+                endpoint: label.clone(),
                 source,
             })?;
         let claim_bound = crate::registration::bind_consumer(&mut stream, deadline)
             .await
-            .map_err(ConsumerError::claim)?;
+            .map_err(|error| ConsumerError::claim_after_connect(error, path, label))?;
         return Ok(OpenedConnection {
             stream,
             claim_bound,
@@ -6725,12 +6724,12 @@ async fn open_connection_with_info(
         .await
         .map_err(|source| ConsumerError::Auth {
             path: path.to_path_buf(),
-            endpoint: endpoint_label,
+            endpoint: endpoint_label.clone(),
             source,
         })?;
     let claim_bound = crate::registration::bind_consumer(&mut stream, deadline)
         .await
-        .map_err(ConsumerError::claim)?;
+        .map_err(|error| ConsumerError::claim_after_connect(error, path, endpoint_label))?;
     Ok(OpenedConnection {
         stream: Box::new(stream),
         claim_bound,
@@ -7553,6 +7552,48 @@ mod local_transport_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use subc_transport::AuthError;
+
+    #[test]
+    fn claim_binding_failure_before_connect_has_no_endpoint() {
+        let error = ConsumerError::claim(crate::ClaimError::Unavailable);
+        assert_eq!(
+            error.to_string(),
+            "subc claim failed before connecting: claim authentication failed"
+        );
+        assert!(
+            matches!(error, ConsumerError::Connect { path, endpoint, .. } if path.as_os_str().is_empty() && endpoint.is_empty())
+        );
+    }
+
+    #[test]
+    fn claim_binding_failure_after_connect_retains_endpoint_and_file() {
+        let error = ConsumerError::claim_after_connect(
+            crate::ClaimError::Unavailable,
+            Path::new("connection.json"),
+            "127.0.0.1:1234".into(),
+        );
+        assert_eq!(error.to_string(), "subc claim failed for endpoint 127.0.0.1:1234 from 'connection.json': claim authentication failed");
+        assert!(
+            matches!(error, ConsumerError::Connect { path, endpoint, .. } if path == Path::new("connection.json") && endpoint == "127.0.0.1:1234")
+        );
+    }
+
+    #[test]
+    fn claim_binding_file_connect_and_auth_wording_unchanged() {
+        let connect = ConsumerError::Connect {
+            path: "connection.json".into(),
+            endpoint: "127.0.0.1:1234".into(),
+            source: io::Error::other("connection refused"),
+        };
+        let auth = ConsumerError::Auth {
+            path: "connection.json".into(),
+            endpoint: "127.0.0.1:1234".into(),
+            source: AuthError::InvalidServerProof,
+        };
+        assert_eq!(connect.to_string(), "failed to connect to subc endpoint 127.0.0.1:1234 from 'connection.json': connection refused");
+        assert_eq!(auth.to_string(), "failed to authenticate to subc endpoint 127.0.0.1:1234 from 'connection.json': invalid server auth proof");
+    }
 
     mod busy_refusals_tests;
     mod not_sent_tests;

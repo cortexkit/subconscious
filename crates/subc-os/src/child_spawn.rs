@@ -77,6 +77,12 @@ pub fn creation_lock() -> RwLockWriteGuard<'static, ()> {
     FORK_LOCK.write().unwrap_or_else(|error| error.into_inner())
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod isolated;
+#[cfg(target_os = "macos")]
+pub use isolated::{spawn_piped_isolated, IsolatedChild, IsolatedSpawnError};
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use image::{
     exec_with_descriptors, monotonic_ns, ExecImage, ExecImageError, ExecTarget,

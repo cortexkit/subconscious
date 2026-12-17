@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.71
+
+- Add `child_spawn::spawn_piped_isolated` on macOS: start an absolute program in a fixed absolute directory with an empty environment, connected only by a new stdin pipe and a new stdout pipe, with stderr on `/dev/null`. The child inherits no other descriptor (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and the pipes are created under the exclusive child-creation lock so no spawn through this crate inherits them. The returned `IsolatedChild` kills and reaps an unreaped child on drop.
+
 ## 0.1.70
 
 - Serialize child spawns on macOS so concurrent helpers cannot inherit each other's stdio pipes. Linux spawns still share the fork lock.

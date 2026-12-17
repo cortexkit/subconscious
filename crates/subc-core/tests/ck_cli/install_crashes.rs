@@ -76,6 +76,8 @@ fn setup_commits_and_keeps_working_while_a_retired_ck_image_is_mapped() {
     let retired = root.join("installer.retired");
     assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
     assert!(!root.join("installer.journal").exists());
+    old.0.kill().unwrap();
+    old.0.wait().unwrap();
     let next = setup();
     assert_exit(&next, 0);
     assert!(

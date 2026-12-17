@@ -4,6 +4,15 @@ use super::*;
 #[test]
 fn setup_commits_and_keeps_working_while_a_retired_ck_image_is_mapped() {
     use std::io::Write;
+
+    struct MappedImage(std::process::Child);
+    impl Drop for MappedImage {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     let fixture = SetupFixture::installed("ck-retired-journal");
     let public = fixture.data_home.join("cortexkit/cmd/ck.exe");
     fs::create_dir_all(public.parent().unwrap()).unwrap();
@@ -26,84 +35,59 @@ fn setup_commits_and_keeps_working_while_a_retired_ck_image_is_mapped() {
         .remove("subc-mcp");
     fs::write(&config, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
     let index = serve_signed_index(|base| setup_index(base, None));
-    let hold = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    hold.set_nonblocking(true).unwrap();
-    let mut old = fixture
-        .command_from(Command::new(&public), &index, &["setup", "--dry-run"])
-        .env(
-            "CK_RELEASE_INDEX_URL",
-            format!("http://{}/index.json", hold.local_addr().unwrap()),
-        )
-        .stdout(std::process::Stdio::null())
-        .spawn()
+    // Windows maps the executable before a suspended spawn returns. Keeping
+    // the child suspended pins the image until the test ends it, unlike an
+    // index request that can time out before the second setup sweeps.
+    let mut command = Command::new(&public);
+    subc_jobobject::suspend_on_create(&mut command);
+    let mut old = MappedImage(command.spawn().unwrap());
+
+    let temp = fixture._root.path().join("download-temp");
+    fs::create_dir(&temp).unwrap();
+    let stage = temp.join("verified");
+    subc_os::create_private_directory_exclusive(&stage).unwrap();
+    let extracted = stage.join("ck.exe");
+    fs::copy(&public, &extracted).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&extracted)
+        .unwrap()
+        .write_all(b"new release bytes")
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let pending = loop {
-        match hold.accept() {
-            Ok((stream, _)) => break Some(stream),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    && std::time::Instant::now() < deadline =>
-            {
-                if old.try_wait().unwrap().is_some() {
-                    break None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            _ => break None,
-        }
-    };
-    let result = {
-        assert!(
-            pending.is_some(),
-            "old ck did not reach the fixture's hold point"
-        );
-        let temp = fixture._root.path().join("download-temp");
-        fs::create_dir(&temp).unwrap();
-        let stage = temp.join("verified");
-        subc_os::create_private_directory_exclusive(&stage).unwrap();
-        let extracted = stage.join("ck.exe");
-        fs::copy(&public, &extracted).unwrap();
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&extracted)
-            .unwrap()
-            .write_all(b"new release bytes")
-            .unwrap();
-        let placement = fixture
-            .command_from(
-                Command::new(&extracted),
-                &index,
-                &["__install-bootstrap", &"a".repeat(64), "1.2.3"],
-            )
-            .env("TMP", &temp)
-            .env("TEMP", &temp)
+    let placement = fixture
+        .command_from(
+            Command::new(&extracted),
+            &index,
+            &["__install-bootstrap", &"a".repeat(64), "1.2.3"],
+        )
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .output()
+        .unwrap();
+    assert_exit(&placement, 0);
+    let setup = || {
+        fixture
+            .command_from(Command::new(&public), &index, &["setup", "--yes"])
             .output()
-            .unwrap();
-        assert_exit(&placement, 0);
-        let setup = || {
-            fixture
-                .command_from(Command::new(&public), &index, &["setup", "--yes"])
-                .output()
-                .unwrap()
-        };
-        assert_exit(&setup(), 0);
-        assert!(subc_jsonc::read_document(&config).unwrap().1["modules"]["subc-mcp"].is_object());
-        let retired = root.join("installer.retired");
-        assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
-        assert!(!root.join("installer.journal").exists());
-        let next = setup();
-        assert_exit(&next, 0);
-        assert!(text(&next.stdout).contains("removed automatically once the program exits"));
-        assert!(
-            old.try_wait().unwrap().is_none(),
-            "the fixture must still map the retired image"
-        );
-        (retired, setup)
+            .unwrap()
     };
-    let _ = old.kill();
-    old.wait().unwrap();
-    let (retired, setup) = result;
+    assert_exit(&setup(), 0);
+    assert!(subc_jsonc::read_document(&config).unwrap().1["modules"]["subc-mcp"].is_object());
+    let retired = root.join("installer.retired");
+    assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
+    assert!(!root.join("installer.journal").exists());
+    let next = setup();
+    assert_exit(&next, 0);
+    assert!(
+        text(&next.stdout).contains("removed automatically once the program exits"),
+        "expected deferred cleanup (old ck exit: {:?})\nstdout:\n{}\nstderr:\n{}",
+        old.0.try_wait().unwrap(),
+        text(&next.stdout),
+        text(&next.stderr),
+    );
+    assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
+
+    drop(old);
     assert_exit(&setup(), 0);
     assert!(fs::read_dir(retired).is_ok_and(|entries| entries.count() == 0));
 }

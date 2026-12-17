@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.159
+
+- Tests only: keep the retired Windows `ck` image mapped until the setup test explicitly releases it.
+
 ## 0.24.158
 
 - `ck setup` installs Agent Coordination and Context and Memory Manager on Windows.

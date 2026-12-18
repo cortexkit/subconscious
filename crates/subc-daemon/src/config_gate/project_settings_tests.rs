@@ -840,12 +840,17 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     };
     assert_eq!(serde_json::to_value(modules).unwrap(), user_only["modules"]);
 
+    let replace_workspace = |bytes: &[u8]| {
+        // A watch may read this layer while the test updates it. Publish the
+        // entire replacement at once so the scan sees either complete file.
+        let replacement = workspace.with_extension("replacement");
+        std::fs::write(&replacement, bytes).unwrap();
+        std::fs::rename(replacement, &workspace).unwrap();
+    };
     // The limit may only increase across layers. Raising W's limit to 7
     // invalidates B's override of 6, but A inherits 7 and remains valid.
-    std::fs::write(&workspace, br#"{"limit":7}"#).unwrap();
-    let user_change = event(&mut opted_rx).await;
-    assert_eq!(user_change["event"], "change");
-    assert!(user_change.get("project_id").is_none());
+    replace_workspace(br#"{"limit":7}"#);
+    let user_change = complete_project_watch_user_change(&mut opted_rx).await;
     assert_eq!(
         user_change["view_problems"],
         json!([{
@@ -853,7 +858,10 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
             "rule":"bound", "file": project_file
         }])
     );
-    assert_eq!(event(&mut legacy_rx).await, user_change);
+    assert_eq!(
+        complete_project_watch_user_change(&mut legacy_rx).await,
+        user_change
+    );
     let invalid_b = event(&mut opted_rx).await;
     assert_eq!(invalid_b["event"], "change");
     assert_eq!(invalid_b["project_id"], "B");
@@ -865,11 +873,13 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     assert_eq!(invalid_b["status"], projects[1]["status"]);
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
 
-    std::fs::write(&workspace, b"not jsonc").unwrap();
-    let user_change = event(&mut opted_rx).await;
-    assert!(user_change.get("project_id").is_none());
+    replace_workspace(b"not jsonc");
+    let user_change = complete_project_watch_user_change(&mut opted_rx).await;
     assert_eq!(user_change["view_problems"].as_array().unwrap().len(), 2);
-    assert_eq!(event(&mut legacy_rx).await, user_change);
+    assert_eq!(
+        complete_project_watch_user_change(&mut legacy_rx).await,
+        user_change
+    );
     for project in ["A", "B"] {
         let invalid_file = event(&mut opted_rx).await;
         assert_eq!(invalid_file["event"], "change");
@@ -909,6 +919,27 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
         ],
         &rig,
     );
+}
+
+async fn complete_project_watch_user_change(
+    rx: &mut tokio::sync::mpsc::Receiver<crate::router::OutboundFrame>,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            let change = event(rx).await;
+            assert_eq!(change["event"], "change");
+            assert_eq!(change["module_id"], "a");
+            assert!(change.get("project_id").is_none());
+            // A budget-limited scan can publish an incomplete result before the
+            // next poll finishes validation. A complete result must have the
+            // expected diagnostics, even if it is the first event we receive.
+            if change["project_scan_incomplete"] != true {
+                return change;
+            }
+        }
+    })
+    .await
+    .expect("watch did not publish a complete project scan")
 }
 
 #[tokio::test]

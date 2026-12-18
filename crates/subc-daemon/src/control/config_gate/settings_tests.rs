@@ -1248,7 +1248,7 @@ async fn config_settings_watch_reports_persistent_file_error_and_recovers() {
     handler.cleanup_connection(ctx.connection_id).unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn config_settings_watch_skips_unstable_status_without_aging_file_error() {
     let rig = SettingsRig::new();
     rig.stamp();
@@ -1283,11 +1283,12 @@ async fn config_settings_watch_skips_unstable_status_without_aging_file_error() 
     }));
     let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
     *rig.owner.settings_observation_hook.lock().unwrap() = Some(Box::new(move || {
-        observed.send(()).unwrap();
+        let _ = observed.send(());
     }));
     replace_settings_with_same_bytes(&rig);
-    // Let inconsistent captures span a full grace interval. They must neither
-    // publish a warning nor help a later, genuinely bad file pass the grace.
+    // Let the watch run two inconsistent captures on the paused clock, so the
+    // five-second ceiling measures poll/retry time, not blocking-worker latency.
+    // The captures must neither publish a warning nor age a later file error.
     for _ in 0..2 {
         tokio::time::timeout(Duration::from_secs(5), observations.recv())
             .await

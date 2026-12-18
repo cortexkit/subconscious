@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.7
+
+- Make two configuration watch tests deterministic when a project rescan is incomplete or a file observation is delayed. No runtime behavior changed.
+
 ## 0.68.6
 
 - On macOS, supervise modules and catalog probes with only their named descriptor slots, and start daemon helpers without unrelated descriptors.

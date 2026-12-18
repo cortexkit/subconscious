@@ -2,9 +2,10 @@
 
 use async_nats::jetstream::stream;
 use cortexkit_bus_naming::federation::{
-    cuts_object_store, hub_idlog_stream, hub_inbox_stream, hub_memory_stream, hub_rooms_stream,
-    residence_bucket, spend_totals_bucket, vault_manifest_active_bucket, vault_recovery_key_bucket,
-    vault_shared_logins_bucket, BoxId, HubKind, HubStreamSpec,
+    cuts_object_store, fleet_record_results_bucket, fleet_records_bucket, hub_idlog_stream,
+    hub_inbox_stream, hub_memory_stream, hub_rooms_stream, residence_bucket, spend_totals_bucket,
+    vault_manifest_active_bucket, vault_recovery_key_bucket, vault_shared_logins_bucket,
+    vault_synced_items_bucket, BoxId, HubKind, HubStreamSpec,
 };
 
 use super::seams::HubStream;
@@ -33,6 +34,13 @@ pub fn config_for(hub_stream: &HubStream) -> Result<stream::Config, String> {
             vault_recovery_key_bucket(HubKind::SelfHosted).backing_stream
         }
         HubStream::SpendTotals => spend_totals_bucket(HubKind::SelfHosted).backing_stream,
+        HubStream::VaultSyncedItems => {
+            vault_synced_items_bucket(HubKind::SelfHosted).backing_stream
+        }
+        HubStream::FleetRecords => fleet_records_bucket(HubKind::SelfHosted).backing_stream,
+        HubStream::FleetRecordResults => {
+            fleet_record_results_bucket(HubKind::SelfHosted).backing_stream
+        }
     };
     Ok(hub_config(&spec))
 }
@@ -92,6 +100,18 @@ mod tests {
             (
                 HubStream::SpendTotals,
                 spend_totals_bucket(HubKind::SelfHosted).backing_stream,
+            ),
+            (
+                HubStream::VaultSyncedItems,
+                vault_synced_items_bucket(HubKind::SelfHosted).backing_stream,
+            ),
+            (
+                HubStream::FleetRecords,
+                fleet_records_bucket(HubKind::SelfHosted).backing_stream,
+            ),
+            (
+                HubStream::FleetRecordResults,
+                fleet_record_results_bucket(HubKind::SelfHosted).backing_stream,
             ),
         ] {
             let config = config_for(&stream).unwrap();

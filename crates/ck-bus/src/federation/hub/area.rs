@@ -817,6 +817,9 @@ impl HubArea {
             HubStream::VaultManifestActive,
             HubStream::VaultRecoveryKey,
             HubStream::SpendTotals,
+            HubStream::VaultSyncedItems,
+            HubStream::FleetRecords,
+            HubStream::FleetRecordResults,
         ];
         let mut boxes: Vec<&str> = record.issued.values().map(|i| i.box_id.as_str()).collect();
         boxes.sort_unstable();

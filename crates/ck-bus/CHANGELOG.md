@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.70
+
+- Use `cortexkit-bus-naming` 0.5.25. Placing this build grants the Credential Vault's
+  `vault-synced-items` bucket, which turns on secret sync between computers that share a hub,
+  and also brings the 0.5.24 grant-revoke rows.
+
 ## 0.13.69
 
 - Test against `subc-core` 0.25.0.

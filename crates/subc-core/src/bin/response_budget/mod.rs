@@ -1,4 +1,33 @@
+use super::{CkClient, CkError};
+use serde_json::Value;
 use std::time::Duration;
+use subc_control::ClientControlRequest;
+
+// On Linux, explicit provenance waits for SHA-256 of both the module and
+// daemon images; cold reads can outlast the ordinary control deadline. In CI,
+// rescan was accepted at 00:45:44.157Z and the module registered at 00:45:44.202Z,
+// but provenance dispatch finished at 00:45:54.303Z after 10,048 ms.
+const PROVENANCE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(super) async fn request_provenance(
+    client: &mut CkClient,
+    module_id: &str,
+) -> Result<Value, CkError> {
+    client
+        .rpc_value_with_timeout(
+            ClientControlRequest::SupervisorProvenance {
+                module_id: Some(module_id.to_string()),
+            },
+            PROVENANCE_RESPONSE_TIMEOUT,
+        )
+        .await
+        .map_err(|error| match error {
+            CkError::ResponseTimeout { timeout } => CkError::Message(format!(
+                "Timed out after {timeout:?} waiting for the daemon's executable image proof."
+            )),
+            error => error,
+        })
+}
 
 /// Reserve time for the daemon to queue and deliver an operator prompt and
 /// recover its provider. Even older daemons and log mode get the same budget:

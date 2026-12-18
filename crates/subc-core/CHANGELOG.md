@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.161
+
+- `ck provenance` allows up to two minutes for the daemon to verify executable images. If that deadline expires, it reports that it was waiting for the image proof; other control operations keep their existing deadlines.
+
 ## 0.24.160
 
 - The next `ck setup claustrum` run removes a saved vault key path inside the vault's data folder if no key file exists there. If a key file exists, setup keeps the path and points to the recovery instructions ([issue #79](https://github.com/cortexkit/claustrum/issues/79)).

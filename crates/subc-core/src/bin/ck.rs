@@ -2573,11 +2573,7 @@ async fn provenance(
     json_output: JsonOutput,
     verbose: bool,
 ) -> Result<(), CkError> {
-    let response = client
-        .rpc_value(ClientControlRequest::SupervisorProvenance {
-            module_id: Some(module_id.to_string()),
-        })
-        .await?;
+    let response = response_budget::request_provenance(client, module_id).await?;
     if json_output.enabled {
         json_output.print(&response)?;
         return Ok(());
@@ -6978,6 +6974,9 @@ mod tests {
                     ClientControlRequest::SupervisorList {} => {
                         supervisor_list(&mut client).await.map(|_| ())
                     }
+                    ClientControlRequest::SupervisorProvenance {
+                        module_id: Some(module_id),
+                    } => provenance(&mut client, &module_id, true.into(), false).await,
                     _ => panic!("unsupported test command"),
                 }
             });
@@ -7125,6 +7124,51 @@ mod tests {
                 assert_eq!(error.exit_code(), 1);
                 assert!(read_frame(&mut server).await.unwrap().is_none());
             }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn provenance_accepts_an_image_proof_after_ten_seconds() {
+            let (task, mut server, frame) = begin_command(
+                ClientControlRequest::SupervisorProvenance {
+                    module_id: Some("example".to_string()),
+                },
+                json!({}),
+            )
+            .await;
+            time::sleep(Duration::from_secs(11)).await;
+            if task.is_finished() {
+                panic!("provenance returned before the proof: {:?}", task.await);
+            }
+            let awake = keep_time_frozen_during_io();
+            reply(
+                &mut server,
+                &frame,
+                FrameType::Response,
+                json!({"op": "supervisor.provenance", "modules": [{"module_id": "example"}]}),
+            )
+            .await;
+            let result = task.await.unwrap();
+            awake.abort();
+            result.unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn provenance_times_out_with_an_image_proof_error_at_120_seconds() {
+            let started = time::Instant::now();
+            let (task, _server, _) = begin_command(
+                ClientControlRequest::SupervisorProvenance {
+                    module_id: Some("example".to_string()),
+                },
+                json!({}),
+            )
+            .await;
+            let error = task.await.unwrap().unwrap_err();
+            assert_eq!(started.elapsed(), Duration::from_secs(120));
+            assert_eq!(error.exit_code(), 1);
+            assert_eq!(
+                error.to_string(),
+                "Timed out after 120s waiting for the daemon's executable image proof."
+            );
         }
 
         #[tokio::test(start_paused = true)]

@@ -30,6 +30,9 @@ export const KV_REFUSALS = "refusals.json";
 const KV_LEGACY_INDEX = "index.json";
 const KV_LEGACY_SIG = "index.json.sig";
 
+// Checking a candidate can require downloading every archive and sidecar.
+const MAX_RELEASE_CANDIDATES = 3;
+
 export interface IndexBundle {
   body: string;
   sig: string;
@@ -69,14 +72,10 @@ export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<Rebui
     const previous = previousEntry && !isWithheldRelease(spec, previousEntry.release, loggedTags)
       ? previousEntry
       : undefined;
-    let result = await ingestComponent(env, fetchFn, spec, refusals, loggedTags);
     // Core is resolved first. Both a new entry and its fallback must be
     // compatible with the core selected for this rebuild, not yesterday's core.
     const coreVersion = components.core?.version;
-    if (spec.id !== "core" && result.kind === "ok" &&
-        !meetsCoreFloor(spec.id, result.entry, coreVersion, refusals)) {
-      result = { kind: "refused" };
-    }
+    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags);
     const fallback = result.kind === "refused" && previous &&
       (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
       ? previous : undefined;
@@ -169,6 +168,7 @@ async function ingestComponent(
   env: Env,
   fetchFn: FetchFn,
   spec: ComponentSpec,
+  coreVersion: string | null | undefined,
   refusals: Refusal[],
   loggedTags: Set<string>,
 ): Promise<ComponentResult> {
@@ -181,25 +181,29 @@ async function ingestComponent(
     return { kind: "refused" };
   }
 
-  const eligibleReleases = releases.filter(({ tag_name: tag }) => !isWithheldRelease(spec, tag, loggedTags));
-  const release = pickCurrentRelease(spec, eligibleReleases);
-  if (!release) return { kind: "absent" };
+  let eligibleReleases = releases.filter(({ tag_name: tag }) => !isWithheldRelease(spec, tag, loggedTags));
+  for (let tried = 0; tried < MAX_RELEASE_CANDIDATES; tried++) {
+    const release = pickCurrentRelease(spec, eligibleReleases);
+    if (!release) return tried === 0 ? { kind: "absent" } : { kind: "refused" };
+    eligibleReleases = eligibleReleases.filter(({ tag_name: tag }) => tag !== release.tag_name);
 
-  const fields = parseTag(spec.id, release.tag_name);
-  if (!fields) {
-    refuse(refusals, spec.id, release.tag_name, null, "tag_shape");
-    return { kind: "refused" };
-  }
+    const fields = parseTag(spec.id, release.tag_name);
+    if (!fields) {
+      refuse(refusals, spec.id, release.tag_name, null, "tag_shape");
+      continue;
+    }
 
-  try {
-    const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals);
-    if (!entry) return { kind: "refused" };
-    return { kind: "ok", entry };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "ingest_error";
-    refuse(refusals, spec.id, release.tag_name, null, msg);
-    return { kind: "refused" };
+    try {
+      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals);
+      if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
+        return { kind: "ok", entry };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "ingest_error";
+      refuse(refusals, spec.id, release.tag_name, null, msg);
+    }
   }
+  return { kind: "refused" };
 }
 
 interface ManifestFile {

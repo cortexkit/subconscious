@@ -54,6 +54,7 @@ interface ReleaseFixture {
   tag: string;
   zips: string[];
   zipBodies?: Record<string, Uint8Array<ArrayBuffer>>;
+  sidecarHash?: string;
   draft?: boolean;
   manifest?: unknown;
   manifestJson?: string;
@@ -71,7 +72,7 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
       const body = fixture.zipBodies?.[zipName];
       const hash = body ? await sha256Hex(body) : EMPTY_SHA256;
       blobs[downloadUrl(fixture.repository, fixture.tag, zipName)] = body ?? "";
-      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = `${hash}  ${zipName}\n`;
+      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = `${fixture.sidecarHash ?? hash}  ${zipName}\n`;
       assets.push(
         zipAsset(fixture.repository, fixture.tag, zipName, body?.byteLength ?? 0),
         zipAsset(fixture.repository, fixture.tag, sidecarName, 80),
@@ -651,6 +652,76 @@ describe("rebuild", () => {
         reason: "requires_core_above_index_core: requires_core 0.24.123, index core 0.24.99",
       }),
     ]);
+  });
+
+  it("recovers the newest compatible Claustrum when the previous index lacked it", async () => {
+    const core = { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.99", zips: [] };
+    const vault = {
+      repository: "cortexkit/claustrum", tag: "v0.4.0", zips: ["ck-claustrum-linux-x64.zip"],
+      manifest: { requires_core: "0.24.99" },
+    };
+    const previous = await rebuildFixtures([core]);
+    expect(previous.doc.components.claustrum).toBeUndefined();
+
+    const { doc, refusals } = await rebuildFixtures([
+      core,
+      { ...vault, tag: "v0.6.0", draft: true },
+      { ...vault, tag: "v0.5.0", manifest: { requires_core: "0.24.123" } },
+      vault,
+      { ...vault, tag: "v0.3.0" },
+    ]);
+
+    expect(doc.components.claustrum).toMatchObject({
+      release: "v0.4.0", requires_core: "0.24.99",
+      assets: { "linux-x64": { "ck-claustrum": { sha256: EMPTY_SHA256 } } },
+    });
+    expect(refusals).toEqual([
+      expect.objectContaining({ tag: "v0.5.0", reason: expect.stringMatching(/^requires_core_above_index_core:/) }),
+    ]);
+  });
+
+  it("keeps Claustrum absent when no release passes the floor and checksum checks", async () => {
+    const vault = { repository: "cortexkit/claustrum", tag: "v0.4.0", zips: ["ck-claustrum-linux-x64.zip"] };
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.99", zips: [] },
+      { ...vault, tag: "v0.5.0", manifest: { requires_core: "0.24.123" } },
+      { ...vault, manifest: { requires_core: "0.24.99" }, sidecarHash: ABC_SHA256 },
+    ]);
+
+    expect(doc.components.claustrum).toBeUndefined();
+    expect(refusals).toEqual([
+      expect.objectContaining({ tag: "v0.4.0", reason: "sha256_mismatch" }),
+      expect.objectContaining({ tag: "v0.5.0", reason: expect.stringMatching(/^requires_core_above_index_core:/) }),
+    ]);
+  });
+
+  it("skips withheld releases when searching past a refused mc release", async () => {
+    const mc = { repository: "cortexkit/magic-context", zips: ["ck-mc-linux-x64.zip"] };
+    const { doc, refusals } = await rebuildFixtures([
+      { ...mc, tag: "ck-mc-alpha.11111111", createdAt: "2026-08-01T00:00:00Z" },
+      { ...mc, tag: PREVIOUS_MC.release, createdAt: "2026-09-01T00:00:00Z" },
+      { ...mc, tag: "ck-mc-alpha.22222222", createdAt: "2026-08-31T00:00:00Z" },
+      { ...mc, tag: "ck-mc-alpha.33333333", createdAt: "2026-09-02T00:00:00Z", sidecarHash: ABC_SHA256 },
+    ]);
+
+    expect(doc.components.mc?.release).toBe("ck-mc-alpha.22222222");
+    expect(refusals).toEqual([
+      expect.objectContaining({ tag: "ck-mc-alpha.33333333", reason: "sha256_mismatch" }),
+    ]);
+  });
+
+  it("stops after three eligible tags even when a fourth would pass", async () => {
+    const vault = { repository: "cortexkit/claustrum", zips: [], manifest: { requires_core: "0.24.99" } };
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.99", zips: [] },
+      ...["v0.7.0", "v0.6.0", "v0.5.0"].map((tag) => ({
+        ...vault, tag, manifest: { requires_core: "0.24.123" },
+      })),
+      { ...vault, tag: "v0.4.0" },
+    ]);
+
+    expect(doc.components.claustrum).toBeUndefined();
+    expect(refusals.map(({ tag }) => tag)).toEqual(["v0.5.0", "v0.6.0", "v0.7.0"]);
   });
 
   it("omits a previous release when its floor exceeds the rebuilt core", async () => {

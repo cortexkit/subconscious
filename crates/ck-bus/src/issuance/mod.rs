@@ -56,7 +56,7 @@ use std::{
 
 use async_trait::async_trait;
 use cortexkit_bus_naming::{
-    federation::{hub_module_grant, is_hub_module, module_deliver_prefix, BoxId},
+    federation::{is_hub_module, module_deliver_prefix, BoxId},
     AccountNames,
 };
 use serde_json::{json, Value};
@@ -75,7 +75,7 @@ use crate::{
         vault::VaultError,
         Credentials,
     },
-    grants::{self, Grant, GrantRole},
+    grants,
 };
 use census::CensusValue;
 use high_water::{HighWater, HighWaterRefusal};
@@ -666,20 +666,15 @@ impl Issuance {
         user_public: &str,
     ) -> Result<(SignedUserJwt, String), Refusal> {
         let (grant, account, root) = if let Some(hub) = hub {
-            let grant = hub_module_grant(&hub.box_id, module_id).ok_or_else(|| {
-                Refusal::new(
-                    code::HUB_NOT_GRANTED,
-                    format!("{module_id} has no hub grant"),
-                )
-            })?;
+            let grant = federation_account::hub_module_user_grant(&hub.box_id, module_id)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        code::HUB_NOT_GRANTED,
+                        format!("{module_id} has no hub grant"),
+                    )
+                })?;
             (
-                Grant::with_denies(
-                    GrantRole::Participant,
-                    &federation_account::federation_account_name(hub.box_id.as_str()),
-                    grant.publish.into_iter().collect(),
-                    grant.subscribe.into_iter().collect(),
-                    grant.denies,
-                ),
+                grant,
                 &hub.account_public,
                 RootCredential::FederationAccount,
             )

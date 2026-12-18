@@ -16,7 +16,9 @@
 //!
 //! FEDOUT is reconciled at boot when the federation signing key is available.
 
-use cortexkit_bus_naming::federation::fedout_stream;
+use std::collections::BTreeMap;
+
+use cortexkit_bus_naming::federation::{fedout_stream, hub_module_grant, BoxId};
 use nkeys::KeyPair;
 use serde_json::Value;
 
@@ -29,6 +31,7 @@ use crate::{
     },
     credentials::{
         issue::{sign_user_jwt, UserJwtRequest},
+        lifetime::JwtLifetime,
         nkey::{encode_public, NkeyRole},
         roots::RootCredential,
         vault::VaultError,
@@ -105,6 +108,72 @@ pub async fn provision_fedout(
 /// The federation account's name for a machine id.
 pub fn federation_account_name(machine_id: &str) -> String {
     format!("fed_{machine_id}")
+}
+
+/// The grant a hub module's user in the federation account is signed with, or `None`
+/// when the module has no hub grant. Issuance signs this grant and records its
+/// permission digest in the module's `hub.` census row; bootstrap recomputes it to find
+/// hub credentials that were signed under an older grant, so both must build it here.
+pub fn hub_module_user_grant(box_id: &BoxId, module_id: &str) -> Option<Grant> {
+    let grant = hub_module_grant(box_id, module_id)?;
+    Some(Grant::with_denies(
+        GrantRole::Participant,
+        &federation_account_name(box_id.as_str()),
+        grant.publish.into_iter().collect(),
+        grant.subscribe.into_iter().collect(),
+        grant.denies,
+    ))
+}
+
+/// The federation account's claims rebuilt from the server's current JWT (`existing`,
+/// `None` when the server holds none), in the one layout every writer of that account
+/// uses: the name the server's JWT carries (else `default_name`), the signing keys it
+/// lists, the box handoff import when it carries one and `box_account` names the box
+/// (`(box account name, box account public key)`), `revocations` pruned of keys whose
+/// tokens have all expired, and an `iat` at least one second after the server's, since
+/// the server keeps the newer of two account JWTs by `iat`.
+///
+/// Callers apply their own revocation edits to `revocations` first, and replace a field
+/// they decide themselves, as `ensure_account` does for a new signing key and for the
+/// import it derives from `account.json`.
+pub(crate) fn federation_claims_from_server(
+    existing: Option<&Value>,
+    account_public: &str,
+    default_name: &str,
+    box_account: Option<(&str, &str)>,
+    mut revocations: BTreeMap<String, i64>,
+    now: i64,
+    lifetime: JwtLifetime,
+) -> AccountClaims {
+    prune_revocations(&mut revocations, now, lifetime);
+    let nats = existing.map(|claims| &claims["nats"]);
+    AccountClaims {
+        account_public: account_public.to_owned(),
+        name: existing
+            .and_then(|claims| claims["name"].as_str())
+            .unwrap_or(default_name)
+            .to_owned(),
+        signing_keys: nats
+            .and_then(|nats| nats["signing_keys"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        revocations,
+        issued_at: now.max(
+            existing
+                .and_then(|claims| claims["iat"].as_i64())
+                .unwrap_or_default()
+                + 1,
+        ),
+        handoff: box_account
+            .filter(|_| nats.is_some_and(|nats| nats.get("imports").is_some()))
+            .map(|(box_name, box_account)| HandoffService::Import {
+                box_name: box_name.to_owned(),
+                box_account: box_account.to_owned(),
+            }),
+    }
 }
 
 /// Finds or creates the federation account, signs and pushes its JWT, and returns its
@@ -198,30 +267,24 @@ pub(crate) async fn ensure_account(
         .credential_id()
         .map_err(|refusal| refusal.to_string())?;
     let now = unix_now();
-    let mut revoked = existing.as_ref().map(revocations).unwrap_or_default();
-    prune_revocations(&mut revoked, now, credentials.lifetime);
-    // The server keeps the newer of two account JWTs by `iat`.
-    let previous_iat = existing
-        .as_ref()
-        .and_then(|claims| claims["iat"].as_i64())
-        .unwrap_or_default();
+    let rebuilt = federation_claims_from_server(
+        existing.as_ref(),
+        &record.account_public,
+        &record.acct,
+        None,
+        existing.as_ref().map(revocations).unwrap_or_default(),
+        now,
+        credentials.lifetime,
+    );
     let claims = AccountClaims {
-        account_public: record.account_public.clone(),
-        name: record.acct.clone(),
         // Without a new signer, retain the keys already listed in the account JWT.
-        signing_keys: signing_key.map(|key| vec![key]).unwrap_or_else(|| {
-            existing
-                .as_ref()
-                .and_then(|claims| claims["nats"]["signing_keys"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        }),
-        revocations: revoked,
-        issued_at: now.max(previous_iat + 1),
+        signing_keys: signing_key
+            .map(|key| vec![key])
+            .unwrap_or(rebuilt.signing_keys),
+        // The import follows `account.json`, so the first push after the box account
+        // exists adds it.
         handoff,
+        ..rebuilt
     };
     let jwt = sign_account_jwt(
         credentials.vault.as_ref(),

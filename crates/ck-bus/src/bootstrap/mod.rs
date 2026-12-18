@@ -61,7 +61,8 @@ use std::{
 
 use async_trait::async_trait;
 use cortexkit_bus_naming::{
-    shipped_streams, validate_module_buckets, validate_streams, AccountNames, MODULE_BUCKETS,
+    federation::BoxId, shipped_streams, validate_module_buckets, validate_streams, AccountNames,
+    MODULE_BUCKETS,
 };
 use nkeys::KeyPair;
 use serde_json::{json, Value};
@@ -564,6 +565,28 @@ pub async fn boot(
         .own_process()
         .await
         .map_err(|error| Failure::retry(cause::OWN_CENSUS_UNWRITTEN, error))?;
+    // Hub-module users belong to the federation account; without one known here there
+    // is no account to revoke them in, and the sweep skips their census rows.
+    let box_id = match federation_account.as_ref() {
+        Some(_) => match BoxId::parse(&account.machine_id) {
+            Ok(box_id) => Some(box_id),
+            Err(error) => {
+                log_event(
+                    "ckbus.bootstrap.hub_rows_skipped",
+                    json!({"reason": format!("the machine id is not a box id: {error}")}),
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let federation = match (&box_id, federation_account.as_deref()) {
+        (Some(box_id), Some(account_public)) => Some(grant_changes::FederationAccount {
+            box_id,
+            account_public,
+        }),
+        _ => None,
+    };
     // Issuance cannot see a box plane until this boot returns Ready, so no fresh
     // credential can race the census snapshot and be revoked by this sweep.
     grant_changes::revoke_changed(
@@ -574,6 +597,7 @@ pub async fn boot(
         &own.module_id,
         &signer_id,
         &mut claims,
+        federation,
     )
     .await?;
     let own_subject = names

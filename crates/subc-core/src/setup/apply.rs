@@ -58,6 +58,7 @@ pub struct SetupBackend {
     rescan_preview: Option<RescanPreview>,
     render_rescan: Option<fn(&Value)>,
     presentation_limits: BTreeMap<Component, (String, Option<&'static str>)>,
+    kept_vault_key_notice: Option<String>,
     active_part: Option<Component>,
 }
 
@@ -122,7 +123,7 @@ struct BootstrapDirectory {
 
 impl BootstrapDirectory {
     fn capture(data_dir: &Path) -> Result<Self, String> {
-        let path = data_dir.join("claustrum");
+        let path = config::claustrum_data_dir(data_dir);
         let existed_before = match fs::symlink_metadata(&path) {
             Ok(_) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -181,13 +182,14 @@ fn check_choice_prerequisites(
         return Err(SetupBackend::CHOICE_DAEMON_DOWN.into());
     }
     if required.iter().any(|&component| {
-        !config::pending_dotted_keys(
+        !config::inspect_component_config(
             &paths.config_path,
             component,
             &paths.binary_home,
             paths.claustrum_key_path.as_deref(),
+            Some(&paths.data_dir),
         )
-        .is_ok_and(|keys| configuration_matches(&keys))
+        .is_ok_and(|status| configuration_matches(&status.pending_keys))
     }) || legacy_nats_migration(paths, inventory)?
         .is_some_and(|migration| migration.needs_rewrite())
     {
@@ -410,6 +412,7 @@ impl SetupBackend {
             rescan_preview: None,
             render_rescan: None,
             presentation_limits: BTreeMap::new(),
+            kept_vault_key_notice: None,
             active_part: None,
         })
     }
@@ -477,6 +480,7 @@ impl SetupBackend {
         let mut unowned_binaries = BTreeMap::new();
         let mut configuration_refusals = BTreeMap::new();
         let mut partial_installs = BTreeMap::new();
+        self.kept_vault_key_notice = None;
         // A failed index is about the document, not a single component: setup
         // must not plan any installation from it.
         self.artifacts.ensure_index()?;
@@ -509,13 +513,19 @@ impl SetupBackend {
                 releases.insert(component, availability);
                 continue;
             }
-            let config_ok = match config::pending_dotted_keys(
+            let config_ok = match config::inspect_component_config(
                 &self.paths.config_path,
                 component,
                 &self.paths.binary_home,
                 claustrum_key_path,
+                (!request.uninstall).then_some(self.paths.data_dir.as_path()),
             ) {
-                Ok(keys) => configuration_matches(&keys),
+                Ok(status) => {
+                    if component == Component::Claustrum && selected.contains(&component) {
+                        self.kept_vault_key_notice = status.kept_key_notice;
+                    }
+                    configuration_matches(&status.pending_keys)
+                }
                 Err(conflict) => {
                     if selected.contains(&component) {
                         configuration_refusals.insert(
@@ -716,12 +726,14 @@ impl SetupBackend {
         // yet, so a preview rescan always answers empty. Intersect the keys
         // core would write with the sections rescan cannot apply. The apply
         // path still previews after the write, when the file is the authority.
-        let pending_keys = config::pending_dotted_keys(
+        let pending_keys = config::inspect_component_config(
             &self.paths.config_path,
             Component::Core,
             &self.paths.binary_home,
             claustrum_key_path,
+            None,
         )
+        .map(|status| status.pending_keys)
         .unwrap_or_default();
         observed.restart_required =
             config::restart_required_from_pending_keys(self.runtime_status.live, &pending_keys);
@@ -827,7 +839,7 @@ impl SetupBackend {
     }
 
     #[doc(hidden)]
-    pub fn show_plan(&self, event: super::presentation::SetupEvent) {
+    pub fn show_plan(&mut self, event: super::presentation::SetupEvent) {
         use super::presentation::{emit_with_stream, SetupEvent};
         let mut app = event.clone();
         if let SetupEvent::Started { parts, .. } = &mut app {
@@ -838,6 +850,9 @@ impl SetupBackend {
             }
         }
         emit_with_stream(event, app);
+        if let Some(notice) = self.kept_vault_key_notice.take() {
+            super::presentation::important(notice);
+        }
     }
 
     fn show_limit(&self, component: Component) -> bool {
@@ -1036,7 +1051,7 @@ impl SetupBackend {
             let SetupOperation::ConfigureComponent { component } = operation else {
                 continue;
             };
-            if let Some(change) = config::plan_component_with_key(
+            let config_plan = config::plan_component_config(
                 &self.paths.config_path,
                 *component,
                 &self.paths.binary_home,
@@ -1044,13 +1059,15 @@ impl SetupBackend {
                     .claustrum_key_path
                     .as_deref()
                     .or(self.paths.claustrum_key_path.as_deref()),
+                Some(&self.paths.data_dir),
             )
             .map_err(|conflict| {
                 format!(
                     "refusal: conflicting user-owned configuration key '{}'",
                     conflict.key
                 )
-            })? {
+            })?;
+            if let Some(change) = config_plan.change {
                 println!("proposed configuration diff:\n{}", change.render_diff());
             }
         }
@@ -1919,6 +1936,7 @@ impl SetupExecutor for SetupBackend {
                     &self.paths.config_path,
                     &self.paths.binary_home,
                     self.paths.claustrum_key_path.as_deref(),
+                    &self.paths.data_dir,
                     &mut self.inventory,
                 )?;
                 if let (Some(module), Some(change)) = (component.module_id(), change) {
@@ -2881,6 +2899,7 @@ mod tests {
             rescan_preview: None,
             render_rescan: None,
             presentation_limits: BTreeMap::new(),
+            kept_vault_key_notice: None,
             active_part: None,
         }
     }
@@ -2998,6 +3017,7 @@ mod adoption_tests {
             rescan_preview: None,
             render_rescan: None,
             presentation_limits: BTreeMap::new(),
+            kept_vault_key_notice: None,
             active_part: None,
         };
 
@@ -3072,6 +3092,7 @@ mod adoption_tests {
             rescan_preview: None,
             render_rescan: None,
             presentation_limits: BTreeMap::new(),
+            kept_vault_key_notice: None,
             active_part: None,
         };
 

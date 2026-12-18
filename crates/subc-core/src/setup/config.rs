@@ -13,6 +13,9 @@ use subc_jsonc::{
 
 use super::{file_modes, model::Component};
 
+const VAULT_ENV: &str = "modules.claustrum.env";
+const VAULT_KEY_PATH: &str = "modules.claustrum.env.CK_MASTER_KEY_PATH";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigConflict {
     pub key: String,
@@ -26,10 +29,10 @@ pub struct ConfigChange {
 }
 
 impl ConfigChange {
-    /// Renders the planned insertion without showing two complete copies of an
+    /// Renders the planned edit without showing two complete copies of an
     /// operator-owned configuration file.
     pub fn render_diff(&self) -> String {
-        unified_insertion_diff(&self.before, &self.after, &self.path)
+        unified_diff(&self.before, &self.after, &self.path)
     }
 
     pub(super) fn had_module(&self, module: &str) -> Result<bool, String> {
@@ -47,7 +50,7 @@ impl ConfigChange {
     }
 }
 
-fn unified_insertion_diff(before: &str, after: &str, path: &Path) -> String {
+fn unified_diff(before: &str, after: &str, path: &Path) -> String {
     let before_lines = before.lines().collect::<Vec<_>>();
     let after_lines = after.lines().collect::<Vec<_>>();
     let mut lcs = vec![vec![0_usize; after_lines.len() + 1]; before_lines.len() + 1];
@@ -144,7 +147,7 @@ fn unified_insertion_diff(before: &str, after: &str, path: &Path) -> String {
 
 /// Inspect one component's exact leaf values without changing the file. Existing
 /// values are never authorization to replace a different user-owned value.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn plan_component(
     path: impl Into<PathBuf>,
     component: Component,
@@ -153,16 +156,84 @@ pub fn plan_component(
     plan_component_with_key(path, component, binary_home, None)
 }
 
-/// Plans one component using the same claustrum key path for its generated
-/// environment entry that bootstrap receives.
+#[cfg(test)]
 pub fn plan_component_with_key(
     path: impl Into<PathBuf>,
     component: Component,
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
 ) -> Result<Option<ConfigChange>, ConfigConflict> {
-    let path = path.into();
-    let before = match fs::read_to_string(&path) {
+    plan_component_config(
+        &path.into(),
+        component,
+        binary_home,
+        claustrum_key_path,
+        None,
+    )
+    .map(|plan| plan.change)
+}
+
+pub(super) struct ComponentConfigPlan {
+    pub change: Option<ConfigChange>,
+    pub removed_key_notice: Option<String>,
+}
+
+/// Plans one component using the same explicit vault key path as bootstrap.
+pub(super) fn plan_component_config(
+    path: &Path,
+    component: Component,
+    binary_home: &Path,
+    claustrum_key_path: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Result<ComponentConfigPlan, ConfigConflict> {
+    let (before, mut document) = read_component_config(path)?;
+    let pending = pending_values_against(&document, component, binary_home, claustrum_key_path)?;
+    let mut after = before.clone();
+    let mut removed_key_notice = None;
+    if let Some(SavedVaultKey::Missing { saved, member }) =
+        saved_vault_key(&document, component, claustrum_key_path, data_dir)
+    {
+        let removed = remove_member(&mut after, &member.split('.').collect::<Vec<_>>())
+            .map_err(|_| ConfigConflict { key: member.into() })?;
+        if !removed {
+            return Err(ConfigConflict { key: member.into() });
+        }
+        removed_key_notice = Some(format!(
+            "Removed CK_MASTER_KEY_PATH {saved}: the vault refuses a key file inside its own data folder, and no key file exists there."
+        ));
+    }
+    for (key, desired) in pending {
+        // Keep the parsed document as the conflict authority. The textual
+        // insertion below deliberately changes only missing values.
+        insert_value(&mut document, &key, desired.clone()).map_err(|key| ConfigConflict { key })?;
+        if !before.is_empty() {
+            insert_textual_value(
+                &mut after,
+                &key,
+                desired,
+                component == Component::Claustrum && key == "modules.claustrum",
+            )
+            .map_err(|key| ConfigConflict { key })?;
+        }
+    }
+    if before.is_empty() && document.as_object().is_some_and(|root| !root.is_empty()) {
+        after = format!("{}\n", to_string_pretty_sorted(&document));
+        if component == Component::Claustrum {
+            insert_claustrum_reserved_comment(&mut after, "\n");
+        }
+    }
+    Ok(ComponentConfigPlan {
+        change: (after != before).then_some(ConfigChange {
+            path: path.to_owned(),
+            before,
+            after,
+        }),
+        removed_key_notice,
+    })
+}
+
+fn read_component_config(path: &Path) -> Result<(String, Value), ConfigConflict> {
+    let before = match fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => {
@@ -171,7 +242,7 @@ pub fn plan_component_with_key(
             })
         }
     };
-    let mut document = if before.is_empty() {
+    let document = if before.is_empty() {
         Value::Object(Map::new())
     } else {
         let strict = jsonc_to_json(&before).map_err(|_| ConfigConflict {
@@ -187,36 +258,7 @@ pub fn plan_component_with_key(
         });
     }
 
-    let pending = pending_values_against(&document, component, binary_home, claustrum_key_path)?;
-    if pending.is_empty() {
-        return Ok(None);
-    }
-    let mut after = before.clone();
-    for (key, desired) in pending {
-        // Keep the parsed document as the conflict authority. The textual
-        // insertion below deliberately changes only missing values.
-        insert_value(&mut document, &key, desired.clone()).map_err(|key| ConfigConflict { key })?;
-        if !before.is_empty() {
-            insert_textual_value(
-                &mut after,
-                &key,
-                desired,
-                component == Component::Claustrum && key == "modules.claustrum",
-            )
-            .map_err(|key| ConfigConflict { key })?;
-        }
-    }
-    if before.is_empty() {
-        after = format!("{}\n", to_string_pretty_sorted(&document));
-        if component == Component::Claustrum {
-            insert_claustrum_reserved_comment(&mut after, "\n");
-        }
-    }
-    Ok(Some(ConfigChange {
-        path,
-        before,
-        after,
-    }))
+    Ok((before, document))
 }
 
 /// Plan only the declaration for a matching managed program's existing entry.
@@ -278,45 +320,140 @@ fn needs_channel_declaration(entry: &Map<String, Value>) -> bool {
         && !entry.contains_key("registration_channel")
 }
 
-/// Dotted keys core (or another component) would write. Empty when the file
-/// already carries every desired leaf.
-pub fn pending_dotted_keys(
-    path: impl Into<PathBuf>,
+pub(super) struct ConfigStatus {
+    pub pending_keys: Vec<String>,
+    pub kept_key_notice: Option<String>,
+}
+
+/// Dotted keys setup would add or remove, without changing the file.
+pub(super) fn inspect_component_config(
+    path: &Path,
     component: Component,
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
-) -> Result<Vec<String>, ConfigConflict> {
-    let path = path.into();
-    let before = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(_) => {
-            return Err(ConfigConflict {
-                key: path.display().to_string(),
-            })
-        }
-    };
-    let document = if before.is_empty() {
-        Value::Object(Map::new())
-    } else {
-        let strict = jsonc_to_json(&before).map_err(|_| ConfigConflict {
-            key: path.display().to_string(),
-        })?;
-        serde_json::from_str::<Value>(&strict).map_err(|_| ConfigConflict {
-            key: path.display().to_string(),
-        })?
-    };
-    if !document.is_object() {
-        return Err(ConfigConflict {
-            key: "<root>".to_string(),
-        });
-    }
-    Ok(
+    data_dir: Option<&Path>,
+) -> Result<ConfigStatus, ConfigConflict> {
+    let (_, document) = read_component_config(path)?;
+    let mut pending_keys =
         pending_values_against(&document, component, binary_home, claustrum_key_path)?
             .into_iter()
             .map(|(key, _)| key)
-            .collect(),
-    )
+            .collect::<Vec<_>>();
+    let mut kept_key_notice = None;
+    match saved_vault_key(&document, component, claustrum_key_path, data_dir) {
+        Some(SavedVaultKey::Missing { member, .. }) => pending_keys.push(member.into()),
+        Some(SavedVaultKey::Present(saved)) => {
+            kept_key_notice = Some(format!(
+                "Kept CK_MASTER_KEY_PATH: a key file exists at {saved} inside the vault's data folder. If the vault refuses it, follow 'Windows: vault still in the Roaming folder' in the claustrum operator runbook: https://github.com/cortexkit/claustrum/blob/master/docs/operator-runbook.md#windows-vault-still-in-the-roaming-folder"
+            ));
+        }
+        None => {}
+    }
+    Ok(ConfigStatus {
+        pending_keys,
+        kept_key_notice,
+    })
+}
+
+pub(super) fn claustrum_data_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("claustrum")
+}
+
+enum SavedVaultKey<'a> {
+    Missing {
+        saved: &'a str,
+        member: &'static str,
+    },
+    Present(&'a str),
+}
+
+fn saved_vault_key<'a>(
+    document: &'a Value,
+    component: Component,
+    explicit_key_path: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Option<SavedVaultKey<'a>> {
+    if component != Component::Claustrum || explicit_key_path.is_some() {
+        return None;
+    }
+    let vault = claustrum_data_dir(data_dir?);
+    let saved = existing_value(document, VAULT_KEY_PATH)?.as_str()?;
+    let key = Path::new(saved);
+    // The daemon may start in a different directory from the setup CLI.
+    if !key.is_absolute() {
+        return None;
+    }
+    let vault_absolute = absolute_without_parents(&vault).ok()?;
+    let vault_real = vault
+        .canonicalize()
+        .unwrap_or_else(|_| vault_absolute.clone());
+    match fs::metadata(key) {
+        Ok(metadata) if metadata.is_file() => {
+            let key_real = key.canonicalize().ok()?;
+            is_inside(&key_real, &vault_real, cfg!(windows))
+                .then_some(SavedVaultKey::Present(saved))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let key_absolute = absolute_without_parents(key).ok()?;
+            if !is_inside(&key_absolute, &vault_absolute, cfg!(windows))
+                && !is_inside(&key_absolute, &vault_real, cfg!(windows))
+            {
+                return None;
+            }
+            let env = existing_value(document, VAULT_ENV)?.as_object()?;
+            let member = if env.len() == 1 {
+                VAULT_ENV
+            } else {
+                VAULT_KEY_PATH
+            };
+            Some(SavedVaultKey::Missing { saved, member })
+        }
+        // An inaccessible path is not proof that the key is missing.
+        _ => None,
+    }
+}
+
+fn absolute_without_parents(path: &Path) -> io::Result<PathBuf> {
+    use std::path::Component::ParentDir;
+
+    let mut absolute = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        if component == ParentDir {
+            absolute.pop();
+        } else {
+            absolute.push(component);
+        }
+    }
+    Ok(absolute)
+}
+
+fn is_inside(path: &Path, directory: &Path, windows: bool) -> bool {
+    fn windows_spelling(path: &Path) -> Option<String> {
+        let spelling = path.to_str()?.replace('/', "\\").to_lowercase();
+        // Windows canonicalize returns a verbatim path; lexical normalization
+        // of a missing path may still be in the ordinary drive or UNC form.
+        if let Some(unc) = spelling.strip_prefix(r"\\?\unc\") {
+            Some(format!(r"\\{unc}"))
+        } else {
+            Some(
+                spelling
+                    .strip_prefix(r"\\?\")
+                    .unwrap_or(&spelling)
+                    .to_owned(),
+            )
+        }
+    }
+
+    if !windows {
+        return path != directory && path.starts_with(directory);
+    }
+    let (Some(path), Some(directory)) = (windows_spelling(path), windows_spelling(directory))
+    else {
+        return false;
+    };
+    path.strip_prefix(directory.trim_end_matches('\\'))
+        .and_then(|suffix| suffix.strip_prefix('\\'))
+        .is_some_and(|suffix| !suffix.is_empty())
 }
 
 fn pending_values_against(
@@ -340,7 +477,8 @@ fn pending_values_against(
                 ) {
                     managed.remove("protocol");
                 }
-                // Without --key-path, keep any existing vault key environment.
+                // A saved vault environment does not conflict unless the
+                // operator explicitly asks for a different key path.
                 if component == Component::Claustrum && claustrum_key_path.is_none() {
                     managed.remove("env");
                 }
@@ -1162,6 +1300,241 @@ mod tests {
     }
 
     #[test]
+    fn claustrum_missing_saved_key_is_removed_by_a_journaled_config_edit() {
+        use super::super::{install_journal::bootstrap::FileRecovery, inventory::Inventory};
+
+        let root = fixture_path("claustrum-remove-old-key");
+        let config = root.join("subc.jsonc");
+        let key = root.join("claustrum/master.key");
+        let initial = plan_component_with_key(&config, Component::Claustrum, &root, Some(&key))
+            .unwrap()
+            .unwrap();
+        let expected_notice = format!(
+            "Removed CK_MASTER_KEY_PATH {}: the vault refuses a key file inside its own data folder, and no key file exists there.",
+            key.display()
+        );
+        let mut inventory = Inventory::load_locked(
+            root.join("manifest.json"),
+            "test",
+            "test",
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+
+        for keep_sibling in [false, true] {
+            let mut before = initial.after.clone();
+            if keep_sibling {
+                insert_textual_value(
+                    &mut before,
+                    "modules.claustrum.env.OPERATOR_SETTING",
+                    Value::String("keep".into()),
+                    false,
+                )
+                .unwrap();
+            }
+            fs::write(&config, &before).unwrap();
+            let status =
+                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                    .unwrap();
+            let removed_member = if keep_sibling {
+                VAULT_KEY_PATH
+            } else {
+                VAULT_ENV
+            };
+            assert_eq!(status.pending_keys, [removed_member]);
+            assert!(status.kept_key_notice.is_none());
+
+            let plan =
+                plan_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                    .unwrap();
+            assert_eq!(
+                plan.removed_key_notice.as_deref(),
+                Some(expected_notice.as_str())
+            );
+            let change = plan
+                .change
+                .expect("missing key should produce a configuration edit");
+            assert!(change
+                .render_diff()
+                .lines()
+                .any(|line| line.starts_with('-') && line.contains("\"CK_MASTER_KEY_PATH\"")));
+            assert_eq!(
+                fs::read_to_string(&config).unwrap(),
+                before,
+                "planning must not write"
+            );
+            let after: Value =
+                serde_json::from_str(&jsonc_to_json(&change.after).unwrap()).unwrap();
+            assert!(existing_value(&after, VAULT_KEY_PATH).is_none());
+            assert_eq!(
+                existing_value(&after, VAULT_ENV),
+                keep_sibling
+                    .then(|| serde_json::json!({"OPERATOR_SETTING": "keep"}))
+                    .as_ref(),
+            );
+
+            inventory.start_transaction().unwrap();
+            apply_recorded(&change, &mut inventory).unwrap();
+            assert_eq!(fs::read_to_string(&config).unwrap(), change.after);
+            inventory.undo_transaction(&mut FileRecovery).unwrap();
+            assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn claustrum_existing_saved_key_is_kept_with_recovery_notice() {
+        let root = fixture_path("claustrum-keep-old-key");
+        let config = root.join("subc.jsonc");
+        fs::create_dir_all(root.join("claustrum/nested")).unwrap();
+        let key = root.join("claustrum/nested/../master.key");
+        fs::write(&key, "existing key file").unwrap();
+        let initial = plan_component_with_key(&config, Component::Claustrum, &root, Some(&key))
+            .unwrap()
+            .unwrap();
+        apply(&initial).unwrap();
+
+        let status =
+            inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                .unwrap();
+        assert!(
+            status.pending_keys.is_empty(),
+            "a saved key with a file must not be a pending removal"
+        );
+        assert_eq!(
+            status.kept_key_notice.unwrap(),
+            format!(
+                "Kept CK_MASTER_KEY_PATH: a key file exists at {} inside the vault's data folder. If the vault refuses it, follow 'Windows: vault still in the Roaming folder' in the claustrum operator runbook: https://github.com/cortexkit/claustrum/blob/master/docs/operator-runbook.md#windows-vault-still-in-the-roaming-folder",
+                key.display()
+            )
+        );
+        let plan =
+            plan_component_config(&config, Component::Claustrum, &root, None, Some(&root)).unwrap();
+        assert!(plan.change.is_none());
+        assert!(plan.removed_key_notice.is_none());
+        assert_eq!(fs::read_to_string(&config).unwrap(), initial.after);
+    }
+
+    #[test]
+    fn claustrum_explicit_key_path_skips_cleanup_and_still_refuses_conflicts() {
+        let root = fixture_path("claustrum-explicit-old-key");
+        let config = root.join("subc.jsonc");
+        let key = root.join("claustrum/master.key");
+        let initial = plan_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            Some(&key),
+            Some(&root),
+        )
+        .unwrap()
+        .change
+        .unwrap();
+        apply(&initial).unwrap();
+        let plan = plan_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            Some(&key),
+            Some(&root),
+        )
+        .unwrap();
+        assert!(plan.change.is_none());
+        assert!(plan.removed_key_notice.is_none());
+        assert!(plan_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            Some(&root.join("different.key")),
+            Some(&root)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn claustrum_path_comparison_is_case_insensitive_on_windows_only() {
+        let path = Path::new(r"c:\Users\ALICE\CortexKit\CLAUSTRUM\master.key");
+        let vault = Path::new(r"\\?\C:\users\Alice\cortexkit\claustrum");
+        assert!(is_inside(path, vault, true));
+        assert!(!is_inside(
+            Path::new(r"C:\Users\Alice\CortexKit\claustrum-old\master.key"),
+            vault,
+            true
+        ));
+        assert!(!is_inside(
+            Path::new(r"c:\Users\Alice\CortexKit\CLAUSTRUM"),
+            vault,
+            true
+        ));
+        assert!(!is_inside(
+            Path::new("/data/CLAUSTRUM/master.key"),
+            Path::new("/data/claustrum"),
+            false
+        ));
+    }
+
+    #[test]
+    fn claustrum_missing_saved_key_uses_lexical_parents_but_not_the_cli_cwd() {
+        let root = fixture_path("claustrum-lexical-key-location");
+        let config = root.join("subc.jsonc");
+        for (key, pending) in [
+            (root.join("claustrum/nested/../master.key"), true),
+            (root.join("claustrum/../master.key"), false),
+            (PathBuf::from("claustrum/master.key"), false),
+        ] {
+            let initial = plan_component_with_key(
+                root.join("unused.jsonc"),
+                Component::Claustrum,
+                &root,
+                Some(&key),
+            )
+            .unwrap()
+            .unwrap();
+            fs::write(&config, initial.after).unwrap();
+            let status =
+                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                    .unwrap();
+            assert_eq!(
+                status.pending_keys.contains(&VAULT_ENV.to_owned()),
+                pending,
+                "{key:?}"
+            );
+            assert!(status.kept_key_notice.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claustrum_follows_symlinks_only_for_existing_keys() {
+        let root = fixture_path("claustrum-symlink-key-location");
+        let config = root.join("subc.jsonc");
+        let external = root.join("external.key");
+        let internal = root.join("claustrum/master.key");
+        fs::create_dir_all(internal.parent().unwrap()).unwrap();
+        fs::write(&external, "external key file").unwrap();
+        fs::write(&internal, "internal key file").unwrap();
+        let inside_alias = root.join("claustrum/external-link.key");
+        let outside_alias = root.join("internal-link.key");
+        std::os::unix::fs::symlink(&external, &inside_alias).unwrap();
+        std::os::unix::fs::symlink(&internal, &outside_alias).unwrap();
+        for (key, kept_notice) in [(&inside_alias, false), (&outside_alias, true)] {
+            let initial = plan_component_with_key(
+                root.join("unused.jsonc"),
+                Component::Claustrum,
+                &root,
+                Some(key),
+            )
+            .unwrap()
+            .unwrap();
+            fs::write(&config, initial.after).unwrap();
+            let status =
+                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                    .unwrap();
+            assert!(status.pending_keys.is_empty());
+            assert_eq!(status.kept_key_notice.is_some(), kept_notice, "{key:?}");
+        }
+    }
+
+    #[test]
     fn claustrum_rerun_without_key_path_preserves_the_operator_environment() {
         let root = fixture_path("claustrum-retain-key");
         let config = root.join("subc.jsonc");
@@ -1172,14 +1545,15 @@ mod tests {
         apply(&initial).unwrap();
         let before = fs::read_to_string(&config).unwrap();
 
-        assert!(
-            pending_dotted_keys(&config, Component::Claustrum, &root, None)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(plan_component(&config, Component::Claustrum, &root)
-            .unwrap()
-            .is_none());
+        let status =
+            inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
+                .unwrap();
+        assert!(status.pending_keys.is_empty());
+        assert!(status.kept_key_notice.is_none());
+        let plan =
+            plan_component_config(&config, Component::Claustrum, &root, None, Some(&root)).unwrap();
+        assert!(plan.change.is_none());
+        assert!(plan.removed_key_notice.is_none());
         assert_eq!(fs::read_to_string(&config).unwrap(), before);
 
         let other = plan_component(&config, Component::Core, &root)
@@ -1313,8 +1687,9 @@ mod tests {
         let root = fixture_path("pending-storage-restart");
         let config = root.join("subc.jsonc");
         fs::write(&config, r#"{"version":1}"#).expect("write");
-        let keys =
-            pending_dotted_keys(&config, Component::Core, root.path(), None).expect("pending");
+        let keys = inspect_component_config(&config, Component::Core, root.path(), None, None)
+            .expect("pending")
+            .pending_keys;
         assert!(
             keys.iter().any(|key| key == "storage.backend"),
             "core would write storage.backend: {keys:?}"
@@ -1331,8 +1706,9 @@ mod tests {
         let root = fixture_path("has-storage-restart");
         let config = root.join("subc.jsonc");
         fs::write(&config, r#"{"version":1,"storage":{"backend":"sqlite"}}"#).expect("write");
-        let keys =
-            pending_dotted_keys(&config, Component::Core, root.path(), None).expect("pending");
+        let keys = inspect_component_config(&config, Component::Core, root.path(), None, None)
+            .expect("pending")
+            .pending_keys;
         assert_eq!(keys, ["modules.subc-mcp"]);
         assert!(restart_required_from_pending_keys(true, &keys).is_empty());
     }

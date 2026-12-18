@@ -1599,19 +1599,28 @@ pub fn configure_component(
     config_path: &Path,
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
+    data_dir: &Path,
     inventory: &mut Inventory,
 ) -> Result<Option<config::ConfigChange>, String> {
-    let change =
-        config::plan_component_with_key(config_path, component, binary_home, claustrum_key_path)
-            .map_err(|conflict| {
-                format!(
-                    "refusal: conflicting user-owned configuration key '{}'; {} was not changed",
-                    conflict.key,
-                    config_path.display()
-                )
-            })?;
-    if let Some(change) = &change {
+    let plan = config::plan_component_config(
+        config_path,
+        component,
+        binary_home,
+        claustrum_key_path,
+        Some(data_dir),
+    )
+    .map_err(|conflict| {
+        format!(
+            "refusal: conflicting user-owned configuration key '{}'; {} was not changed",
+            conflict.key,
+            config_path.display()
+        )
+    })?;
+    if let Some(change) = &plan.change {
         config::apply_recorded(change, inventory)?;
+        if let Some(notice) = plan.removed_key_notice {
+            super::presentation::important(notice);
+        }
         let configured = component.module_id().unwrap_or(component.label());
         println!(
             "  configured {configured} in {}",
@@ -1624,7 +1633,7 @@ pub fn configure_component(
         );
         inventory.record("configuration", config_path, fields);
     }
-    Ok(change)
+    Ok(plan.change)
 }
 
 pub(super) fn format_mebibytes(bytes: u64) -> String {

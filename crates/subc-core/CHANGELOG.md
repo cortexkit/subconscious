@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.160
+
+- The next `ck setup claustrum` run removes a saved vault key path inside the vault's data folder if no key file exists there. If a key file exists, setup keeps the path and points to the recovery instructions ([issue #79](https://github.com/cortexkit/claustrum/issues/79)).
+
 ## 0.24.159
 
 - Tests only: keep the retired Windows `ck` image mapped until the setup test explicitly releases it.

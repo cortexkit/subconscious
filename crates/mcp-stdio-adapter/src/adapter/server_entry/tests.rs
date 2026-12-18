@@ -46,12 +46,12 @@ fn request(server: &str) -> Value {
 }
 
 async fn call(handler: &AdapterHandler, route: RouteHandle, request: Value) -> HandlerOutcome {
+    call_bytes(handler, route, &serde_json::to_vec(&request).unwrap()).await
+}
+
+async fn call_bytes(handler: &AdapterHandler, route: RouteHandle, body: &[u8]) -> HandlerOutcome {
     handler
-        .dispatch_route(
-            Some(route),
-            &serde_json::to_vec(&request).unwrap(),
-            CancellationToken::new(),
-        )
+        .dispatch_route(Some(route), body, CancellationToken::new())
         .await
 }
 
@@ -91,6 +91,17 @@ const SAMPLE_SETTINGS: &str = r#"{"servers":{
     "plain-value":{"command":"mcp-example","cwd":"/example/project","env":{"MODE":{"value":"preview"}}}
 }}"#;
 
+fn check_vector(name: &str, body: &[u8]) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vectors/mcp-server-entry-v1")
+        .join(format!("{name}.json"));
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(&path, body).unwrap();
+    } else {
+        assert_eq!(body, fs::read(&path).unwrap(), "bytes changed: {name}");
+    }
+}
+
 #[tokio::test]
 async fn server_entry_vectors_match_handler_bytes() {
     let handler = AdapterHandler::new(ServerRegistry::default());
@@ -99,7 +110,6 @@ async fn server_entry_vectors_match_handler_bytes() {
     let refused = RouteHandle::detached(2, 1);
     bind(&handler, admitted, Some(plexus())).await;
     bind(&handler, refused, Some(Principal::Direct)).await;
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/mcp-server-entry-v1");
     for (name, route, server) in [
         ("no-cwd", admitted, "no-cwd"),
         ("credential-ref", admitted, "credential-ref"),
@@ -114,13 +124,71 @@ async fn server_entry_vectors_match_handler_bytes() {
             }
             outcome => panic!("unexpected outcome for {name}: {outcome:?}"),
         };
-        let path = directory.join(format!("{name}.json"));
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            fs::write(&path, &body).unwrap();
-        } else {
-            assert_eq!(body, fs::read(&path).unwrap(), "bytes changed: {name}");
-        }
+        check_vector(name, &body);
     }
+}
+
+fn server_list_settings() -> String {
+    let mut settings: Value = serde_json::from_str(SAMPLE_SETTINGS).unwrap();
+    settings["servers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("no-cwd");
+    settings["servers"]["credential-ref"]["disabled"] = json!(true);
+    settings.to_string()
+}
+
+#[tokio::test]
+async fn server_list_vectors_match_handler_bytes() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    let admitted = RouteHandle::detached(1, 1);
+    let refused = RouteHandle::detached(2, 1);
+    bind(&handler, admitted, Some(plexus())).await;
+    bind(&handler, refused, Some(Principal::Direct)).await;
+
+    let list = br#"{"op":"mcp.server_list"}"#;
+    let extra_field = br#"{"op":"mcp.server_list","server":"plain-value"}"#;
+    check_vector("server-list-request", list);
+    check_vector("server-list-extra-field-request", extra_field);
+
+    let empty = call_bytes(&handler, admitted, list).await;
+    apply(&handler, &server_list_settings()).await;
+    let populated = call_bytes(&handler, admitted, list).await;
+    for (name, outcome) in [("server-list-empty", empty), ("server-list", populated)] {
+        let HandlerOutcome::Response(body) = outcome else {
+            panic!("expected a Response frame for {name}, got {outcome:?}");
+        };
+        check_vector(name, &body);
+    }
+
+    let outcome = call_bytes(&handler, admitted, extra_field).await;
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        message,
+        detail,
+    } = outcome
+    else {
+        panic!("expected an Error frame with detail, got {outcome:?}");
+    };
+    let error = ErrorBody {
+        code,
+        message,
+        detail: Some(detail),
+    };
+    check_vector(
+        "server-list-extra-field",
+        &serde_json::to_vec(&error).unwrap(),
+    );
+
+    let outcome = call_bytes(&handler, refused, list).await;
+    let HandlerOutcome::Error { code, message } = outcome else {
+        panic!("expected an Error frame, got {outcome:?}");
+    };
+    let error = ErrorBody::new(code, message);
+    check_vector(
+        "server-list-caller-refused",
+        &serde_json::to_vec(&error).unwrap(),
+    );
 }
 
 #[tokio::test]
@@ -260,4 +328,65 @@ async fn server_entry_returns_the_reference_without_resolving_or_spawning() {
     );
     assert_eq!(resolver.0.load(Ordering::Relaxed), 0);
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+}
+
+#[tokio::test]
+async fn server_list_is_sorted_and_uses_server_entry_digests() {
+    let resolver = Arc::new(TestResolver::default());
+    let (registry, warnings) =
+        parse_document(Path::new("fixture.jsonc"), &server_list_settings()).unwrap();
+    assert!(warnings.is_empty());
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry,
+        resolver.clone(),
+        LifecycleSettings::default(),
+        PathBuf::new(),
+    );
+    let route = RouteHandle::detached(2, 1);
+    bind(&handler, route, Some(plexus())).await;
+    let listed = success(call(&handler, route, json!({"op":"mcp.server_list"})).await);
+    let disabled = handler.server_entry_for_test("credential-ref").await;
+    let enabled = handler.server_entry_for_test("plain-value").await;
+    assert_eq!(
+        listed,
+        json!({"servers":[
+            {"server":"credential-ref", "server_digest":disabled["server_digest"], "disabled":true},
+            {"server":"plain-value", "server_digest":enabled["server_digest"], "disabled":false},
+        ]})
+    );
+    assert_eq!(resolver.0.load(Ordering::Relaxed), 0);
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+}
+
+#[tokio::test]
+async fn server_list_accepts_only_op_on_attested_routes() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    let route = RouteHandle::detached(1, 1);
+    bind(&handler, route, Some(plexus())).await;
+    let claimed =
+        json!({"op":"mcp.server_list", "principal":{"kind":"reserved", "module_id":"plexus"}});
+    assert!(matches!(
+        call(&handler, route, claimed.clone()).await,
+        HandlerOutcome::ErrorWithDetail { code, detail, .. }
+            if code == "invalid_params" && detail == json!({"field":"params"})
+    ));
+
+    for (index, principal) in [
+        None,
+        Some(Principal::Direct),
+        Some(Principal::Reserved {
+            module_id: "different-module".to_string(),
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let other = RouteHandle::detached(1, 2 + index as u32);
+        bind(&handler, other, principal).await;
+        assert!(matches!(
+            call(&handler, other, claimed.clone()).await,
+            HandlerOutcome::Error { code, message }
+                if code == "not admitted" && message == "mcp.server_list answers only reserved:plexus"
+        ));
+    }
 }

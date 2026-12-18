@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.37
+
+- Let Service Connections discover installed MCP servers not yet added as connections, without revealing entry contents or starting a server.
+
 ## 0.8.36
 
 - Let Service Connections check the adapter's installed server entry and its digest without starting the server or resolving credentials.

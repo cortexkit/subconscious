@@ -87,8 +87,9 @@ There is deliberately NO `child_idle_evicted` code: idle eviction is invisible o
 (a call after eviction lazy-respawns and serves normally); eviction is observable only as a health
 counter. A refusal code with no request-visible trigger is dead vocabulary.
 
-No list op: callers cannot enumerate configured servers over the route plane; unknown-server
-replies disclose nothing.
+General callers cannot enumerate configured servers over the route plane, and unknown-server
+replies disclose nothing. Only a route the daemon attests as `reserved:plexus` can list them,
+through `mcp.server_list`.
 
 ### `mcp.server_entry`
 
@@ -106,6 +107,20 @@ program. Byte samples are in [mcp-server-entry-v1](../vectors/mcp-server-entry-v
 An unadmitted caller receives `not admitted`. An invalid request receives `invalid_params`, with
 `detail.field` set to `server` for an invalid slug or `params` for extra fields. A valid slug with
 no installed entry receives `server_not_configured`.
+
+### `mcp.server_list`
+
+Send `{"op":"mcp.server_list"}` on the management route. Only a route the daemon attests as
+`reserved:plexus` can call it. The response is `{"servers":[{"server":"<slug>","server_digest":"<hex>","disabled":false}]}`,
+with every installed server (including from the settings file fallback), sorted by slug. An empty
+registry returns `{"servers":[]}`.
+
+Each `server_digest` is the same as in `mcp.server_entry`. The list includes no entry contents or
+access settings, and does not start a server or resolve credentials. Byte samples are in
+[mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
+
+An unadmitted caller receives `not admitted`. Extra request fields receive `invalid_params`, with
+`detail.field` set to `params`.
 
 ## Server registry (config)
 

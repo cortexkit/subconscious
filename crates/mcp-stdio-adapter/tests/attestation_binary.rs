@@ -34,7 +34,8 @@ fn manifest_is_emitted_offline_before_startup_attestation() {
     let baseline = r#"{"module_id":"mcp-stdio-adapter","module_version":"0.1.0","protocol_ver":2,"provides":[{"concurrency":"module_managed","config_schema":{"type":"object"},"identity_scope":["project","session"],"observability":[{"kind":"snapshot","name":"health"}],"operations":[
         {"description":"List the MCP tools exposed by the configured child servers and return their names, descriptions, and input schemas.","kind":"query","name":"tools/list"},
         {"description":"Invoke a named tool on a configured child server and return the child's MCP result.","kind":"mutate","name":"tools/call"},
-        {"description":"Read an installed MCP server entry and its digest without resolving credentials.","kind":"query","name":"mcp.server_entry"}
+        {"description":"Read an installed MCP server entry and its digest without resolving credentials.","kind":"query","name":"mcp.server_entry"},
+        {"description":"List installed MCP server slugs, digests, and disabled flags for reserved:plexus.","kind":"query","name":"mcp.server_list"}
     ],"role":"management_surface"}],"runtime_computed":[]}"#;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&normalized).unwrap(),

@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.36"
+version = "0.8.37"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",

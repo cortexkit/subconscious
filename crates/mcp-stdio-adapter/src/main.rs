@@ -129,6 +129,14 @@ fn manifest() -> ModuleManifest {
                         .to_string(),
                 ),
             },
+            ManagementOperation {
+                name: "mcp.server_list".to_string(),
+                kind: ManagementOperationKind::Query,
+                description: Some(
+                    "List installed MCP server slugs, digests, and disabled flags for reserved:plexus."
+                        .to_string(),
+                ),
+            },
         ],
         config_schema: json!({"type": "object"}),
         observability: vec![ObservabilitySurface {

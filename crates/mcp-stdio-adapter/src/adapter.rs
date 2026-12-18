@@ -380,8 +380,10 @@ impl AdapterHandler {
             Ok(value) => value,
             Err(error) => return error.into_handler_outcome(),
         };
-        if value.get("op").and_then(Value::as_str) == Some("mcp.server_entry") {
-            return self.server_entry(route, &value);
+        match value.get("op").and_then(Value::as_str) {
+            Some("mcp.server_entry") => return self.server_entry(route, &value),
+            Some("mcp.server_list") => return self.server_list(route, &value),
+            _ => {}
         }
         let request = match parse_envelope(&value) {
             Ok(request) => request,

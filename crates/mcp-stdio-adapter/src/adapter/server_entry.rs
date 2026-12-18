@@ -14,17 +14,8 @@ impl AdapterHandler {
         route: Option<RouteHandle>,
         request: &Value,
     ) -> HandlerOutcome {
-        // The bind principal comes from the daemon. Never use a caller name in the body.
-        if !route.is_some_and(|handle| {
-            self.server_entry_routes
-                .lock()
-                .expect("server entry routes lock")
-                .contains(&handle)
-        }) {
-            return HandlerOutcome::Error {
-                code: "not admitted".to_string(),
-                message: "mcp.server_entry answers only reserved:plexus".to_string(),
-            };
+        if let Some(refusal) = self.server_query_refusal(route, "mcp.server_entry") {
+            return refusal;
         }
 
         let Some(server) = request["server"]
@@ -55,13 +46,51 @@ impl AdapterHandler {
         };
 
         let entry = ServerEntry::from(&configured.config);
-        let canonical = serde_jcs::to_vec(&entry).expect("server entry canonicalizes");
         let reply = ServerEntryReply {
             server,
+            server_digest: entry.digest(),
             entry,
-            server_digest: format!("{:x}", Sha256::digest(canonical)),
         };
         HandlerOutcome::Response(serde_json::to_vec(&reply).expect("server entry reply serializes"))
+    }
+
+    pub(super) fn server_list(
+        &self,
+        route: Option<RouteHandle>,
+        request: &Value,
+    ) -> HandlerOutcome {
+        if let Some(refusal) = self.server_query_refusal(route, "mcp.server_list") {
+            return refusal;
+        }
+        if request.as_object().is_some_and(|object| object.len() != 1) {
+            return invalid_params("params", "mcp.server_list accepts only op");
+        }
+
+        let registry = self.registry.read().expect("server registry lock");
+        let servers = registry
+            .iter()
+            .map(|(server, configured)| ServerListItem {
+                server,
+                server_digest: ServerEntry::from(&configured.config).digest(),
+                disabled: configured.config.disabled,
+            })
+            .collect();
+        let reply = ServerListReply { servers };
+        HandlerOutcome::Response(serde_json::to_vec(&reply).expect("server list reply serializes"))
+    }
+
+    fn server_query_refusal(&self, route: Option<RouteHandle>, op: &str) -> Option<HandlerOutcome> {
+        // The bind principal comes from the daemon. Never use a caller name in the body.
+        let admitted = route.is_some_and(|handle| {
+            self.server_entry_routes
+                .lock()
+                .expect("server entry routes lock")
+                .contains(&handle)
+        });
+        (!admitted).then(|| HandlerOutcome::Error {
+            code: "not admitted".to_string(),
+            message: format!("{op} answers only reserved:plexus"),
+        })
     }
 }
 
@@ -75,6 +104,18 @@ struct ServerEntryReply<'a> {
     server: &'a str,
     entry: ServerEntry<'a>,
     server_digest: String,
+}
+
+#[derive(Serialize)]
+struct ServerListReply<'a> {
+    servers: Vec<ServerListItem<'a>>,
+}
+
+#[derive(Serialize)]
+struct ServerListItem<'a> {
+    server: &'a str,
+    server_digest: String,
+    disabled: bool,
 }
 
 // Review covers the program, not its separately approved filesystem access.
@@ -92,6 +133,13 @@ struct ServerEntry<'a> {
 enum EntryBinding<'a> {
     CredentialRef { vault_ref: &'a str },
     Value(&'a str),
+}
+
+impl ServerEntry<'_> {
+    fn digest(&self) -> String {
+        let canonical = serde_jcs::to_vec(self).expect("server entry canonicalizes");
+        format!("{:x}", Sha256::digest(canonical))
+    }
 }
 
 impl<'a> From<&'a ServerConfig> for ServerEntry<'a> {

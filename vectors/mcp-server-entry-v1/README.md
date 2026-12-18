@@ -1,8 +1,8 @@
-# `mcp.server_entry` vectors, v1
+# `mcp.server_entry` and `mcp.server_list` vectors, v1
 
-These are management-route reply bodies without frame headers. The Rust test
-records them from the adapter's handler after installing fixture settings. The
-bytes are compact JSON with no trailing newline.
+These are management-route request and reply bodies without frame headers. The
+Rust tests record them from the adapter's handler after installing fixture
+settings. The bytes are compact JSON with no trailing newline.
 
 | File | Frame | Meaning |
 | --- | --- | --- |
@@ -11,18 +11,25 @@ bytes are compact JSON with no trailing newline.
 | `plain-value.json` | RESPONSE | `reserved:plexus` reads `plain-value`: `cwd` is set and `MODE` carries a plain value. |
 | `server-not-configured.json` | ERROR | `reserved:plexus` asks for `missing`, a slug absent from the registry. |
 | `caller-refused.json` | ERROR | A `direct` caller asks for `credential-ref` and receives no entry. |
+| `server-list-request.json` | REQUEST | Ask for the installed servers. Also used for the empty registry and unadmitted caller cases. |
+| `server-list.json` | RESPONSE | `reserved:plexus` sees `credential-ref` (disabled) and `plain-value` in slug order. |
+| `server-list-empty.json` | RESPONSE | `reserved:plexus` lists an empty registry. |
+| `server-list-extra-field-request.json` | REQUEST | Ask for the installed servers with an extra field. |
+| `server-list-extra-field.json` | ERROR | `reserved:plexus` receives `invalid_params`, naming `params` as the invalid field. |
+| `server-list-caller-refused.json` | ERROR | A `direct` caller receives no list. |
 
-For each RESPONSE, compute SHA-256 over the RFC 8785 canonical JSON bytes of
-`entry` alone. Compare its lowercase hex to `server_digest`. The checksums
-below cover the full reply files, not just `entry`.
+For each `mcp.server_entry` RESPONSE, compute SHA-256 over the RFC 8785 canonical
+JSON bytes of `entry` alone. Compare its lowercase hex to `server_digest`. The
+list uses the same digests as the corresponding entry replies. The checksums
+cover the full request and reply files.
 
 Regenerate from the repository root and inspect the diff:
 
 ```sh
-UPDATE_GOLDEN=1 cargo test -p mcp-stdio-adapter --lib server_entry_vectors_match_handler_bytes --locked
-(cd vectors/mcp-server-entry-v1 && sha256sum caller-refused.json credential-ref.json no-cwd.json plain-value.json server-not-configured.json > SHA256SUMS)
+UPDATE_GOLDEN=1 cargo test -p mcp-stdio-adapter --lib vectors_match_handler_bytes --locked
+(cd vectors/mcp-server-entry-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
 ```
 
-Without `UPDATE_GOLDEN`, the test compares every reply byte for byte. The fast
-gate checks `SHA256SUMS`, and Git's `-text` attribute keeps the bytes unchanged on
-checkout.
+Without `UPDATE_GOLDEN`, the tests compare every request and reply byte for byte.
+`scripts/gate.sh fast` checks `SHA256SUMS`, and Git's `-text` attribute keeps the
+bytes unchanged on checkout.

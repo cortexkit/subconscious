@@ -621,6 +621,7 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
     let entorhinal = grants::issued_grant(&account, "entorhinal", "entorhinal", &[]).unwrap();
     let occipital = grants::issued_grant(&account, "occipital", "occipital", &[]).unwrap();
     let cingulate = grants::issued_grant(&account, "cingulate", "cingulate", &[]).unwrap();
+    let claustrum = grants::issued_grant(&account, "claustrum", "claustrum", &[]).unwrap();
     let by_role = [
         (Principal::Participant, &participant),
         (Principal::DeliveryAuthority, &delivery),
@@ -644,6 +645,7 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
         (Principal::EventConsumer("entorhinal"), &entorhinal),
         (Principal::EventConsumer("occipital"), &occipital),
         (Principal::EventConsumer("cingulate"), &cingulate),
+        (Principal::EventConsumer("claustrum"), &claustrum),
     ];
 
     for (principal, grant) in by_role {
@@ -824,11 +826,11 @@ fn vendored_foundation_and_golden_match_their_source_record() {
     assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.14");
     assert_eq!(
         field("hub_golden_commit"),
-        "28f8d089b887da9c6846f2abb2b7e52d79ac042f"
+        "a0fed0ea731c998a0119f684b781736731b26caf"
     );
     assert_eq!(
         field("hub_golden_crate_version"),
-        "cortexkit-bus-naming 0.5.23"
+        "cortexkit-bus-naming 0.5.25"
     );
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),

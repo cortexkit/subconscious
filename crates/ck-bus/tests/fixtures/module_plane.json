@@ -418,6 +418,7 @@
         "ck.box_upgradegolden.event.aft.grant_revoke_applied.v1.cingulate",
         "ck.box_upgradegolden.event.broca.grant_revoke_applied.v1.cingulate",
         "ck.box_upgradegolden.event.cerebellum.grant_revoke_applied.v1.cingulate",
+        "ck.box_upgradegolden.event.claustrum.grant_revoke_applied.v1.cingulate",
         "ck.box_upgradegolden.event.entorhinal.grant_revoke_applied.v1.cingulate",
         "ck.box_upgradegolden.event.plexus.grant_revoke_applied.v1.cingulate"
       ],
@@ -450,6 +451,16 @@
       "durable": "m_cerebellum_revokes",
       "filter_subjects": [
         "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.cerebellum"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_claustrum_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.claustrum"
       ],
       "max_ack_pending": 1000,
       "max_deliver": -1,

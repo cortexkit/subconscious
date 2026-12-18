@@ -527,13 +527,47 @@ pub(crate) fn audit(
     prompt_shown: bool,
     device: Option<&str>,
 ) {
+    audit_with_presence(
+        module_id,
+        summary,
+        principal,
+        outcome,
+        wait,
+        prompt,
+        prompt_shown,
+        device,
+        PresenceAudit::default(),
+    );
+}
+
+#[derive(Default)]
+struct PresenceAudit<'a> {
+    any_device: any_device::Audit,
+    winning_device: Option<&'a str>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_with_presence(
+    module_id: &str,
+    summary: &str,
+    principal: &str,
+    outcome: &Outcome,
+    wait: Duration,
+    prompt: Duration,
+    prompt_shown: bool,
+    device: Option<&str>,
+    presence: PresenceAudit<'_>,
+) {
     let reason = match (module_id, outcome.reason.as_deref()) {
         (subc_control::ops::APP_OPEN, Some("backoff")) => "asked too often; wait for the cooldown",
         (_, reason) => reason.unwrap_or_default(),
     };
+    let (any_device, any_device_outcome, any_device_reason) = presence.any_device.fields();
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
         principal, outcome = outcome.code, reason,
         presence = if device.is_some() { "phone" } else { "computer" }, device,
+        any_device, any_device_outcome, any_device_reason,
+        decided_by = if presence.winning_device.is_some() { "device" } else { "local" },
         approval_id = outcome.module_control_grant.map(|grant| grant.id),
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
         wait_ms = wait.as_millis() as u64, prompt_ms = prompt.as_millis() as u64,
@@ -643,6 +677,7 @@ struct Active {
     withdrawn: Option<(Instant, &'static str)>,
     withdraw_started: bool,
     any_device: Option<any_device::Race>,
+    any_device_audit: any_device::Audit,
 }
 
 impl Active {
@@ -655,12 +690,22 @@ impl Active {
             withdrawn: None,
             withdraw_started: false,
             any_device: None,
+            any_device_audit: any_device::Audit::NotAsked,
         }
     }
 
-    fn cancel_remote(&mut self) {
-        if let Some(race) = &mut self.any_device {
-            drop(race.cancel_remote.take());
+    fn finish_remote(&mut self, deadline_elapsed: bool) -> PresenceAudit<'static> {
+        let was_pending = self
+            .any_device
+            .as_mut()
+            .is_some_and(|race| race.cancel_remote.take().is_some());
+        if was_pending && deadline_elapsed {
+            self.any_device_audit =
+                any_device::Audit::Asked(any_device::RemoteAudit::new("timeout"));
+        }
+        PresenceAudit {
+            any_device: self.any_device_audit,
+            winning_device: None,
         }
     }
 
@@ -1194,17 +1239,24 @@ impl OperatorConfirms {
         started: Option<Instant>,
         shown: bool,
     ) {
-        self.commit_with_device(state, request, outcome, started, shown, None);
+        self.commit_with_presence(
+            state,
+            request,
+            outcome,
+            started,
+            shown,
+            PresenceAudit::default(),
+        );
     }
 
-    fn commit_with_device(
+    fn commit_with_presence(
         self: &Arc<Self>,
         state: &mut State,
         request: Arc<Request>,
         mut outcome: Outcome,
         started: Option<Instant>,
         shown: bool,
-        device: Option<&str>,
+        presence: PresenceAudit<'_>,
     ) {
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);
@@ -1236,7 +1288,7 @@ impl OperatorConfirms {
                 state.module_control_grants.remove(&connection);
             }
         }
-        audit(
+        audit_with_presence(
             &request.module_id,
             if request.shortcut_audit {
                 "Operator shortcut request"
@@ -1248,7 +1300,10 @@ impl OperatorConfirms {
             wait,
             prompt,
             shown,
-            device.or_else(|| request.phone.as_ref().map(PhoneContext::device)),
+            presence
+                .winning_device
+                .or_else(|| request.phone.as_ref().map(PhoneContext::device)),
+            presence,
         );
         if let RequestKind::Privileged { answer, key, .. } = &request.kind {
             if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -1358,7 +1413,7 @@ impl OperatorConfirms {
             .filter(|a| !a.committed && predicate(&a.request))
         {
             active.committed = true;
-            active.cancel_remote();
+            let presence = active.finish_remote(false);
             if !active.local_finished() {
                 active.withdrawn.get_or_insert((Instant::now(), reason));
             }
@@ -1367,12 +1422,13 @@ impl OperatorConfirms {
                 active.started,
                 active.handle.is_some(),
             );
-            self.commit(
+            self.commit_with_presence(
                 &mut state,
                 request,
                 Outcome::declined(reason),
                 started,
                 shown,
+                presence,
             );
             matched = true;
         }
@@ -1458,13 +1514,14 @@ impl OperatorConfirms {
                 }
                 race.record(&active.request, &outcome, None);
             }
-            active.cancel_remote();
-            self.commit(
+            let presence = active.finish_remote(expired);
+            self.commit_with_presence(
                 &mut state,
                 active.request,
                 outcome,
                 active.started,
                 active.handle.is_some(),
+                presence,
             );
         } else {
             tracing::debug!(target: "subc_daemon::operator_confirm", ?result, "late operator provider result discarded");
@@ -1518,8 +1575,10 @@ impl OperatorConfirms {
                             active.handle.is_some(),
                         );
                         active.committed = true;
-                        active.cancel_remote();
-                        self.commit(&mut state, request, outcome, started, shown);
+                        let presence = active.finish_remote(now >= request.delivery_deadline);
+                        self.commit_with_presence(
+                            &mut state, request, outcome, started, shown, presence,
+                        );
                     }
                 }
                 let grace = state.limits.stuck_grace;

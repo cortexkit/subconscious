@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.7
+
+- Record whether module confirmations asked paired devices, the result of that attempt, and whether the local or paired-device path decided the confirmation in the daemon audit log. No wire change.
+
 ## 0.68.6
 
 - On macOS, supervise modules and catalog probes with only their named descriptor slots, and start daemon helpers without unrelated descriptors.

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 const ASKING_MODULE: &str = "workspace-tools";
 
@@ -26,6 +27,36 @@ fn assert_confirmed(reply: &Frame) {
         body(reply),
         json!({"op":"operator.confirm","outcome":"confirmed"})
     );
+}
+
+fn assert_audit(
+    logs: &[(tracing::Level, BTreeMap<String, String>)],
+    any_device: &str,
+    outcome: Option<&str>,
+    reason: Option<&str>,
+    decided_by: &str,
+) {
+    let events: Vec<_> = logs
+        .iter()
+        .filter(|(_, fields)| {
+            fields
+                .get("message")
+                .is_some_and(|message| message == "operator_confirm_audit")
+                && fields
+                    .get("module_id")
+                    .is_some_and(|module| module == ASKING_MODULE)
+        })
+        .collect();
+    assert_eq!(events.len(), 1, "audit events: {events:?}");
+    let (level, fields) = events[0];
+    assert_eq!(*level, tracing::Level::INFO);
+    assert_eq!(fields["any_device"], any_device);
+    assert_eq!(
+        fields.get("any_device_outcome").map(String::as_str),
+        outcome
+    );
+    assert_eq!(fields.get("any_device_reason").map(String::as_str), reason);
+    assert_eq!(fields["decided_by"], decided_by);
 }
 
 pub(super) async fn vectors() -> Vec<(&'static str, serde_json::Value)> {
@@ -90,6 +121,7 @@ async fn any_device_capability_gate_preserves_local_only_confirmation() {
         (PRESENCE_REQUEST_CAPABILITY, true),
         (ANY_DEVICE_PRESENCE_CAPABILITY, false),
     ] {
+        let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
         let (provider, mut events) =
             Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
         let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
@@ -114,12 +146,14 @@ async fn any_device_capability_gate_preserves_local_only_confirmation() {
         );
         assert_confirmed(&receive(&mut asker.rx).await);
         assert!(relay.rx.try_recv().is_err());
+        assert_audit(&logs.lock().unwrap(), "no_connection", None, None, "local");
     }
 }
 
 #[tokio::test]
 async fn ineligible_device_routes_never_ask_any_device() {
     for (harness, build_class) in [("fed-phone", Some("development")), ("fed-app", None)] {
+        let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
         let (f, prompts) = phone_fixture(OperatorLimits::default());
         let mut relay = register(&f).await;
         let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
@@ -134,6 +168,7 @@ async fn ineligible_device_routes_never_ask_any_device() {
         assert_confirmed(&receive(&mut asker.rx).await);
         assert_eq!(prompts.load(Ordering::SeqCst), 1);
         assert!(relay.rx.try_recv().is_err());
+        assert_audit(&logs.lock().unwrap(), "not_asked", None, None, "local");
     }
 }
 
@@ -164,6 +199,7 @@ async fn any_device_capability_does_not_apply_to_client_control() {
 
 #[tokio::test]
 async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
+    let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
     let (provider, mut events) = Stepped::new();
     let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
     let mut relay = register(&f).await;
@@ -190,6 +226,13 @@ async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
     relay.assert_cancel(second.header.corr).await;
     assert_confirmed(&receive(&mut next.rx).await);
     assert!(asker.rx.try_recv().is_err());
+    assert_audit(
+        &logs.lock().unwrap(),
+        "asked",
+        Some("withdrawn"),
+        None,
+        "local",
+    );
 }
 
 #[tokio::test]
@@ -198,6 +241,7 @@ async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
         (PresenceOutcome::Verified, ProviderResult::Declined),
         (PresenceOutcome::Declined, ProviderResult::Approved),
     ] {
+        let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
         let (provider, mut events) = Controlled::new(local, false, true, Duration::ZERO);
         let dir = cortexkit_test_support::ScratchDir::new("any-device-presence");
         let mut f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
@@ -255,6 +299,18 @@ async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
         assert!(asker.rx.try_recv().is_err());
         assert!(relay.rx.try_recv().is_err());
         assert!(activity.try_recv().is_err());
+        let remote_outcome = if outcome == PresenceOutcome::Verified {
+            "verified"
+        } else {
+            "declined"
+        };
+        assert_audit(
+            &logs.lock().unwrap(),
+            "asked",
+            Some(remote_outcome),
+            None,
+            "device",
+        );
     }
 }
 
@@ -270,25 +326,50 @@ async fn wait_for(confirms: &OperatorConfirms, mut predicate: impl FnMut() -> bo
 
 #[tokio::test]
 async fn any_device_unavailable_or_malformed_reply_leaves_local_prompt() {
-    for reply in [
-        Some((
-            FrameType::Response,
-            json!({"op":"presence.request","outcome":"unavailable","reason":"not_connected"}),
-        )),
-        Some((
-            FrameType::Response,
-            json!({"op":"presence.request","outcome":"verified"}),
-        )),
-        Some((
-            FrameType::Response,
-            json!({"op":"presence.request","outcome":"declined","device":"invalid"}),
-        )),
-        Some((
-            FrameType::Error,
-            json!({"code":"unsupported_op","message":"no handler"}),
-        )),
-        None,
+    for (reply, remote_outcome, remote_reason) in [
+        (
+            Some((
+                FrameType::Response,
+                json!({"op":"presence.request","outcome":"unavailable","reason":"not_connected"}),
+            )),
+            "unavailable",
+            Some("not_connected"),
+        ),
+        (
+            Some((
+                FrameType::Response,
+                json!({"op":"presence.request","outcome":"unavailable","reason":"private_token_from_remote"}),
+            )),
+            "unavailable",
+            Some("unknown"),
+        ),
+        (
+            Some((
+                FrameType::Response,
+                json!({"op":"presence.request","outcome":"verified"}),
+            )),
+            "malformed",
+            None,
+        ),
+        (
+            Some((
+                FrameType::Response,
+                json!({"op":"presence.request","outcome":"declined","device":"invalid"}),
+            )),
+            "malformed",
+            None,
+        ),
+        (
+            Some((
+                FrameType::Error,
+                json!({"code":"unsupported_op","message":"no handler"}),
+            )),
+            "unavailable",
+            None,
+        ),
+        (None, "unavailable", None),
     ] {
+        let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
         let (provider, mut events) =
             Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
         let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
@@ -318,6 +399,13 @@ async fn any_device_unavailable_or_malformed_reply_leaves_local_prompt() {
         provider.release();
         assert!(still_pending, "a non-answer must not decide the request");
         assert_confirmed(&receive(&mut asker.rx).await);
+        assert_audit(
+            &logs.lock().unwrap(),
+            "asked",
+            Some(remote_outcome),
+            remote_reason,
+            "local",
+        );
     }
 }
 
@@ -365,6 +453,7 @@ async fn any_device_local_provider_failure_is_not_final_while_remote_pending() {
 
 #[tokio::test]
 async fn any_device_remote_deadline_keeps_existing_local_failure() {
+    let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
     let f = Fixture::new(
         Arc::new(Immediate(ProviderResult::SetupRequired)),
         OperatorLimits::default(),
@@ -398,5 +487,12 @@ async fn any_device_remote_deadline_keeps_existing_local_failure() {
     assert_unavailable(
         &receive(&mut asker.rx).await,
         "operator_prompt_setup_required",
+    );
+    assert_audit(
+        &logs.lock().unwrap(),
+        "asked",
+        Some("timeout"),
+        None,
+        "local",
     );
 }

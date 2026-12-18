@@ -61,6 +61,39 @@ pub(super) struct Race {
     pub(super) local_finished: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum Audit {
+    #[default]
+    NotAsked,
+    NoConnection,
+    Asked(RemoteAudit),
+}
+
+impl Audit {
+    pub(super) fn fields(self) -> (&'static str, Option<&'static str>, Option<&'static str>) {
+        match self {
+            Self::NotAsked => ("not_asked", None, None),
+            Self::NoConnection => ("no_connection", None, None),
+            Self::Asked(remote) => ("asked", Some(remote.outcome), remote.reason),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RemoteAudit {
+    outcome: &'static str,
+    reason: Option<&'static str>,
+}
+
+impl RemoteAudit {
+    pub(super) const fn new(outcome: &'static str) -> Self {
+        Self {
+            outcome,
+            reason: None,
+        }
+    }
+}
+
 impl Race {
     pub(super) fn record(&self, request: &Request, outcome: &Outcome, device: Option<&str>) {
         let Some(outcome) = outcome.presence_answer() else {
@@ -117,20 +150,86 @@ impl Race {
     }
 }
 
-fn remote_answer(reply: Option<ModuleControlRpcOutcome>) -> Option<(Outcome, String)> {
-    let ModuleControlRpcOutcome::RawResponse(bytes) = reply? else {
-        return None;
+// Match the remote presence codes in subc-client-rs/src/lib.rs, confirm_inner.
+// The wire reason is opaque; never copy arbitrary remote text into the audit.
+const REMOTE_REASON_CODES: &[&str] = &[
+    "app_only",
+    "no_key",
+    "not_connected",
+    "timed_out",
+    "withdrawn",
+];
+
+fn audit_reason(reason: &str) -> &'static str {
+    REMOTE_REASON_CODES
+        .iter()
+        .copied()
+        .find(|code| *code == reason)
+        .unwrap_or("unknown")
+}
+
+fn remote_answer(
+    reply: Option<ModuleControlRpcOutcome>,
+) -> (RemoteAudit, Option<(Outcome, String)>) {
+    let bytes = match reply {
+        Some(ModuleControlRpcOutcome::RawResponse(bytes)) => bytes,
+        Some(ModuleControlRpcOutcome::DeadlineElapsed) => {
+            return (RemoteAudit::new("timeout"), None)
+        }
+        Some(ModuleControlRpcOutcome::Rejected(error)) => {
+            let reason = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .map(audit_reason);
+            return (
+                RemoteAudit {
+                    outcome: "unavailable",
+                    reason,
+                },
+                None,
+            );
+        }
+        None | Some(ModuleControlRpcOutcome::ModuleGone(_)) => {
+            return (RemoteAudit::new("unavailable"), None)
+        }
+        Some(
+            ModuleControlRpcOutcome::MalformedResponse(_)
+            | ModuleControlRpcOutcome::UnexpectedOp { .. }
+            | ModuleControlRpcOutcome::Response(_),
+        ) => {
+            return (RemoteAudit::new("malformed"), None);
+        }
     };
-    let reply: PresenceReply = serde_json::from_slice(&bytes).ok()?;
-    let device = reply
-        .device
-        .filter(|device| phone::valid_fingerprint(device))?;
-    let outcome = match reply.outcome {
-        PresenceOutcome::Verified => Outcome::from_provider(ProviderResult::Approved),
-        PresenceOutcome::Declined => Outcome::declined("person"),
-        PresenceOutcome::Unavailable => return None,
+    let Ok(reply) = serde_json::from_slice::<PresenceReply>(&bytes) else {
+        return (RemoteAudit::new("malformed"), None);
     };
-    Some((outcome, device))
+    let reason = reply.reason.as_deref().map(audit_reason);
+    let (outcome, answer) = match reply.outcome {
+        PresenceOutcome::Unavailable => ("unavailable", None),
+        PresenceOutcome::Verified | PresenceOutcome::Declined => {
+            let Some(device) = reply
+                .device
+                .filter(|device| phone::valid_fingerprint(device))
+            else {
+                return (
+                    RemoteAudit {
+                        outcome: "malformed",
+                        reason,
+                    },
+                    None,
+                );
+            };
+            let (outcome, answer) = if reply.outcome == PresenceOutcome::Verified {
+                ("verified", Outcome::from_provider(ProviderResult::Approved))
+            } else {
+                ("declined", Outcome::declined("person"))
+            };
+            (outcome, Some((answer, device)))
+        }
+    };
+    (RemoteAudit { outcome, reason }, answer)
 }
 
 impl OperatorConfirms {
@@ -147,6 +246,14 @@ impl OperatorConfirms {
         let Some(connection) =
             phone::ready_presence_connection(&context.registry, ANY_DEVICE_PRESENCE_CAPABILITY)
         else {
+            if let Some(active) = self
+                .lock()
+                .prompt
+                .as_mut()
+                .filter(|a| a.request.id == request.id && !a.committed)
+            {
+                active.any_device_audit = Audit::NoConnection;
+            }
             return;
         };
         let (Some(forwarding), Some(request_id), Some(computer_name), Some(expires_at_ms)) = (
@@ -173,6 +280,8 @@ impl OperatorConfirms {
                 local_failure: None,
                 local_finished: false,
             });
+            // A commit that beats the exchange takes this pending attempt as withdrawn.
+            active.any_device_audit = Audit::Asked(RemoteAudit::new("withdrawn"));
         }
         let body = AnyDevicePresenceRequest::new(
             request_id,
@@ -185,22 +294,26 @@ impl OperatorConfirms {
         let request = Arc::clone(request);
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            let reply = tokio::select! {
+            let (audit, answer) = tokio::select! {
                 biased;
                 _ = cancelled => return,
-                reply = timeout_at(request.delivery_deadline, phone::exchange(&forwarding, connection, request.delivery_deadline, &body)) => reply.ok().flatten(),
+                reply = timeout_at(request.delivery_deadline, phone::exchange(&forwarding, connection, request.delivery_deadline, &body)) => {
+                    match reply {
+                        Ok(reply) => remote_answer(reply),
+                        Err(_) => (RemoteAudit::new("timeout"), None),
+                    }
+                }
             };
             let RequestKind::Module(key) = request.kind else {
                 unreachable!("only a module confirm can ask paired devices");
             };
-            let answer = remote_answer(reply);
             if forwarding
                 .with_operator_route(request.ctx.connection_id, key.channel, epoch, |binding| {
-                    this.end_any_device(request.id, answer, binding.is_none());
+                    this.end_any_device(request.id, audit, answer, binding.is_none());
                 })
                 .is_err()
             {
-                this.end_any_device(request.id, None, false);
+                this.end_any_device(request.id, audit, None, false);
             }
         });
     }
@@ -208,6 +321,7 @@ impl OperatorConfirms {
     fn end_any_device(
         self: &Arc<Self>,
         id: u64,
+        audit: RemoteAudit,
         reply: Option<(Outcome, String)>,
         route_closed: bool,
     ) {
@@ -225,6 +339,7 @@ impl OperatorConfirms {
             return;
         };
         drop(race.cancel_remote.take());
+        active.any_device_audit = Audit::Asked(audit);
         let now = Instant::now();
         let (outcome, device) = if route_closed {
             (Outcome::declined("route_closed"), None)
@@ -257,14 +372,11 @@ impl OperatorConfirms {
             active.started,
             active.handle.is_some(),
         );
-        self.commit_with_device(
-            &mut state,
-            request,
-            outcome,
-            started,
-            shown,
-            device.as_deref(),
-        );
+        let presence = PresenceAudit {
+            any_device: active.any_device_audit,
+            winning_device: device.as_deref(),
+        };
+        self.commit_with_presence(&mut state, request, outcome, started, shown, presence);
         self.wake.notify_one();
     }
 }

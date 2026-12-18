@@ -59,6 +59,22 @@ final class PairingBatchSessionTests: XCTestCase {
         await h.shutdown()
     }
 
+    func testUnsafeRegistryNamesUseTargetKeyFallback() async throws {
+        let keys = [Data(repeating: 0xab, count: 32), Data(repeating: 0xcd, count: 32)]
+        let rows = [BatchPreview.row(keys[0], name: "Line\u{2028}separator"),
+                    BatchPreview.row(keys[1], name: "Bidi\u{202E}override")]
+        let h = try await BatchTestHarness.make(rdv: RemotePairingFixture(extraRows: rows))
+        let (watch, id) = try await h.open()
+        var updates = watch.makeAsyncIterator()
+        try await h.notice(BatchPreview.substitute("registry-01-offered", keys: keys), id: id)
+        let next = await updates.next()
+        let offer = try XCTUnwrap(next)
+        XCTAssertEqual(offer.targets.map(\.state), [.willPair, .willPair])
+        XCTAssertEqual(offer.targets.map(\.name), ["abababababab", "cdcdcdcdcdcd"])
+        await watch.cancel()
+        await h.shutdown()
+    }
+
     func testOfferedNameOmitsQuotesUnsafeAndOverlongNames() async throws {
         let h = try await BatchTestHarness.make(rdv: RemotePairingFixture())
         let (watch, id) = try await h.open()

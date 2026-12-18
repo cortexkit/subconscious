@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the first 12 hexadecimal digits of the target key when a registry name is unsafe to display in a pairing batch.
+
 - Reject present null or non-positive ask revision fields and null or negative update timestamps; omitted fields remain nil.
 
 - User-facing text says Fonso for the partner (Alfonso stays the app name).

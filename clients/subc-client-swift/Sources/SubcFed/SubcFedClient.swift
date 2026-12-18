@@ -1167,8 +1167,11 @@ public actor SubcFedClient {
             } else {
                 state = (try? classifyOfferedTarget(key, run: run, pins: pins)) ?? .notGranted(code: FedRemotePairCodec.failureBye)
             }
+            let name = run.rows[key].map { row in
+                FedRemotePairCodec.displaySafe(row.name) ? row.name : String(key.lowercaseHex.prefix(12))
+            }
             return FedPairingBatchTarget(key: key, shortFingerprint: FedPairingBatchTarget.fingerprint(key),
-                                         name: state == .keyDisagrees ? nil : run.rows[key]?.name,
+                                         name: state == .keyDisagrees ? nil : name,
                                          offeredName: state == .keyDisagrees ? child.offer.offeredName : nil, state: state)
         }
         let waiting = run.children.values.contains { $0.attempt != nil }

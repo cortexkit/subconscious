@@ -248,6 +248,63 @@ fn doctor_plain_health_summary_replaces_detail_and_supplies_its_command() {
 }
 
 #[test]
+fn doctor_plain_health_emits_up_to_three_distinct_commands_in_order() {
+    let finding = Finding::new(
+        "module.degraded", Layer::Module, Severity::Warning, "degraded",
+        json!({"health":"degraded", "summary":"Run `ck auth login first --replace`; `not ck`; `ck auth login first --replace`; `ck auth login second --replace`; `ck auth login third --replace`; `ck auth login fourth --replace`."}),
+    ).for_module("claustrum");
+    let shown = plain::present(&report(true, vec![], &[]), &finding);
+    assert_eq!(
+        shown.commands,
+        [
+            ("Run", "ck auth login first --replace".to_owned()),
+            ("Run", "ck auth login second --replace".to_owned()),
+            ("Run", "ck auth login third --replace".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn doctor_plain_module_program_emits_local_command_evidence_in_numeric_order() {
+    use cortexkit_doctor::{Evidence, EvidenceValue, FindingId, Fix};
+    let reference =
+        |name, value: &str| Evidence::new(name, EvidenceValue::Ref(value.into())).unwrap();
+    let evidence = vec![
+        reference("command_10", "ck auth login ten"),
+        reference("command_2", "ck auth login two"),
+        reference("command_1", "ck auth login one"),
+        reference("command", "ck auth login main"),
+        reference("command_3", "command#12345678"),
+        reference("command_4", "echo unsafe"),
+        reference("command_0", "ck ignored zero"),
+        reference("command_extra", "ck ignored name"),
+        Evidence::new("command_5", EvidenceValue::Code("not_a_command".into())).unwrap(),
+    ];
+    let id = FindingId::new("auth.sign_in_needed").unwrap();
+    let mut finding = Finding::new(
+        id.as_str(),
+        Layer::ModuleProgram,
+        Severity::Warning,
+        "Sign in",
+        evidence,
+    )
+    .for_module("claustrum");
+    finding.fix = Some(Fix::safe(&id, false, vec!["Sign in again.".into()], 4_000).unwrap());
+    let shown = plain::present(&report(true, vec![], &[]), &finding);
+    let expected = [
+        ("Run", "ck doctor --fix".to_owned()),
+        ("Run", "ck auth login main".to_owned()),
+        ("Run", "ck auth login one".to_owned()),
+        ("Run", "ck auth login two".to_owned()),
+        ("Run", "ck auth login ten".to_owned()),
+    ];
+    assert_eq!(shown.commands, expected);
+    finding.fix = None;
+    let shown = plain::present(&report(true, vec![], &[]), &finding);
+    assert_eq!(shown.commands, expected[1..]);
+}
+
+#[test]
 fn doctor_plain_prefers_the_catalog_name_over_the_built_in_one() {
     let finding = Finding::new(
         "module.failed",

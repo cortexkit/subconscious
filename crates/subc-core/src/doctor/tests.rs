@@ -629,15 +629,42 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
     let problem = finding(&result, "module.config_view_problem");
     assert_eq!(problem.owner, "sample");
     assert_eq!(problem.severity, Severity::Warning);
-    assert!(problem
-        .summary
-        .contains("remove or rename `/old_key` in `/config/cortexkit/sample.jsonc`"));
+    assert_eq!(problem.summary, "sample: the saved user setting `/old_key` has a value this version refuses. Remove or rename `/old_key` in `/config/cortexkit/sample.jsonc`.");
     assert_eq!(problem.evidence["code"], "value_invalid");
     assert!(problem.stream_fix().is_none());
     let coverage = finding(&result, "module.config_view_problems_partial");
-    assert!(coverage
-        .summary
-        .contains("some project settings could not be checked"));
+    assert_eq!(coverage.summary, "sample: some project settings could not be checked; check Settings again when the project folders are available.");
+}
+
+#[test]
+fn doctor_saved_settings_summaries_are_readable() {
+    let rows = vec![serde_json::from_value(json!({
+        "module_id":"prefrontal", "gated":true, "status":"active",
+        "view_problems":[
+            {"scope":"project", "project_id":"pj-123", "code":"value_invalid", "pointer":"/substrates", "file":"/project/prefrontal.jsonc"},
+            {"scope":"project", "project_id":"pj-123", "code":"unknown_key", "pointer":"/old"},
+            {"scope":"project", "project_id":"pj-123", "code":"other", "pointer":"/future"},
+            {"scope":"project", "project_id":"pj-123", "code":"value_invalid", "file":"/project/bad.jsonc"},
+            {"scope":"project", "project_id":"pj-123", "code":"unknown_key"}
+        ],
+        "more_view_problems": 2
+    })).unwrap()];
+    let findings = module_checks::settings_view_problems(rows);
+    let summaries: Vec<_> = findings
+        .iter()
+        .map(|finding| finding.summary.as_str())
+        .collect();
+    assert_eq!(summaries, [
+        "Agent Coordination: the saved project setting `/substrates` has a value this version refuses. Remove or rename `/substrates` in `/project/prefrontal.jsonc`.",
+        "Agent Coordination: the saved project setting `/old` is no longer a setting. Check the saved settings in project pj-123.",
+        "Agent Coordination: the saved project setting `/future` no longer fits this version (other). Check the saved settings in project pj-123.",
+        "Agent Coordination: the saved project settings were refused because they contain a value this version refuses. Check `/project/bad.jsonc`.",
+        "Agent Coordination: the saved project settings were refused because they contain a setting this version doesn't have. Check the saved settings in project pj-123.",
+        "Agent Coordination: not all settings problems fit in the report; fix the listed problems and check again.",
+    ]);
+    assert_eq!(findings[0].owner, "prefrontal");
+    assert_eq!(findings[0].evidence["project_id"], "pj-123");
+    assert_eq!(findings[0].evidence["code"], "value_invalid");
 }
 
 #[test]

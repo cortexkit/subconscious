@@ -13,7 +13,10 @@ use subc_control::{
     SupervisorHealthStatus, TerminalDisposition, TerminalEntry, TerminalExitKind, TerminalHistory,
 };
 
-use crate::setup::callosum::{self, Hub};
+use crate::setup::{
+    callosum::{self, Hub},
+    Component,
+};
 
 use super::{
     host::{DoctorDaemon, RpcError, RpcResult},
@@ -35,6 +38,7 @@ pub(super) fn settings_view_problems(
     let mut findings = Vec::new();
     for row in rows {
         let module = &row.module_id;
+        let name = Component::module_name(None, module);
         let mut sources = std::collections::BTreeSet::new();
         for problem in row.problems.view_problems {
             // Inherited problems can repeat across many project views.
@@ -43,24 +47,32 @@ pub(super) fn settings_view_problems(
                     continue;
                 }
             }
-            let scope = problem.project_id.as_ref().map_or_else(
-                || problem.scope.as_str().to_owned(),
-                |project| format!("project {project}"),
-            );
+            let scope = problem.scope.as_str();
+            let reason = match problem.code.as_str() {
+                "value_invalid" => "has a value this version refuses".to_owned(),
+                "unknown_key" => "is no longer a setting".to_owned(),
+                code => format!("no longer fits this version ({code})"),
+            };
+            let location = match (problem.file.as_deref(), problem.project_id.as_deref()) {
+                (Some(file), _) => format!("`{file}`"),
+                (None, Some(project)) => format!("the saved settings in project {project}"),
+                (None, None) => "the saved settings".to_owned(),
+            };
             let summary = match (problem.pointer.as_deref(), problem.file.as_deref()) {
                 (Some(key), Some(file)) => format!(
-                    "{module}: saved {scope} setting `{key}` no longer fits ({code}); remove or rename `{key}` in `{file}`.",
-                    code = problem.code,
+                    "{name}: the saved {scope} setting `{key}` {reason}. Remove or rename `{key}` in `{file}`."
                 ),
                 (Some(key), None) => format!(
-                    "{module}: saved {scope} setting `{key}` no longer fits ({code}); check the saved settings.",
-                    code = problem.code,
+                    "{name}: the saved {scope} setting `{key}` {reason}. Check {location}."
                 ),
-                (None, file) => format!(
-                    "{module}: saved {scope} settings were refused ({code}); check {file}.",
-                    code = problem.code,
-                    file = file.unwrap_or("the saved settings file"),
-                ),
+                (None, _) => {
+                    let what = match problem.code.as_str() {
+                        "value_invalid" => "a value this version refuses".to_owned(),
+                        "unknown_key" => "a setting this version doesn't have".to_owned(),
+                        code => format!("something this version doesn't accept ({code})"),
+                    };
+                    format!("{name}: the saved {scope} settings were refused because they contain {what}. Check {location}.")
+                }
             };
             findings.push(
                 Finding::new(
@@ -77,9 +89,9 @@ pub(super) fn settings_view_problems(
             findings.push(Finding::new(
                 "module.config_view_problems_partial", Layer::Module, Severity::Warning,
                 if row.problems.project_scan_incomplete {
-                    format!("{module}: some project settings could not be checked; check Settings again when the project folders are available.")
+                    format!("{name}: some project settings could not be checked; check Settings again when the project folders are available.")
                 } else {
-                    format!("{module}: not all settings problems fit in the report; fix the listed problems and check again.")
+                    format!("{name}: not all settings problems fit in the report; fix the listed problems and check again.")
                 },
                 json!({"project_scan_incomplete": row.problems.project_scan_incomplete, "more_view_problems": row.problems.more_view_problems}),
             ).for_module(module));

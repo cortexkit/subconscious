@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.165
+
+- `ck doctor` describes saved-settings problems with readable module names and explanations.
+- `ck doctor` offers each sign-in command from module checks and health summaries as a separate next step.
+
 ## 0.24.164
 
 - Tests only: keep live-upgrade fixture events from interleaving when the test module calls its own route during configuration startup.

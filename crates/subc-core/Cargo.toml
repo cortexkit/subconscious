@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.164"
+version = "0.24.165"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -112,7 +112,7 @@ subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.69" }
 subc-presence = { path = "../subc-presence", version = "0.2.4" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.5" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.6" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"

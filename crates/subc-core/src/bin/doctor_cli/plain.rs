@@ -266,19 +266,62 @@ impl Presentation {
     }
 }
 
-fn health_command(mut detail: &str) -> Option<&str> {
+fn health_commands(mut detail: &str) -> Vec<&str> {
+    let mut commands = Vec::new();
     // Match paired backticks so an ordinary mention of ck is not a next step.
     while let Some((_, after_open)) = detail.split_once('`') {
-        let (span, remaining) = after_open.split_once('`')?;
-        if span.starts_with("ck ") {
-            return Some(span);
+        let Some((span, remaining)) = after_open.split_once('`') else {
+            break;
+        };
+        if span.starts_with("ck ") && !commands.contains(&span) {
+            commands.push(span);
+            if commands.len() == 3 {
+                break;
+            }
         }
         detail = remaining;
     }
-    None
+    commands
 }
 
 pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
+    let mut presentation = present_base(report, finding);
+    if finding.layer == Layer::ModuleProgram {
+        let mut commands = finding
+            .evidence
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                if item["kind"].as_str()? != "ref" {
+                    return None;
+                }
+                let name = item["name"].as_str()?;
+                let number = if name == "command" {
+                    ""
+                } else {
+                    let number = name.strip_prefix("command_")?;
+                    if number.starts_with('0')
+                        || number.is_empty()
+                        || !number.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    number
+                };
+                let value = item["value"].as_str()?;
+                value.starts_with("ck ").then_some((number, value))
+            })
+            .collect::<Vec<_>>();
+        commands.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        for (_, command) in commands {
+            presentation = presentation.run(command);
+        }
+    }
+    presentation
+}
+
+fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
     let owner = report_module_name(report, id);
@@ -390,9 +433,11 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
             // Never the module's operator `detail`: that is shown only with
             // --verbose and in --json.
             let row = P::say(format!("{owner}: {}", health_line(evidence)));
-            match text("summary").and_then(health_command) {
-                Some(command) => row.run(command),
-                None => row.run(module_status()),
+            let commands = text("summary").map(health_commands).unwrap_or_default();
+            if commands.is_empty() {
+                row.run(module_status())
+            } else {
+                commands.into_iter().fold(row, |row, command| row.run(command))
             }
         }
         (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),

@@ -159,17 +159,19 @@ public struct FedPreparedManagementCall: Sendable {
     let writeRecord = FedRequestWriteRecord()
 
     init(effect: FedEffectID, permit: FedAdmissionPermit, isMutation: Bool, frame: FedFrame,
-         preSendCheck: (@Sendable () -> Bool)? = nil) {
+         preSendCheck: (@Sendable () -> Bool)? = nil, requiredCatalog: FedCatalogStamp? = nil) {
         self.effect = effect
         self.permit = permit
         self.isMutation = isMutation
         self.frame = frame
-        self.preSendGate = preSendCheck.map { FedManagementPreSendGate(check: $0) }
+        self.preSendGate = preSendCheck != nil || requiredCatalog != nil
+            ? FedManagementPreSendGate(check: preSendCheck, requiredCatalog: requiredCatalog) : nil
     }
 }
 
 private struct FedPreSendRejection: Error {
     let mayHaveArrived: Bool
+    let catalogChange: FedCatalogChanged?
 }
 
 /// Whether a prepared call's request frame ever reached `transport.send`.
@@ -197,19 +199,26 @@ final class FedRequestWriteRecord: @unchecked Sendable {
 /// so provenance changes before entering the transport, not after it returns.
 final class FedManagementPreSendGate: @unchecked Sendable {
     private let lock = NSLock()
-    private let check: @Sendable () -> Bool
+    private let check: (@Sendable () -> Bool)?
+    private let requiredCatalog: FedCatalogStamp?
     private var attemptedWrite = false
     private var rejection: FedPreSendRejection?
 
-    init(check: @escaping @Sendable () -> Bool) { self.check = check }
+    init(check: (@Sendable () -> Bool)?, requiredCatalog: FedCatalogStamp?) {
+        self.check = check
+        self.requiredCatalog = requiredCatalog
+    }
 
-    func checkAndNoteWriteAttempt() throws {
+    func checkAndNoteWriteAttempt(appliedCatalog: @autoclosure () -> FedCatalogStamp) throws {
         lock.lock()
         defer { lock.unlock() }
         // A veto is terminal: redispatch must not resurrect a settled call.
         if let rejection { throw rejection }
-        guard check() else {
-            let veto = FedPreSendRejection(mayHaveArrived: attemptedWrite)
+        let catalogChange: FedCatalogChanged? = requiredCatalog.flatMap {
+            $0 == appliedCatalog() ? nil : FedCatalogChanged(required: $0)
+        }
+        guard catalogChange == nil, check?() != false else {
+            let veto = FedPreSendRejection(mayHaveArrived: attemptedWrite, catalogChange: catalogChange)
             rejection = veto
             throw veto
         }
@@ -288,6 +297,8 @@ public actor FedSessionEngine {
     private var helloGate = FedHelloGate()
     private var negotiation: FedNegotiatedSession?
     private var catalogTracker = FedCatalogTracker()
+    private let catalogSessionID = UUID()
+    private var appliedCatalogGeneration: UInt64 = 0
     private var catalogApplied: (@Sendable () async -> Void)?
     private var keepalive: FedKeepaliveController?
     private var streamDecoder = FedFrameStreamDecoder(negotiationComplete: false)
@@ -487,7 +498,7 @@ public actor FedSessionEngine {
             peerIncarnation: negotiated.peerIncarnation,
             peerFeatures: negotiated.features
         )
-        let catalogChanged = catalogTracker.apply(remoteCatalog)
+        let catalogChanged = applyCatalog(remoteCatalog)
         let peerCatalogAppliedAtMs = establishmentNowMs()
         if catalogChanged {
             await catalogApplied?()
@@ -532,6 +543,27 @@ public actor FedSessionEngine {
     private func checkEstablishmentActive() throws {
         if cancelledActivities { throw FedFailure.cancelled }
         try Task.checkCancellation()
+    }
+
+    private var catalogStamp: FedCatalogStamp {
+        FedCatalogStamp(session: catalogSessionID, generation: appliedCatalogGeneration)
+    }
+
+    private func applyCatalog(_ catalog: FedRemoteCatalog) -> Bool {
+        guard catalogTracker.apply(catalog) else { return false }
+        appliedCatalogGeneration += 1
+        return true
+    }
+
+    func appliedCatalog() throws -> FedAppliedCatalog {
+        guard phase == .ready || phase == .draining, let catalog = catalogTracker.applied else {
+            throw FedFailure.disconnected
+        }
+        return FedAppliedCatalog(stamp: catalogStamp, catalog: catalog)
+    }
+
+    private func checkRequiredCatalog(_ required: FedCatalogStamp?) throws {
+        if let required, required != catalogStamp { throw FedCatalogChanged(required: required) }
     }
 
     /// Looks up a management operation in the filtered remote catalog.
@@ -610,7 +642,8 @@ public actor FedSessionEngine {
         payload: Data?,
         retainingOutcome: Bool,
         preSendCheck: (@Sendable () -> Bool)?,
-        requiringMutation: Bool
+        requiringMutation: Bool,
+        requireCatalog: FedCatalogStamp? = nil
     ) async throws -> FedPreparedManagementCall {
         guard phase == .ready, role == .primary else {
             throw FedFailure.disconnected
@@ -619,6 +652,7 @@ public actor FedSessionEngine {
             throw FedFailure.disconnected
         }
 
+        try checkRequiredCatalog(requireCatalog)
         let operation = try lookupOperation(moduleID: moduleID, method: method)
         if let payload {
             guard negotiation.features.contains(FedFramedBodyCodec.feature) else {
@@ -672,6 +706,8 @@ public actor FedSessionEngine {
         var intentCommitted = false
         var effectID: FedEffectID?
         do {
+            // Admission may suspend while the engine receives a new snapshot.
+            try checkRequiredCatalog(requireCatalog)
             let effect: FedEffectID
             if classification.isMutation {
                 // Lane claim + intent commit are one atomic API on the effect log.
@@ -712,7 +748,8 @@ public actor FedSessionEngine {
                 permit: permit,
                 isMutation: classification.isMutation,
                 frame: frame,
-                preSendCheck: preSendCheck
+                preSendCheck: preSendCheck,
+                requiredCatalog: requireCatalog
             )
         } catch {
             if classification.isMutation {
@@ -759,7 +796,7 @@ public actor FedSessionEngine {
                     try await effectLog.commitTerminal(
                         prepared.effect,
                         disposition: veto.mayHaveArrived ? .ambiguous : .notSent,
-                        code: "fed_pre_send_vetoed"
+                        code: veto.catalogChange == nil ? "fed_pre_send_vetoed" : "fed_catalog_changed"
                     )
                 } catch {
                     await effectLog.noteIndeterminateLoss(prepared.effect)
@@ -772,6 +809,7 @@ public actor FedSessionEngine {
             }
             await admission.release(prepared.permit)
             if veto.mayHaveArrived { throw FedFailure.indeterminateMutation }
+            if let catalogChange = veto.catalogChange { throw catalogChange }
             throw FedPreSendVetoed()
         } catch {
             if prepared.isMutation {
@@ -1413,7 +1451,7 @@ public actor FedSessionEngine {
                 peerIncarnation: negotiation.peerIncarnation,
                 peerFeatures: negotiation.features
             )
-            if catalogTracker.apply(catalog) {
+            if applyCatalog(catalog) {
                 await catalogApplied?()
             }
         case .bye:
@@ -1491,8 +1529,9 @@ public actor FedSessionEngine {
             frameWriteTasks = [Task {
                 guard !cancelledActivities, frameWriteID == id else { return }
                 do {
-                    // No suspension between the caller's check and handoff.
-                    try preSendGate?.checkAndNoteWriteAttempt()
+                    // This task inherits the engine actor. No catalog apply can
+                    // interleave between the stamp check and transport handoff.
+                    try preSendGate?.checkAndNoteWriteAttempt(appliedCatalog: catalogStamp)
                     writeRecord?.noteReachedTransport()
                     do {
                         try await deps.transport.send(bytes)

@@ -84,6 +84,48 @@ public struct FedRemoteCatalog: Sendable, Equatable {
     }
 }
 
+/// Identifies one applied catalog snapshot on one installed session. A new
+/// session or a newly applied snapshot invalidates the stamp even if the
+/// advertised operations are identical.
+public struct FedCatalogStamp: Sendable, Hashable {
+    private let session: UUID
+    private let generation: UInt64
+
+    init(session: UUID, generation: UInt64) {
+        self.session = session
+        self.generation = generation
+    }
+}
+
+/// A point-in-time view of the authenticated remote catalog. Lookups use the
+/// captured snapshot, not subsequent snapshots applied by the session.
+public struct FedAppliedCatalog: Sendable {
+    /// Pass this stamp to a tracked call to require the snapshot used for lookup.
+    public let stamp: FedCatalogStamp
+    private let catalog: FedRemoteCatalog
+
+    init(stamp: FedCatalogStamp, catalog: FedRemoteCatalog) {
+        self.stamp = stamp
+        self.catalog = catalog
+    }
+
+    /// Looks up a management operation, throwing `FedFailure.catalogTargetUnavailable`
+    /// if it is absent from the captured catalog.
+    public func lookupOperation(moduleID: String, method: String) throws -> FedCatalogOperation {
+        guard let operation = catalog.lookup(moduleID: moduleID, operation: method) else {
+            throw FedFailure.catalogTargetUnavailable
+        }
+        return operation
+    }
+}
+
+/// A tracked call required a catalog stamp that no longer matched. No request
+/// bytes from the call were handed to the transport.
+public struct FedCatalogChanged: Error, Sendable, Equatable {
+    /// The catalog stamp required by the caller.
+    public let required: FedCatalogStamp
+}
+
 public enum FedCatalogCodec {
     private static let logger = Logger(subsystem: "io.cortexkit.subcfed", category: "session")
     /// Empty local catalog snapshot body. The Swift peer never advertises tools

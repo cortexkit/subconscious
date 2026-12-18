@@ -595,6 +595,48 @@ final class FedSessionEngineTests: XCTestCase {
 }
 
 extension FedSessionEngineTests {
+    func testCatalogStampMatchPreservesExactWireBytes() async throws {
+        let features = ["mgmt-v1", "effects-v1", FedFramedBodyCodec.feature]
+        let baseline = FedMemoryStateStore()
+        _ = try await baseline.open(localPublicKey: localKey)
+        let directory = try FedStoreUnderTest.temporaryDirectory(removedAfter: self)
+        try FedSQLiteTestSeed.write(try await baseline.snapshot(), in: directory)
+        let checked = FedSQLiteStateStore(directoryURL: directory)
+        let declaration = ",\"payload\":{\"max_bytes\":32}"
+        let (baselineEngine, baselineTransport) = try await framedSession(
+            features: features, declaration: declaration, kind: "query", store: baseline)
+        let (checkedEngine, checkedTransport) = try await framedSession(
+            features: features, declaration: declaration, kind: "query", store: checked)
+        addTeardownBlock {
+            await baselineEngine.disconnect()
+            await checkedEngine.disconnect()
+            try await checked.close()
+        }
+        let proof = try await checkedEngine.appliedCatalog()
+        XCTAssertEqual(try proof.lookupOperation(moduleID: "upload", method: "chunk").payload?.maxBytes, 32)
+        let reread = try await checkedEngine.appliedCatalog()
+        XCTAssertEqual(reread.stamp, proof.stamp, "lookups do not advance the stamp")
+        let policy = try FedAdmissionPolicySnapshot(defaultDeadlineMs: 60_000)
+        for payload: Data? in [nil, Data([0, 255, 42])] {
+            let unchecked = try await baselineEngine.prepareManagementCall(
+                moduleID: "upload", method: "chunk", params: ["offset": .integer(17)], policy: policy, payload: payload)
+            let stamped = try await checkedEngine.prepareManagementCall(
+                moduleID: "upload", method: "chunk", params: ["offset": .integer(17)], policy: policy,
+                payload: payload, retainingOutcome: false, preSendCheck: nil, requiringMutation: false,
+                requireCatalog: proof.stamp)
+            await baselineTransport.clearSent()
+            await checkedTransport.clearSent()
+            try await baselineEngine.dispatchPreparedCall(unchecked)
+            try await checkedEngine.dispatchPreparedCall(stamped)
+            let baselineBytes = await baselineTransport.sent
+            let checkedBytes = await checkedTransport.sent
+            XCTAssertEqual(baselineBytes.count, 1)
+            XCTAssertEqual(checkedBytes, baselineBytes)
+            await baselineEngine.releasePermit(unchecked.permit)
+            await checkedEngine.releasePermit(stamped.permit)
+        }
+    }
+
     func testPreSendAcceptingCheckPreservesExactWireBytesWithAndWithoutPayload() async throws {
         let features = ["mgmt-v1", "effects-v1", FedFramedBodyCodec.feature]
         let baselineStore = FedMemoryStateStore()
@@ -636,13 +678,22 @@ extension FedSessionEngineTests {
     }
 
     func testPreSendVetoAfterPossiblyDeliveredWriteOnReplacementSessionSettlesUncertain() async throws {
+        try await assertLaterWriteRefusal(setCatalogRequirement: false)
+    }
+
+    func testCatalogStampMismatchAfterPossiblyDeliveredWriteSettlesAmbiguous() async throws {
+        try await assertLaterWriteRefusal(setCatalogRequirement: true)
+    }
+
+    private func assertLaterWriteRefusal(setCatalogRequirement: Bool) async throws {
         let features = ["mgmt-v1", "effects-v1"]
         let (engine, transport, store) = try await framedSession(features: features, declaration: "")
         let probe = FedPreSendProbe()
+        let stamp = setCatalogRequirement ? try await engine.appliedCatalog().stamp : nil
         let prepared = try await engine.prepareManagementCall(
             moduleID: "upload", method: "chunk", params: [:],
-            policy: FedAdmissionPolicySnapshot(defaultDeadlineMs: 60_000), retainingOutcome: true,
-            preSendCheck: { probe.check() })
+            policy: FedAdmissionPolicySnapshot(defaultDeadlineMs: 60_000), payload: nil, retainingOutcome: true,
+            preSendCheck: { probe.check() }, requiringMutation: false, requireCatalog: stamp)
         await transport.setFailAfterSend(true)
         do {
             try await engine.dispatchPreparedCall(prepared)
@@ -667,14 +718,15 @@ extension FedSessionEngineTests {
         let establish = Task { try await replacement.establish() }
         try await completeEstablish(transport: replacementTransport, task: establish,
             modulesJSON: #"{"modules":[{"module_id":"upload","management":{"operations":[{"name":"chunk","kind":"mutate"}]}}]}"#)
-        probe.setAllowed(false)
+        if !setCatalogRequirement { probe.setAllowed(false) }
         do {
             try await replacement.dispatchPreparedCall(prepared)
             XCTFail("a resend veto must not report success")
         } catch {
             XCTAssertEqual(error as? FedFailure, .indeterminateMutation)
         }
-        XCTAssertEqual(probe.events, ["check", "check"], "one synchronous check per attempted write")
+        XCTAssertEqual(probe.events, setCatalogRequirement ? ["check"] : ["check", "check"],
+                       "the app's check must not run when the catalog stamp is stale")
         let firstCalls = try await transport.sentFrames().filter { $0.knownType == .call }
         let secondCalls = try await replacementTransport.sentFrames().filter { $0.knownType == .call }
         XCTAssertEqual(firstCalls.count, 1)

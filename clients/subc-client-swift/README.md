@@ -165,14 +165,28 @@ do {
 }
 ```
 
-- `callManagementTracked` takes the same arguments as `callManagement` and
-  behaves the same way (admission, retries, which `FedFailure` each outcome
-  maps to). It returns `FedTrackedCallResult` (the body plus the effect id,
-  which is nil for a successful read-only query) and throws
+- Without `requireCatalog`, `callManagementTracked` takes the same arguments
+  as `callManagement` and behaves the same way (admission, retries, which
+  `FedFailure` each outcome maps to). It returns `FedTrackedCallResult` (the
+  body plus the effect id, which is nil for a successful read-only query) and throws
   `FedTrackedCallError`, which carries the unchanged error (`underlying`, or
   `failure` when it is a `FedFailure`) and the effect id. `effect` is nil for
   a read-only query and for a call refused before an effect id was assigned;
   such a call left nothing to recover.
+- To require the catalog you validated an operation against, call
+  `let catalog = try await client.appliedCatalog()`, look up the operation
+  with `catalog.lookupOperation(moduleID:method:)`, and pass
+  `requireCatalog: catalog.stamp` to the tracked call. Every accepted snapshot
+  (including one with identical operations) and every new session invalidates
+  the old stamp. The SDK checks it at preparation and again just before the
+  write, before invoking `preSendCheck`. An underlying `FedCatalogChanged`
+  error means no request bytes were written and the SDK did not retry. A query
+  or a mutation refused at preparation has no effect id or stored outcome; a
+  mutation refused at its first write attempt has an effect id and
+  `settledOutcome(of:)` reports `mutationNotSent(code: "fed_catalog_changed")`.
+  If an earlier write attempt may already have reached the transport, the
+  outcome is instead indeterminate. This is a point-in-time check: an update
+  applied after the final check while the frame is being written is not caught.
 - `settledOutcome(of:)` reads the retained disposition and outcome:
   the body for a result the module recorded, `FedFailure.moduleError` with the
   module's code, message and detail for a refusal the module recorded (only

@@ -1316,6 +1316,16 @@ public actor SubcFedClient {
         return try await session.engine.lookupOperation(moduleID: moduleID, method: method)
     }
 
+    /// Captures the active session's applied catalog and its stamp together.
+    /// Throws `FedFailure.disconnected` if there is no active session.
+    public func appliedCatalog() async throws -> FedAppliedCatalog {
+        try await checkStateStoreLifetime()
+        guard let session = activeSession else { throw FedFailure.disconnected }
+        let catalog = try await session.engine.appliedCatalog()
+        guard isCurrentSession(session) else { throw FedFailure.disconnected }
+        return catalog
+    }
+
     /// Issues one management call. Params must already be a strict FedJSONObject;
     /// invalid values never reach this method from the worker adapter.
     /// `preSendCheck` runs synchronously on the session executor immediately
@@ -1398,12 +1408,19 @@ public actor SubcFedClient {
     /// in the state store for at most seven days after it settles; the
     /// 256-row limit can remove it sooner (see `FedOutcomeRetention`).
     ///
-    /// Retries, admission and the mapping of outcomes to errors are those of
-    /// `callManagement`; only the error is wrapped.
+    /// Without `requireCatalog`, retries, admission and the mapping of outcomes
+    /// to errors are those of `callManagement`; only the error is wrapped.
+    /// Pass a stamp from `appliedCatalog()` to require the catalog used to
+    /// validate the operation. The stamp is checked at preparation and again
+    /// immediately before writing, before `preSendCheck` runs. A mismatch before
+    /// the first write throws `FedCatalogChanged` as the underlying error and
+    /// is not retried. The check is point-in-time: an update applied after the
+    /// final check while the frame is being written is not caught.
     public func callManagementTracked(
         method: String,
         params: FedJSONObject,
-        preSendCheck: (@Sendable () -> Bool)? = nil
+        preSendCheck: (@Sendable () -> Bool)? = nil,
+        requireCatalog: FedCatalogStamp? = nil
     ) async throws -> FedTrackedCallResult {
         do {
             try await checkStateStoreLifetime()
@@ -1413,30 +1430,38 @@ public actor SubcFedClient {
         guard let target = defaultManagementTarget else {
             throw FedTrackedCallError(effect: nil, underlying: FedFailure.catalogTargetUnavailable)
         }
-        return try await callManagementTracked(target: target, method: method, params: params, preSendCheck: preSendCheck)
+        return try await callManagementTracked(
+            target: target, method: method, params: params, preSendCheck: preSendCheck, requireCatalog: requireCatalog
+        )
     }
 
     /// Tracked form of `callManagement(target:method:params:)`; see
-    /// ``callManagementTracked(method:params:)``.
+    /// ``callManagementTracked(method:params:preSendCheck:requireCatalog:)``.
     public func callManagementTracked(
         target: FedManagementTarget,
         method: String,
         params: FedJSONObject,
-        preSendCheck: (@Sendable () -> Bool)? = nil
+        preSendCheck: (@Sendable () -> Bool)? = nil,
+        requireCatalog: FedCatalogStamp? = nil
     ) async throws -> FedTrackedCallResult {
-        try await callManagementTrackedImpl(target: target, method: method, params: params, payload: nil, preSendCheck: preSendCheck)
+        try await callManagementTrackedImpl(
+            target: target, method: method, params: params, payload: nil, preSendCheck: preSendCheck, requireCatalog: requireCatalog
+        )
     }
 
     /// Tracked form of `callManagement(target:method:params:payload:)`; see
-    /// ``callManagementTracked(method:params:)``.
+    /// ``callManagementTracked(method:params:preSendCheck:requireCatalog:)``.
     public func callManagementTracked(
         target: FedManagementTarget,
         method: String,
         params: FedJSONObject,
         payload: Data,
-        preSendCheck: (@Sendable () -> Bool)? = nil
+        preSendCheck: (@Sendable () -> Bool)? = nil,
+        requireCatalog: FedCatalogStamp? = nil
     ) async throws -> FedTrackedCallResult {
-        try await callManagementTrackedImpl(target: target, method: method, params: params, payload: payload, preSendCheck: preSendCheck)
+        try await callManagementTrackedImpl(
+            target: target, method: method, params: params, payload: payload, preSendCheck: preSendCheck, requireCatalog: requireCatalog
+        )
     }
 
     private func callManagementTrackedImpl(
@@ -1444,7 +1469,8 @@ public actor SubcFedClient {
         method: String,
         params: FedJSONObject,
         payload: Data?,
-        preSendCheck: (@Sendable () -> Bool)?
+        preSendCheck: (@Sendable () -> Bool)?,
+        requireCatalog: FedCatalogStamp?
     ) async throws -> FedTrackedCallResult {
         var assigned: FedEffectID?
         do {
@@ -1455,6 +1481,7 @@ public actor SubcFedClient {
                 payload: payload,
                 preSendCheck: preSendCheck,
                 retainingOutcome: true,
+                requireCatalog: requireCatalog,
                 onEffectAssigned: { assigned = $0 }
             )
             return FedTrackedCallResult(body: body, effect: assigned)
@@ -1471,6 +1498,8 @@ public actor SubcFedClient {
     /// settle it as possibly delivered.
     /// A first-write veto is retained as `mutationNotSent` with code
     /// `fed_pre_send_vetoed`, rather than the immediate `FedPreSendVetoed` error.
+    /// A first-write catalog mismatch is retained as `mutationNotSent` with
+    /// code `fed_catalog_changed`, rather than the immediate `FedCatalogChanged`.
     /// A mutation whose session ended before its request was written is
     /// retained as `mutationNotSent` with code `session_lost_before_write`.
     ///
@@ -1578,6 +1607,7 @@ public actor SubcFedClient {
         preSendCheck: (@Sendable () -> Bool)?,
         retainingOutcome: Bool,
         requiredSession: FedSessionEngine? = nil,
+        requireCatalog: FedCatalogStamp? = nil,
         onEffectAssigned: (FedEffectID) -> Void
     ) async throws -> Data {
         try await checkStateStoreLifetime()
@@ -1634,7 +1664,8 @@ public actor SubcFedClient {
                 payload: payload,
                 retainingOutcome: retainingOutcome,
                 preSendCheck: preSendCheck,
-                requiringMutation: requiredSession != nil
+                requiringMutation: requiredSession != nil,
+                requireCatalog: requireCatalog
             )
         } catch let failure as FedPreparedEffectFailure {
             onEffectAssigned(failure.effect)

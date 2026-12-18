@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `appliedCatalog()` and an opt-in `requireCatalog` stamp on tracked management calls. A stale stamp refuses the request before writing, without running the app's pre-send check; a mutation refused at its first write attempt retains `fed_catalog_changed` as a not-sent outcome.
 - Show the first 12 hexadecimal digits of the target key when a registry name is unsafe to display in a pairing batch.
 
 - Reject present null or non-positive ask revision fields and null or negative update timestamps; omitted fields remain nil.

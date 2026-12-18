@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.6
+
+- Refuse manifests at HELLO when a display name, module name, operation title, or group title contains a line or paragraph separator or a disallowed invisible formatting character. The same characters are no longer accepted in federated peer names.
+
 ## 0.40.5
 
 - Add a presence request for any paired device, and let the reply name the device that answered. Existing device-route requests and replies still work.

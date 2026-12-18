@@ -162,7 +162,7 @@ impl ShortcutFixture {
                         confirms.admit_with_shortcut(
                             &module.ctx,
                             frame(FrameType::Request, 91, serde_json::json!({})),
-                            "target".into(),
+                            "target",
                             true,
                             OperatorConfirmRequest::new(
                                 "secret confirm summary",
@@ -170,7 +170,7 @@ impl ShortcutFixture {
                                 module.epoch,
                             ),
                             binding,
-                            PromptNames::default(),
+                            PromptNames::new("target", None, None),
                             Some(context),
                             None,
                             None,

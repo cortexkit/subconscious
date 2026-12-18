@@ -4,7 +4,7 @@
 //! an egress send holds either lock while waiting.
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,6 +12,7 @@ use std::{
 
 use subc_protocol::{
     error_codes,
+    manifest::{is_display_safe_char, validate_display_name},
     session::{OperatorConfirmReply, OperatorConfirmRequest},
     ErrorBody, Flags, FrameType, Principal, Priority,
 };
@@ -582,23 +583,42 @@ fn principal_label(principal: &Principal) -> String {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct PromptNames<'a> {
-    pub(crate) requester: Option<&'a str>,
-    pub(crate) opener: Option<&'a str>,
+    requester: Option<&'a str>,
+    opener_display_name: Option<&'a str>,
+}
+
+const GENERIC_MODULE_PROMPT_NAME: &str = "a module";
+
+impl<'a> PromptNames<'a> {
+    pub(crate) fn new(
+        requester_id: &'a str,
+        requester_display_name: Option<&'a str>,
+        opener_display_name: Option<&'a str>,
+    ) -> Self {
+        Self {
+            requester: module_prompt_name(requester_id, requester_display_name),
+            opener_display_name,
+        }
+    }
+
+    pub(crate) fn asked_by(&self) -> &'a str {
+        self.requester.unwrap_or(GENERIC_MODULE_PROMPT_NAME)
+    }
+}
+
+fn module_prompt_name<'a>(module_id: &'a str, display_name: Option<&'a str>) -> Option<&'a str> {
+    display_name.or_else(|| {
+        validate_display_name(module_id)
+            .is_ok()
+            .then_some(module_id)
+    })
 }
 
 pub(crate) fn valid_summary(summary: &str) -> bool {
-    let count = summary.chars().count();
-    (1..=200).contains(&count)
-        && !summary.starts_with(char::is_whitespace)
-        && !summary.ends_with(char::is_whitespace)
-        && !summary.chars().any(|c| {
-            c.is_control()
-                || matches!(c,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}' |
-            '\u{2060}'..='\u{2069}' | '\u{feff}')
-        })
+    summary.trim() == summary
+        && (1..=200).contains(&summary.chars().count())
+        && summary.chars().all(is_display_safe_char)
 }
 
 const MODULE_CONTROL_GRANT_LIFETIME: Duration = Duration::from_secs(30 * 60);
@@ -731,6 +751,7 @@ struct State {
     limits: OperatorLimits,
     queue: VecDeque<Arc<Request>>,
     modules: HashMap<String, u64>,
+    warned_display_ids: HashSet<String>,
     backoff: HashMap<(String, String), Instant>,
     cooldown_clock: CooldownClock,
     /// Recent person declines of privileged requests, oldest first.
@@ -746,6 +767,17 @@ struct State {
     phones: HashMap<u64, phone::Pending>,
     #[cfg(test)]
     deliveries: usize,
+}
+
+impl State {
+    fn warn_unsuitable_display_id_once(&mut self, module_id: &str) {
+        if self.warned_display_ids.insert(module_id.to_owned()) {
+            tracing::warn!(
+                module_id = %module_id.escape_default(),
+                "module ID is not fit for display in an operator confirmation"
+            );
+        }
+    }
 }
 
 pub(crate) struct OperatorConfirms {
@@ -779,6 +811,7 @@ impl Default for OperatorConfirms {
                 limits: OperatorLimits::default(),
                 queue: VecDeque::new(),
                 modules: HashMap::new(),
+                warned_display_ids: HashSet::new(),
                 backoff: HashMap::new(),
                 cooldown_clock: Arc::new(Instant::now),
                 declines: HashMap::new(),
@@ -866,11 +899,11 @@ impl OperatorConfirms {
         self.admit_with_shortcut(
             ctx,
             frame,
-            module_id,
+            &module_id,
             nonce_proven,
             request,
             binding,
-            PromptNames::default(),
+            PromptNames::new(&module_id, None, None),
             None,
             None,
             None,
@@ -883,7 +916,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: Frame,
-        module_id: String,
+        module_id: &str,
         nonce_proven: bool,
         request: OperatorConfirmRequest,
         binding: Option<&RouteBinding>,
@@ -911,14 +944,14 @@ impl OperatorConfirms {
             Some(Outcome::unavailable("app_only"))
         } else if let Some(until) = state
             .backoff
-            .get(&(module_id.clone(), principal.clone()))
+            .get(&(module_id.to_owned(), principal.clone()))
             .copied()
             .filter(|_| shortcut.is_none())
         {
             Some(Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(until - now)))
         } else if shortcut.is_none() && phone.is_none() && state.stuck {
             Some(Outcome::unavailable("provider_stuck"))
-        } else if state.modules.contains_key(&module_id) {
+        } else if state.modules.contains_key(module_id) {
             Some(Outcome::unavailable("module_limit"))
         } else if shortcut.is_none() && phone.is_none() && state.queue.len() >= 4 {
             Some(Outcome::unavailable("queue_full"))
@@ -927,7 +960,7 @@ impl OperatorConfirms {
         };
         if let Some(outcome) = refusal {
             audit(
-                &module_id,
+                module_id,
                 &request.summary,
                 &principal,
                 &outcome,
@@ -939,10 +972,18 @@ impl OperatorConfirms {
             return vec![outcome.frame(&frame)];
         }
         let binding = binding.expect("permission checked");
-        let requester = names.requester.unwrap_or(&module_id);
+        if names.requester.is_none() {
+            state.warn_unsuitable_display_id_once(module_id);
+        }
+        let requester = names.asked_by();
         let opener = match &binding.principal {
             Principal::Direct => "a local program",
-            Principal::Reserved { module_id } => names.opener.unwrap_or(module_id),
+            Principal::Reserved { module_id } => {
+                module_prompt_name(module_id, names.opener_display_name).unwrap_or_else(|| {
+                    state.warn_unsuitable_display_id_once(module_id);
+                    GENERIC_MODULE_PROMPT_NAME
+                })
+            }
             Principal::Unverified => unreachable!(),
         };
         state.next_id += 1;
@@ -952,7 +993,7 @@ impl OperatorConfirms {
                 "approve a request from {requester}: {} (requested by {opener})",
                 request.summary
             ),
-            module_id,
+            module_id: module_id.to_owned(),
             summary: request.summary,
             principal,
             gate_presence: false,

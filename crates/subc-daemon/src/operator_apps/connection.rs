@@ -1384,11 +1384,14 @@ impl ControlHandler {
                         && (trusted_opener || (routine_direct && direct && stamp.is_none())))
                     .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
                 });
-                let asked_by = registration
-                    .manifest
-                    .display_name
-                    .as_deref()
-                    .unwrap_or(&module_id);
+                let names = PromptNames::new(
+                    &module_id,
+                    registration.manifest.display_name.as_deref(),
+                    opener_display_name
+                        .as_deref()
+                        .filter(|_| same_binding.is_some()),
+                );
+                let asked_by = names.asked_by();
                 let phone = binding.and_then(|binding| {
                     PhoneContext::from_route(binding, asked_by, &self.forwarding, &self.registry)
                 });
@@ -1404,16 +1407,11 @@ impl ControlHandler {
                 confirms.admit_with_shortcut(
                     ctx,
                     frame,
-                    module_id,
+                    &module_id,
                     nonce_proven,
                     request,
                     binding,
-                    PromptNames {
-                        requester: registration.manifest.display_name.as_deref(),
-                        opener: opener_display_name
-                            .as_deref()
-                            .filter(|_| same_binding.is_some()),
-                    },
+                    names,
                     shortcut,
                     phone,
                     any_device,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.163
+
+- Built with subc-daemon 0.68.10 and subc-protocol 0.40.6: confirmation prompts show only single-line, printable summaries and module names.
+
 ## 0.24.162
 
 - Built with subc-daemon 0.68.9: a route.open refusal log line names the role the caller asked for.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.10
+
+- Apply the same single-line text rules to confirmation summaries and module names. When there is no display name and the module ID is unsuitable for display, the prompt shows `a module`.
+
 ## 0.68.9
 
 - A route.open refusal log line names the role the caller asked for.

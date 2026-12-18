@@ -894,7 +894,7 @@ impl std::error::Error for DisplayNameError {}
 /// Validates display text without trimming or truncating it.
 ///
 /// Names contain 1–40 Unicode scalar values, are already trimmed, and contain
-/// neither Unicode Cc controls nor bidi formatting characters.
+/// only characters accepted by [`is_display_safe_char`].
 pub fn validate_display_name(value: &str) -> Result<(), DisplayNameError> {
     if value.trim() != value || !(1..=40).contains(&value.chars().count()) {
         return Err(DisplayNameError(
@@ -930,13 +930,26 @@ pub(crate) fn validate_plain_text(value: &str, max: usize) -> Result<(), Display
             "text length is outside the permitted bounds",
         ));
     }
-    if value.chars().any(|ch| {
-        ch.is_control()
-            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) {
-        return Err(DisplayNameError("must not contain control or bidi formatting characters"));
+    if !value.chars().all(is_display_safe_char) {
+        return Err(DisplayNameError(
+            "must not contain control characters, line or paragraph separators, or invisible formatting characters",
+        ));
     }
     Ok(())
+}
+
+/// Checks a character for use in single-line display text.
+///
+/// Rejects Unicode control characters (category Cc), plus U+061C, U+180E,
+/// U+200B–U+200F, U+2028–U+202E, U+2060–U+206F, U+FEFF, and U+FFF9–U+FFFB.
+/// Callers enforce their own length and trimming rules.
+pub fn is_display_safe_char(ch: char) -> bool {
+    !ch.is_control()
+        && !matches!(
+            ch,
+            '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        )
 }
 
 /// Checks the display name before HELLO decoding, retaining malformed-field context.
@@ -3833,6 +3846,34 @@ mod tests {
             accepted.is_empty(),
             "invalid display names accepted: {accepted:?}"
         );
+    }
+
+    #[test]
+    fn hello_display_names_refuse_invisible_formatting_and_line_separators() {
+        let forbidden = [0x061c, 0x180e, 0xfeff]
+            .into_iter()
+            .chain(0x200b..=0x200f)
+            .chain(0x2028..=0x202e)
+            .chain(0x2060..=0x206f)
+            .chain(0xfff9..=0xfffb);
+        let accepted: Vec<_> = forbidden
+            .filter(|&code| {
+                let name = format!("a{}b", char::from_u32(code).unwrap());
+                validate_hello_display_name(&json!({"manifest": {"display_name": name}})).is_ok()
+            })
+            .map(|code| format!("U+{code:04X}"))
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "forbidden characters accepted: {accepted:?}"
+        );
+
+        for name in ["Tools 🛠", "Café", "設定", "שלום", "مرحبا"] {
+            assert!(
+                validate_hello_display_name(&json!({"manifest": {"display_name": name}})).is_ok(),
+                "{name:?}"
+            );
+        }
     }
 
     #[test]

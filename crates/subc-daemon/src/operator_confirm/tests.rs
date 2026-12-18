@@ -607,6 +607,63 @@ async fn module_prompt_falls_back_to_id_without_display_name() {
 }
 
 #[tokio::test]
+async fn module_prompt_uses_generic_name_for_unsuitable_module_id() {
+    let (dispatch, messages) = log_capture();
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+    let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+    let id = "rec\u{202e}ords";
+    let mut module = f.module(id, 1, "nonce").await;
+    provider.release();
+
+    for (corr, opener) in [(4, "a local program"), (5, "a module")] {
+        if corr == 5 {
+            f.forwarding.inject_operator_principal(
+                module.key,
+                Principal::Reserved {
+                    module_id: id.into(),
+                },
+            );
+        }
+        assert!(f.request(&module, corr, "write a record").await.is_empty());
+        assert_eq!(
+            event(&mut events).await,
+            Event::Shown(format!(
+                "approve a request from a module: write a record (requested by {opener})"
+            ))
+        );
+        assert_eq!(event(&mut events).await, Event::Returned);
+        assert_eq!(receive(&mut module.rx).await.header.ty, FrameType::Response);
+    }
+    assert_eq!(
+        messages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message.contains("module ID is not fit for display"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn summary_rejects_invisible_formatting_and_preserves_visible_unicode() {
+    let accepted: Vec<_> = ['\u{061c}', '\u{180e}', '\u{206f}', '\u{fff9}']
+        .into_iter()
+        .filter(|ch| valid_summary(&format!("a{ch}b")))
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "forbidden characters accepted: {accepted:?}"
+    );
+    for summary in ["Open 🛠", "Préparer un café", "設定を開く", "שלום", "مرحبا"]
+    {
+        assert!(valid_summary(summary), "{summary:?}");
+    }
+}
+
+#[tokio::test]
 async fn route_close_withdraws_and_discards_late_provider_error() {
     let (dispatch, messages) = log_capture();
     let _guard = tracing::dispatcher::set_default(&dispatch);

@@ -27,8 +27,12 @@ use super::{
 };
 use crate::{
     bootstrap::{
-        account_jwt::HANDOFF_FAMILIES, config::BrokerConfig, federation_account, plane::NatsBroker,
-        store::Store, Ready,
+        account_jwt::HANDOFF_FAMILIES,
+        config::BrokerConfig,
+        federation_account,
+        plane::{NatsBroker, Reconnect},
+        store::Store,
+        Ready,
     },
     credentials::{
         issue::{sign_user_jwt, UserJwtRequest},
@@ -197,11 +201,19 @@ async fn connect(
         )
         .await
         .map_err(|error| error.to_string())?;
-        let (client, _) = broker
-            .connect(&signed.jwt, &user, USER_NAME, broadcast::channel(1).0)
+        // The mover's connection lives as long as the mover and rides out local server
+        // restarts; the renewal task below keeps its JWT current.
+        let open = broker
+            .connect(
+                &signed.jwt,
+                &user,
+                USER_NAME,
+                Reconnect::Unlimited,
+                broadcast::channel(1).0,
+            )
             .await
             .map_err(|error| error.to_string())?;
-        let js = jetstream::new(client);
+        let js = jetstream::new(open.client);
         let inbox_floor = ensure_inbox(&js, &machine, &sources, |floor| {
             Journal::open(&journal_path(store, &machine))
                 .and_then(|journal| journal.initialize_inbox_prefix(floor))

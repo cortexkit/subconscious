@@ -510,7 +510,12 @@ impl Broker for FakeBroker {
         Ok(Arc::new(self.clone()))
     }
 
-    async fn connect_box(&self, _jwt: &str, _user: &str) -> Result<Arc<dyn BoxPlane>, PlaneError> {
+    async fn connect_box(
+        &self,
+        _jwt: &str,
+        _user: &str,
+        _reconnect: bootstrap::plane::Reconnect,
+    ) -> Result<Arc<dyn BoxPlane>, PlaneError> {
         self.calls.lock().unwrap().push("connect_box".to_string());
         Err(PlaneError::new("the fake broker holds no box account"))
     }

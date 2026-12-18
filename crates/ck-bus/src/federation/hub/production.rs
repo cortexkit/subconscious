@@ -5,13 +5,18 @@
 //! Those users (one in the hub system account, one in the hub account) get nkeys
 //! generated in memory once per process, never written anywhere. Each connection
 //! presents a freshly signed 15-minute JWT and is reused for at most 10 minutes, then
-//! replaced by a new one, so no JWT is ever renewed in place and the vault signs at
-//! most a few times an hour for them.
+//! released by a timer and replaced by a new one on the next request, so no JWT is
+//! ever renewed in place and the vault signs at most a few times an hour for them.
+//! A connection that loses its link tries one reconnect and then ends, since nothing
+//! would renew the JWT it presents.
 
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Weak,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -39,7 +44,10 @@ use super::{
 use crate::{
     bootstrap::{
         config::NATS_URL_ENV,
-        plane::{apply_account_jwt, reconcile_stream_config, NatsBroker, NatsSystem, SystemPlane},
+        plane::{
+            apply_account_jwt, reconcile_stream_config, NatsBroker, NatsSystem, OpenClient,
+            Reconnect, SystemPlane,
+        },
         Ready,
     },
     credentials::{nkey::NkeyRole, roots::RootCredential, Credentials},
@@ -101,27 +109,59 @@ pub struct NatsHubServer {
     credentials: Arc<Credentials>,
     system_user: OnceCell<String>,
     admin_user: OnceCell<String>,
-    system_connection: Mutex<Option<Cached>>,
-    admin_connection: Mutex<Option<Cached>>,
+    system_connection: Slot,
+    admin_connection: Slot,
+    /// Numbers each cached connection, so a release timer removes only the connection it
+    /// was started for and never one that has since replaced it.
+    generations: AtomicU64,
 }
+
+/// One cached connection, shared with the timer that releases it.
+type Slot = Arc<Mutex<Option<Cached>>>;
 
 /// An open connection, the account it signed into, and when.
 struct Cached {
-    client: async_nats::Client,
+    open: OpenClient,
     account: String,
-    opened: std::time::Instant,
+    opened: tokio::time::Instant,
+    generation: u64,
 }
 
 /// How long a connection is reused: well inside its JWT's 15 minutes, after which the
 /// server would close it.
-const CONNECTION_REUSE: Duration = Duration::from_secs(10 * 60);
+pub(crate) const CONNECTION_REUSE: Duration = Duration::from_secs(10 * 60);
 
 impl Cached {
     fn usable(&self, account: &str) -> bool {
         self.account == account
             && self.opened.elapsed() < CONNECTION_REUSE
-            && self.client.connection_state() == async_nats::connection::State::Connected
+            && self.open.client.connection_state() == async_nats::connection::State::Connected
     }
+}
+
+/// Drops the cache's handle on connection `generation` when it reaches its reuse limit,
+/// unless a newer connection has replaced it by then. The connection then closes as
+/// soon as no request still holds a clone, minutes before its JWT expires, so an idle
+/// connection never outlives its credential. Waiting for the next request to notice
+/// the age is not enough: the hub-account connection can sit idle for days.
+fn release_at_reuse_limit(
+    slot: Weak<Mutex<Option<Cached>>>,
+    generation: u64,
+    at: tokio::time::Instant,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep_until(at).await;
+        let Some(slot) = slot.upgrade() else {
+            return;
+        };
+        let mut cached = slot.lock().await;
+        if cached
+            .as_ref()
+            .is_some_and(|open| open.generation == generation)
+        {
+            *cached = None;
+        }
+    });
 }
 
 impl NatsHubServer {
@@ -131,8 +171,9 @@ impl NatsHubServer {
             credentials,
             system_user: OnceCell::new(),
             admin_user: OnceCell::new(),
-            system_connection: Mutex::new(None),
-            admin_connection: Mutex::new(None),
+            system_connection: Arc::new(Mutex::new(None)),
+            admin_connection: Arc::new(Mutex::new(None)),
+            generations: AtomicU64::new(0),
         }
     }
 
@@ -174,7 +215,7 @@ impl NatsHubServer {
             .as_ref()
             .filter(|open| open.usable(&record.system_account))
         {
-            return Ok(NatsSystem::from_client(open.client.clone()));
+            return Ok(NatsSystem::from_client(open.open.client.clone()));
         }
         let user = self
             .system_user
@@ -190,12 +231,13 @@ impl NatsHubServer {
                 system_user_permissions(&user),
             )
             .await?;
-        let client = self.connect(&jwt, &user, "ckbus-hub-system").await?;
-        *cached = Some(Cached {
-            client: client.clone(),
-            account: record.system_account.clone(),
-            opened: std::time::Instant::now(),
-        });
+        let open = self.connect(&jwt, &user, "ckbus-hub-system").await?;
+        let client = self.cache(
+            &self.system_connection,
+            &mut cached,
+            open,
+            &record.system_account,
+        );
         Ok(NatsSystem::from_client(client))
     }
 
@@ -206,7 +248,7 @@ impl NatsHubServer {
             .as_ref()
             .filter(|open| open.usable(&record.hub_account))
         {
-            return Ok(open.client.clone());
+            return Ok(open.open.client.clone());
         }
         let user = self
             .admin_user
@@ -222,27 +264,61 @@ impl NatsHubServer {
                 admin_user_permissions(&user),
             )
             .await?;
-        let client = self.connect(&jwt, &user, "ckbus-hub-admin").await?;
-        *cached = Some(Cached {
-            client: client.clone(),
-            account: record.hub_account.clone(),
-            opened: std::time::Instant::now(),
-        });
-        Ok(client)
+        let open = self.connect(&jwt, &user, "ckbus-hub-admin").await?;
+        Ok(self.cache(
+            &self.admin_connection,
+            &mut cached,
+            open,
+            &record.hub_account,
+        ))
     }
 
-    async fn connect(
+    /// Stores a new connection in `cached` (the locked contents of `slot`), starts the
+    /// timer that releases it at its reuse limit, and returns a handle for the caller.
+    fn cache(
         &self,
-        jwt: &str,
-        user: &str,
-        name: &str,
-    ) -> Result<async_nats::Client, String> {
+        slot: &Slot,
+        cached: &mut Option<Cached>,
+        open: OpenClient,
+        account: &str,
+    ) -> async_nats::Client {
+        let client = open.client.clone();
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
+        let opened = tokio::time::Instant::now();
+        *cached = Some(Cached {
+            open,
+            account: account.to_owned(),
+            opened,
+            generation,
+        });
+        release_at_reuse_limit(Arc::downgrade(slot), generation, opened + CONNECTION_REUSE);
+        client
+    }
+
+    /// Nothing renews the JWT these connections present, so a lost connection gets one
+    /// reconnect and then ends; the next request opens a fresh one.
+    async fn connect(&self, jwt: &str, user: &str, name: &str) -> Result<OpenClient, String> {
         let (server_errors, _) = broadcast::channel(16);
         NatsBroker::new(self.url.clone(), self.credentials.clone())
-            .connect(jwt, user, name, server_errors)
+            .connect(jwt, user, name, Reconnect::Once, server_errors)
             .await
-            .map(|(client, _)| client)
             .map_err(|error| error.message)
+    }
+
+    /// The cached hub-account connection and the user it signed in as, if one is cached.
+    #[cfg(test)]
+    #[allow(dead_code)] // Used by the hub connection tests in tests/nats_federation_rig.rs.
+    pub(crate) async fn cached_admin(&self) -> Option<(String, OpenClient)> {
+        let cached = self.admin_connection.lock().await;
+        let open = &cached.as_ref()?.open;
+        Some((
+            self.admin_user.get()?.clone(),
+            OpenClient {
+                client: open.client.clone(),
+                connections: open.connections.clone(),
+                gave_up: open.gave_up.clone(),
+            },
+        ))
     }
 }
 

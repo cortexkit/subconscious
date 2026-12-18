@@ -185,7 +185,14 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
     )
     .await
     .unwrap();
-    let box_plane = broker.connect_box(&box_jwt.jwt, &box_user).await.unwrap();
+    let box_plane = broker
+        .connect_box(
+            &box_jwt.jwt,
+            &box_user,
+            bootstrap::plane::Reconnect::Unlimited,
+        )
+        .await
+        .unwrap();
     box_plane.ensure_census(&names).await.unwrap();
     let ready = Arc::new(Ready {
         orphaned_module_durables: 0,

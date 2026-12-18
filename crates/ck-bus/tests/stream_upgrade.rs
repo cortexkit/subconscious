@@ -378,9 +378,10 @@ impl Broker for FiveStreamBroker {
         &self,
         jwt: &str,
         user_public: &str,
+        reconnect: bootstrap::plane::Reconnect,
     ) -> Result<Arc<dyn BoxPlane>, PlaneError> {
         Ok(Arc::new(FiveStreamBox(
-            self.0.connect_box(jwt, user_public).await?,
+            self.0.connect_box(jwt, user_public, reconnect).await?,
         )))
     }
 }

@@ -26,7 +26,7 @@ use crate::{
     bootstrap::{
         account_jwt::{decode_claims, prune_revocations, revocations, sign_account_jwt},
         account_jwt::{AccountClaims, HandoffService},
-        plane::{apply_account_jwt, Broker, SystemPlane},
+        plane::{apply_account_jwt, Broker, Reconnect, SystemPlane},
         store::{AccountFile, AccountRecord, Store},
     },
     credentials::{
@@ -91,8 +91,10 @@ pub async fn provision_fedout(
         )
         .await
         .map_err(|error| error.to_string())?;
+        // A one-off user whose key is forgotten below: a client still reconnecting
+        // after that could never sign a nonce again.
         let plane = broker
-            .connect_box(&signed.jwt, &user)
+            .connect_box(&signed.jwt, &user, Reconnect::Once)
             .await
             .map_err(|error| error.message)?;
         plane

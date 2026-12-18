@@ -300,7 +300,7 @@ async fn probe_with(
     .expect("bus-module user JWT");
     let broker = NatsBroker::new(plane.server.url.clone(), credentials.clone());
     let box_plane = broker
-        .connect_box(&jwt.jwt, &user)
+        .connect_box(&jwt.jwt, &user, bootstrap::plane::Reconnect::Unlimited)
         .await
         .unwrap_or_else(|error| panic!("the bus-module user connects: {error}"));
     let link = box_plane

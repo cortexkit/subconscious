@@ -1195,7 +1195,7 @@ mod leaf_link {
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::{TcpListener, TcpStream},
         process::{Child, Command},
-        sync::mpsc,
+        sync::{mpsc, watch},
         task::JoinHandle,
         time::timeout,
     };
@@ -1209,13 +1209,14 @@ mod leaf_link {
             plane::{LeafLink, NatsSystem, SystemPlane},
             store::Store,
         },
-        credentials::{roots::RootCredential, Credentials},
+        credentials::{nkey::NkeyRole, roots::RootCredential, Credentials},
         federation::{
             hub::{
                 area::{HubArea, HubDeps, HubFiles, HubTiming},
                 conf::admin_url,
                 issue_code,
-                production::NatsHubServer,
+                jwt::{admin_user_permissions, sign_claims, UserJwt},
+                production::{NatsHubServer, CONNECTION_REUSE},
                 record::HubRecord,
                 seams::{HubServer, HubStream, OwnMachine, PairedDevices},
                 streams::config_for,
@@ -1372,6 +1373,173 @@ mod leaf_link {
             );
             assert_eq!(kv.get("probe").await.unwrap().unwrap().as_ref(), b"keep");
         }
+    }
+
+    /// A hub server holding one account with JetStream, and ck-bus's hub seam signing
+    /// into it with that account's key as its hub-account root.
+    struct AdminRig {
+        _server: Server,
+        hub: NatsHubServer,
+        credentials: Arc<Credentials>,
+        vault: Arc<KeyVault>,
+        record: HubRecord,
+    }
+
+    async fn admin_rig(root: &Path) -> AdminRig {
+        let operator = Operator::new("hub");
+        let account = Account::new("hub-user", true);
+        let mut server = Server::configure(
+            &nats_server_bin(),
+            root,
+            "hub",
+            "hub",
+            &operator,
+            &[&account],
+            Resolver::Memory,
+            "",
+        );
+        server.start().await;
+        let vault = Arc::new(KeyVault::default());
+        vault.mint(
+            &RootCredential::BusHubAccount.credential_id().unwrap(),
+            KeyPair::from_seed(&account.kp.seed().unwrap()).unwrap(),
+        );
+        let credentials = Arc::new(Credentials::new(vault.clone()));
+        AdminRig {
+            hub: NatsHubServer::new(server.url(), credentials.clone()),
+            _server: server,
+            credentials,
+            vault,
+            record: HubRecord {
+                hub_account: account.public_key(),
+                operator_public: String::new(),
+                operator_key_id: String::new(),
+                account_key_id: String::new(),
+                tls_key_id: String::new(),
+                system_account: String::new(),
+                cert_der: vec![],
+                spki_sha256: String::new(),
+                issued: Default::default(),
+                removed: Default::default(),
+                revocations: Default::default(),
+                revocations_pushed: true,
+            },
+        }
+    }
+
+    /// Waits until the client behind `connections` has ended, which drops the sender.
+    async fn ended(connections: &mut watch::Receiver<u64>) {
+        while connections.changed().await.is_ok() {}
+    }
+
+    #[tokio::test]
+    #[ignore = "needs real nats-server"]
+    async fn hub_closes_an_idle_admin_connection_at_its_reuse_limit() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let rig = admin_rig(root.path()).await;
+        rig.hub.ensure_streams(&rig.record, &[]).await.unwrap();
+        // The test keeps no client handle, which would hold the connection open.
+        let (_, open) = rig.hub.cached_admin().await.expect("a cached connection");
+        let mut connections = open.connections;
+        drop(open.client);
+
+        tokio::time::pause();
+        tokio::time::advance(CONNECTION_REUSE - Duration::from_secs(1)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            connections.has_changed().is_ok(),
+            "the connection stays open inside its reuse limit"
+        );
+        assert!(rig.hub.cached_admin().await.is_some());
+
+        // Nothing asks for the connection again: only the release timer can close it.
+        // While paused, the clock jumps to the next timer whenever the runtime is idle,
+        // so a connection nobody closes fails here at once rather than after 30 s.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            timeout(LIMIT, ended(&mut connections)).await.is_ok(),
+            "the idle connection is closed at its reuse limit"
+        );
+        assert!(rig.hub.cached_admin().await.is_none());
+
+        tokio::time::resume();
+        rig.hub.ensure_streams(&rig.record, &[]).await.unwrap();
+        let (_, fresh) = rig.hub.cached_admin().await.expect("a fresh connection");
+        assert_eq!(
+            fresh.client.connection_state(),
+            async_nats::connection::State::Connected
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs real nats-server"]
+    async fn hub_admin_connection_ends_when_its_reconnect_is_refused() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let rig = admin_rig(root.path()).await;
+        rig.hub.ensure_streams(&rig.record, &[]).await.unwrap();
+        let (user, open) = rig.hub.cached_admin().await.expect("a cached connection");
+        let mut connections = open.connections;
+        // Each WARN line is logged in the same step that changes `gave_up`.
+        let mut gave_up = open.gave_up;
+        let reports = tokio::spawn(async move {
+            let mut reports = Vec::new();
+            while gave_up.changed().await.is_ok() {
+                reports.push(gave_up.borrow_and_update().clone());
+            }
+            reports
+        });
+
+        // The next connect presents a JWT that expired a minute ago, as the reconnect
+        // after an idle admin connection's expiry would.
+        let issued_at = unix_now() - 120;
+        let (publish, subscribe) = admin_user_permissions(&user);
+        let expired = sign_claims(
+            rig.vault.as_ref(),
+            &RootCredential::BusHubAccount.credential_id().unwrap(),
+            NkeyRole::Account,
+            |issuer| {
+                UserJwt {
+                    user_public: &user,
+                    issuer_account: &rig.record.hub_account,
+                    name: "ckbus-hub-admin",
+                    issued_at,
+                    expires_at: issued_at + 60,
+                    publish: &publish,
+                    subscribe: &subscribe,
+                }
+                .claims(issuer)
+            },
+        )
+        .await
+        .unwrap()
+        .jwt;
+        rig.credentials.own_jwts.set(&user, &expired);
+        open.client.force_reconnect().await.unwrap();
+        drop(open.client);
+
+        assert!(
+            timeout(LIMIT, ended(&mut connections)).await.is_ok(),
+            "a client whose reconnect is refused ends instead of retrying"
+        );
+        assert_eq!(
+            timeout(LIMIT, reports).await.unwrap().unwrap(),
+            [Some(
+                "reconnect failed: authorization violation".to_string()
+            )],
+            "one WARN, naming the refusal"
+        );
+
+        // The next request still gets a working connection with a fresh JWT.
+        rig.hub.ensure_streams(&rig.record, &[]).await.unwrap();
+        let (_, fresh) = rig.hub.cached_admin().await.expect("a fresh connection");
+        assert_eq!(
+            fresh.client.connection_state(),
+            async_nats::connection::State::Connected
+        );
     }
 
     fn binary(var: &str) -> PathBuf {

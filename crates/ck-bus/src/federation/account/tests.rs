@@ -145,3 +145,107 @@ async fn a_damaged_record_is_named_and_left_alone() {
         b"{not json"
     );
 }
+
+#[test]
+fn the_rebuilt_claims_keep_the_servers_name_keys_and_import_and_date_after_it() {
+    use crate::bootstrap::account_jwt::{AccountClaims, HandoffService};
+    use crate::credentials::lifetime::JwtLifetime;
+
+    let now = 1_800_000_000;
+    let lifetime = JwtLifetime::default();
+    let account_public = KeyPair::new_account().public_key();
+    let box_account = KeyPair::new_account().public_key();
+    let box_name = format!("box_{MACHINE}");
+    let keys = vec![
+        KeyPair::new_account().public_key(),
+        KeyPair::new_account().public_key(),
+    ];
+    let fresh_user = KeyPair::new_user().public_key();
+    let expired_user = KeyPair::new_user().public_key();
+    let server = AccountClaims {
+        account_public: account_public.clone(),
+        name: format!("fed_{MACHINE}"),
+        signing_keys: keys.clone(),
+        revocations: BTreeMap::from([
+            (fresh_user.clone(), now - 60),
+            (expired_user.clone(), now - 30 * 24 * 3600),
+            ("*".to_string(), now - 30 * 24 * 3600),
+        ]),
+        // Dated in the same second as the rebuild, so the rebuild must date itself later.
+        issued_at: now,
+        handoff: Some(HandoffService::Import {
+            box_name: format!("box_{MACHINE}"),
+            box_account: box_account.clone(),
+        }),
+    }
+    .claims("OISSUER");
+
+    let rebuilt = federation_claims_from_server(
+        Some(&server),
+        &account_public,
+        "unused default",
+        Some((box_name.as_str(), box_account.as_str())),
+        crate::bootstrap::account_jwt::revocations(&server),
+        now,
+        lifetime,
+    );
+    assert_eq!(rebuilt.account_public, account_public);
+    assert_eq!(rebuilt.name, format!("fed_{MACHINE}"));
+    assert_eq!(rebuilt.signing_keys, keys, "both signing keys are kept");
+    assert_eq!(
+        rebuilt.handoff,
+        Some(HandoffService::Import {
+            box_name: format!("box_{MACHINE}"),
+            box_account: box_account.clone(),
+        })
+    );
+    assert_eq!(rebuilt.issued_at, now + 1);
+    assert_eq!(
+        rebuilt.revocations,
+        BTreeMap::from([
+            (fresh_user, now - 60),
+            ("*".to_string(), now - 30 * 24 * 3600),
+        ]),
+        "only the expired user key is pruned"
+    );
+    // The rebuilt claims sign back to the server's own nats claims, revocations aside.
+    let mut again = rebuilt.claims("OISSUER");
+    let mut before = server.clone();
+    again["nats"].as_object_mut().unwrap().remove("revocations");
+    before["nats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("revocations");
+    assert_eq!(again["nats"], before["nats"]);
+
+    // A server JWT without the import gets none, and with no server JWT the default name
+    // and no signing keys are used.
+    let mut without_import = server.clone();
+    without_import["nats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("imports");
+    let rebuilt = federation_claims_from_server(
+        Some(&without_import),
+        &account_public,
+        "unused default",
+        Some((box_name.as_str(), box_account.as_str())),
+        BTreeMap::new(),
+        now,
+        lifetime,
+    );
+    assert_eq!(rebuilt.handoff, None);
+    let rebuilt = federation_claims_from_server(
+        None,
+        &account_public,
+        "fed_default",
+        Some((box_name.as_str(), box_account.as_str())),
+        BTreeMap::new(),
+        now,
+        lifetime,
+    );
+    assert_eq!(rebuilt.name, "fed_default");
+    assert!(rebuilt.signing_keys.is_empty());
+    assert_eq!(rebuilt.handoff, None);
+    assert_eq!(rebuilt.issued_at, now);
+}

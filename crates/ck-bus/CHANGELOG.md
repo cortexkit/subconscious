@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.72
+
+- At boot, revoke a hub credential whose `hub.<module>` census row records a grant other
+  than the module's current hub grant (`grant_changed`), or whose module has no hub grant
+  any more (`grant_removed`), as boot already does for box credentials. Hub-module users
+  belong to the federation account `fed_<machine id>`, so one update of that account's
+  JWT retires them all and closes their live connections. The restarted ck-bus answers
+  the old key with `ckbus_credential_superseded`, and the holder fetches a fresh
+  credential with `ckbus.hub_credential`. Hub rows are skipped when boot knows no
+  federation account, or the server holds no JWT for it.
+
 ## 0.13.71
 
 - The hub creates the `vault-synced-items`, `fleet-records` and `fleet-record-results` buckets

@@ -80,7 +80,10 @@ use bootstrap::plane::{
     BoxPlane, Broker, CensusRecord, ConnectionEvent, DurableConsumer, NatsBroker, NatsSystem,
     PlaneError, SystemPlane,
 };
-use cortexkit_bus_naming::{AccountNames, Operation, StreamSpec};
+use cortexkit_bus_naming::{
+    federation::{BoxId, HUB_MODULES},
+    AccountNames, Operation, StreamSpec,
+};
 use credentials::{
     issue::{sign_user_jwt, UserJwtRequest},
     vault::{VaultError, VaultSigning},
@@ -2265,6 +2268,7 @@ async fn boot_grant_sweep_batches_changes_and_preserves_unchanged_users_and_data
         "ckbus",
         &signer,
         &mut claims,
+        None,
     )
     .await
     .unwrap();
@@ -2288,6 +2292,7 @@ async fn boot_grant_sweep_batches_changes_and_preserves_unchanged_users_and_data
         "ckbus",
         &signer,
         &mut claims,
+        None,
     )
     .await
     .unwrap();
@@ -2332,12 +2337,258 @@ async fn boot_grant_sweep_refuses_census_transport_failures_before_pushing() {
             "ckbus",
             &signer,
             &mut claims,
+            None,
         )
         .await
         .unwrap_err();
         assert_eq!(error.cause, bootstrap::cause::CENSUS_UNAVAILABLE, "{mode}");
         assert!(system.updates.lock().unwrap().is_empty(), "{mode}");
     }
+}
+
+/// The machine id of the hub sweep fixtures; hub grants require a canonical box id.
+const HUB_MACHINE: &str = "0123456789abcdef0123456789abcdef";
+
+/// A resolver holding one account JWT per account id and recording which account each
+/// update was for, so a test can tell a box account push from a federation one.
+#[derive(Default)]
+struct Resolver {
+    jwts: Mutex<BTreeMap<String, String>>,
+    updates: Mutex<Vec<String>>,
+}
+
+impl Resolver {
+    fn claims(&self, account_public: &str) -> Value {
+        bus::claims(&self.jwts.lock().unwrap()[account_public])
+    }
+}
+
+#[async_trait]
+impl SystemPlane for Resolver {
+    async fn list_accounts(&self) -> Result<Vec<String>, PlaneError> {
+        Err(PlaneError::new("Resolver serves no claims list"))
+    }
+    async fn lookup(&self, account_public: &str) -> Result<Option<String>, PlaneError> {
+        Ok(self.jwts.lock().unwrap().get(account_public).cloned())
+    }
+    async fn update(&self, jwt: &str) -> Result<(), PlaneError> {
+        let account = bus::claims(jwt)["sub"].as_str().unwrap().to_string();
+        self.updates.lock().unwrap().push(account.clone());
+        self.jwts.lock().unwrap().insert(account, jwt.to_string());
+        Ok(())
+    }
+    async fn kick(&self, _server_id: &str, _client_id: u64) -> Result<(), PlaneError> {
+        Err(PlaneError::new("Resolver serves no kick"))
+    }
+    async fn watch_connections(
+        &self,
+        _account_public: &str,
+    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<ConnectionEvent>, PlaneError> {
+        Err(PlaneError::new("Resolver serves no connection events"))
+    }
+}
+
+/// The census key of one hub sweep fixture row.
+fn hub_sweep_key(row: &str) -> String {
+    match row {
+        "stale" => format!("hub.{}", HUB_MODULES[0]),
+        "current" => format!("hub.{}", HUB_MODULES[1]),
+        // A module that has no hub grant (any more).
+        "removed" => "hub.retiredmodule".to_string(),
+        "box" => "boxmodule".to_string(),
+        _ => unreachable!("{row}"),
+    }
+}
+
+/// A box census with the given rows, and a federation account whose JWT carries the box
+/// handoff import, as `federation_account::ensure_account` writes it.
+struct HubSweep {
+    _trust: TrustChain,
+    credentials: Arc<Credentials>,
+    system: Resolver,
+    census: GrantCensus,
+    names: AccountNames,
+    box_id: BoxId,
+    federation_public: String,
+    box_claims: bootstrap::account_jwt::AccountClaims,
+    keys: BTreeMap<&'static str, String>,
+}
+
+impl HubSweep {
+    async fn new(rows: &[&'static str]) -> Self {
+        use bootstrap::account_jwt::{sign_account_jwt, AccountClaims, HandoffService};
+
+        let trust = TrustChain::generate();
+        let credentials = credentials_over(trust.signer.clone());
+        let names = grants::derive_account(&format!("box_{HUB_MACHINE}")).unwrap();
+        let box_id = BoxId::parse(HUB_MACHINE).unwrap();
+        let box_public = KeyPair::new_account().public_key();
+        let federation_public = KeyPair::new_account().public_key();
+        let federation = AccountClaims {
+            account_public: federation_public.clone(),
+            name: format!("fed_{HUB_MACHINE}"),
+            signing_keys: vec![KeyPair::new_account().public_key()],
+            revocations: BTreeMap::new(),
+            issued_at: unix_now() - 60,
+            handoff: Some(HandoffService::Import {
+                box_name: names.account().to_string(),
+                box_account: box_public.clone(),
+            }),
+        };
+        let jwt = sign_account_jwt(
+            credentials.vault.as_ref(),
+            &credentials.key_ids,
+            &bus::signer_root_id(),
+            &federation,
+        )
+        .await
+        .unwrap();
+        let system = Resolver::default();
+        system
+            .jwts
+            .lock()
+            .unwrap()
+            .insert(federation_public.clone(), jwt);
+        let mut census = GrantCensus::default();
+        let mut keys = BTreeMap::new();
+        for row in rows {
+            let public = KeyPair::new_user().public_key();
+            let digest = match *row {
+                "current" => {
+                    bootstrap::federation_account::hub_module_user_grant(&box_id, HUB_MODULES[1])
+                        .unwrap()
+                        .permission_digest()
+                }
+                "box" => grants::issued_grant(&names, "boxmodule", &public, &[])
+                    .unwrap()
+                    .permission_digest(),
+                _ => "previous permission digest".to_string(),
+            };
+            if *row == "removed" {
+                assert!(bootstrap::federation_account::hub_module_user_grant(
+                    &box_id,
+                    "retiredmodule"
+                )
+                .is_none());
+            }
+            census.rows.insert(
+                hub_sweep_key(row),
+                CensusValue {
+                    credential_public: public.clone(),
+                    user_jwt_id: "JTI".to_string(),
+                    spawn_generation: 1,
+                    credential_epoch: 0,
+                    grant_digest: Some(digest),
+                    identities: vec![],
+                    rooms: vec![],
+                }
+                .to_bytes(),
+            );
+            keys.insert(*row, public);
+        }
+        let box_claims = AccountClaims {
+            account_public: box_public,
+            name: names.account().to_string(),
+            signing_keys: vec![],
+            revocations: BTreeMap::new(),
+            issued_at: unix_now(),
+            handoff: None,
+        };
+        Self {
+            _trust: trust,
+            credentials,
+            system,
+            census,
+            names,
+            box_id,
+            federation_public,
+            box_claims,
+            keys,
+        }
+    }
+
+    /// Runs the boot sweep, with the federation account known or not, and answers the
+    /// revoked census keys with their causes, sorted.
+    async fn run(&mut self, federation_known: bool) -> Vec<(String, &'static str)> {
+        let signer = credentials::roots::RootCredential::OperatorSigner
+            .credential_id()
+            .unwrap();
+        let federation = federation_known.then(|| bootstrap::grant_changes::FederationAccount {
+            box_id: &self.box_id,
+            account_public: &self.federation_public,
+        });
+        let mut revoked = bootstrap::grant_changes::revoke_changed(
+            &self.credentials,
+            &self.system,
+            &self.census,
+            &self.names,
+            "ckbus",
+            &signer,
+            &mut self.box_claims,
+            federation,
+        )
+        .await
+        .unwrap();
+        revoked.sort();
+        revoked
+    }
+}
+
+#[tokio::test]
+async fn boot_grant_sweep_revokes_stale_hub_credentials_in_the_federation_account() {
+    let mut sweep = HubSweep::new(&["stale", "current", "removed", "box"]).await;
+    let before = sweep.system.claims(&sweep.federation_public);
+    let revoked = sweep.run(true).await;
+    let mut expected = vec![
+        (hub_sweep_key("stale"), "grant_changed"),
+        (hub_sweep_key("removed"), "grant_removed"),
+    ];
+    expected.sort();
+    assert_eq!(revoked, expected);
+    assert_eq!(
+        *sweep.system.updates.lock().unwrap(),
+        vec![sweep.federation_public.clone()],
+        "one federation account push, and none for the unchanged box row"
+    );
+    let after = sweep.system.claims(&sweep.federation_public);
+    let revocations = after["nats"]["revocations"].as_object().unwrap();
+    assert_eq!(revocations.len(), 2, "{revocations:?}");
+    assert!(revocations.contains_key(&sweep.keys["stale"]));
+    assert!(revocations.contains_key(&sweep.keys["removed"]));
+    assert!(!revocations.contains_key(&sweep.keys["current"]));
+    assert!(sweep.box_claims.revocations.is_empty());
+    // Everything but the revocations, the date and the token id is carried over.
+    for field in ["name", "sub"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    for field in ["signing_keys", "imports", "limits"] {
+        assert_eq!(after["nats"][field], before["nats"][field], "{field}");
+    }
+    assert!(after["iat"].as_i64() > before["iat"].as_i64());
+
+    assert!(sweep.run(true).await.is_empty(), "already revoked");
+    assert_eq!(sweep.system.updates.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn boot_grant_sweep_leaves_a_hub_credential_whose_grant_matches() {
+    let mut sweep = HubSweep::new(&["current"]).await;
+    assert!(sweep.run(true).await.is_empty());
+    assert!(sweep.system.updates.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn boot_grant_sweep_skips_hub_rows_without_a_federation_account() {
+    // Boot knows no federation account: none was provisioned and none is recorded.
+    let mut sweep = HubSweep::new(&["stale", "removed"]).await;
+    assert!(sweep.run(false).await.is_empty());
+    assert!(sweep.system.updates.lock().unwrap().is_empty());
+
+    // A recorded account the server holds no JWT for.
+    let mut sweep = HubSweep::new(&["stale", "removed"]).await;
+    sweep.system.jwts.lock().unwrap().clear();
+    assert!(sweep.run(true).await.is_empty());
+    assert!(sweep.system.updates.lock().unwrap().is_empty());
 }
 
 /// A system plane holding one stored account JWT, recording every update. Nothing in

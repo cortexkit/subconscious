@@ -49,7 +49,7 @@ pub mod handler;
 pub mod progress;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::Path,
     sync::Arc,
@@ -599,17 +599,37 @@ impl Revoker {
         let name = claims["name"].as_str().unwrap_or_default().to_string();
         let previous_iat = claims["iat"].as_i64().unwrap_or_default();
         use crate::bootstrap::account_jwt::HandoffService;
-        let handoff = if hub && claims["nats"].get("imports").is_some() {
-            Some(HandoffService::Import {
-                box_name: plane.names.account().to_owned(),
-                box_account: plane.account_public.clone(),
-            })
-        } else if !hub && claims["nats"].get("exports").is_some() {
-            Some(HandoffService::Export {
-                box_name: plane.names.account().to_owned(),
-            })
-        } else {
-            None
+        let now = unix_now();
+        // The account's claims in ck-bus's layout, with `revocations` as given. The
+        // federation account's layout is `federation_claims_from_server`'s, shared with
+        // every other writer of that account.
+        let rebuild = |revocations: BTreeMap<String, i64>| {
+            if hub {
+                crate::bootstrap::federation_account::federation_claims_from_server(
+                    Some(&claims),
+                    account_public,
+                    "",
+                    Some((plane.names.account(), plane.account_public.as_str())),
+                    revocations,
+                    now,
+                    self.credentials.lifetime,
+                )
+            } else {
+                AccountClaims {
+                    account_public: account_public.clone(),
+                    name: name.clone(),
+                    signing_keys: signing_keys.clone(),
+                    revocations,
+                    // The server keeps the newer of two account JWTs by `iat`, so an update
+                    // in the same second as the one it replaces is dated one second later.
+                    issued_at: now.max(previous_iat + 1),
+                    handoff: claims["nats"].get("exports").is_some().then(|| {
+                        HandoffService::Export {
+                            box_name: plane.names.account().to_owned(),
+                        }
+                    }),
+                }
+            }
         };
         // The update below is rebuilt from ck-bus's own claim layout (`AccountClaims`), not
         // edited in place, so it drops any claim ck-bus does not write itself. That is safe
@@ -618,12 +638,9 @@ impl Revoker {
         // another writer, and the push is refused naming that claim rather than dropping
         // it silently.
         let as_written = AccountClaims {
-            account_public: account_public.clone(),
-            name: name.clone(),
-            signing_keys: signing_keys.clone(),
             revocations: revoked.clone(),
             issued_at: previous_iat,
-            handoff: handoff.clone(),
+            ..rebuild(BTreeMap::new())
         }
         .claims(claims["iss"].as_str().unwrap_or_default());
         if let Some(claim) = foreign_claim(&claims, &as_written, "") {
@@ -636,23 +653,13 @@ impl Revoker {
                 ),
             ));
         }
-        let now = unix_now();
         crate::bootstrap::account_jwt::prune_revocations(
             &mut revoked,
             now,
             self.credentials.lifetime,
         );
         revoked.insert(user_public.to_owned(), now);
-        // The server keeps the newer of two account JWTs by `iat`, so an update in the
-        // same second as the one it replaces is dated one second later.
-        let updated = AccountClaims {
-            account_public: account_public.clone(),
-            name,
-            signing_keys,
-            revocations: revoked,
-            issued_at: now.max(previous_iat + 1),
-            handoff,
-        };
+        let updated = rebuild(revoked);
         let signer_id = RootCredential::OperatorSigner
             .credential_id()
             .map_err(|error| deferred(0, cause::OPERATOR_SIGNATURE_REFUSED, error.to_string()))?;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.71
+
+- The hub creates the `vault-synced-items`, `fleet-records` and `fleet-record-results` buckets
+  when it comes online, as it already did for the other hub buckets. Before this, the grants
+  named these buckets but no computer created them, so vault secret sync and fleet records had
+  nowhere to write.
+
 ## 0.13.70
 
 - Use `cortexkit-bus-naming` 0.5.25. Placing this build grants the Credential Vault's

@@ -41,6 +41,9 @@ pub enum HubStream {
     VaultManifestActive,
     VaultRecoveryKey,
     SpendTotals,
+    VaultSyncedItems,
+    FleetRecords,
+    FleetRecordResults,
 }
 
 /// The hub instance, through ck-bus's own users on its loopback admin listener.

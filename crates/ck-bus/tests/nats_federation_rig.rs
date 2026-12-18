@@ -1337,6 +1337,9 @@ mod leaf_link {
             HubStream::VaultManifestActive,
             HubStream::VaultRecoveryKey,
             HubStream::SpendTotals,
+            HubStream::VaultSyncedItems,
+            HubStream::FleetRecords,
+            HubStream::FleetRecordResults,
         ];
         hub.ensure_streams(&record, &kv_streams).await.unwrap();
         for (bucket, max_value, max_bytes) in [
@@ -1344,6 +1347,9 @@ mod leaf_link {
             ("vault-manifest-active", 16 * 1024, 16 * 1024 * 1024),
             ("vault-recovery-key", 4 * 1024, 1024 * 1024),
             ("astrocyte-spend-totals", 64 * 1024, 1024 * 1024),
+            ("vault-synced-items", 256 * 1024, 64 * 1024 * 1024),
+            ("fleet-records", 128 * 1024, 256 * 1024 * 1024),
+            ("fleet-record-results", 8 * 1024, 64 * 1024 * 1024),
         ] {
             let kv = js.get_key_value(bucket).await.unwrap();
             let mut stream = js.get_stream(format!("KV_{bucket}")).await.unwrap();

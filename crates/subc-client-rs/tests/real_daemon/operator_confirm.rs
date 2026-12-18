@@ -384,6 +384,8 @@ fn audit_fields(line: &str) -> BTreeMap<String, String> {
     assert_eq!(
         fields.keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "any_device",
+            "decided_by",
             "module_id",
             "os_error_code",
             "os_error_domain",
@@ -397,6 +399,13 @@ fn audit_fields(line: &str) -> BTreeMap<String, String> {
             "wait_ms"
         ]
     );
+    // No harness runs Connected Devices, so the paired-device leg is either not
+    // asked (the request doesn't offer it) or finds no connection.
+    assert!(
+        matches!(fields["any_device"].as_str(), "not_asked" | "no_connection"),
+        "{line}"
+    );
+    assert_eq!(fields["decided_by"], "local");
     assert!(fields["wait_ms"].parse::<u64>().is_ok());
     assert!(fields["prompt_ms"].parse::<u64>().is_ok());
     assert!(fields["prompt_shown"].parse::<bool>().is_ok());

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.8
+
+- Record whether module confirmations asked paired devices, the result of that attempt, and whether the local or paired-device path decided the confirmation in the daemon audit log. No wire change.
+
 ## 0.68.7
 
 - Make two configuration watch tests deterministic when a project rescan is incomplete or a file observation is delayed. No runtime behavior changed.

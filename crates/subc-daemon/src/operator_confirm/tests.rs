@@ -1040,6 +1040,8 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
         assert_eq!(
             keys,
             [
+                "any_device",
+                "decided_by",
                 "message",
                 "module_id",
                 "os_error_code",
@@ -1055,6 +1057,8 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
             ]
         );
         assert_eq!(fields["message"], "operator_confirm_audit");
+        assert_eq!(fields["any_device"], "not_asked");
+        assert_eq!(fields["decided_by"], "local");
         assert_eq!(fields["presence"], "computer");
         assert!(!fields["summary"].contains(['\n', '\r', '\t', '\u{202e}']));
         assert!(fields["summary"].starts_with('"'));

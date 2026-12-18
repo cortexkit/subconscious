@@ -17,6 +17,15 @@ pub(crate) fn capture(
     target: &'static str,
     body: impl FnOnce(),
 ) -> Vec<(tracing::Level, BTreeMap<String, String>)> {
+    let (captured, guard) = start_capture(target);
+    body();
+    drop(guard);
+    let events = captured.lock().unwrap().clone();
+    events
+}
+
+/// Capture events until the guard drops. Async tests must use a current-thread runtime.
+pub(crate) fn start_capture(target: &'static str) -> (Captured, tracing::subscriber::DefaultGuard) {
     struct Capture(Captured, &'static str);
     struct Fields(BTreeMap<String, String>);
     impl Visit for Fields {
@@ -41,7 +50,6 @@ pub(crate) fn capture(
     }
     let captured = Captured::default();
     let subscriber = tracing_subscriber::registry().with(Capture(captured.clone(), target));
-    tracing::subscriber::with_default(subscriber, body);
-    let events = captured.lock().unwrap().clone();
-    events
+    let guard = tracing::subscriber::set_default(subscriber);
+    (captured, guard)
 }

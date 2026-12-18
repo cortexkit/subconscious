@@ -366,7 +366,11 @@ async fn test_handoff(head: &subc_control::ActivityCursor) -> Result<(), CkError
         return Ok(());
     };
     let directory = std::path::PathBuf::from(directory);
-    std::fs::write(directory.join("head.json"), serde_json::to_vec(head)?)
+    // Write then rename, so the test that waits for head.json never reads it half
+    // written (on Windows the file appeared empty before its bytes landed).
+    let partial = directory.join("head.json.partial");
+    std::fs::write(&partial, serde_json::to_vec(head)?)
+        .and_then(|()| std::fs::rename(&partial, directory.join("head.json")))
         .map_err(|error| CkError::Message(error.to_string()))?;
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while !directory.join("resume").exists() {

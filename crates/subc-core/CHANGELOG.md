@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.1
+
+- `ck activity`'s test-support handoff writes `head.json` with a rename, so a test waiting
+  for the file never reads it half written (a Windows CI flake).
+
 ## 0.25.0
 
 - `ck setup <module>` checks managed program files against the installed release. It restores missing or changed files from that same signed release, preserves settings and data, and re-applies the module's setup steps.

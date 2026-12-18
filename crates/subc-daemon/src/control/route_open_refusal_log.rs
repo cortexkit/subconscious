@@ -20,6 +20,7 @@ pub(super) struct RefusalLog(Arc<Mutex<State>>);
 #[derive(Eq, Hash, PartialEq)]
 struct Key {
     module_id: Box<str>,
+    role: Box<str>,
     code: &'static str,
     reason: &'static str,
     principal: Box<str>,
@@ -36,7 +37,11 @@ struct Entry {
 
 impl Entry {
     fn text_bytes(&self, key: &Key) -> usize {
-        key.module_id.len() + key.principal.len() + key.harness.len() + self.scope.len()
+        key.module_id.len()
+            + key.role.len()
+            + key.principal.len()
+            + key.harness.len()
+            + self.scope.len()
     }
 
     fn flush(self, key: &Key, now: Instant) {
@@ -51,6 +56,7 @@ impl Entry {
             code = key.code,
             reason = key.reason,
             module_id = ?key.module_id.as_ref(),
+            role = ?key.role.as_ref(),
             connection_id = self.connection_id,
             principal = %key.principal,
             scope = %self.scope,
@@ -97,6 +103,7 @@ impl RefusalLog {
     pub(super) fn record(
         &self,
         module_id: &str,
+        role: &str,
         code: &'static str,
         reason: &'static str,
         caller: &RouteOpenCaller,
@@ -104,6 +111,7 @@ impl RefusalLog {
     ) {
         let key = Key {
             module_id: module_id.into(),
+            role: role.into(),
             code,
             reason,
             principal: caller.principal.as_str().into(),
@@ -126,7 +134,7 @@ impl RefusalLog {
                     scope: caller.scope.as_str().into(),
                 };
                 let bytes = entry.text_bytes(&key);
-                // An unknown module_id is arbitrary request text. Limit total
+                // The module id and role can contain arbitrary request text. Limit total
                 // retained text, but keep one oversized key so it still coalesces.
                 while state.entries.len() >= MAX_KEYS
                     || (!state.entries.is_empty() && state.text_bytes + bytes > MAX_TEXT_BYTES)
@@ -150,12 +158,13 @@ impl RefusalLog {
             entry.flush(&key, now);
         }
         if first {
-            // Code and reason are daemon labels; escape the caller's target id.
+            // Code and reason are daemon labels; escape caller-supplied text.
             info!(
                 target: "control",
                 code,
                 reason,
                 module_id = ?module_id,
+                role = ?role,
                 connection_id,
                 principal = %caller.principal,
                 scope = %caller.scope,
@@ -203,7 +212,16 @@ mod tests {
     async fn capacity_evicts_and_flushes_the_oldest_key_even_after_a_recent_repeat() {
         let log = RefusalLog::default();
         let caller = RouteOpenCaller::unknown();
-        let record = |id: &str| log.record(id, "unknown_module", "not_registered", &caller, 1);
+        let record = |id: &str| {
+            log.record(
+                id,
+                "tool_provider",
+                "unknown_module",
+                "not_registered",
+                &caller,
+                1,
+            )
+        };
         let (output, _subscriber) = log_capture(tracing::Level::INFO);
         record("oldest");
         record("next-oldest");
@@ -236,7 +254,7 @@ mod tests {
     async fn retained_text_budget_still_allows_one_oversized_key_to_coalesce() {
         let log = RefusalLog::default();
         let caller = RouteOpenCaller::unknown();
-        let record = |id: &str| log.record(id, "unknown_module", "not_registered", &caller, 1);
+        let record = |id: &str| log.record(id, "", "unknown_module", "not_registered", &caller, 1);
         let half_budget = "x".repeat(MAX_TEXT_BYTES / 2);
         record(&half_budget);
         record(&format!("{half_budget}y"));
@@ -248,5 +266,34 @@ mod tests {
         let state = log.0.lock().unwrap();
         assert_eq!(state.entries.len(), 1);
         assert_eq!(state.entries.values().next().unwrap().repeated, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_text_budget_counts_requested_roles() {
+        let log = RefusalLog::default();
+        let caller = RouteOpenCaller::unknown();
+        let role = "x".repeat(MAX_TEXT_BYTES / 2);
+        log.record(
+            "target",
+            &role,
+            "unknown_module",
+            "not_registered",
+            &caller,
+            1,
+        );
+        log.record(
+            "target",
+            &format!("{role}y"),
+            "unknown_module",
+            "not_registered",
+            &caller,
+            1,
+        );
+        let state = log.0.lock().unwrap();
+        assert_eq!(state.entries.len(), 1);
+        let (key, entry) = state.entries.iter().next().unwrap();
+        assert_eq!(key.role.len(), role.len() + 1);
+        assert_eq!(state.text_bytes, entry.text_bytes(key));
+        assert!(state.text_bytes > role.len());
     }
 }

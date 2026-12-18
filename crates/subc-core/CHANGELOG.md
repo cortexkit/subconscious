@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.162
+
+- Built with subc-daemon 0.68.9: a route.open refusal log line names the role the caller asked for.
+
 ## 0.24.161
 
 - `ck provenance` allows up to two minutes for the daemon to verify executable images. If that deadline expires, it reports that it was waiting for the image proof; other control operations keep their existing deadlines.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.9
+
+- A route.open refusal log line names the role the caller asked for.
+
 ## 0.68.8
 
 - Record whether module confirmations asked paired devices, the result of that attempt, and whether the local or paired-device path decided the confirmation in the daemon audit log. No wire change.

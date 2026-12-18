@@ -785,6 +785,7 @@ impl ControlHandler {
     /// reaches [`Self::handle_route_open`].
     fn route_open_caller_from_frame(&self, ctx: &RouteCtx, frame: &Frame) -> RouteOpenCaller {
         let Ok(ClientControlRequest::RouteOpen {
+            target,
             identity,
             consumer_identity,
             scope,
@@ -796,7 +797,7 @@ impl ControlHandler {
         let principal = self
             .attest_route_open_consumer(ctx.connection_id, consumer_identity.as_ref())
             .map(|attested| attested.principal);
-        RouteOpenCaller::new(principal.as_ref(), scope.as_ref(), &identity)
+        RouteOpenCaller::new(principal.as_ref(), scope.as_ref(), &identity, &target)
     }
 
     pub(super) fn route_open_principal(
@@ -1068,8 +1069,14 @@ impl ControlHandler {
         code: &'static str,
     ) {
         self.counters.increment_route_open_refused(code);
-        self.route_refusal_log
-            .record(module_id, code, reason, caller, ctx.connection_id.get());
+        self.route_refusal_log.record(
+            module_id,
+            &caller.role,
+            code,
+            reason,
+            caller,
+            ctx.connection_id.get(),
+        );
         if ROUTE_OPEN_NOT_SERVING_REASONS.contains(&reason) {
             self.route_outages.record_not_serving(module_id, reason);
         }
@@ -1256,6 +1263,7 @@ impl ControlHandler {
             attested.as_ref().map(|attested| &attested.principal),
             scope.as_ref(),
             &identity,
+            &target,
         );
 
         // A malformed declaration is refused first, before anything about the
@@ -2482,6 +2490,7 @@ pub(super) fn is_routable_role(role: &ProviderRole) -> bool {
 /// to be attributable on its own, and they are rendered with the same helpers
 /// as the `route.open accepted` line so both directions grep alike.
 pub(super) struct RouteOpenCaller {
+    role: String,
     /// The attested principal (`direct`, `reserved:<module>`), or `unattested`
     /// when the request presented a consumer identity whose launch nonce did
     /// not verify. The claimed module id is never printed as a principal.
@@ -2499,8 +2508,16 @@ impl RouteOpenCaller {
         principal: Option<&Principal>,
         scope: Option<&ScopeSelector>,
         identity: &BindIdentity,
+        target: &RouteTarget,
     ) -> Self {
         Self {
+            role: match target {
+                RouteTarget::ToolProvider { .. } => "tool_provider".to_string(),
+                RouteTarget::ManagementSurface { .. } => "management_surface".to_string(),
+                RouteTarget::InternalService { service_id, .. } => {
+                    format!("internal_service:{service_id}")
+                }
+            },
             principal: principal.map_or_else(|| "unattested".to_string(), principal_label),
             scope: scope.map_or_else(|| "none".to_string(), route_open_requested_scope_label),
             harness: bounded_log_text(&identity.harness),
@@ -2511,6 +2528,7 @@ impl RouteOpenCaller {
     /// frame still says, and `unknown` where it says nothing parseable.
     pub(super) fn unknown() -> Self {
         Self {
+            role: String::new(),
             principal: "unknown".to_string(),
             scope: "unknown".to_string(),
             harness: "unknown".to_string(),

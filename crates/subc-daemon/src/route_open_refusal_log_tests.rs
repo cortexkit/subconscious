@@ -80,6 +80,7 @@ async fn refused_line_names_principal_requested_scope_and_harness() {
     let line = refused_line(&logs);
     for field in [
         "principal=reserved:aft",
+        r#"role="tool_provider""#,
         r#"scope=requested/"reserved:prefrontal-core"/"scope-reference-123456789"@1"#,
         r#"harness="unit""#,
     ] {
@@ -149,6 +150,7 @@ async fn repeated_refusals_across_connections_log_once_and_flush_without_more_tr
             "code=\"module_removed\"",
             "reason=\"removed\"",
             "module_id=\"retired-provider\"",
+            "role=\"tool_provider\"",
             &sample_connection,
             "principal=direct",
             "scope=none",
@@ -158,6 +160,39 @@ async fn repeated_refusals_across_connections_log_once_and_flush_without_more_tr
         }
     }
     assert!(after.contains("repeated=100 window_ms=60000"), "{after}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_lines_separate_requested_internal_services() {
+    let mut rig = rig().await;
+    let (ctx, _rx, frame, _root) =
+        refusal_open_frame(&mut rig, None, "missing-provider", None, "cli");
+    let frame_for = |service: &str| {
+        let mut body: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+        body["target"] = serde_json::json!({
+            "kind": "internal_service",
+            "module_id": "missing-provider",
+            "service_id": service,
+        });
+        Frame::build(FrameType::Request, control_flags(), 0, 0, frame.header.corr,
+                     serde_json::to_vec(&body).unwrap()).unwrap()
+    };
+    let first = frame_for("alpha\nquoted\"");
+    let second = frame_for("beta");
+    let (output, _subscriber) = log_capture(tracing::Level::INFO);
+    for frame in [&first, &second, &first, &second] {
+        rig.handler.handle_control_frame(&ctx, frame.clone()).await.unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    let logs = captured_logs(&output);
+    let lines: Vec<_> = logs.lines().filter(|line| line.contains("route.open refused")).collect();
+    assert_eq!(lines.len(), 4, "{logs}");
+    for role in [r#"role="internal_service:alpha\nquoted\"""#, r#"role="internal_service:beta""#] {
+        let matching: Vec<_> = lines.iter().filter(|line| line.contains(role)).collect();
+        assert_eq!(matching.len(), 2, "{logs}");
+        assert_eq!(matching.iter().filter(|line| line.contains("repeated=1")).count(), 1, "{logs}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

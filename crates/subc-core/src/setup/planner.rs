@@ -55,6 +55,17 @@ impl SetupPlan {
             .contains(&SetupOperation::ConfigureMessageBus)
     }
 
+    #[doc(hidden)]
+    pub fn checks_program_files(&self) -> bool {
+        self.operations.iter().any(|op| {
+            matches!(
+                op,
+                SetupOperation::CheckProgramFiles { .. }
+                    | SetupOperation::RepairProgramFiles { .. }
+            )
+        })
+    }
+
     /// The dry-run text an operator reads before consenting. `ck setup`
     /// prints this verbatim.
     pub fn render(&self) -> String {
@@ -324,10 +335,74 @@ fn plan_setup_with_text(
     ) {
         if version_is_newer(installed, release) {
             plan.outcomes.push(PlanOutcome::Refusal {
-                reason: downgrade_refusal("CortexKit daemon", installed, release),
+                reason: observed.program_files.as_ref().map_or_else(
+                    || downgrade_refusal("CortexKit daemon", installed, release),
+                    |(component, _)| format!("{} repair isn't available on a developer install: the CortexKit service ({installed}) is newer than the latest release ({release}).", component.repair_name()),
+                ),
             });
             return plan;
         }
+    }
+
+    if let Some((component, files)) = &observed.program_files {
+        use super::model::ProgramFiles;
+
+        let component = *component;
+        let name = component.repair_name();
+        plan.permission_repair = false;
+        if !observed.daemon_running && !matches!(files, ProgramFiles::Refused(_)) {
+            plan.outcomes.push(PlanOutcome::Refusal {
+                reason: format!("Start the CortexKit service with `ck stack start` before checking or repairing {name}."),
+            });
+            return plan;
+        }
+        match files {
+            ProgramFiles::Match { version } => {
+                plan.operations
+                    .push(SetupOperation::CheckProgramFiles { component });
+                plan.outcomes.push(PlanOutcome::SetupNote {
+                    message: format!("{name} program files match release {version}."),
+                });
+            }
+            ProgramFiles::NeedRepair {
+                version,
+                problems,
+                download_bytes,
+            } => {
+                plan.operations.push(SetupOperation::RepairProgramFiles {
+                    component,
+                    version: version.clone(),
+                    download_bytes: *download_bytes,
+                });
+                plan.outcomes
+                    .extend(problems.iter().map(|message| PlanOutcome::SetupNote {
+                        message: message.clone(),
+                    }));
+            }
+            ProgramFiles::Refused(reason) => plan.outcomes.push(PlanOutcome::Refusal {
+                reason: reason.clone(),
+            }),
+        }
+        if let Some(reason) = observed.configuration_refusals.get(&component) {
+            plan.outcomes.push(PlanOutcome::Refusal {
+                reason: format!("{name}: {reason}"),
+            });
+        }
+        if plan.is_authorized() {
+            plan.validation.push(component);
+            if let Some(steps) = observed.module_steps.get(&component) {
+                plan.operations.extend(steps.iter().cloned());
+            }
+            if let Some(notes) = observed.module_notes.get(&component) {
+                plan.outcomes.extend(
+                    notes
+                        .iter()
+                        .cloned()
+                        .map(|message| PlanOutcome::SetupNote { message }),
+                );
+            }
+        }
+        return plan;
     }
 
     if let Some(reason) = unowned_binary_refusal(observed, Component::Core, stream) {
@@ -869,13 +944,99 @@ fn append_needs_notes(observed: &SetupObserved, request: &SetupRequest, plan: &m
     }
 }
 
-fn version_is_newer(installed: &str, release: &str) -> bool {
+pub(super) fn version_is_newer(installed: &str, release: &str) -> bool {
     match (
         CoreVersion::from_release(installed),
         CoreVersion::from_release(release),
     ) {
         (Ok(installed), Ok(release)) => installed > release,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod program_file_tests {
+    use super::*;
+    use crate::setup::model::ProgramFiles;
+
+    fn observed(files: ProgramFiles) -> (SetupObserved, SetupRequest) {
+        let mut observed = SetupObserved::unconfigured_current_host();
+        observed.platform =
+            PlatformObservation::Supported(super::super::model::AlphaTarget::LinuxX64);
+        observed.daemon_running = true;
+        observed.permissions_need_tightening = true;
+        observed.program_files = Some((Component::Basal, files));
+        (observed, SetupRequest::install(vec![Component::Basal]))
+    }
+
+    fn worker_missing() -> ProgramFiles {
+        ProgramFiles::NeedRepair {
+            version: "0.1.0".into(),
+            problems: vec!["Automations: ck-basal-worker is missing.".into()],
+            download_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn named_setup_checks_matching_programs_without_other_mutations() {
+        let (observed, request) = observed(ProgramFiles::Match {
+            version: "0.1.0".into(),
+        });
+        let plan = plan_setup(&observed, &request);
+        assert_eq!(plan.mutation_count(), 0);
+        assert!(plan.checks_program_files());
+        assert!(plan
+            .render()
+            .contains("Automations program files match release 0.1.0"));
+    }
+
+    #[test]
+    fn named_setup_repairs_a_pair_as_one_operation() {
+        let (observed, request) = observed(worker_missing());
+        let plan = plan_setup(&observed, &request);
+        assert_eq!(plan.mutation_count(), 1);
+        assert_eq!(
+            plan.operations,
+            [
+                SetupOperation::ObservePlatform,
+                SetupOperation::RepairProgramFiles {
+                    component: Component::Basal,
+                    version: "0.1.0".into(),
+                    download_bytes: 0,
+                }
+            ]
+        );
+        assert!(plan.render().contains("ck-basal-worker is missing"));
+    }
+
+    #[test]
+    fn named_setup_refuses_if_the_installed_release_is_gone_or_the_service_is_stopped() {
+        let (mut observed, request) = observed(worker_missing());
+        observed.daemon_running = false;
+        let plan = plan_setup(&observed, &request);
+        assert!(!plan.is_authorized());
+        assert!(plan.render().contains("`ck stack start`"));
+        observed.program_files = Some((
+            Component::Basal,
+            ProgramFiles::Refused(
+                "Automations 0.1.0 isn't in the release list any more; run `ck upgrade`.".into(),
+            ),
+        ));
+        let plan = plan_setup(&observed, &request);
+        assert!(!plan.is_authorized());
+        assert!(plan.render().contains("`ck upgrade`"));
+    }
+
+    #[test]
+    fn named_setup_refuses_to_repair_on_a_developer_install() {
+        let (mut observed, request) = observed(worker_missing());
+        observed.installed_core_version = Some("0.26.0".into());
+        observed.available_core_version = Some("0.25.0".into());
+        let plan = plan_setup(&observed, &request);
+        assert!(!plan.is_authorized());
+        assert!(plan
+            .render()
+            .contains("Automations repair isn't available on a developer install"));
     }
 }
 
@@ -1931,6 +2092,8 @@ mod tests {
             module_steps: BTreeMap::new(),
             module_notes: BTreeMap::new(),
             partial_installs: BTreeMap::new(),
+            program_files: None,
+            daemon_running: false,
             running_ck_adoption: None,
             ckni: None,
             restart_required: Vec::new(),

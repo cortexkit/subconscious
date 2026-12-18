@@ -20,6 +20,7 @@ const ZIP: &str = "zip_sha256";
 const TREE: &str = "tree_digest";
 const PENDING_ZIP: &str = "pending_zip_sha256";
 const PENDING_TREE: &str = "pending_tree_digest";
+const PENDING_BEFORE: &str = "pending_before_digest";
 
 #[cfg(test)]
 #[path = "extension_tests.rs"]
@@ -47,6 +48,7 @@ struct Row {
     tree: Option<String>,
     pending_zip: Option<String>,
     pending_tree: Option<String>,
+    pending_before: Option<String>,
 }
 
 impl Row {
@@ -72,9 +74,11 @@ impl Row {
             tree: get(TREE)?,
             pending_zip: get(PENDING_ZIP)?,
             pending_tree: get(PENDING_TREE)?,
+            pending_before: get(PENDING_BEFORE)?,
         };
         if row.zip.is_some() != row.tree.is_some()
-            || (row.pending_tree.is_some() && row.pending_zip.is_none())
+            || ((row.pending_tree.is_some() || row.pending_before.is_some())
+                && row.pending_zip.is_none())
         {
             return Err(refusal(&paths.live, "incomplete extension inventory row"));
         }
@@ -87,6 +91,7 @@ impl Row {
             (TREE, &self.tree),
             (PENDING_ZIP, &self.pending_zip),
             (PENDING_TREE, &self.pending_tree),
+            (PENDING_BEFORE, &self.pending_before),
         ]
         .into_iter()
         .filter_map(|(field, value)| {
@@ -181,6 +186,14 @@ struct State {
 }
 
 fn observe(paths: &Paths, row: &Row) -> Result<State, String> {
+    observe_with_repair(paths, row, None)
+}
+
+fn observe_with_repair(
+    paths: &Paths,
+    row: &Row,
+    repair_archive: Option<&str>,
+) -> Result<State, String> {
     let new = metadata(&paths.new)?.is_some();
     let old = metadata(&paths.old)?.is_some();
     if row.pending_zip.is_none() {
@@ -192,7 +205,12 @@ fn observe(paths: &Paths, row: &Row) -> Result<State, String> {
     }
     let live = tree_digest(&paths.live)?;
     if let Some(digest) = &live {
-        if Some(digest) != row.tree.as_ref() && Some(digest) != row.pending_tree.as_ref() {
+        if Some(digest) != row.tree.as_ref()
+            && Some(digest) != row.pending_tree.as_ref()
+            && Some(digest) != row.pending_before.as_ref()
+            && !repair_archive
+                .is_some_and(|zip| row.pending_zip.is_none() && row.zip.as_deref() == Some(zip))
+        {
             return Err(refusal(
                 &paths.live,
                 "tree does not match the installation inventory",
@@ -201,7 +219,8 @@ fn observe(paths: &Paths, row: &Row) -> Result<State, String> {
     }
     if old
         && (row.tree.is_none()
-            || tree_digest(&paths.old)? != row.tree
+            || tree_digest(&paths.old)?.as_ref()
+                != row.pending_before.as_ref().or(row.tree.as_ref())
             || (live.is_some() && live != row.pending_tree))
     {
         return Err(refusal(
@@ -210,6 +229,15 @@ fn observe(paths: &Paths, row: &Row) -> Result<State, String> {
         ));
     }
     Ok(State { live, old, new })
+}
+
+pub(super) fn plan_repair(paths: &Paths, inventory: &Inventory, zip: &str) -> Result<bool, String> {
+    let row = Row::read(paths, inventory)?;
+    let state = observe_with_repair(paths, &row, Some(zip))?;
+    Ok(row.pending_zip.is_some()
+        || state.live.is_none()
+        || state.live != row.tree
+        || row.zip.as_deref() != Some(zip))
 }
 
 pub(super) fn plan(paths: &Paths, inventory: &Inventory, zip: &str) -> Result<bool, String> {
@@ -274,6 +302,7 @@ pub(in crate::setup) fn recover(paths: &Paths, inventory: &mut Inventory) -> Res
     }
     row.pending_zip = None;
     row.pending_tree = None;
+    row.pending_before = None;
     row.save(paths, inventory)
 }
 
@@ -292,10 +321,34 @@ fn ensure_with(
     zip: &str,
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<bool, String> {
+    ensure_with_mode(paths, inventory, zip, false, download)
+}
+
+pub(super) fn repair(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    url: &str,
+    zip: &str,
+) -> Result<bool, String> {
+    ensure_with_mode(paths, inventory, zip, true, |to| {
+        release_index::download(url, to)
+    })
+}
+
+fn ensure_with_mode(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    zip: &str,
+    repair: bool,
+    download: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
     let before = Row::read(paths, inventory)?;
-    recover(paths, inventory)?;
+    if !repair || before.pending_zip.is_some() {
+        recover(paths, inventory)?;
+    }
     let previous = Row::read(paths, inventory)?;
-    if metadata(&paths.live)?.is_some() && previous.zip.as_deref() == Some(zip) {
+    let state = observe_with_repair(paths, &previous, repair.then_some(zip))?;
+    if state.live.is_some() && state.live == previous.tree && previous.zip.as_deref() == Some(zip) {
         return Ok(before != previous);
     }
     let workspace = Download::new(paths.live.parent().expect("extension parent"))?;
@@ -317,6 +370,11 @@ fn ensure_with(
     fs::remove_dir_all(&workspace.0).map_err(|error| refusal(&workspace.0, error))?;
     let mut pending = previous.clone();
     pending.pending_zip = Some(zip.into());
+    if repair && state.live != previous.tree {
+        // Keep the receipt for the valid release tree separate from the
+        // observed damaged tree, which is only a witness for an interrupted swap.
+        pending.pending_before = state.live;
+    }
     let mut owns_new = false;
     let mut swapped = false;
     let result = (|| {

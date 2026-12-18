@@ -144,7 +144,6 @@ impl ReleaseArtifactSource {
         Self::from_signed_index(SignedIndex::unsigned_fixture(index), target)
     }
 
-    #[cfg(test)]
     pub(super) fn from_signed_index(index: SignedIndex, target: AlphaTarget) -> Self {
         Self {
             runner: Box::new(super::runtime::SystemCommandRunner),
@@ -364,6 +363,36 @@ impl ReleaseArtifactSource {
         self.target
     }
 
+    pub(super) fn prefetch_program(
+        &mut self,
+        component: Component,
+        binary: &'static str,
+        show_progress: bool,
+    ) -> Result<&FetchedCandidate, String> {
+        if !self
+            .prefetched
+            .get(&component)
+            .is_some_and(|programs| programs.contains_key(binary))
+        {
+            let candidate = self.fetch_candidate_with_progress(component, binary, show_progress)?;
+            self.prefetched
+                .entry(component)
+                .or_default()
+                .insert(binary, candidate);
+        }
+        Ok(&self.prefetched[&component][binary])
+    }
+
+    pub(super) fn repair_recorded(
+        &mut self,
+        component: Component,
+        binary: &str,
+        destination: &Path,
+        inventory: &mut Inventory,
+    ) -> Result<PlacementDigests, String> {
+        self.place_recorded(component, binary, destination, inventory, true)
+    }
+
     pub(super) fn prefetch_install(
         &mut self,
         component: Component,
@@ -408,6 +437,15 @@ impl ReleaseArtifactSource {
         component: Component,
         binary: &str,
     ) -> Result<FetchedCandidate, String> {
+        self.fetch_candidate_with_progress(component, binary, true)
+    }
+
+    fn fetch_candidate_with_progress(
+        &mut self,
+        component: Component,
+        binary: &str,
+        show_progress: bool,
+    ) -> Result<FetchedCandidate, String> {
         let bundle = AppBundle::for_release(self.target, binary);
         let binary_name = platform_binary(binary);
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
@@ -450,7 +488,9 @@ impl ReleaseArtifactSource {
                 redraw_terminal: false,
             });
         };
-        progress(0);
+        if show_progress {
+            progress(0);
+        }
         release_index::download(&asset.url, &archive)
             .map_err(|raw| self.network_download_error(binary, &raw))?;
         file_modes::set_new_file_mode(&archive, 0o600)?;
@@ -464,16 +504,18 @@ impl ReleaseArtifactSource {
         let archive_bytes = fs::metadata(&archive)
             .map_err(|error| format!("could not inspect {archive_name}: {error}"))?
             .len();
-        progress(archive_bytes);
-        let name = if component == Component::AlfonsoDesktop {
-            "Alfonso Desktop"
-        } else {
-            binary
-        };
-        println!(
-            "  downloaded and verified {name} ({})",
-            format_mebibytes(archive_bytes)
-        );
+        if show_progress {
+            progress(archive_bytes);
+            let name = if component == Component::AlfonsoDesktop {
+                "Alfonso Desktop"
+            } else {
+                binary
+            };
+            println!(
+                "  downloaded and verified {name} ({})",
+                format_mebibytes(archive_bytes)
+            );
+        }
         let extracted = fetched.temp.join("extracted");
         let candidate = if let Some(bundle) = bundle {
             #[cfg(unix)]
@@ -633,6 +675,19 @@ impl ArtifactSource for ReleaseArtifactSource {
         destination: &Path,
         inventory: &mut Inventory,
     ) -> Result<PlacementDigests, String> {
+        self.place_recorded(component, binary, destination, inventory, false)
+    }
+}
+
+impl ReleaseArtifactSource {
+    fn place_recorded(
+        &mut self,
+        component: Component,
+        binary: &str,
+        destination: &Path,
+        inventory: &mut Inventory,
+        repair: bool,
+    ) -> Result<PlacementDigests, String> {
         if let Some(transaction) = inventory.transaction() {
             let fetched = self.take_candidate(component, binary)?;
             #[cfg(unix)]
@@ -656,7 +711,11 @@ impl ArtifactSource for ReleaseArtifactSource {
             }
             transaction.replace(destination, &fetched.candidate)?;
             if let Some(bundle) = &fetched.cuda_bundle {
-                bundle.place(destination, &fetched.candidate, inventory)?;
+                if repair {
+                    bundle.repair(destination, &fetched.candidate, inventory)?;
+                } else {
+                    bundle.place(destination, &fetched.candidate, inventory)?;
+                }
             }
             return Ok(PlacementDigests {
                 binary_sha256: digest_file(destination)?,

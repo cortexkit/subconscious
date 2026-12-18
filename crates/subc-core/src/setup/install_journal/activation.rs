@@ -14,6 +14,13 @@ pub(in crate::setup) struct Prior {
 }
 
 impl Prior {
+    pub fn module(live: Option<Live>, enabled: bool) -> Self {
+        Self {
+            live,
+            intent: Some(Intent::Module { enabled }),
+        }
+    }
+
     pub fn unconfigured_module() -> Self {
         Self {
             live: None,

@@ -96,6 +96,44 @@ fn synapse_cuda_bundle_refuses_bad_schema_hashes_paths_and_missing_files() {
 }
 
 #[test]
+fn synapse_cuda_repair_restores_owned_runtime_and_license_from_the_same_bundle() {
+    let root = ScratchDir::new("setup-repair-cuda-sidecars");
+    let mut inventory = Inventory::load_locked(
+        root.join("installer-manifest.json"),
+        "windows-x64",
+        "CUDA test",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let worker = root.join("bin").join(EXE);
+    let runtime = root.join("bin").join(DLL);
+    let license = root.join("share/synapse").join(LICENSE);
+    let asset = prepare(archive(
+        manifest(b"worker", &[(DLL, b"runtime")]),
+        &[(EXE, b"worker"), (DLL, b"runtime"), (LICENSE, b"license")],
+    ))
+    .unwrap();
+    let bundle = asset.cuda_bundle.as_ref().unwrap();
+    inventory.start_transaction().unwrap();
+    bundle
+        .place(&worker, &asset.candidate, &mut inventory)
+        .unwrap();
+    inventory.commit_transaction(&mut FileRecovery).unwrap();
+    fs::write(&runtime, b"changed").unwrap();
+    fs::remove_file(&license).unwrap();
+    inventory.start_transaction().unwrap();
+    bundle
+        .repair(&worker, &asset.candidate, &mut inventory)
+        .unwrap();
+    assert_eq!(fs::read(&runtime).unwrap(), b"runtime");
+    assert_eq!(fs::read(&license).unwrap(), b"license");
+    inventory.undo_transaction(&mut FileRecovery).unwrap();
+    assert_eq!(fs::read(&runtime).unwrap(), b"changed");
+    assert!(!license.exists());
+    asset.cleanup();
+}
+
+#[test]
 fn synapse_cuda_bundle_places_only_selected_files_and_manages_replacement_undo_and_removal() {
     let root = ScratchDir::new("setup-synapse-cuda");
     let data = root.join("data");

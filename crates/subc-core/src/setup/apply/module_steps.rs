@@ -158,13 +158,26 @@ impl SetupBackend {
             return Ok(None);
         };
         let path = plexus_catalog::path(&self.paths.data_dir);
-        if !plexus_catalog::needs_refresh(&path, &self.inventory, &zip.sha256)? {
+        let checking = eligible.checks_program_files();
+        let refresh = if checking {
+            plexus_catalog::needs_repair(&path, &self.inventory, &zip.sha256)?
+        } else {
+            plexus_catalog::needs_refresh(&path, &self.inventory, &zip.sha256)?
+        };
+        if !refresh {
             return Ok(None);
         }
         let places_binaries = eligible
             .operations
-            .contains(&SetupOperation::InstallComponent { component });
+            .contains(&SetupOperation::InstallComponent { component })
+            || eligible
+                .operations
+                .iter()
+                .any(|op| matches!(op, SetupOperation::RepairProgramFiles { .. }));
         for &binary in components::component_binaries_for_target(component, target) {
+            if checking && !assets.contains_key(binary) {
+                continue;
+            }
             let destination = self
                 .paths
                 .binary_home
@@ -199,7 +212,10 @@ impl SetupBackend {
         observed: &SetupObserved,
         notes: &mut Vec<String>,
     ) -> Result<Option<SetupOperation>, String> {
-        extension::check_ownership(paths, &self.inventory)?;
+        let checking = eligible.checks_program_files();
+        if !checking {
+            extension::check_ownership(paths, &self.inventory)?;
+        }
         let component = Component::Cerebellum;
         let Some(assets) = index
             .components
@@ -226,23 +242,36 @@ impl SetupBackend {
         let places_program = !observed.partial_installs.contains_key(&component)
             && eligible
                 .operations
-                .contains(&SetupOperation::InstallComponent { component });
+                .contains(&SetupOperation::InstallComponent { component })
+            || eligible
+                .operations
+                .iter()
+                .any(|op| matches!(op, SetupOperation::RepairProgramFiles { .. }));
         if !places_program && installed_digest != Some(program_asset.sha256.as_str()) {
             notes.push(EXTENSION_UPGRADE.into());
             return Ok(None);
         }
-        Ok(
-            extension::plan(paths, &self.inventory, &zip.sha256)?.then(|| {
-                SetupOperation::EnsureCerebellumExtension {
-                    path: paths.live.clone(),
-                    url: zip.url.clone(),
-                    sha256: zip.sha256.clone(),
-                }
-            }),
-        )
+        Ok((if checking {
+            extension::plan_repair(paths, &self.inventory, &zip.sha256)?
+        } else {
+            extension::plan(paths, &self.inventory, &zip.sha256)?
+        })
+        .then(|| SetupOperation::EnsureCerebellumExtension {
+            path: paths.live.clone(),
+            url: zip.url.clone(),
+            sha256: zip.sha256.clone(),
+        }))
     }
 
     pub(super) fn apply_module_step(&mut self, operation: &SetupOperation) -> Result<(), String> {
+        self.apply_module_step_with_mode(operation, false)
+    }
+
+    pub(super) fn apply_module_step_with_mode(
+        &mut self,
+        operation: &SetupOperation,
+        checking: bool,
+    ) -> Result<(), String> {
         let detail = match operation {
             SetupOperation::WriteModuleSettings {
                 component: Component::Cerebellum,
@@ -277,7 +306,12 @@ impl SetupBackend {
                         .or_default()
                         .plexus_maintenance_changed |= changed;
                 }
-                format!("{component} vault grants: {}", vault::report(changed))
+                let name = if checking {
+                    component.repair_name().to_owned()
+                } else {
+                    component.to_string()
+                };
+                format!("{name} vault grants: {}", vault::report(changed))
             }
             SetupOperation::RegisterCerebellumNativeHost => {
                 if self.platform != RuntimePlatform::Macos {
@@ -308,19 +342,37 @@ impl SetupBackend {
                 if self.platform != RuntimePlatform::Macos || &paths.live != path {
                     return Err("refusal: Chrome extension step does not match this host".into());
                 }
-                let changed = extension::ensure(&paths, &mut self.inventory, url, sha256)?;
+                let changed = if checking {
+                    extension::repair(&paths, &mut self.inventory, url, sha256)?
+                } else {
+                    extension::ensure(&paths, &mut self.inventory, url, sha256)?
+                };
                 format!("Chrome extension at {}: {}. Load this folder in chrome://extensions with Developer mode on; macOS permissions: Accessibility, Screen Recording and Input Monitoring.", path.display(), vault::report(changed))
             }
             SetupOperation::EnsurePlexusCatalog { path, url, sha256 } => {
                 if *path != plexus_catalog::path(&self.paths.data_dir) {
                     return Err("refusal: Plexus catalog step does not match this host".into());
                 }
-                plexus_catalog::ensure(path, &mut self.inventory, url, sha256)?;
-                format!("placed the Plexus catalog at {}", path.display())
+                if checking {
+                    let changed = plexus_catalog::repair(path, &mut self.inventory, url, sha256)?;
+                    format!(
+                        "{} service catalog at {}: {}",
+                        Component::Plexus.repair_name(),
+                        path.display(),
+                        vault::report(changed)
+                    )
+                } else {
+                    plexus_catalog::ensure(path, &mut self.inventory, url, sha256)?;
+                    format!("placed the Plexus catalog at {}", path.display())
+                }
             }
             _ => unreachable!("non-ensure step passed to module executor"),
         };
-        println!("  {detail}");
+        if checking {
+            super::super::presentation::important(detail);
+        } else {
+            println!("  {detail}");
+        }
         Ok(())
     }
 }

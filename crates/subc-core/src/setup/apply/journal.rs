@@ -556,6 +556,7 @@ impl SetupBackend {
             self.active_part = Some(Component::Core);
             let mut validator = CkValidator {
                 executable: &self.executable,
+                connection: None,
             };
             if let Err(error) = validation::validate_selected(&mut validator, &unchanged, false) {
                 self.active_part = Some(
@@ -890,6 +891,7 @@ impl SetupBackend {
         }
         let mut validator = CkValidator {
             executable: &self.executable,
+            connection: None,
         };
         if validate_health {
             validation::validate_selected(&mut validator, &[component], fusiform_is_starting)?;

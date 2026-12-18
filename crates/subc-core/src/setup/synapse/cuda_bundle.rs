@@ -116,6 +116,25 @@ impl Bundle {
         candidate: &Path,
         inventory: &mut Inventory,
     ) -> Result<(), String> {
+        self.place_with_mode(worker, candidate, inventory, false)
+    }
+
+    pub(in crate::setup) fn repair(
+        &self,
+        worker: &Path,
+        candidate: &Path,
+        inventory: &mut Inventory,
+    ) -> Result<(), String> {
+        self.place_with_mode(worker, candidate, inventory, true)
+    }
+
+    fn place_with_mode(
+        &self,
+        worker: &Path,
+        candidate: &Path,
+        inventory: &mut Inventory,
+        repair: bool,
+    ) -> Result<(), String> {
         let binary_home = worker
             .parent()
             .ok_or("CUDA worker has no binary directory")?;
@@ -144,7 +163,14 @@ impl Bundle {
                 return Err(text::unowned_binary_refusal(&destination));
             }
             if owned {
-                check_owned_digest(inventory, &destination, prior.as_deref())?;
+                // Repair can replace changed bytes only with the same bundle
+                // file the receipt recorded, never with a different asset.
+                let expected = if repair {
+                    Some(sha256.as_str())
+                } else {
+                    prior.as_deref()
+                };
+                check_owned_digest(inventory, &destination, expected)?;
             }
             transaction(inventory)?.replace(&destination, &staging.join(name))?;
             inventory.remove_owned_path(KIND, &destination);
@@ -162,6 +188,12 @@ impl Bundle {
             );
         }
         for path in retired {
+            if repair {
+                return Err(format!(
+                    "the installed CUDA release doesn't contain {}",
+                    path.display()
+                ));
+            }
             let prior = files::digest(&path)?;
             check_owned_digest(inventory, &path, prior.as_deref())?;
             if prior.is_some() {

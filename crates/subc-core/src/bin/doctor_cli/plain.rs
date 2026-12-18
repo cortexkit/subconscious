@@ -321,6 +321,14 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
     presentation
 }
 
+/// The `ck setup` name of the component that installs `module`, when setup installs it.
+fn setup_name(module: &str) -> Option<&'static str> {
+    super::setup::Component::ALL
+        .into_iter()
+        .find(|component| component.module_id() == Some(module))
+        .map(super::setup::Component::label)
+}
+
 fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
@@ -447,7 +455,12 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::ModuleProgram, "module_program.config_unreadable") => P::say("Couldn't read the module settings needed to run local checks").run("ck daemon lint"),
         (Layer::ModuleProgram, "module_program.identity_unreadable") => P::say(format!("Couldn't verify which program ran the check for {owner}, so its results weren't used")).run("ck upgrade"),
         (Layer::ModuleProgram, "module_program.crashed") => P::say(format!("{owner}'s check exited without a report")).run("ck upgrade"),
-        (Layer::ModuleProgram, "module_program.spawn_failed") => P::say(format!("Couldn't start the check for {owner}")).run("ck upgrade"),
+        // A check that can't launch usually means the module's program file is missing or
+        // changed; `ck setup <module>` puts back the installed release's files.
+        (Layer::ModuleProgram, "module_program.spawn_failed") => match setup_name(id) {
+            Some(name) => P::say(format!("Couldn't start the check for {owner}; its program may be missing or changed")).run(format!("ck setup {name}")),
+            None => P::say(format!("Couldn't start the check for {owner}")).run("ck upgrade"),
+        },
         (Layer::ModuleProgram, "module_program.invalid_output") => P::say(format!("{owner}'s check didn't return a readable report")).run("ck upgrade"),
         (Layer::ModuleProgram, "module_program.timed_out") => P::say(format!("{owner}'s check took too long to finish")).run("ck doctor --full"),
         (Layer::ModuleProgram, "module_program.not_started") => P::say(format!("{owner}'s check didn't get a chance to start")).run("ck doctor --full"),

@@ -372,3 +372,33 @@ fn doctor_plain_uses_display_names_but_commands_and_unnamed_modules_keep_ids() {
         "{text}"
     );
 }
+
+#[test]
+fn doctor_plain_spawn_failure_names_the_setup_repair_command() {
+    let failed = |module: &str| {
+        Finding::new(
+            "module_program.spawn_failed",
+            Layer::ModuleProgram,
+            Severity::Error,
+            "The module check could not launch",
+            json!({"detail":"not_found"}),
+        )
+        .for_module(module)
+    };
+    let rendered = String::from_utf8(render(
+        &report(
+            true,
+            vec![failed("thalamus-harness"), failed("not-installed-by-setup")],
+            &[],
+        ),
+        Some(23),
+        false,
+    ))
+    .unwrap();
+    assert!(rendered.contains("ck setup thalamus"), "{rendered}");
+    assert!(
+        !rendered.contains("ck setup thalamus-harness"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("ck upgrade"), "{rendered}");
+}

@@ -235,14 +235,35 @@ async fn run_setup(
     };
     backend.show_plan(started);
     log_setup_outcomes(&plan);
+    let checks_program_files = plan.checks_program_files();
+    if checks_program_files {
+        for outcome in &plan.outcomes {
+            if let setup::PlanOutcome::SetupNote { message } = outcome {
+                session.important(message);
+            }
+        }
+        if plan.mutation_count() == 0 {
+            for part in parts {
+                presentation::working(part.component, "checking program files");
+                presentation::done(part.component, "matches the installed release");
+            }
+            presentation::emit(SetupEvent::Summary { settings_path });
+            return session
+                .check()
+                .map(|()| SetupCompletion::Completed)
+                .map_err(CkError::Message);
+        }
+    }
     let has_synapse = !request.uninstall
         && !request.dry_run
+        && !checks_program_files
         && parts
             .iter()
             .any(|part| part.component == setup::Component::Synapse);
     let has_vault = parts
         .iter()
-        .any(|part| part.component == setup::Component::Claustrum);
+        .any(|part| part.component == setup::Component::Claustrum)
+        && !checks_program_files;
     let may_offer_model = may_ask && !json;
     let may_join = may_ask && !json;
     let safety_interactive = stream.is_some() || safety_cli::interactive(ckni, json);
@@ -370,6 +391,13 @@ async fn run_setup(
         return Err(CkError::RenderedExit {
             exit_code: if recovery.interrupted { 130 } else { 1 },
         });
+    }
+    if checks_program_files {
+        presentation::emit(SetupEvent::Summary { settings_path });
+        return session
+            .check()
+            .map(|()| SetupCompletion::Completed)
+            .map_err(CkError::Message);
     }
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
@@ -881,6 +909,21 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
     parse_setup_options(tail).map(|(request, _)| request)
 }
 
+#[test]
+fn setup_checks_installed_program_files_only_for_the_positional_module_form() {
+    let check = |args: &[&str]| {
+        parse_setup_command(&args.iter().map(OsString::from).collect::<Vec<_>>())
+            .unwrap()
+            .check_installed_program_files
+    };
+    assert!(check(&["basal", "--dry-run"]));
+    assert!(!check(&["--with", "basal"]));
+    assert!(!check(&["claustrum", "--first-computer"]));
+    assert!(!check(&["claustrum", "--add-computer"]));
+    assert!(!check(&["claustrum", "--key-path", "my-vault.key"]));
+    assert!(!check(&["basal", "--safety-level", "balanced"]));
+}
+
 fn parse_setup_options(
     tail: &[OsString],
 ) -> Result<(setup::SetupRequest, Option<SafetyLevel>), CkError> {
@@ -1032,6 +1075,11 @@ fn parse_setup_options(
         )));
     }
     let mut request = setup::SetupRequest::install(optional.into_iter().collect());
+    request.check_installed_program_files = explicit_component.is_some()
+        && !convert
+        && computer.is_none()
+        && claustrum_key_path.is_none()
+        && level.is_none();
     request.uninstall = uninstall;
     request.dry_run = dry_run;
     request.verbose = verbose;

@@ -406,6 +406,8 @@ pub fn parts(
     for operation in &plan.operations {
         match operation {
             SetupOperation::InstallComponent { component }
+            | SetupOperation::CheckProgramFiles { component }
+            | SetupOperation::RepairProgramFiles { component, .. }
             | SetupOperation::RemoveComponent { component }
             | SetupOperation::RemoveManagedComponent { component } => {
                 included.insert(*component);
@@ -443,7 +445,11 @@ pub fn parts(
             };
             SetupPart {
                 component,
-                name: part_name(component),
+                name: if plan.checks_program_files() {
+                    component.repair_name().into()
+                } else {
+                    part_name(component)
+                },
                 planned,
                 download_bytes: if action == "remove" {
                     0
@@ -499,6 +505,20 @@ fn planned_action<'a>(
     request: &SetupRequest,
     component: Component,
 ) -> (&'static str, String, Option<(&'a str, &'a str)>) {
+    if let Some(version) = plan.operations.iter().find_map(|op| match op {
+        SetupOperation::RepairProgramFiles {
+            component: found,
+            version,
+            ..
+        } if *found == component => Some(version),
+        _ => None,
+    }) {
+        return (
+            "configure",
+            format!("would put back release {version}"),
+            None,
+        );
+    }
     if request.uninstall
         || plan.operations.iter().any(|operation| {
             matches!(

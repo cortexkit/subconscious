@@ -53,6 +53,29 @@ fn assert_version(paths: &Paths, version: u8) {
 }
 
 #[test]
+fn extension_repair_restores_a_changed_nested_file_only_from_the_installed_zip() {
+    let root = ScratchDir::new("ck-extension-repair");
+    let paths = Paths::new(root.path());
+    let mut inventory = inventory(root.path());
+    let bytes = archive_for(1);
+    assert!(install(&paths, &mut inventory, &bytes).unwrap());
+    let file = paths.live.join("levels/nested/script.js");
+    fs::write(&file, "changed").unwrap();
+    assert!(plan_repair(&paths, &inventory, &sha(&archive_for(2))).is_err());
+    assert!(plan_repair(&paths, &inventory, &sha(&bytes)).unwrap());
+    assert!(
+        ensure_with_mode(&paths, &mut inventory, &sha(&bytes), true, |destination| {
+            fs::write(destination, &bytes).unwrap();
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), "void(0)");
+    assert!(!plan_repair(&paths, &inventory, &sha(&bytes)).unwrap());
+    assert_version(&paths, 1);
+}
+
+#[test]
 fn extension_tree_digest_sorts_path_bytes_and_includes_empty_directories() {
     let root = ScratchDir::new("ck-extension-tree-hash");
     fs::create_dir_all(root.join("z/sub")).unwrap();

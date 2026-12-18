@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.0
+
+- `ck setup <module>` checks managed program files against the installed release. It restores missing or changed files from that same signed release, preserves settings and data, and re-applies the module's setup steps.
+
 ## 0.24.165
 
 - `ck doctor` describes saved-settings problems with readable module names and explanations.

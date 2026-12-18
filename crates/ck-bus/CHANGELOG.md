@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.69
+
+- Test against `subc-core` 0.25.0.
+
 ## 0.13.68
 
 - Test: the vault-recovery case no longer bounds how long the successful bootstrap

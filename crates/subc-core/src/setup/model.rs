@@ -166,6 +166,10 @@ impl Component {
             .unwrap_or(id)
     }
 
+    pub(super) fn repair_name(self) -> &'static str {
+        Self::module_name(None, self.module_id().unwrap_or(self.label()))
+    }
+
     pub(super) const fn stops_before_upgrade(self) -> bool {
         matches!(self, Self::Basal | Self::Cerebellum)
     }
@@ -390,6 +394,19 @@ pub struct PartialInstall {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum ProgramFiles {
+    Match {
+        version: String,
+    },
+    NeedRepair {
+        version: String,
+        problems: Vec<String>,
+        download_bytes: u64,
+    },
+    Refused(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnownedBinary {
     pub path: std::path::PathBuf,
     pub version: Option<String>,
@@ -432,6 +449,8 @@ pub struct SetupObserved {
     pub module_steps: BTreeMap<Component, Vec<SetupOperation>>,
     pub module_notes: BTreeMap<Component, Vec<String>>,
     pub partial_installs: BTreeMap<Component, PartialInstall>,
+    pub(super) program_files: Option<(Component, ProgramFiles)>,
+    pub(super) daemon_running: bool,
     /// The bootstrap installer owns the running `ck` placement but setup has
     /// not yet recorded its managed-binary identity.
     pub running_ck_adoption: Option<std::path::PathBuf>,
@@ -487,6 +506,8 @@ impl SetupObserved {
             module_steps: BTreeMap::new(),
             module_notes: BTreeMap::new(),
             partial_installs: BTreeMap::new(),
+            program_files: None,
+            daemon_running: false,
             running_ck_adoption: None,
             ckni: None,
             restart_required: Vec::new(),
@@ -519,6 +540,8 @@ impl SetupObserved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupRequest {
     pub optional_components: Vec<Component>,
+    /// The positional `ck setup <module>` form without another setup mode.
+    pub check_installed_program_files: bool,
     pub choose: bool,
     pub uninstall: bool,
     pub dry_run: bool,
@@ -539,9 +562,24 @@ pub enum SetupComputer {
 }
 
 impl SetupRequest {
+    pub(super) fn program_check_component(&self) -> Option<Component> {
+        match self.optional_components.as_slice() {
+            [component]
+                if self.check_installed_program_files
+                    && !self.choose
+                    && !self.uninstall
+                    && self.convert.is_none() =>
+            {
+                component.module_id().map(|_| *component)
+            }
+            _ => None,
+        }
+    }
+
     pub fn install(optional_components: Vec<Component>) -> Self {
         Self {
             optional_components,
+            check_installed_program_files: false,
             choose: false,
             uninstall: false,
             dry_run: false,
@@ -708,6 +746,14 @@ pub enum SetupOperation {
     InstallComponent {
         component: Component,
     },
+    CheckProgramFiles {
+        component: Component,
+    },
+    RepairProgramFiles {
+        component: Component,
+        version: String,
+        download_bytes: u64,
+    },
     ConfigureComponent {
         component: Component,
     },
@@ -802,6 +848,7 @@ impl SetupOperation {
             || matches!(
                 self,
                 Self::InstallComponent { .. }
+                    | Self::RepairProgramFiles { .. }
                     | Self::ConfigureComponent { .. }
                     | Self::BootstrapClaustrum { .. }
                     | Self::GrantMessageKeys
@@ -827,6 +874,8 @@ impl SetupOperation {
     pub const fn component(&self) -> Option<Component> {
         match self {
             Self::InstallComponent { component }
+            | Self::CheckProgramFiles { component }
+            | Self::RepairProgramFiles { component, .. }
             | Self::ConfigureComponent { component }
             | Self::RescanComponent { component }
             | Self::WriteModuleSettings { component, .. }
@@ -873,6 +922,12 @@ impl fmt::Display for SetupOperation {
                 "install synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives",
             ),
             Self::InstallComponent { component } => write!(formatter, "install {}", component.plan_name()),
+            Self::CheckProgramFiles { component } => {
+                write!(formatter, "check {} program files", component.repair_name())
+            }
+            Self::RepairProgramFiles { component, version, .. } => {
+                write!(formatter, "put back {} {version} program files", component.repair_name())
+            }
             Self::ConfigureComponent { component } => write!(formatter, "configure {component}"),
             Self::BootstrapClaustrum {
                 key_path: Some(key_path),

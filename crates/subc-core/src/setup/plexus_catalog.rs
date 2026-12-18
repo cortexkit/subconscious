@@ -16,6 +16,14 @@ pub(super) fn path(data_dir: &Path) -> PathBuf {
 }
 
 fn owned_digest(path: &Path, inventory: &Inventory) -> Result<Option<String>, String> {
+    checked_digest(path, inventory, None)
+}
+
+fn checked_digest(
+    path: &Path,
+    inventory: &Inventory,
+    repair_archive: Option<&str>,
+) -> Result<Option<String>, String> {
     let parent = path.parent().expect("catalog has a parent");
     match fs::symlink_metadata(parent) {
         Ok(meta) if !meta.is_dir() || super::install_journal::is_reparse_point(&meta) => {
@@ -35,6 +43,9 @@ fn owned_digest(path: &Path, inventory: &Inventory) -> Result<Option<String>, St
             != owned
                 .and_then(|row| row.get("tree_sha256"))
                 .and_then(Value::as_str)
+        && !repair_archive.is_some_and(|sha256| {
+            owned.and_then(|row| row["archive_sha256"].as_str()) == Some(sha256)
+        })
     {
         return Err(format!(
             "refusal: {} is not the managed Plexus catalog; move it aside and retry",
@@ -42,6 +53,18 @@ fn owned_digest(path: &Path, inventory: &Inventory) -> Result<Option<String>, St
         ));
     }
     Ok(tree)
+}
+
+pub(super) fn needs_repair(
+    path: &Path,
+    inventory: &Inventory,
+    sha256: &str,
+) -> Result<bool, String> {
+    let actual = checked_digest(path, inventory, Some(sha256))?;
+    let receipt = inventory.entry_for_path(KIND, path);
+    Ok(actual.is_none()
+        || receipt.and_then(|row| row["tree_sha256"].as_str()) != actual.as_deref()
+        || receipt.and_then(|row| row["archive_sha256"].as_str()) != Some(sha256))
 }
 
 pub(super) fn needs_refresh(
@@ -83,10 +106,35 @@ fn ensure_with(
     sha256: &str,
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    if !needs_refresh(path, inventory, sha256)? {
+    ensure_with_mode(path, inventory, sha256, false, download)
+}
+
+pub(super) fn repair(
+    path: &Path,
+    inventory: &mut Inventory,
+    url: &str,
+    sha256: &str,
+) -> Result<bool, String> {
+    if !needs_repair(path, inventory, sha256)? {
+        return Ok(false);
+    }
+    ensure_with_mode(path, inventory, sha256, true, |file| {
+        release_index::download(url, file)
+    })?;
+    Ok(true)
+}
+
+fn ensure_with_mode(
+    path: &Path,
+    inventory: &mut Inventory,
+    sha256: &str,
+    repair: bool,
+    download: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if !repair && !needs_refresh(path, inventory, sha256)? {
         return Ok(());
     }
-    let before = owned_digest(path, inventory)?;
+    let before = checked_digest(path, inventory, repair.then_some(sha256))?;
     let workspace = Scratch::new()?;
     let archive = workspace.0.join("catalog.zip");
     download(&archive)?;

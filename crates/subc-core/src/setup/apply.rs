@@ -35,6 +35,7 @@ mod journal;
 mod module_steps;
 #[cfg(test)]
 mod module_steps_tests;
+mod repair;
 mod settings;
 pub(super) mod share_keys;
 #[cfg(all(test, unix))]
@@ -256,6 +257,7 @@ impl SetupBackend {
             !request.uninstall,
             request.choose,
             connection,
+            request.program_check_component(),
         )
     }
 
@@ -264,7 +266,7 @@ impl SetupBackend {
         executable: impl Into<PathBuf>,
         preview: bool,
     ) -> Result<Self, String> {
-        Self::current_with_connection(executable, preview, true, false, None)
+        Self::current_with_connection(executable, preview, true, false, None, None)
     }
 
     fn current_with_connection(
@@ -273,6 +275,7 @@ impl SetupBackend {
         authorize: bool,
         choose: bool,
         connection: Option<&Path>,
+        program_check: Option<Component>,
     ) -> Result<Self, String> {
         let executable = executable.into();
         let platform = RuntimePlatform::current();
@@ -282,6 +285,14 @@ impl SetupBackend {
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home);
         let manifest = data_dir.join("installer-manifest.json");
         let platform_label = PlatformObservation::current().to_string();
+        let checking_installed = if let (Some(component), PlatformObservation::Supported(target)) =
+            (program_check, PlatformObservation::current())
+        {
+            let snapshot = Inventory::load_snapshot(&manifest, &platform_label)?;
+            repair::has_release_receipt(component, &binary_home, &snapshot, target)
+        } else {
+            false
+        };
         let paths = SetupPaths {
             data_dir,
             binary_home,
@@ -309,7 +320,7 @@ impl SetupBackend {
         };
         let module_control = if !preview && authorize {
             let control = super::ModuleControl::new(connection, "ck setup")?;
-            if !choose {
+            if !choose && !checking_installed {
                 setup_authorization_preflight(
                     &control,
                     platform,
@@ -382,10 +393,12 @@ impl SetupBackend {
             })?;
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
-            #[cfg(unix)]
-            super::install_journal::profile::from_bootstrap(&manifest, &executable)?;
-            #[cfg(windows)]
-            super::install_journal::user_path::from_bootstrap(&manifest, &executable)?;
+            if !checking_installed {
+                #[cfg(unix)]
+                super::install_journal::profile::from_bootstrap(&manifest, &executable)?;
+                #[cfg(windows)]
+                super::install_journal::user_path::from_bootstrap(&manifest, &executable)?;
+            }
             Inventory::load_locked(
                 manifest,
                 &platform_label,
@@ -470,6 +483,11 @@ impl SetupBackend {
                 .unwrap_or(Component::Core),
             request.verbose,
         );
+        if let Some(component) = request.program_check_component() {
+            if let Some(observed) = self.observe_installed_module(component, request)? {
+                return Ok(observed);
+            }
+        }
         let claustrum_key_path = request
             .claustrum_key_path
             .as_deref()
@@ -785,6 +803,13 @@ impl SetupBackend {
                         Err(error) => super::presentation::log(error),
                     }
                 }
+                SetupOperation::RepairProgramFiles {
+                    component,
+                    download_bytes,
+                    ..
+                } => {
+                    *downloads.entry(*component).or_default() += download_bytes;
+                }
                 _ => {}
             }
         }
@@ -957,6 +982,15 @@ impl SetupBackend {
                         ));
                     }
                 }
+                operation @ SetupOperation::RepairProgramFiles { .. } => {
+                    steps.push(format!(
+                        "would {operation} together, preserving data and settings"
+                    ));
+                    steps.push(
+                        "would stop, start and check health if enabled; otherwise would leave it stopped"
+                            .into(),
+                    );
+                }
                 SetupOperation::ConfigureComponent { component } => steps.push(format!(
                     "would configure {} in {}",
                     component.module_id().unwrap_or(component.label()),
@@ -1027,6 +1061,7 @@ impl SetupBackend {
                     ));
                 }
                 SetupOperation::ObservePlatform
+                | SetupOperation::CheckProgramFiles { .. }
                 | SetupOperation::ConfirmConversion { .. }
                 | SetupOperation::RescanComponent { .. }
                 | SetupOperation::StartRuntime
@@ -1086,6 +1121,11 @@ impl SetupBackend {
         request: &SetupRequest,
         vault_ready: impl FnMut() -> Result<(), String>,
     ) -> Result<(), SetupApplyError> {
+        if plan.checks_program_files() {
+            return self
+                .apply_program_repair_plan(plan, request)
+                .map_err(SetupApplyError::Step);
+        }
         if let Some(outcome) = self.removal_preflight(plan) {
             return Err(SetupApplyError::Blocked(outcome));
         }
@@ -1903,6 +1943,10 @@ impl SetupExecutor for SetupBackend {
 
     fn apply(&mut self, operation: &SetupOperation) -> Result<(), Self::Error> {
         match operation {
+            SetupOperation::CheckProgramFiles { .. }
+            | SetupOperation::RepairProgramFiles { .. } => {
+                Err("Module program files must use the repair transaction.".into())
+            }
             SetupOperation::InstallComponent { component } => {
                 #[cfg(target_os = "linux")]
                 if *component == Component::AlfonsoDesktop {
@@ -2263,6 +2307,7 @@ fn observe_runtime_status(
 
 struct CkValidator<'a> {
     executable: &'a Path,
+    connection: Option<&'a Path>,
 }
 
 impl Validator for CkValidator<'_> {
@@ -2275,7 +2320,11 @@ impl Validator for CkValidator<'_> {
         if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
             return Ok(validation::ValidationResult::success());
         }
-        let output = Command::new(self.executable)
+        let mut command = Command::new(self.executable);
+        if let Some(connection) = self.connection {
+            command.arg("--subc").arg(connection);
+        }
+        let output = command
             .args(args)
             .output()
             .map_err(|error| format!("could not run {label} {}: {error}", args.join(" ")))?;

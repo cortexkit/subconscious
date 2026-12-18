@@ -91,11 +91,32 @@ pub struct SupervisorHealthReport {
     entry: SupervisorHealthEntry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed: Option<ObservedHealth>,
+    /// Present while the module is stopped for an update: the Unix
+    /// milliseconds at which the update window ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update_hold_until_ms: Option<u64>,
 }
 
 impl SupervisorHealthReport {
     pub fn new(entry: SupervisorHealthEntry, observed: Option<ObservedHealth>) -> Self {
-        Self { entry, observed }
+        Self {
+            entry,
+            observed,
+            update_hold_until_ms: None,
+        }
+    }
+
+    /// Set or clear the end of the module's update window.
+    #[must_use]
+    pub fn with_update_hold_until_ms(mut self, until_ms: Option<u64>) -> Self {
+        self.update_hold_until_ms = until_ms;
+        self
+    }
+
+    /// When the module's update window ends, in Unix milliseconds, while it
+    /// is stopped for an update.
+    pub fn update_hold_until_ms(&self) -> Option<u64> {
+        self.update_hold_until_ms
     }
 
     pub fn entry(&self) -> &SupervisorHealthEntry {

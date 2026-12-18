@@ -2318,6 +2318,21 @@ impl ControlHandler {
                 self.handle_supervisor_set_enabled(frame, module_id, enabled, requester)
                     .await
             }
+            ClientControlRequest::SupervisorStopForUpdate {
+                module_id,
+                within_ms,
+            } => {
+                self.log_supervisor_request_received(
+                    ctx,
+                    frame.header.corr,
+                    ops::SUPERVISOR_STOP_FOR_UPDATE,
+                    Some(&module_id),
+                    Some(false),
+                )?;
+                let requester = self.supervisor_requester(ctx, frame.header.corr)?;
+                self.handle_supervisor_stop_for_update(frame, module_id, within_ms, requester)
+                    .await
+            }
             ClientControlRequest::SupervisorHealthProbe { module_id } => {
                 self.handle_supervisor_health_probe(ctx, frame, module_id)
                     .await
@@ -2497,6 +2512,14 @@ impl PrivilegedRequest for ClientControlRequest {
                 enabled: *enabled,
             })
         }
+        // The same stop as `set_enabled` with `enabled: false`, so it needs the
+        // same approval.
+        ClientControlRequest::SupervisorStopForUpdate { module_id, .. } => {
+            Some(PrivilegedOperation::SetEnabled {
+                module_id,
+                enabled: false,
+            })
+        }
         ClientControlRequest::SupervisorReleaseReserved { module_id } => {
             Some(PrivilegedOperation::ReleaseReserved { module_id })
         }
@@ -2547,6 +2570,7 @@ fn client_control_request_op(request: &ClientControlRequest) -> &'static str {
         ClientControlRequest::SupervisorRescanChecked { .. } => ops::SUPERVISOR_RESCAN_CHECKED,
         ClientControlRequest::SupervisorReleaseReserved { .. } => ops::SUPERVISOR_RELEASE_RESERVED,
         ClientControlRequest::SupervisorSetEnabled { .. } => ops::SUPERVISOR_SET_ENABLED,
+        ClientControlRequest::SupervisorStopForUpdate { .. } => ops::SUPERVISOR_STOP_FOR_UPDATE,
         ClientControlRequest::SupervisorHealthProbe { .. } => ops::SUPERVISOR_HEALTH_PROBE,
         ClientControlRequest::SupervisorHealth {} => ops::SUPERVISOR_HEALTH,
         ClientControlRequest::SupervisorRoutes { .. } => ops::SUPERVISOR_ROUTES,

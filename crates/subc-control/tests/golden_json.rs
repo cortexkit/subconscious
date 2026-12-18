@@ -711,6 +711,20 @@ fn client_control_requests() -> Vec<(&'static str, ClientControlRequest)> {
             },
         ),
         (
+            "client_control_request_supervisor_stop_for_update",
+            ClientControlRequest::SupervisorStopForUpdate {
+                module_id: "aft-tools".to_string(),
+                within_ms: None,
+            },
+        ),
+        (
+            "client_control_request_supervisor_stop_for_update_within",
+            ClientControlRequest::SupervisorStopForUpdate {
+                module_id: "aft-tools".to_string(),
+                within_ms: Some(300_000),
+            },
+        ),
+        (
             "client_control_request_supervisor_health_probe",
             ClientControlRequest::SupervisorHealthProbe {
                 module_id: "aft-tools".to_string(),
@@ -867,6 +881,14 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
             ClientControlResponse::SupervisorAck {
                 module_id: "aft-tools".to_string(),
                 applied: true,
+            },
+        ),
+        (
+            "client_control_response_supervisor_stop_for_update",
+            ClientControlResponse::SupervisorStopForUpdate {
+                module_id: "aft-tools".to_string(),
+                applied: true,
+                until_ms: 1_800_000_600_000,
             },
         ),
         (

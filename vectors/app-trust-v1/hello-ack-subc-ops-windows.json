@@ -22,6 +22,7 @@
   "supervisor.rescan",
   "supervisor.release_reserved",
   "supervisor.set_enabled",
+  "supervisor.stop_for_update",
   "supervisor.health_probe",
   "supervisor.health",
   "supervisor.stderr_tail",

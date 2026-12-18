@@ -33,8 +33,8 @@ subc-jobobject = { path = "../subc-jobobject" }
 
 [dev-dependencies]
 cortexkit-test-support = "0.1.3"
-subc-daemon = { path = "../subc-daemon", version = "0.68.2", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.68.11", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-subc-daemon = { path = "../subc-daemon", version = "0.68.2", features = ["dev-desktop-approval", "test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.68.11", features = ["dev-desktop-approval", "test-support"] }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }

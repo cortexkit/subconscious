@@ -61,8 +61,19 @@ ck module restart aft --drain-ms 5000  # wait at most 5 s for in-flight requests
 ck module restart aft --now            # do not wait; for a wedged module
 ck module restart aft --swap           # blue/green; needs overlap: "safe"
 ck module stop aft                     # disable and stop in the running daemon only
+ck module stop aft --for-update        # stop to replace its program; callers wait for it
+ck module stop aft --for-update --within 5m  # the same, telling callers to wait at most 5 minutes
 ck module start aft                    # enable and start in the running daemon only
 ```
+
+`--for-update` stops the module the same way, but while it is down callers that
+try to reach it are told it is coming back, so they wait instead of treating it
+as gone. The window is 10 minutes unless `--within` names another, and at most 30
+minutes. `ck module start` ends it. If the module is not started in time it stays
+stopped, callers are told it is gone, and the daemon log has a warning naming it.
+The window does not survive a daemon restart. `ck module list` and `ck health`
+show such a module as `stopped for update (until HH:MM)`. A daemon that does not
+offer this refuses the flag; use a plain `ck module stop` there.
 
 A restart closes every route to the module. Clients see `route.closing` and
 `route.closed` and reopen; a request that was in flight when the route closed

@@ -933,6 +933,7 @@ impl Supervisor {
                 effective_drain_timeout,
                 provenance_probe: self.provenance_probe.clone(),
                 retained: runtime.child_roster.retained_view(),
+                update_hold: Default::default(),
             }),
         };
         // Identity gates and the configured mark must precede the roster entry,

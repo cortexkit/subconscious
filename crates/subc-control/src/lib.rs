@@ -181,6 +181,7 @@ pub mod ops {
     pub const SUPERVISOR_RESCAN_CHECKED: &str = "supervisor.rescan_checked";
     pub const SUPERVISOR_RELEASE_RESERVED: &str = "supervisor.release_reserved";
     pub const SUPERVISOR_SET_ENABLED: &str = "supervisor.set_enabled";
+    pub const SUPERVISOR_STOP_FOR_UPDATE: &str = "supervisor.stop_for_update";
     pub const SUPERVISOR_HEALTH_PROBE: &str = "supervisor.health_probe";
     pub const SUPERVISOR_HEALTH: &str = "supervisor.health";
     pub const SUPERVISOR_STDERR_TAIL: &str = "supervisor.stderr_tail";
@@ -204,6 +205,15 @@ pub mod ops {
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_WATCH: &str = "updates.watch";
 }
+
+/// The update window `supervisor.stop_for_update` holds when the request names
+/// none: ten minutes.
+pub const STOP_FOR_UPDATE_DEFAULT_WITHIN_MS: u64 = 10 * 60 * 1000;
+
+/// The longest update window `supervisor.stop_for_update` accepts: thirty
+/// minutes. A longer request is refused rather than shortened, so a caller
+/// never believes in a window the daemon did not grant.
+pub const STOP_FOR_UPDATE_MAX_WITHIN_MS: u64 = 30 * 60 * 1000;
 
 /// Client-originated channel-0 control RPC body.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -438,6 +448,32 @@ pub enum ClientControlRequest {
     SupervisorReleaseReserved { module_id: String },
     #[serde(rename = "supervisor.set_enabled")]
     SupervisorSetEnabled { module_id: String, enabled: bool },
+    /// Stop a module so its program can be replaced, and tell callers it is
+    /// coming back. The module stops exactly as `supervisor.set_enabled` with
+    /// `enabled: false` stops it. In addition the daemon holds an update window:
+    /// until it ends, a refused `route.open` to the module reports
+    /// `expected_back: true` with `reason: "updating"` and `until_ms`.
+    ///
+    /// The window ends when the module is started or enabled again, or at its
+    /// deadline. At the deadline the module stays stopped and refusals report
+    /// `expected_back: false` again. The window lives only in the daemon's
+    /// memory: a daemon restart drops it.
+    ///
+    /// Answered with [`ClientControlResponse::SupervisorStopForUpdate`]. A
+    /// `within_ms` of 0 or above [`STOP_FOR_UPDATE_MAX_WITHIN_MS`] is refused
+    /// `invalid_params` before anything is stopped.
+    ///
+    /// A new op rather than a field on `supervisor.set_enabled`: a daemon that
+    /// predates it refuses the unknown op, whereas an unknown field would be
+    /// dropped and the stop would carry no update window.
+    #[serde(rename = "supervisor.stop_for_update")]
+    SupervisorStopForUpdate {
+        module_id: String,
+        /// How long the update window lasts, in milliseconds. Absent:
+        /// [`STOP_FOR_UPDATE_DEFAULT_WITHIN_MS`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        within_ms: Option<u64>,
+    },
     #[serde(rename = "supervisor.health_probe")]
     SupervisorHealthProbe { module_id: String },
     #[serde(rename = "supervisor.health")]
@@ -623,6 +659,16 @@ pub enum ClientControlResponse {
     },
     #[serde(rename = "supervisor.ack")]
     SupervisorAck { module_id: String, applied: bool },
+    /// The reply to [`ClientControlRequest::SupervisorStopForUpdate`]. `applied`
+    /// is false when the module was already stopped; the update window is
+    /// recorded either way. `until_ms` is the window's deadline in Unix
+    /// milliseconds.
+    #[serde(rename = "supervisor.stop_for_update")]
+    SupervisorStopForUpdate {
+        module_id: String,
+        applied: bool,
+        until_ms: u64,
+    },
     #[serde(rename = "supervisor.rescan")]
     SupervisorRescan {
         #[serde(flatten)]
@@ -3392,9 +3438,21 @@ pub struct SupervisorEntry {
     /// Values read by an executed rescan that are not yet in force.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<SupervisorPendingField>,
+    /// Present while the module is stopped for an update
+    /// (`supervisor.stop_for_update`): the Unix milliseconds at which the
+    /// update window ends. Absent otherwise and on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_hold_until_ms: Option<u64>,
 }
 
 impl SupervisorEntry {
+    /// Set or clear the end of the module's update window.
+    #[must_use]
+    pub fn with_update_hold_until_ms(mut self, until_ms: Option<u64>) -> Self {
+        self.update_hold_until_ms = until_ms;
+        self
+    }
+
     #[must_use]
     pub fn with_script(mut self, script: Option<ScriptModuleStatus>) -> Self {
         self.script = script;
@@ -3452,6 +3510,7 @@ impl SupervisorEntry {
             tree_unavailable: None,
             cpu_last_hour: None,
             pending: Vec::new(),
+            update_hold_until_ms: None,
         }
     }
 

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::{format_exit, inline_views, terminal_safe_string};
+use super::{format_exit, inline_views, local_clock_time, terminal_safe_string};
 
 pub(super) fn enabled_drift_marker(module: &Value) -> &'static str {
     match (
@@ -17,6 +17,10 @@ pub(super) fn enabled_drift_marker(module: &Value) -> &'static str {
         (Some(false), Some(true)) => " (config: enabled)",
         _ => "",
     }
+}
+
+pub(super) fn update_hold_until_ms(module: &Value) -> Option<u64> {
+    module.get("update_hold_until_ms").and_then(Value::as_u64)
 }
 
 pub(super) fn runtime_status_text(module: &Value) -> String {
@@ -31,6 +35,9 @@ pub(super) fn runtime_status_text(module: &Value) -> String {
         .and_then(Value::as_u64)
     {
         return format!("waiting: a previous instance (pid {pid}) may still be running; it will start once that process exits");
+    }
+    if let Some(until_ms) = update_hold_until_ms(module) {
+        return format!("stopped for update (until {})", local_clock_time(until_ms));
     }
     if module.get("enabled").and_then(Value::as_bool) == Some(false) {
         return "stopped".to_string();

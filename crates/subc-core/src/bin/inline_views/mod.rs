@@ -137,6 +137,14 @@ pub(super) fn print_probe_metrics(metrics: Option<&mut Value>, verbose: bool) {
 /// the module's `summary` when it sent one, otherwise the fixed line for its
 /// status. Never the module's operator `detail`.
 pub(super) fn health_readable_line(entry: &Value) -> String {
+    // A module stopped for an update has no health to report; say why it is
+    // down and when it is due back, in the words `ck module list` uses.
+    if let Some(until_ms) = super::module_status::update_hold_until_ms(entry) {
+        return format!(
+            "stopped for update (until {})",
+            super::local_clock_time(until_ms)
+        );
+    }
     if let Some(summary) = entry
         .get("summary")
         .and_then(Value::as_str)

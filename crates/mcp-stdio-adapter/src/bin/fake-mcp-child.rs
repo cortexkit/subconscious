@@ -36,7 +36,9 @@ fn main() {
                 .append(true)
                 .open(path)
                 .unwrap();
-            writeln!(events, "{request}").unwrap();
+            // One write per line: `writeln!` on a File issues several small writes, so a test
+            // reading the file while this child appends could see half a line.
+            events.write_all(format!("{request}\n").as_bytes()).unwrap();
         }
         let method = request.get("method").and_then(Value::as_str);
         if method.is_none() {

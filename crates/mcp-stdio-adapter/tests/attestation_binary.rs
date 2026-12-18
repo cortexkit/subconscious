@@ -36,7 +36,7 @@ fn manifest_is_emitted_offline_before_startup_attestation() {
         {"description":"Invoke a named tool on a configured child server and return the child's MCP result.","kind":"mutate","name":"tools/call"},
         {"description":"Read an installed MCP server entry and its digest without resolving credentials.","kind":"query","name":"mcp.server_entry"},
         {"description":"List installed MCP server slugs, digests, and disabled flags for reserved:plexus.","kind":"query","name":"mcp.server_list"}
-    ],"role":"management_surface"}],"runtime_computed":[]}"#;
+    ],"role":"management_surface"}],"capabilities":{"provides":["mcp-expect-digest/v1"],"requires":[],"must_never_reach":[]},"runtime_computed":[]}"#;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&normalized).unwrap(),
         {

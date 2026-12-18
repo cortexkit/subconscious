@@ -10,8 +10,8 @@ use mcp_stdio_adapter::{
 use serde_json::json;
 use subc_client_rs::serve_with_handle;
 use subc_protocol::manifest::{
-    Concurrency, IdentityScope, ManagementOperation, ManagementOperationKind, ModuleManifest,
-    ObservabilityKind, ObservabilitySurface, ProviderRole,
+    CapabilityDeclarations, Concurrency, IdentityScope, ManagementOperation,
+    ManagementOperationKind, ModuleManifest, ObservabilityKind, ObservabilitySurface, ProviderRole,
 };
 
 static LOGGER_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -146,8 +146,16 @@ fn manifest() -> ModuleManifest {
         identity_scope: vec![IdentityScope::Project, IdentityScope::Session],
         concurrency: Concurrency::ModuleManaged,
     }])
+    // Callers send `expect_digest` on tool routes only to an adapter that declares this.
+    .capabilities(Some(CapabilityDeclarations {
+        provides: vec![EXPECT_DIGEST_CAPABILITY.to_string()],
+        requires: Vec::new(),
+        must_never_reach: Vec::new(),
+    }))
     .build()
 }
+
+const EXPECT_DIGEST_CAPABILITY: &str = "mcp-expect-digest/v1";
 
 #[derive(Debug, Default)]
 struct StartupArgs {
@@ -215,6 +223,15 @@ mod tests {
             "Invoke a named tool on a configured child server and return the child's MCP result."
         ));
         assert_eq!(manifest.provides.len(), 1);
+    }
+
+    #[test]
+    fn manifest_advertises_the_expect_digest_guard() {
+        let capabilities = manifest()
+            .capabilities
+            .expect("adapter manifest declares capabilities");
+        assert_eq!(capabilities.provides, vec!["mcp-expect-digest/v1"]);
+        assert!(capabilities.requires.is_empty());
     }
 
     #[test]

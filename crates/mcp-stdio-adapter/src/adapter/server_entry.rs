@@ -45,11 +45,10 @@ impl AdapterHandler {
             };
         };
 
-        let entry = ServerEntry::from(&configured.config);
         let reply = ServerEntryReply {
             server,
-            server_digest: entry.digest(),
-            entry,
+            entry: ServerEntry::from(&configured.config),
+            server_digest: server_digest(&configured.config),
         };
         HandlerOutcome::Response(serde_json::to_vec(&reply).expect("server entry reply serializes"))
     }
@@ -71,7 +70,7 @@ impl AdapterHandler {
             .iter()
             .map(|(server, configured)| ServerListItem {
                 server,
-                server_digest: ServerEntry::from(&configured.config).digest(),
+                server_digest: server_digest(&configured.config),
                 disabled: configured.config.disabled,
             })
             .collect();
@@ -92,6 +91,12 @@ impl AdapterHandler {
             message: format!("{op} answers only reserved:plexus"),
         })
     }
+}
+
+/// The digest `mcp.server_entry` reports for this entry. Tool routes compare a caller's
+/// `expect_digest` against it, so both must always come from this one function.
+pub(super) fn server_digest(config: &ServerConfig) -> String {
+    ServerEntry::from(config).digest()
 }
 
 fn invalid_params(field: &'static str, message: &'static str) -> HandlerOutcome {

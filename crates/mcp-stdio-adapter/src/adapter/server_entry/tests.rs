@@ -17,7 +17,10 @@ use subc_protocol::{BindIdentity, ErrorBody, Principal, RouteTarget};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    adapter::{AdapterHandler, CredentialResolutionError, CredentialResolver, LifecycleSettings},
+    adapter::{
+        AdapterHandler, CachedTools, CredentialResolutionError, CredentialResolver,
+        LifecycleSettings,
+    },
     registry::{parse_document, ServerRegistry},
     settings::MODULE_ID,
 };
@@ -389,4 +392,83 @@ async fn server_list_accepts_only_op_on_attested_routes() {
                 if code == "not admitted" && message == "mcp.server_list answers only reserved:plexus"
         ));
     }
+}
+
+/// Success envelopes have no fixed key order, so compare them as JSON values. The
+/// sample file holds the RFC 8785 canonical bytes.
+fn check_json_vector(name: &str, body: &[u8]) {
+    let reply: Value = serde_json::from_slice(body).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vectors/mcp-server-entry-v1")
+        .join(format!("{name}.json"));
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(&path, serde_jcs::to_vec(&reply).unwrap()).unwrap();
+    } else {
+        let sample: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(reply, sample, "reply changed: {name}");
+    }
+}
+
+fn error_bytes(name: &str, outcome: HandlerOutcome) -> Vec<u8> {
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        message,
+        detail,
+    } = outcome
+    else {
+        panic!("expected an Error frame with detail for {name}, got {outcome:?}");
+    };
+    serde_json::to_vec(&ErrorBody {
+        code,
+        message,
+        detail: Some(detail),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn expect_digest_vectors_match_handler_bytes() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    apply(&handler, SAMPLE_SETTINGS).await;
+    let reviewed = handler.server_entry_for_test("plain-value").await["server_digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A seeded discovery cache gives the accepted request a reply that needs no child.
+    handler.lifecycle.cache_tools(
+        ("plain-value".to_string(), None),
+        CachedTools {
+            payload: json!({"tools":[{"name":"example"}]}),
+            observed_at_ms: 1_700_000_000_000,
+        },
+    );
+    let route = RouteHandle::detached(1, 1);
+    // Spelled out so the sample bytes keep one key order whatever serde_json features
+    // the workspace enables.
+    let guarded = |digest: &str| {
+        format!(r#"{{"expect_digest":"{digest}","op":"tools/list","payload":{{"method":"tools/list"}},"server":"plain-value"}}"#)
+            .into_bytes()
+    };
+    let request = guarded(&reviewed);
+    let malformed = guarded(&reviewed.to_ascii_uppercase());
+    check_vector("expect-digest-request", &request);
+    check_vector("expect-digest-malformed-request", &malformed);
+
+    let HandlerOutcome::Response(accepted) = call_bytes(&handler, route, &request).await else {
+        panic!("the reviewed digest must be accepted");
+    };
+    check_json_vector("expect-digest-accepted", &accepted);
+    let refused = call_bytes(&handler, route, &malformed).await;
+    check_vector(
+        "expect-digest-malformed",
+        &error_bytes("malformed", refused),
+    );
+
+    // The same request after the reviewed entry's plain value changes.
+    let mut changed: Value = serde_json::from_str(SAMPLE_SETTINGS).unwrap();
+    changed["servers"]["plain-value"]["env"]["MODE"]["value"] = json!("release");
+    apply(&handler, &changed.to_string()).await;
+    let refused = call_bytes(&handler, route, &request).await;
+    check_vector("expect-digest-stale", &error_bytes("stale", refused));
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
 }

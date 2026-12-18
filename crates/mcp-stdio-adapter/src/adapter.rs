@@ -417,6 +417,21 @@ impl AdapterHandler {
                 break;
             }
         }
+        // Compare against the admitted entry while still holding its admission guard.
+        // A settings change must take that guard's write side before it can stop,
+        // restart or replace this server's child, and the guard is held until the
+        // reply. So the entry checked here is the entry this request runs under, and
+        // any live child it reaches was started from that same entry.
+        if let Some(expected) = &request.expect_digest {
+            if server_entry::server_digest(&server.config) != *expected {
+                return AdapterRefusal::with_detail(
+                    "server_changed",
+                    "MCP server entry changed since it was reviewed",
+                    json!({ "server": request.server }),
+                )
+                .into_handler_outcome();
+            }
+        }
         let config = &server.config;
         if config.disabled {
             return AdapterRefusal::with_detail(
@@ -1583,6 +1598,9 @@ struct RouteRequest {
     server: String,
     op: Operation,
     payload: Value,
+    /// The `server_digest` the caller reviewed. When present, the request runs only
+    /// against an installed entry with exactly this digest.
+    expect_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1594,6 +1612,7 @@ enum EnvelopeError {
     NonObjectPayload,
     MethodMismatch,
     SpawnShapedField { field: String },
+    InvalidExpectDigest,
 }
 
 impl EnvelopeError {
@@ -1623,6 +1642,11 @@ impl EnvelopeError {
                 "route envelopes may not contain child spawn fields",
             )
             .with_field(field),
+            Self::InvalidExpectDigest => AdapterRefusal::with_detail(
+                "invalid_params",
+                "expect_digest must be 64 lowercase hexadecimal characters",
+                json!({ "field": "expect_digest" }),
+            ),
         };
         refusal.into_handler_outcome()
     }
@@ -1695,6 +1719,7 @@ fn parse_envelope(value: &Value) -> Result<RouteRequest, EnvelopeError> {
     let op = validate_operation(object)?;
     let server = validate_server(object)?;
     let payload = validate_payload(object, op)?;
+    let expect_digest = validate_expect_digest(object)?;
     if let Some(field) = find_spawn_shaped_field(value) {
         return Err(EnvelopeError::SpawnShapedField { field });
     }
@@ -1702,7 +1727,26 @@ fn parse_envelope(value: &Value) -> Result<RouteRequest, EnvelopeError> {
         server,
         op,
         payload,
+        expect_digest,
     })
+}
+
+/// An absent field means no digest guard. A present one must have the exact form of
+/// `server_digest`, so a typo can never be mistaken for "no guard requested".
+fn validate_expect_digest(object: &Map<String, Value>) -> Result<Option<String>, EnvelopeError> {
+    let Some(value) = object.get("expect_digest") else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .filter(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .map(|digest| Some(digest.to_string()))
+        .ok_or(EnvelopeError::InvalidExpectDigest)
 }
 
 fn validate_operation(object: &Map<String, Value>) -> Result<Operation, EnvelopeError> {

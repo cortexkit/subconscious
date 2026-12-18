@@ -1,4 +1,4 @@
-# `mcp.server_entry` and `mcp.server_list` vectors, v1
+# `mcp.server_entry`, `mcp.server_list` and `expect_digest` vectors, v1
 
 These are management-route request and reply bodies without frame headers. The
 Rust tests record them from the adapter's handler after installing fixture
@@ -17,6 +17,11 @@ settings. The bytes are compact JSON with no trailing newline.
 | `server-list-extra-field-request.json` | REQUEST | Ask for the installed servers with an extra field. |
 | `server-list-extra-field.json` | ERROR | `reserved:plexus` receives `invalid_params`, naming `params` as the invalid field. |
 | `server-list-caller-refused.json` | ERROR | A `direct` caller receives no list. |
+| `expect-digest-request.json` | REQUEST | `tools/list` for `plain-value` with `expect_digest` set to the `server_digest` in `plain-value.json`. |
+| `expect-digest-accepted.json` | RESPONSE | The digest matches the installed entry, so the request is served. The test seeds the `tools/list` cache, so no server starts. |
+| `expect-digest-stale.json` | ERROR | The same request after `plain-value`'s `MODE` value changes: `server_changed`, naming only the server. |
+| `expect-digest-malformed-request.json` | REQUEST | The same request with the digest in uppercase. |
+| `expect-digest-malformed.json` | ERROR | `invalid_params`, naming `expect_digest` as the invalid field. |
 
 For each `mcp.server_entry` RESPONSE, compute SHA-256 over the RFC 8785 canonical
 JSON bytes of `entry` alone. Compare its lowercase hex to `server_digest`. The
@@ -30,6 +35,8 @@ UPDATE_GOLDEN=1 cargo test -p mcp-stdio-adapter --lib vectors_match_handler_byte
 (cd vectors/mcp-server-entry-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
 ```
 
-Without `UPDATE_GOLDEN`, the tests compare every request and reply byte for byte.
+Without `UPDATE_GOLDEN`, the tests compare every request and reply byte for byte,
+except `expect-digest-accepted.json`. Tool replies have no fixed key order, so that
+file holds RFC 8785 canonical bytes and the test compares it as JSON.
 `scripts/gate.sh fast` checks `SHA256SUMS`, and Git's `-text` attribute keeps the
 bytes unchanged on checkout.

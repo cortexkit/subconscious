@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.38
+
+- Tool routes accept an optional `expect_digest`. When it no longer matches the installed server entry, the adapter refuses with `server_changed` without starting the server or sending it anything. The manifest advertises `mcp-expect-digest/v1`.
+
 ## 0.8.37
 
 - Let Service Connections discover installed MCP servers not yet added as connections, without revealing entry contents or starting a server.

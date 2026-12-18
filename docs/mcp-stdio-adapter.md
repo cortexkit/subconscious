@@ -34,7 +34,25 @@ down.
 
 ## Route surface (field-level)
 
-Tool request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>}`.
+Tool request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>, "expect_digest": "<hex>"}`,
+where `expect_digest` is OPTIONAL.
+
+`expect_digest` binds the request to a reviewed server entry. Its value is the `server_digest`
+that `mcp.server_entry` or `mcp.server_list` reported: exactly 64 lowercase hexadecimal
+characters. Any other value, including `null`, is refused with `invalid_params` and
+`detail.field` set to `expect_digest`. When the field is present, the adapter compares it with
+the digest of the installed entry before it serves from the cache, starts or reuses a child, or
+writes to one. If they differ, the request is refused with `server_changed`,
+`detail: {"server": "<name>"}`. Nothing is started and the child reads nothing. The comparison is
+made against the entry the request will run under: the request holds that entry's admission until
+its reply, and a settings change must wait for that admission to end before it can stop or
+restart the server's child. So a warm child started from an older entry never receives a request
+that carries the old digest. Without `expect_digest`, requests behave as before. The adapter
+advertises support with the `mcp-expect-digest/v1` token in its manifest's
+`capabilities.provides`; send the field only to an adapter that declares it. Byte samples are in
+[mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
+
+Child stderr is discarded (connected to `/dev/null`), so no refusal ever carries a child's stderr.
 
 Response envelope: `{"served_from": "live" | "cache", "observed_at_ms": <u64>, "payload": <the child's MCP-shaped result or error>}`,
 plus `spawn_elapsed_ms` (u64, OPTIONAL) present exactly when THIS call paid a child spawn+initialize
@@ -69,6 +87,8 @@ caller-branchable outcome:
 |---|---|---|
 | `bad_request` | envelope invalid: unknown/unsupported `op`, missing/non-string `server`, non-object `payload`, `payload.method` disagreeing with `op`, request over size ceiling, or spawn/command/argv-shaped fields anywhere in the request (the no-wire-spawn boundary's carrier) | fix the request; terminal |
 | `server_unknown` | name not in registry (reply never enumerates the registry) | terminal |
+| `invalid_params` | `expect_digest` is present but not 64 lowercase hexadecimal characters; `detail.field` is `expect_digest` | fix the request; terminal |
+| `server_changed` | `expect_digest` differs from the installed entry's digest; nothing was started or sent; `detail.server` names the server | review the entry again before retrying |
 | `server_disabled` | configured but disabled | terminal |
 | `spawn_failed` | child could not start within the spawn budget (below); `detail.cause` names the category (`exec`, `initialize_timeout`, `credential_resolution`) so the operator remedy is addressable; while the cooldown is armed, `detail.retry_after_ms` carries the remaining cooldown so callers wait it out by number rather than hardcoding the adapter's constant | terminal for THIS call; the adapter self-recovers via the cooldown probe, so callers must NOT circuit-break on spawn_failed streaks (caller-side suspension stacks a second breaker on the adapter's own and converts self-healing outages into permanent ones) — back off to `retry_after_ms` cadence instead |
 | `initialize_failed` | child started, MCP initialize failed/stalled; NO tool request was written (provably not-sent) | terminal for this call |

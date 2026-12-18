@@ -87,7 +87,7 @@ use crate::{
 };
 use account_jwt::{decode_claims, revocations, sign_account_jwt, AccountClaims};
 use config::{BrokerConfig, OperatorFacts};
-use plane::{apply_account_jwt, ApplyError, BoxPlane, Broker, NatsBroker, SystemPlane};
+use plane::{apply_account_jwt, ApplyError, BoxPlane, Broker, NatsBroker, Reconnect, SystemPlane};
 use store::{AccountFile, AccountRecord, OwnUsers, OwnUsersFile, Store};
 
 /// Causes named in health `metrics.cause` and in the bootstrap log lines.
@@ -485,7 +485,7 @@ pub async fn boot(
     })?;
     let box_plane = inputs
         .broker
-        .connect_box(&box_jwt.jwt, &box_user)
+        .connect_box(&box_jwt.jwt, &box_user, Reconnect::Unlimited)
         .await
         .map_err(|error| Failure::retry(cause::BOX_USER_UNISSUABLE, error.to_string()))?;
     renewals.push(renewal::spawn(

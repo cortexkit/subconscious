@@ -408,10 +408,13 @@ pub trait Broker: Send + Sync {
         jwt: &str,
         user_public: &str,
     ) -> Result<Arc<dyn SystemPlane>, PlaneError>;
+    /// `reconnect` says whether the box connection rides out server restarts (the
+    /// bootstrap box user) or ends after one failed reconnect (a one-off user).
     async fn connect_box(
         &self,
         jwt: &str,
         user_public: &str,
+        reconnect: Reconnect,
     ) -> Result<Arc<dyn BoxPlane>, PlaneError>;
 }
 
@@ -473,6 +476,45 @@ pub async fn apply_account_jwt(
     })
 }
 
+/// What a client does after it loses its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconnect {
+    /// Reconnect for as long as it takes. For connections that live as long as their
+    /// owner and must ride out a server restart; a renewal task keeps their JWT current,
+    /// so a reconnect presents a valid one.
+    Unlimited,
+    /// Try one reconnect, and if it fails, end the client and log one WARN line. For
+    /// short-lived connections whose JWT nobody renews: the owner opens a fresh
+    /// connection with a fresh JWT when it next needs one. Left unlimited, such a client
+    /// would present the same refused credential every few seconds forever, because
+    /// async-nats keeps reconnecting even after every handle to the client is dropped.
+    Once,
+}
+
+impl Reconnect {
+    /// The async-nats `max_reconnects` setting. `Some(n)` allows n attempts after each
+    /// lost connection, counted from the last successful connect. `None` is unlimited,
+    /// and so is `Some(0)`, which async-nats stores as `None`.
+    fn max_reconnects(self) -> Option<usize> {
+        match self {
+            Self::Unlimited => None,
+            Self::Once => Some(1),
+        }
+    }
+}
+
+/// A connected client and what it reports about itself.
+pub(crate) struct OpenClient {
+    pub(crate) client: async_nats::Client,
+    /// Counts successful connects, reconnects included. The sender is dropped once the
+    /// client has ended, so `changed()` then fails.
+    pub(crate) connections: watch::Receiver<u64>,
+    /// Why the client stopped reconnecting: set once, when a `Reconnect::Once` client
+    /// gives up, in the same step that logs the WARN line.
+    #[cfg_attr(not(test), allow(dead_code))] // Tests read it to count the WARN lines.
+    pub(crate) gave_up: watch::Receiver<Option<String>>,
+}
+
 /// The real broker: `async-nats` against the local `nats-server`.
 pub struct NatsBroker {
     url: String,
@@ -489,11 +531,16 @@ impl NatsBroker {
         jwt: &str,
         user_public: &str,
         name: &str,
+        reconnect: Reconnect,
         server_errors: broadcast::Sender<String>,
-    ) -> Result<(async_nats::Client, watch::Receiver<u64>), PlaneError> {
+    ) -> Result<OpenClient, PlaneError> {
         let credentials = self.credentials.clone();
         let user = user_public.to_string();
         let (connected, connections) = watch::channel(0_u64);
+        let (gave_up_sender, gave_up) = watch::channel(None);
+        // The most recent failed connect attempt, which is why a client gives up.
+        let last_error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let connection_name = name.to_string();
         // Every connect, reconnects included, presents the user's current JWT: the
         // renewal task replaces it before `exp`, so the reconnect nats-server forces at
         // expiry uses the renewed one (R16).
@@ -518,23 +565,59 @@ impl NatsBroker {
         .event_callback(move |event| {
             let server_errors = server_errors.clone();
             let connected = connected.clone();
+            let gave_up = gave_up_sender.clone();
+            let last_error = last_error.clone();
+            let name = connection_name.clone();
             async move {
-                if matches!(event, async_nats::Event::Connected) {
-                    connected.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
-                }
-                if let async_nats::Event::ServerError(async_nats::ServerError::Other(line)) = event
-                {
-                    // Nobody listening is normal; the line is only for a probe in flight.
-                    let _ = server_errors.send(line);
+                // Each write replaces the whole value, so a poisoned slot is still whole.
+                let error_slot = || last_error.lock().unwrap_or_else(|p| p.into_inner());
+                match event {
+                    async_nats::Event::Connected => {
+                        *error_slot() = None;
+                        connected.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+                    }
+                    async_nats::Event::ServerError(async_nats::ServerError::Other(line)) => {
+                        // Nobody listening is normal; the line is only for a probe in flight.
+                        let _ = server_errors.send(line);
+                    }
+                    async_nats::Event::ClientError(async_nats::ClientError::Other(error)) => {
+                        *error_slot() = Some(error);
+                    }
+                    async_nats::Event::ClientError(async_nats::ClientError::MaxReconnects) => {
+                        let previous = error_slot().take();
+                        let reason = match previous {
+                            Some(error) => format!("reconnect failed: {error}"),
+                            None => "reconnect attempts exhausted".to_string(),
+                        };
+                        let first = gave_up.send_if_modified(|current| {
+                            if current.is_some() {
+                                return false;
+                            }
+                            *current = Some(reason.clone());
+                            true
+                        });
+                        if first {
+                            super::log_event(
+                                "ckbus.connection.gave_up",
+                                json!({"level": "WARN", "connection": name, "reason": reason}),
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
         .name(name)
+        .max_reconnects(reconnect.max_reconnects())
         .connection_timeout(REQUEST_TIMEOUT)
         .connect(&self.url)
         .await
         .map_err(|error| PlaneError::new(format!("connect as {name} to {}: {error}", self.url)))?;
-        Ok((client, connections))
+        Ok(OpenClient {
+            client,
+            connections,
+            gave_up,
+        })
     }
 }
 
@@ -546,20 +629,39 @@ impl Broker for NatsBroker {
         user_public: &str,
     ) -> Result<Arc<dyn SystemPlane>, PlaneError> {
         let (server_errors, _) = broadcast::channel(SERVER_ERROR_BACKLOG);
-        let (client, _) = self
-            .connect(jwt, user_public, "ckbus-system", server_errors)
+        let open = self
+            .connect(
+                jwt,
+                user_public,
+                "ckbus-system",
+                Reconnect::Unlimited,
+                server_errors,
+            )
             .await?;
-        Ok(Arc::new(NatsSystem { client }))
+        Ok(Arc::new(NatsSystem {
+            client: open.client,
+        }))
     }
 
     async fn connect_box(
         &self,
         jwt: &str,
         user_public: &str,
+        reconnect: Reconnect,
     ) -> Result<Arc<dyn BoxPlane>, PlaneError> {
         let (server_errors, _) = broadcast::channel(SERVER_ERROR_BACKLOG);
-        let (client, connections) = self
-            .connect(jwt, user_public, "ckbus-box", server_errors.clone())
+        let OpenClient {
+            client,
+            connections,
+            ..
+        } = self
+            .connect(
+                jwt,
+                user_public,
+                "ckbus-box",
+                reconnect,
+                server_errors.clone(),
+            )
             .await?;
         let jetstream = jetstream::new(client.clone());
         let link = SentinelLink {

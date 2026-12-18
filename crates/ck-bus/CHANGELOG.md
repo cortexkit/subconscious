@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.73
+
+- The hub admin and system connections (`ckbus-hub-admin`, `ckbus-hub-system`) no longer
+  retry an expired credential forever. A timer releases each cached connection when it
+  reaches its 10-minute reuse limit, so an idle connection closes before its 15-minute
+  JWT expires. Until now the limit was checked only when the connection was asked for
+  again, so an idle admin connection outlived its JWT, and the hub logged an
+  `authentication error` every 4 s. These connections now try one reconnect after losing
+  their link and then end; the next request opens a fresh connection with a fresh JWT.
+- A connection that gives up reconnecting logs one WARN line,
+  `ckbus.connection.gave_up`, naming the connection and the failed attempt's reason.
+- FEDOUT provisioning's one-off connection ends after one failed reconnect too. Its
+  key is forgotten right after use, so a client left reconnecting could never sign in
+  again.
+- `Broker::connect_box` takes a `Reconnect` mode. The bootstrap box connection and the
+  hand-off mover keep reconnecting without limit.
+
 ## 0.13.72
 
 - At boot, revoke a hub credential whose `hub.<module>` census row records a grant other

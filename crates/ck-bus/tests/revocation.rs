@@ -374,7 +374,11 @@ async fn plane_with(
     .await
     .expect("bus-module user JWT");
     let box_plane = broker
-        .connect_box(&box_jwt.jwt, &box_user)
+        .connect_box(
+            &box_jwt.jwt,
+            &box_user,
+            bootstrap::plane::Reconnect::Unlimited,
+        )
         .await
         .unwrap_or_else(|error| panic!("bus-module user connects: {error}"));
     RevocationPlane {

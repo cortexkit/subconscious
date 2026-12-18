@@ -267,7 +267,11 @@ async fn generated_grants_hold_on_a_live_server() {
     })
     .await;
     let bus_plane = NatsBroker::new(server.url.clone(), bus_user.credentials.clone())
-        .connect_box(&bus_user.jwt, &bus_user.user)
+        .connect_box(
+            &bus_user.jwt,
+            &bus_user.user,
+            bootstrap::plane::Reconnect::Unlimited,
+        )
         .await
         .expect("the bus-module user connects");
     let plane = issuance::Plane {

@@ -1,0 +1,2 @@
+{"op":"supervisor.stop_for_update","module_id":"sample-reader","within_ms":300000}
+{"op":"supervisor.stop_for_update","module_id":"sample-reader","applied":true,"until_ms":1800000600000}

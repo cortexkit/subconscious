@@ -913,9 +913,21 @@ impl ControlHandler {
         };
         let mut detail = detail.unwrap_or_else(|| serde_json::json!({}));
         detail["state"] = serde_json::json!(status.state.to_string());
+        let module = self.supervisor.get(module_id);
+        // Read once: a window that ends between two reads must not produce a
+        // refusal that says both "updating" and "not coming back".
+        let update_hold_until_ms = module
+            .as_ref()
+            .and_then(|module| module.update_hold_until_ms());
+        if let Some(until_ms) = update_hold_until_ms {
+            detail["reason"] = serde_json::json!("updating");
+            detail["until_ms"] = serde_json::json!(until_ms);
+        }
         if let Some(expected_back) = expected_back {
             detail["expected_back"] = serde_json::json!(expected_back);
-        } else if let Some(module) = self.supervisor.get(module_id) {
+        } else if update_hold_until_ms.is_some() {
+            detail["expected_back"] = serde_json::json!(true);
+        } else if let Some(module) = module {
             match module.will_recover_after_connection_loss() {
                 Ok(expected_back) => detail["expected_back"] = serde_json::json!(expected_back),
                 Err(err) => warn!(

@@ -15,8 +15,9 @@ use subc_control::{
     SupervisorEntry, SupervisorHealthEntry, SupervisorHealthStatus, SupervisorLiveChange,
     SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
     SupervisorRouteConsumer, SupervisorRouteModule, SupervisorRouteOpener,
-    SupervisorRouteTransport, APP_NOT_INSTALLED, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES,
-    APP_OPEN_NOT_USED, APP_UNKNOWN, APP_VERIFICATION_FAILED,
+    SupervisorRouteTransport, SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest,
+    APP_NOT_INSTALLED, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES, APP_OPEN_NOT_USED, APP_UNKNOWN,
+    APP_VERIFICATION_FAILED,
 };
 use subc_protocol::{
     manifest::{
@@ -376,6 +377,26 @@ fn app_open_shapes_match_golden_json_and_round_trip() {
         );
     }
     assert_eq!(APP_OPEN_ERROR_CODES.len(), 5);
+}
+
+#[test]
+fn stop_for_update_shapes_match_golden_json_and_round_trip() {
+    assert_eq!(
+        SupervisorStopForUpdateRequest::OP,
+        "supervisor.stop_for_update"
+    );
+    assert_golden(
+        "client_control_request_supervisor_stop_for_update",
+        &SupervisorStopForUpdateRequest::new("aft-tools", None),
+    );
+    assert_golden(
+        "client_control_request_supervisor_stop_for_update_within",
+        &SupervisorStopForUpdateRequest::new("aft-tools", Some(300_000)),
+    );
+    assert_golden(
+        "client_control_response_supervisor_stop_for_update",
+        &SupervisorStopForUpdateReply::new("aft-tools", true, 1_800_000_600_000),
+    );
 }
 
 fn assert_golden<T>(name: &str, value: &T)

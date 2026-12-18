@@ -76,6 +76,17 @@ case "$*" in
     echo stop >>"$CK_TEST_CASE/events"
     if [ "$CK_TEST_MODE" = stop-fails ]; then echo 'stop failed'; exit 1; fi
     touch "$CK_TEST_CASE/stopped" ;;
+  # Only the for-update case runs against a daemon that offers
+  # supervisor.stop_for_update; every other case gets the plain stop.
+  '--json daemon')
+    if [ "$CK_TEST_MODE" = for-update ]; then
+      echo '{"subc_ops":["supervisor.set_enabled","supervisor.stop_for_update"]}'
+    else
+      echo '{"subc_ops":["supervisor.set_enabled"]}'
+    fi ;;
+  'module stop demo --for-update')
+    echo stop-for-update >>"$CK_TEST_CASE/events"
+    touch "$CK_TEST_CASE/stopped" ;;
   'module start demo'|'module restart demo') echo "$2" >>"$CK_TEST_CASE/events" ;;
   *) echo "unexpected ck: $*" >&2; exit 64 ;;
 esac
@@ -185,9 +196,22 @@ case_terminal_forward() {
   output=$(invoke delayed forward --place) || fail "placement failed: $output"
   assert_placed "$STAGED"
   assert_contains "$output" 'terminal placement: kept host processes were ended'
+  assert_contains "$output" "cannot stop a module for an update; stopping 'demo' plainly"
   assert_events provenance record-start record-group stop \
     check-pid check-group 'sleep 1' check-pid check-group 'sleep 1' check-pid check-group \
     place warm-exec tcp-sample start 'sleep 20' tcp-sample
+}
+
+case_terminal_for_update() {
+  new_sandbox terminal-for-update
+  local output
+  output=$(invoke for-update forward --place) || fail "placement failed: $output"
+  assert_placed "$STAGED"
+  if [[ "$output" == *'cannot stop a module for an update'* ]]; then
+    fail "fell back to a plain stop: $output"
+  fi
+  assert_events provenance record-start record-group stop-for-update \
+    check-pid check-group place warm-exec tcp-sample start 'sleep 20' tcp-sample
 }
 
 case_terminal_rollback() {
@@ -257,6 +281,7 @@ case_stop_fails() {
 run_case() {
   case "$1" in
     terminal-forward) case_terminal_forward ;;
+    terminal-for-update) case_terminal_for_update ;;
     terminal-rollback) case_terminal_rollback ;;
     terminal-restore-store) case_terminal_restore_store ;;
     container-never-empties) case_never_empties never-empty forward ;;
@@ -274,7 +299,7 @@ run_case() {
 }
 
 if [ "$#" -eq 0 ] || [ "$1" = all ]; then
-  for test_case in terminal-forward terminal-rollback terminal-restore-store \
+  for test_case in terminal-forward terminal-for-update terminal-rollback terminal-restore-store \
     container-never-empties rollback-container-never-empties pid-remains ps-fails \
     no-restart-forward no-restart-rollback dry-run-forward dry-run-rollback stop-fails; do
     run_case "$test_case"

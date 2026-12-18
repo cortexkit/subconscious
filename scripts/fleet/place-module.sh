@@ -254,6 +254,30 @@ refuse() {
   exit 2
 }
 
+# Stops $MODULE before its files are replaced and prints the stop's last line.
+# When the module will be started again (no --no-restart) and the daemon offers
+# supervisor.stop_for_update, it stops with --for-update, so callers that reach
+# the module meanwhile are told it is coming back instead of that it is gone.
+# A daemon without that op gets a plain stop. $1 says what the stop is for.
+stop_for_placement() {
+  local purpose=$1 stop_out
+  local for_update=()
+  if [ "$RESTART" -eq 1 ]; then
+    if ck --json daemon 2>/dev/null | python3 -c '
+import json, sys
+sys.exit(0 if "supervisor.stop_for_update" in json.load(sys.stdin).get("subc_ops", []) else 1)
+'; then
+      for_update=(--for-update)
+    else
+      say "note: this daemon cannot stop a module for an update; stopping '$MODULE' plainly, so callers see it as gone until it starts"
+    fi
+  fi
+  if ! stop_out=$(ck module stop "$MODULE" ${for_update[@]+"${for_update[@]}"} 2>&1); then
+    refuse "could not stop '$MODULE' before $purpose: $stop_out"
+  fi
+  [ -z "$stop_out" ] || printf '%s\n' "$stop_out" | tail -1
+}
+
 UPDATE=""
 UPDATE_STEPS=""
 UPDATE_STEP=""
@@ -676,7 +700,7 @@ for name in sorted(seen):
 # Provenance holds the daemon-observed pid; module status has no pid and pgrep
 # can omit ancestors on macOS. Record identity before stop to detect pid reuse.
 terminal_stop() {
-  local pid pgid started current_started stop_out attempt group_empty
+  local pid pgid started current_started attempt group_empty
   pid=$(ck --json provenance "$MODULE" | python3 -c '
 import json, sys
 pid = json.load(sys.stdin)["modules"][0]["daemon_observed"]["pid"]
@@ -692,11 +716,8 @@ print(pid)
   pgid=${pgid//[[:space:]]/}
   [[ "$pgid" =~ ^[1-9][0-9]*$ ]] || refuse "invalid process group for pid $pid; nothing placed"
 
-  if ! stop_out=$(ck module stop "$MODULE" 2>&1); then
-    refuse "could not stop '$MODULE' before terminal placement: $stop_out"
-  fi
+  stop_for_placement "terminal placement"
   TERMINAL_STOPPED=1
-  [ -z "$stop_out" ] || printf '%s\n' "$stop_out" | tail -1
   for ((attempt=0; attempt<=60; attempt++)); do
     current_started=$(ps -o lstart= -p "$pid" 2>/dev/null || true)
     group_empty=0
@@ -780,12 +801,8 @@ rollback_mode() {
   say "rollback $(basename "$current_backup") matches live (${current_digest:0:8})"
 
   if [ -n "$RESTORE_STORE" ]; then
-    local stop_out
     if [ "$TERMINAL" -eq 0 ]; then
-      if ! stop_out=$(ck module stop "$MODULE" 2>&1); then
-        refuse "could not stop '$MODULE' before restoring its store: $stop_out"
-      fi
-      [ -z "$stop_out" ] || printf '%s\n' "$stop_out" | tail -1
+      stop_for_placement "restoring its store"
     fi
     store_saved_dir=$(mktemp -d "$STAGING/.${MODULE}.store-set-aside.XXXXXX") \
       || refuse "could not create an owner-only store preservation folder in $STAGING"

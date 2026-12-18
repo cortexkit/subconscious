@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.5
+
+- Add `SupervisorStopForUpdateRequest { module_id, within_ms }` (op `supervisor.stop_for_update`, `ops::SUPERVISOR_STOP_FOR_UPDATE`, `SupervisorStopForUpdateRequest::OP`) and its reply `SupervisorStopForUpdateReply { module_id, applied, until_ms }`, standalone bodies outside the exhaustive control enums. The op stops a module as `supervisor.set_enabled` with `enabled: false` does and holds an update window: until it ends, a refused `route.open` to the module reports `expected_back: true` with `reason: "updating"` and `until_ms`. `within_ms` defaults to `STOP_FOR_UPDATE_DEFAULT_WITHIN_MS` (10 minutes); 0 or more than `STOP_FOR_UPDATE_MAX_WITHIN_MS` (30 minutes) is refused `invalid_params`. Send it only to a daemon that lists the op in `server.describe` `subc_ops`.
+- Add optional `SupervisorEntry::update_hold_until_ms` (with `with_update_hold_until_ms`) and the same value on `SupervisorHealthReport` (`with_update_hold_until_ms`, `update_hold_until_ms()`): when a module stopped for an update is due back. Absent values are skipped, so existing replies keep their bytes.
+
 ## 0.52.4
 
 - Let supervisor health and list replies carry what the daemon observes, including why calls are not working and the module's own report when it differs. Observed reply counts name callers that saw errors and measure the usual error share outside the current reply window.

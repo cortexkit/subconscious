@@ -112,6 +112,7 @@ use actor::SupervisorCommand;
 pub(crate) mod handover;
 pub(crate) mod live_upgrade;
 mod restart;
+mod update_hold;
 use restart::finish_reload_child;
 use restart::reload_child;
 use restart::restart_child;
@@ -1275,6 +1276,7 @@ struct SupervisedModuleInner {
     monitor: Mutex<Option<JoinHandle<()>>>,
     effective_drain_timeout: Arc<Mutex<Duration>>,
     provenance_probe: ExecutableIdentityProbe,
+    update_hold: update_hold::UpdateHoldSlot,
 }
 
 impl fmt::Debug for SupervisedModule {
@@ -1659,6 +1661,11 @@ impl SupervisedModule {
     }
 
     pub(crate) fn will_recover_after_connection_loss(&self) -> Result<bool, SuperviseError> {
+        // A module stopped for an update is expected back until its window
+        // ends, whatever its process state says.
+        if self.update_hold_until_ms().is_some() {
+            return Ok(true);
+        }
         let mut snapshot = lock_snapshot(&self.inner.snapshot)?;
         Ok(match snapshot.state {
             ModuleState::Restarting => true,

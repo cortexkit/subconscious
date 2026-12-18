@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.2
+
+- `ck module stop <id> --for-update [--within <duration>]` stops a module so its program can be replaced and tells callers it is coming back, for 10 minutes by default and at most 30. `ck` refuses the flag when the daemon does not offer `supervisor.stop_for_update`. `ck module list`, `ck module status` and `ck health` show such a module as `stopped for update (until HH:MM)`. Requires subc-control 0.52.5 and subc-daemon 0.68.11.
+
 ## 0.25.1
 
 - `ck activity`'s test-support handoff writes `head.json` with a rename, so a test waiting

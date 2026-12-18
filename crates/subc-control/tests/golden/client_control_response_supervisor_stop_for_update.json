@@ -1,0 +1,6 @@
+{
+  "applied": true,
+  "module_id": "aft-tools",
+  "op": "supervisor.stop_for_update",
+  "until_ms": 1800000600000
+}

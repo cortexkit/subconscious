@@ -1403,6 +1403,24 @@ fn route_open_retry_predicate_matches_the_decision_table() {
     ));
 }
 
+/// A module stopped for an update (`supervisor.stop_for_update`) is refused
+/// with `expected_back: true` and `reason: "updating"`, which callers must
+/// wait out; once its window ends the same refusal says `expected_back: false`
+/// and is final.
+#[test]
+fn route_open_refusal_for_a_module_stopped_for_update_is_retryable() {
+    let updating: subc_protocol::ErrorBody = serde_json::from_str(
+        r#"{"code":"target_unavailable","message":"module_id 'sample-reader' is not active","detail":{"expected_back":true,"reason":"updating","state":"disabled","until_ms":1800000600000}}"#,
+    )
+    .unwrap();
+    assert!(error_codes::is_retryable_route_open_refusal(&updating));
+    let gone: subc_protocol::ErrorBody = serde_json::from_str(
+        r#"{"code":"target_unavailable","message":"module_id 'sample-reader' is not active","detail":{"expected_back":false,"state":"disabled"}}"#,
+    )
+    .unwrap();
+    assert!(!error_codes::is_retryable_route_open_refusal(&gone));
+}
+
 #[test]
 fn target_agent_run_unsupported_is_terminal_in_the_shared_retry_predicate() {
     assert_eq!(

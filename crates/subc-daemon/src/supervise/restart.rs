@@ -83,7 +83,23 @@ impl SupervisedModule {
 }
 
 impl SupervisedModule {
+    /// Every ordinary start, enable or stop goes through here, and each one
+    /// that succeeds ends any update window: the operator has either brought
+    /// the module back or decided it stays down.
     async fn set_enabled_with_budget_policy(
+        &self,
+        enabled: bool,
+        requester: Option<Principal>,
+        reset_budget: bool,
+    ) -> Result<bool, SuperviseError> {
+        let applied = self
+            .send_set_enabled(enabled, requester, reset_budget)
+            .await?;
+        self.end_update_hold();
+        Ok(applied)
+    }
+
+    pub(super) async fn send_set_enabled(
         &self,
         enabled: bool,
         requester: Option<Principal>,

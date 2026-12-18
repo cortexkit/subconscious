@@ -22,7 +22,7 @@ use subc_control::{
     SupervisorAuthorizeModuleControlRequest, SupervisorDaemonProvenance, SupervisorEntry,
     SupervisorHealthEntry, SupervisorHealthReport, SupervisorHealthReports,
     SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
-    SupervisorRouteConsumer, SupervisorRouteModule,
+    SupervisorRouteConsumer, SupervisorRouteModule, SupervisorStopForUpdateRequest,
 };
 use subc_protocol::{
     call_mode::{derive_call_mode, CALL_MODES_CAPABILITY},
@@ -1022,7 +1022,10 @@ impl ControlHandler {
             && (parse_client_control_request(&frame.body)
                 .is_ok_and(|request| privileged_operation(&request).is_some())
                 || serde_json::from_slice::<SupervisorAuthorizeModuleControlRequest>(&frame.body)
-                    .is_ok())
+                    .is_ok()
+                // A standalone body, outside the client control enum, that
+                // stops a module and so needs approval like the enum's stops.
+                || serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body).is_ok())
     }
 
     pub(crate) async fn handle_control_frame_timed(
@@ -1563,6 +1566,14 @@ impl ControlHandler {
                 {
                     return self.authorize_module_control(ctx, &frame).await;
                 }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == SupervisorStopForUpdateRequest::OP)
+                {
+                    return self
+                        .handle_stop_for_update_request(ctx, frame, dispatch_started_at)
+                        .await;
+                }
 
                 let request = match parse_client_control_request(&frame.body) {
                     Ok(request) => request,
@@ -1985,6 +1996,132 @@ impl ControlHandler {
         Ok(vec![control_response_body_frame(frame, &reply, OP)?])
     }
 
+    /// Ask for (or log, by policy) approval of a privileged control operation.
+    /// Returns the refusal frames to send when the operator did not approve,
+    /// and `None` when the operation may go ahead.
+    async fn approve_privileged_operation(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        operation: PrivilegedOperation<'_>,
+        op: &'static str,
+    ) -> Result<Option<Vec<Frame>>, RouterError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if operation == PrivilegedOperation::UpgradeInPlace {
+            if let Some(upgrade) = &self.upgrade {
+                if !upgrade.wait_for_identity().await {
+                    return Ok(Some(vec![control_error_frame(
+                        frame,
+                        subc_control::upgrade_in_place::UPGRADE_IN_PLACE_UNSUPPORTED,
+                        "running executable identity is unavailable",
+                    )?]));
+                }
+            }
+        }
+        let caller = self.resolve_caller(ctx.connection_id).await;
+        let text = prompt_text(operation, &caller);
+        let settings = self.active_daemon_settings();
+        let module_control_check = operation.is_module_control()
+            && settings.is_some_and(|settings| settings.confirm_module_control);
+        match if module_control_check || operation == PrivilegedOperation::UpgradeInPlace {
+            PrivilegedOperatorPrompt::Enforce
+        } else {
+            self.privileged_operator_prompt
+        } {
+            PrivilegedOperatorPrompt::Log => {
+                info!(target: "subc_daemon::privileged_prompt", operation = op,
+                    target = ?operation, caller = %caller.description(), summary = %text,
+                    "privileged request would prompt the operator");
+            }
+            PrivilegedOperatorPrompt::Enforce => {
+                let confirms = self.forwarding.operator_confirms();
+                if let Some(grant) = module_control_check
+                    .then(|| confirms.module_control_grant(ctx.connection_id))
+                    .flatten()
+                {
+                    grant.audit_operation(op, &text, &caller.description());
+                } else {
+                    let key =
+                        crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
+                    let shortcut = if module_control_check
+                        || operation == PrivilegedOperation::UpgradeInPlace
+                        || settings.is_some_and(|settings| {
+                            settings.routine_actions == RoutineActions::Prompt
+                        }) {
+                        None
+                    } else {
+                        self.operator_shortcut_stamp(ctx.connection_id)
+                            .await
+                            .map(|stamp| {
+                                self.shortcut_context(Some(stamp), None, None, ctx.connection_id)
+                            })
+                    };
+                    let outcome = confirms
+                        .approve_privileged_with_shortcut(
+                            ctx,
+                            frame,
+                            op,
+                            text,
+                            caller.description(),
+                            key,
+                            shortcut,
+                        )
+                        .await;
+                    if outcome.code != "confirmed" {
+                        return Ok(Some(vec![outcome.frame(frame)]));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `supervisor.stop_for_update`, a standalone body outside the exhaustive
+    /// client control enum. It stops a module as `supervisor.set_enabled` with
+    /// `enabled: false` does, so it takes the same approval before the stop.
+    async fn handle_stop_for_update_request(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        dispatch_started_at: Option<StdInstant>,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let request = match serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body) {
+            Ok(request) => request,
+            Err(err) => {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_control_body",
+                    format!("malformed client control body: {err}"),
+                )?])
+            }
+        };
+        let op = SupervisorStopForUpdateRequest::OP;
+        let corr = frame.header.corr;
+        log_control_dispatch_arrival(op, ctx.connection_id, corr);
+        let operation = PrivilegedOperation::SetEnabled {
+            module_id: &request.module_id,
+            enabled: false,
+        };
+        if let Some(refusal) = self
+            .approve_privileged_operation(ctx, &frame, operation, op)
+            .await?
+        {
+            return Ok(refusal);
+        }
+        self.log_supervisor_request_received(ctx, corr, op, Some(&request.module_id), Some(false))?;
+        let requester = self.supervisor_requester(ctx, corr)?;
+        let result = self
+            .handle_supervisor_stop_for_update(
+                frame,
+                request.module_id,
+                request.within_ms,
+                requester,
+            )
+            .await;
+        log_slow_control_dispatch(dispatch_started_at, op, ctx.connection_id, corr, None);
+        result
+    }
+
     async fn handle_client_control_request(
         &self,
         ctx: &RouteCtx,
@@ -2028,80 +2165,12 @@ impl ControlHandler {
             }
         }
         if let Some(operation) = privileged_operation(&request) {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if operation == PrivilegedOperation::UpgradeInPlace {
-                if let Some(upgrade) = &self.upgrade {
-                    if !upgrade.wait_for_identity().await {
-                        return Ok(vec![control_error_frame(
-                            &frame,
-                            subc_control::upgrade_in_place::UPGRADE_IN_PLACE_UNSUPPORTED,
-                            "running executable identity is unavailable",
-                        )?]);
-                    }
-                }
-            }
-            let caller = self.resolve_caller(ctx.connection_id).await;
             let op = client_control_request_op(&request);
-            let text = prompt_text(operation, &caller);
-            let settings = self.active_daemon_settings();
-            let module_control_check = operation.is_module_control()
-                && settings.is_some_and(|settings| settings.confirm_module_control);
-            match if module_control_check || operation == PrivilegedOperation::UpgradeInPlace {
-                PrivilegedOperatorPrompt::Enforce
-            } else {
-                self.privileged_operator_prompt
-            } {
-                PrivilegedOperatorPrompt::Log => {
-                    info!(target: "subc_daemon::privileged_prompt", operation = op,
-                        target = ?operation, caller = %caller.description(), summary = %text,
-                        "privileged request would prompt the operator");
-                }
-                PrivilegedOperatorPrompt::Enforce => {
-                    let confirms = self.forwarding.operator_confirms();
-                    if let Some(grant) = module_control_check
-                        .then(|| confirms.module_control_grant(ctx.connection_id))
-                        .flatten()
-                    {
-                        grant.audit_operation(op, &text, &caller.description());
-                    } else {
-                        let key = crate::operator_confirm::DeclineKey::for_caller(
-                            &caller,
-                            ctx.connection_id,
-                        );
-                        let shortcut = if module_control_check
-                            || operation == PrivilegedOperation::UpgradeInPlace
-                            || settings.is_some_and(|settings| {
-                                settings.routine_actions == RoutineActions::Prompt
-                            }) {
-                            None
-                        } else {
-                            self.operator_shortcut_stamp(ctx.connection_id)
-                                .await
-                                .map(|stamp| {
-                                    self.shortcut_context(
-                                        Some(stamp),
-                                        None,
-                                        None,
-                                        ctx.connection_id,
-                                    )
-                                })
-                        };
-                        let outcome = confirms
-                            .approve_privileged_with_shortcut(
-                                ctx,
-                                &frame,
-                                op,
-                                text,
-                                caller.description(),
-                                key,
-                                shortcut,
-                            )
-                            .await;
-                        if outcome.code != "confirmed" {
-                            return Ok(vec![outcome.frame(&frame)]);
-                        }
-                    }
-                }
+            if let Some(refusal) = self
+                .approve_privileged_operation(ctx, &frame, operation, op)
+                .await?
+            {
+                return Ok(refusal);
             }
         }
         match request {

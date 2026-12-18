@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.11
+
+- Serve `supervisor.stop_for_update` and list it in `subc_ops`. It stops the module like `supervisor.set_enabled` with `enabled: false`, under the same approval, and opens an update window (default 10 minutes, at most 30). While the window is open, `route.open` refusals for the module carry `expected_back: true`, `reason: "updating"` and `until_ms`. Any successful start, enable or plain stop ends the window. At its deadline the module stays stopped, refusals say `expected_back: false` again, and the daemon logs one warning naming the module. The window is kept in memory only, so a daemon restart drops it. `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms` while it is open. Requires subc-control 0.52.5.
+
 ## 0.68.10
 
 - Apply the same single-line text rules to confirmation summaries and module names. When there is no display name and the module ID is unsuitable for display, the prompt shows `a module`.

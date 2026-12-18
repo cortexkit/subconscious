@@ -45,12 +45,15 @@ pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};
 use doctor_cli::{daemon_triage, triage_daemon_log_path, triage_log_fact};
+mod duration_flag;
 mod health_cli;
 mod inline_actions;
 mod inline_views;
 mod log_tail;
 mod module_list_cli;
 mod module_status;
+mod stop_for_update;
+use stop_for_update::local_clock_time;
 mod policy_root_cli;
 mod response_budget;
 mod routes_cli;
@@ -169,7 +172,7 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
     --tag <tag>             show one canonical tag
     --level <level>         show this level and more severe levels
     --lane <source>         select module, stderr, daemon, or a harness lane
-  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    A daemon restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
+  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A daemon restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
 const CATALOG_HELP: &str = "ck catalog — what is registered with the daemon right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module, exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the daemon did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
@@ -397,9 +400,11 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
                 module_id,
                 drain_timeout_ms,
             }) => Some((ActionKind::Restart, module_id, *drain_timeout_ms)),
-            Command::Module(ModuleCommand::Stop { module_id }) => {
-                Some((ActionKind::Stop, module_id, None))
-            }
+            Command::Module(ModuleCommand::Stop {
+                module_id,
+                for_update: false,
+                ..
+            }) => Some((ActionKind::Stop, module_id, None)),
             Command::Module(ModuleCommand::Start { module_id }) => {
                 Some((ActionKind::Start, module_id, None))
             }
@@ -483,7 +488,12 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         Command::Module(ModuleCommand::ReleaseReserved { module_id }) => {
             module_release_reserved(&mut client, &module_id, json_output).await
         }
-        Command::Module(ModuleCommand::Stop { module_id }) => {
+        Command::Module(ModuleCommand::Stop {
+            module_id,
+            for_update: true,
+            within_ms,
+        }) => stop_for_update::run(&mut client, &module_id, within_ms, json_output).await,
+        Command::Module(ModuleCommand::Stop { module_id, .. }) => {
             module_set_enabled(&mut client, &module_id, false, json_output).await
         }
         Command::Module(ModuleCommand::Start { module_id }) => {
@@ -1197,6 +1207,12 @@ enum ModuleCommand {
     },
     Stop {
         module_id: String,
+        /// `--for-update`: stop with `supervisor.stop_for_update`, so callers
+        /// are told the module is coming back.
+        for_update: bool,
+        /// `--within <duration>` with `--for-update`; `None` sends no field and
+        /// takes the daemon's default window.
+        within_ms: Option<u64>,
     },
     Start {
         module_id: String,
@@ -1260,9 +1276,9 @@ impl CkClient {
         }
     }
 
-    async fn mutating_rpc_value(
+    async fn mutating_rpc_value<T: Serialize>(
         &mut self,
-        request: ClientControlRequest,
+        request: T,
         response_timeout: Duration,
         operation: String,
         verify_command: String,
@@ -2062,30 +2078,7 @@ fn parse_module_logs(tail: &[OsString]) -> Result<(Option<String>, ModuleLogsOpt
 }
 
 fn parse_log_duration(value: &str) -> Result<Duration, CkError> {
-    let split = value
-        .find(|character: char| !character.is_ascii_digit())
-        .ok_or_else(|| {
-            CkError::Usage(format!(
-                "--since '{value}' needs a unit (ms, s, m, h, d, w)"
-            ))
-        })?;
-    let amount = value[..split]
-        .parse::<u64>()
-        .map_err(|_| CkError::Usage(format!("invalid --since duration '{value}'")))?;
-    let multiplier = match &value[split..] {
-        "ms" => 1,
-        "s" => 1_000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
-        "w" => 604_800_000,
-        _ => {
-            return Err(CkError::Usage(format!(
-                "invalid --since duration '{value}'"
-            )))
-        }
-    };
-    Ok(Duration::from_millis(amount.saturating_mul(multiplier)))
+    duration_flag::parse("--since", value)
 }
 
 fn parse_log_level(value: &str) -> Result<ParsedLevel, CkError> {
@@ -6016,7 +6009,14 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
                         drain_timeout_ms: parse_drain_override(tail)?,
                     },
                 },
-                "stop" => ModuleCommand::Stop { module_id: id(1)? },
+                "stop" => {
+                    let (for_update, within_ms) = stop_for_update::parse(tail)?;
+                    ModuleCommand::Stop {
+                        module_id: id(1)?,
+                        for_update,
+                        within_ms,
+                    }
+                }
                 "start" => ModuleCommand::Start { module_id: id(1)? },
                 other => {
                     return Err(CkError::Usage(format!(

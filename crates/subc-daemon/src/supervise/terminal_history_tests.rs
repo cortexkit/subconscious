@@ -301,6 +301,7 @@ fn module_with_recovery_snapshot(
             effective_drain_timeout: runtime.effective_drain_timeout,
             provenance_probe: supervisor.provenance_probe.clone(),
             retained: runtime.child_roster.retained_view(),
+            update_hold: Default::default(),
         }),
     }
 }

@@ -113,6 +113,8 @@ mod supervisor_module_control;
 pub use supervisor_module_control::*;
 mod supervisor_reads;
 pub use supervisor_reads::*;
+mod stop_for_update;
+pub use stop_for_update::*;
 mod tree;
 pub use tree::*;
 mod updates;
@@ -181,6 +183,7 @@ pub mod ops {
     pub const SUPERVISOR_RESCAN_CHECKED: &str = "supervisor.rescan_checked";
     pub const SUPERVISOR_RELEASE_RESERVED: &str = "supervisor.release_reserved";
     pub const SUPERVISOR_SET_ENABLED: &str = "supervisor.set_enabled";
+    pub const SUPERVISOR_STOP_FOR_UPDATE: &str = "supervisor.stop_for_update";
     pub const SUPERVISOR_HEALTH_PROBE: &str = "supervisor.health_probe";
     pub const SUPERVISOR_HEALTH: &str = "supervisor.health";
     pub const SUPERVISOR_STDERR_TAIL: &str = "supervisor.stderr_tail";
@@ -3392,9 +3395,21 @@ pub struct SupervisorEntry {
     /// Values read by an executed rescan that are not yet in force.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<SupervisorPendingField>,
+    /// Present while the module is stopped for an update
+    /// (`supervisor.stop_for_update`): the Unix milliseconds at which the
+    /// update window ends. Absent otherwise and on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_hold_until_ms: Option<u64>,
 }
 
 impl SupervisorEntry {
+    /// Set or clear the end of the module's update window.
+    #[must_use]
+    pub fn with_update_hold_until_ms(mut self, until_ms: Option<u64>) -> Self {
+        self.update_hold_until_ms = until_ms;
+        self
+    }
+
     #[must_use]
     pub fn with_script(mut self, script: Option<ScriptModuleStatus>) -> Self {
         self.script = script;
@@ -3452,6 +3467,7 @@ impl SupervisorEntry {
             tree_unavailable: None,
             cpu_last_hour: None,
             pending: Vec::new(),
+            update_hold_until_ms: None,
         }
     }
 

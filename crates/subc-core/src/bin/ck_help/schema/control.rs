@@ -87,7 +87,11 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--swap", "start the replacement before draining the old process; requires safe overlap"),
         value("--ready-ms", "ms", "set the replacement's readiness deadline with --swap"),
     ]),
-    command!("module stop", "<id>", "disable and stop a module until it is started again", true, [WAIT, NO_WAIT]),
+    command!("module stop", "<id>", "disable and stop a module until it is started again", true, [
+        WAIT, NO_WAIT,
+        flag("--for-update", "tell callers the module is coming back while its program is replaced"),
+        value("--within", "duration", "with --for-update, how long callers are told to wait (default: 10m, at most 30m)"),
+    ]),
     command!("module start", "<id>", "enable and start a module", true, [WAIT, NO_WAIT]),
     command!("module rescan", "", "reread daemon configuration and reconcile the module set", true, [
         flag("--dry-run", "preview reconciliation without applying changes"),

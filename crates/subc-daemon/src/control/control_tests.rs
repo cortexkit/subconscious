@@ -3,6 +3,7 @@ include!("catalog_icon_vectors_tests.rs");
 include!("supervisor_health_vectors_tests.rs");
 include!("resource_revision_tests.rs");
 include!("route_open_recovery_tests.rs");
+include!("stop_for_update_tests.rs");
 mod router_audit {
     use super::*;
     include!("router_audit_tests.rs");

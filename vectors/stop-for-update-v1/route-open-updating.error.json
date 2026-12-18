@@ -1,0 +1,1 @@
+{"code":"target_unavailable","detail":{"expected_back":true,"reason":"updating","state":"disabled","until_ms":1800000600000},"message":"module_id 'sample-reader' is supervised but not available (state=disabled, enabled=false, live=false)"}

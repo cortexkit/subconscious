@@ -513,7 +513,8 @@ impl ControlHandler {
             .with_drain_timeout_ms(Some(status.drain_timeout.as_millis() as u64))
             .with_restart_backoff_ms(Some(status.restart_backoff.as_millis() as u64))
             .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
-            .with_resources(resources);
+            .with_resources(resources)
+            .with_update_hold_until_ms(module.update_hold_until_ms());
             entry.pending = pending;
             entry.observed = observed;
             entry.accepting_drain = accepting_drain.then_some(true);
@@ -1049,7 +1050,8 @@ impl ControlHandler {
                     last_action: status.health.last_action,
                     last_action_ms: status.health.last_action_ms,
                     last_probe_ms: status.health.last_probe_ms,
-                }, observed))
+                }, observed)
+                .with_update_hold_until_ms(module.update_hold_until_ms()))
             })
             .collect::<Result<Vec<_>, RouterError>>()?;
         let response = SupervisorHealthReports::new(generation, modules);
@@ -1395,6 +1397,75 @@ impl ControlHandler {
             &frame,
             &response,
             "ClientControlResponse::SupervisorAck",
+        )?])
+    }
+
+    /// `supervisor.stop_for_update`: the stop `supervisor.set_enabled` with
+    /// `enabled: false` performs, plus an update window during which route.open
+    /// refusals report the module as coming back.
+    pub(super) async fn handle_supervisor_stop_for_update(
+        &self,
+        frame: Frame,
+        module_id: String,
+        within_ms: Option<u64>,
+        requester: Principal,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let within_ms = within_ms.unwrap_or(subc_control::STOP_FOR_UPDATE_DEFAULT_WITHIN_MS);
+        if within_ms == 0 || within_ms > subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_params",
+                format!(
+                    "within_ms must be from 1 to {} (30 minutes); got {within_ms}",
+                    subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS
+                ),
+            )?]);
+        }
+        let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
+            Ok(guard) => guard,
+            Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
+        };
+        let Some(module) = self.supervisor.get(&module_id) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "unknown_module",
+                format!("module_id '{module_id}' is not supervised"),
+            )?]);
+        };
+
+        self.route_outages.mark_operator_action(&module_id);
+        let (applied, until_ms) = match module
+            .stop_for_update(Duration::from_millis(within_ms), Some(requester))
+            .await
+        {
+            Ok(stopped) => stopped,
+            Err(err) => {
+                self.route_outages
+                    .operator_action_ended_unrefused(&module_id);
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    if err.is_config_gate_error() {
+                        "config_gated"
+                    } else {
+                        "target_unavailable"
+                    },
+                    format!("failed to stop module_id '{module_id}' for an update: {err}"),
+                )?]);
+            }
+        };
+        if !applied {
+            self.route_outages
+                .operator_action_ended_unrefused(&module_id);
+        }
+
+        self.capability_evaluator.wake_deadline_loop();
+        self.refresh_capability_requirements();
+        let response =
+            subc_control::SupervisorStopForUpdateReply::new(module_id, applied, until_ms);
+        Ok(vec![control_response_body_frame(
+            &frame,
+            &response,
+            "SupervisorStopForUpdateReply",
         )?])
     }
 

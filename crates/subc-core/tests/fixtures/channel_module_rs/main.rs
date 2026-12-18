@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod events;
+
 use std::{
     fs,
     io::{self, Write},
@@ -22,7 +24,7 @@ use subc_protocol::{
     peer::CALLER_ATTESTATION_CAPABILITY,
     BindIdentity, ModuleHelloAckBody, Principal, RouteTarget,
 };
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::timeout};
 
 #[derive(Clone)]
 struct Module {
@@ -34,12 +36,12 @@ struct Module {
 
 impl Module {
     fn event(&self, value: serde_json::Value) {
-        let mut file = fs::OpenOptions::new()
+        let file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.root.join(format!("{}.events", self.id)))
             .unwrap();
-        writeln!(file, "{value}").unwrap();
+        events::append_event(file, &value).unwrap();
     }
 
     fn e2e_carried(&self) -> bool {
@@ -54,13 +56,15 @@ impl Module {
     }
 
     async fn attest_principal(&self, handle: &ModuleHandle, phase: &str) {
-        let consumer = handle
-            .consumer_local(
-                &self.root.join("runtime/subc-connection.json"),
-                Default::default(),
-            )
-            .await
-            .unwrap();
+        let stage_timeout = Duration::from_secs(5);
+        let connection = self.root.join("runtime/subc-connection.json");
+        let consumer = timeout(
+            stage_timeout,
+            handle.consumer_local(&connection, Default::default()),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{phase}: local consumer connection timed out"))
+        .unwrap_or_else(|error| panic!("{phase}: local consumer connection failed: {error}"));
         let payload = phase.as_bytes();
         let reply = consumer
             .call(
@@ -70,12 +74,12 @@ impl Module {
                 BindIdentity::new(phase, "live-upgrade"),
                 payload.to_vec(),
                 CallOptions {
-                    timeout: Duration::from_secs(5),
+                    timeout: stage_timeout,
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{phase}: self-call failed: {error}"));
         assert_eq!(reply, payload);
         self.event(json!({"event":phase}));
     }

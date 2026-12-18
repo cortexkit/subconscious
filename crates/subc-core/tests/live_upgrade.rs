@@ -3,6 +3,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
+#[path = "fixtures/channel_module_rs/events.rs"]
+mod fixture_events;
 
 use std::{
     fs,
@@ -275,11 +277,11 @@ impl Rig {
     }
 
     fn events(&self, module: &str) -> Vec<Value> {
-        fs::read_to_string(self.root.join(format!("{module}.events")))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect()
+        parse_events(&self.event_log(module))
+    }
+
+    fn event_log(&self, module: &str) -> String {
+        fs::read_to_string(self.root.join(format!("{module}.events"))).unwrap_or_default()
     }
 
     async fn wait_for_event(&self, module: &str, event: &str, count: usize) -> Vec<Value> {
@@ -299,9 +301,9 @@ impl Rig {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "{module} did not record {event}: {:?}\n{}",
-                self.events(module),
-                self.logs()
+                "{module} did not record {event}:\n{}\n{}",
+                self.event_log(module),
+                self.all_logs()
             )
         })
     }
@@ -385,6 +387,46 @@ impl Rig {
         .await
         .unwrap_or_else(|_| panic!("the daemon stayed busy for an upgrade: {}", self.logs()))
     }
+}
+
+fn parse_events(log: &str) -> Vec<Value> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+#[test]
+fn live_upgrade_fixture_events_survive_concurrent_appends() {
+    struct CompetingAppend {
+        output: Vec<u8>,
+        config: Option<Value>,
+    }
+
+    impl io::Write for CompetingAppend {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.extend_from_slice(buf);
+            // Schedule the config callback after the first write, even if the
+            // connected callback has not finished writing its record yet.
+            if let Some(config) = self.config.take() {
+                fixture_events::append_event(&mut self.output, &config)?;
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let connected = json!({"event": "connected"});
+    let config = json!({"event": "config", "state": "unstamped"});
+    let mut writer = CompetingAppend {
+        output: Vec::new(),
+        config: Some(config.clone()),
+    };
+    fixture_events::append_event(&mut writer, &connected).unwrap();
+    let log = String::from_utf8(writer.output).unwrap();
+    assert_eq!(parse_events(&log), [connected, config], "{log:?}");
 }
 
 fn report(output: Output, code: i32) -> Value {

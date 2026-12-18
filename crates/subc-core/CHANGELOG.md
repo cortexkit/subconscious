@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.164
+
+- Tests only: keep live-upgrade fixture events from interleaving when the test module calls its own route during configuration startup.
+
 ## 0.24.163
 
 - Built with subc-daemon 0.68.10 and subc-protocol 0.40.6: confirmation prompts show only single-line, printable summaries and module names.

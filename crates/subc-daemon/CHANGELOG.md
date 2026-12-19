@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.15
+
+- On Windows, serve a module's launch nonce pipe until its register deadline (spawn time plus the module's register timeout, 120 s by default), the deadline the registration channel already uses. It used to close 1 second after spawn. A module that read its nonce any later under load, for example on a first boot, got "could not read the launch nonce". That failure is cached for the life of the process, so every later vault call failed until the module restarted. Service still ends after the one delivery, when the child exits, or at teardown. When the window ends with the nonce unread while the module still runs, the daemon logs one warning naming the module. Requires subc-os 0.1.73.
+
 ## 0.68.14
 
 - On macOS, a restart or stop no longer marks a module failed when its drain budget runs out just as the module is exiting. For a short time while a process exits, the macOS kernel skips it when signalling its process group and `killpg` returns EPERM, while waitid does not yet report the exit. The group KILL took that refusal as a failed kill, so the module ended `failed` with a crash exit carrying neither a code nor a signal, and was not restarted. The refusal is now accepted when the leader is still this daemon's unreaped child and no live process remains in the group, as it already was once the leader was a zombie.

@@ -356,6 +356,8 @@ mod program_binding_tests;
 mod program_binding_windows_tests;
 #[cfg(all(test, windows))]
 mod windows_channel_tests;
+#[cfg(all(test, windows))]
+mod windows_nonce_pipe_tests;
 pub use config_exit_failure::ModuleStopReason;
 mod unregistered_stop;
 use unregistered_stop::stop_unregistered_child;

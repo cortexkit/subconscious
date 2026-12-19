@@ -159,6 +159,33 @@ impl LaunchNoncePipeHandoff {
     /// Pin the child's kernel object before starting the serving thread. The
     /// caller still owns its child, so its PID cannot be recycled during this call.
     pub fn serve(self, pid: u32, deadline: Duration) -> io::Result<LaunchNoncePipeDelivery> {
+        self.serve_at(pid, Instant::now() + deadline, None)
+    }
+
+    /// Like [`serve`](Self::serve), but the window ends at the absolute
+    /// `deadline`, and `on_unread` reports a nonce that was never delivered.
+    ///
+    /// The serving thread calls `on_unread` once, after it has closed the pipe,
+    /// when service ended without a complete delivery while the child is still
+    /// running and the returned guard is still held. That child can no longer
+    /// read its nonce. Delivery, child exit and dropping the guard never call
+    /// it. Whichever way service ends, the thread drops `on_unread` before it
+    /// exits.
+    pub fn serve_until(
+        self,
+        pid: u32,
+        deadline: Instant,
+        on_unread: impl FnOnce() + Send + 'static,
+    ) -> io::Result<LaunchNoncePipeDelivery> {
+        self.serve_at(pid, deadline, Some(Box::new(on_unread)))
+    }
+
+    fn serve_at(
+        self,
+        pid: u32,
+        deadline: Instant,
+        on_unread: Option<Box<dyn FnOnce() + Send>>,
+    ) -> io::Result<LaunchNoncePipeDelivery> {
         // SAFETY: OpenProcess returns a fresh handle; no inheritable rights are requested.
         let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) })?;
         let consumed = Arc::new(OnceLock::new());
@@ -167,11 +194,20 @@ impl LaunchNoncePipeHandoff {
             consumed: consumed.clone(),
             cancelled: cancelled.clone(),
         };
-        let deadline = Instant::now() + deadline;
         std::thread::Builder::new()
             .name("launch-nonce-pipe".into())
             .spawn(move || {
+                // `deliver` consumes the handoff, so the pipe is closed by the
+                // time it returns.
                 let _ = self.deliver(pid, &process, deadline, &cancelled, &consumed);
+                // SAFETY: the pinned process handle was opened for synchronization.
+                let running =
+                    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+                if consumed.get().is_none() && !cancelled.load(Ordering::Acquire) && running {
+                    if let Some(on_unread) = on_unread {
+                        on_unread();
+                    }
+                }
             })?;
         Ok(delivery)
     }
@@ -1560,5 +1596,119 @@ mod lifecycle_tests {
             Err(LaunchNonceError::PipeNotOpen { .. })
         ));
         assert!(delivery.consumed().get().is_none());
+    }
+
+    /// Records whether the serving thread called its `on_unread` hook and when
+    /// it dropped the hook, which happens only as that thread finishes.
+    #[derive(Clone, Default)]
+    struct UnreadProbe {
+        called: Arc<AtomicBool>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    impl UnreadProbe {
+        fn hook(&self) -> impl FnOnce() + Send + 'static {
+            let called = self.called.clone();
+            let dropped = DropFlag(self.dropped.clone());
+            move || {
+                let _dropped = dropped;
+                called.store(true, Ordering::Release);
+            }
+        }
+
+        fn wait_dropped(&self, within: Duration) -> bool {
+            let deadline = Instant::now() + within;
+            while !self.dropped.load(Ordering::Acquire) {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(POLL);
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn windows_child_exit_ends_a_long_window_well_before_its_deadline() {
+        let pipe = LaunchNoncePipeHandoff::new("secret").unwrap();
+        let name = pipe.name().to_owned();
+        let probe = UnreadProbe::default();
+        let mut child = idle_child();
+        // As long as the daemon's default register window.
+        let delivery = pipe
+            .serve_until(
+                child.id(),
+                Instant::now() + Duration::from_secs(120),
+                probe.hook(),
+            )
+            .unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            probe.wait_dropped(Duration::from_secs(2)),
+            "the serving thread outlived its child"
+        );
+        assert!(matches!(
+            read_pipe(OsStr::new(&name)),
+            Err(LaunchNonceError::PipeNotOpen { .. })
+        ));
+        assert!(
+            !probe.called.load(Ordering::Acquire),
+            "an exited child is not an unread nonce"
+        );
+        assert!(delivery.consumed().get().is_none());
+    }
+
+    #[test]
+    fn windows_window_end_reports_an_unread_nonce_while_the_child_runs() {
+        let pipe = LaunchNoncePipeHandoff::new("secret").unwrap();
+        let name = pipe.name().to_owned();
+        let probe = UnreadProbe::default();
+        let mut child = idle_child();
+        let delivery = pipe
+            .serve_until(
+                child.id(),
+                Instant::now() + Duration::from_millis(50),
+                probe.hook(),
+            )
+            .unwrap();
+        assert!(probe.wait_dropped(Duration::from_secs(2)));
+        assert!(probe.called.load(Ordering::Acquire));
+        assert!(matches!(
+            read_pipe(OsStr::new(&name)),
+            Err(LaunchNonceError::PipeNotOpen { .. })
+        ));
+        assert!(delivery.consumed().get().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn windows_dropped_guard_ends_service_without_reporting() {
+        let pipe = LaunchNoncePipeHandoff::new("secret").unwrap();
+        let probe = UnreadProbe::default();
+        let mut child = idle_child();
+        let delivery = pipe
+            .serve_until(
+                child.id(),
+                Instant::now() + Duration::from_secs(120),
+                probe.hook(),
+            )
+            .unwrap();
+        drop(delivery);
+        assert!(probe.wait_dropped(Duration::from_secs(2)));
+        assert!(
+            !probe.called.load(Ordering::Acquire),
+            "teardown is not an unread nonce"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

@@ -1237,6 +1237,40 @@ fn prepare_windows_nonce_pipe(
     Ok(handoff)
 }
 
+/// Serve a module's launch nonce pipe until `register_deadline`.
+///
+/// Modules read their nonce at startup, but under load, such as a first boot
+/// that starts every module at once, that read can come well after spawn. The
+/// module side caches a failed read for the life of the process, so a pipe that
+/// closed too early fails every later nonce use until the module restarts. The
+/// pipe therefore stays open as long as the daemon waits for the module to
+/// register. Service still ends sooner after its one delivery, when the child
+/// exits, or when the returned guard drops at teardown.
+///
+/// A module that has not read its nonce by the deadline gets one warning: a
+/// read after that cannot succeed. The warning names the module only, never the
+/// nonce or the pipe name.
+#[cfg(windows)]
+pub(super) fn serve_launch_nonce_pipe(
+    handoff: subc_os::LaunchNoncePipeHandoff,
+    module_id: &str,
+    pid: u32,
+    register_deadline: Instant,
+) -> io::Result<subc_os::LaunchNoncePipeDelivery> {
+    let module_id = module_id.to_owned();
+    // The warning is logged on the pipe's serving thread, which has no
+    // subscriber of its own. Send it to the spawning thread's subscriber.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    handoff.serve_until(pid, register_deadline.into_std(), move || {
+        tracing::dispatcher::with_default(&dispatch, || {
+            warn!(
+                module_id = %module_id,
+                "launch nonce was never read within the register window; a later read will fail until the module restarts. Modules must read it at startup"
+            );
+        });
+    })
+}
+
 #[cfg(windows)]
 fn update_nonce_pipe_refusal(
     handle: Option<&SupervisorHandle>,
@@ -2623,6 +2657,10 @@ pub(super) fn launch_child_in_slot(
     #[cfg(windows)]
     let role = prepared.role;
     let spawned_at = prepared.spawned_at;
+    // One deadline bounds both the registration channel and the Windows nonce
+    // pipe, so a module has its nonce for as long as it has to register.
+    #[cfg(any(unix, windows))]
+    let register_deadline = spawned_at + register_timeout;
     let config_delivery = prepared.config_delivery;
     let delivery_registration = prepared.delivery_registration;
     let proof_publication = running_image::ProofPublication::candidate(
@@ -2752,12 +2790,7 @@ pub(super) fn launch_child_in_slot(
                 // The Unix socketpair already identifies this transport. Answer
                 // the key handshake while image checks and roster writes run;
                 // the server still waits for launch readiness before HELLO.
-                handle.serve_registration(
-                    channel,
-                    spawn.clone(),
-                    pid,
-                    spawned_at + register_timeout,
-                );
+                handle.serve_registration(channel, spawn.clone(), pid, register_deadline);
                 Some(spawn.clone())
             }),
     );
@@ -3184,10 +3217,10 @@ pub(super) fn launch_child_in_slot(
     #[cfg(windows)]
     {
         if let Some(handoff) = nonce_handoff {
-            // The pipe name was reserved before CreateProcessW, but service
-            // has a bounded lifetime. Do not spend any of that window on the
-            // durable admission work while the client cannot run.
-            match handoff.serve(pid, REGISTRY_RELEASE_TIMEOUT) {
+            // The pipe name was reserved before CreateProcessW. Service starts
+            // just before the child resumes and ends at the register deadline
+            // the registration channel also uses.
+            match serve_launch_nonce_pipe(handoff, &spec.module_id, pid, register_deadline) {
                 Ok(delivery) => supervised.nonce_delivery = Some(delivery),
                 Err(source) => {
                     supervised.child.reject();
@@ -3309,7 +3342,7 @@ pub(super) fn launch_child_in_slot(
         if let (Some(handle), Some(channel)) =
             (registration_handle, supervised.registration_channel.take())
         {
-            handle.serve_registration(channel, spawn.clone(), pid, spawned_at + register_timeout);
+            handle.serve_registration(channel, spawn.clone(), pid, register_deadline);
         }
     }
     #[cfg(unix)]

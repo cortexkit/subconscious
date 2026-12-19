@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.3
+
+- `ck setup` offers Browser and Computer Use (`cerebellum`) on Windows x64 and Windows Arm64. It installs only `ck-cerebellum.exe`: Windows has no Chrome native messaging host and no extension.
+- On every platform, a new Browser and Computer Use install writes `cerebellum.jsonc` as `{"browser":{"mode":"automatic"}}`. Setup no longer checks for Google Chrome first or writes `executable_path` and `expected_identity`; the module finds Chrome itself and reports a missing Chrome in its own browser status. The "the agent browser stays off until Google Chrome is installed" warning is gone. An existing `cerebellum.jsonc` is still never changed. On macOS the native host registration still waits for Chrome.
+
 ## 0.25.2
 
 - `ck module stop <id> --for-update [--within <duration>]` stops a module so its program can be replaced and tells callers it is coming back, for 10 minutes by default and at most 30. `ck` refuses the flag when the daemon does not offer `supervisor.stop_for_update`. `ck module list`, `ck module status` and `ck health` show such a module as `stopped for update (until HH:MM)`. Requires subc-control 0.52.5 and subc-daemon 0.68.11.

@@ -571,13 +571,8 @@ pub(super) fn limitation(
     }
     let note = notes.join("\n");
     let (terminal, app) = if component == Component::Cerebellum
-        && note.contains("Google Chrome not found")
+        && note.contains("refresh the Chrome extension")
     {
-        (
-            "installed; the agent browser stays off until Google Chrome is installed.",
-            None,
-        )
-    } else if component == Component::Cerebellum && note.contains("refresh the Chrome extension") {
         ("installed; run ck upgrade, then ck setup, to refresh the Chrome extension.", Some("Installed. Update CortexKit, then try setup again to refresh the Chrome extension."))
     } else if component == Component::Plexus && note.contains("refresh the Plexus catalog") {
         (

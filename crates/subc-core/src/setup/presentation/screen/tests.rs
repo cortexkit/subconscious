@@ -256,8 +256,9 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
         (
             Component::Cerebellum,
             PartState::Limited {
-                reason: "installed; the agent browser stays off until Google Chrome is installed."
-                    .into(),
+                reason:
+                    "installed; run ck upgrade, then ck setup, to refresh the Chrome extension."
+                        .into(),
             },
         ),
     ] {
@@ -278,7 +279,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
                 Tone::Bad
             ),
             (
-                "Browser and Computer Use (cerebellum): installed; the agent browser stays off until Google Chrome is installed."
+                "Browser and Computer Use (cerebellum): installed; run ck upgrade, then ck setup, to refresh the Chrome extension."
                     .into(),
                 Tone::Warn
             ),
@@ -293,7 +294,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
             String::new(),
             "Done. 1 of 3 parts are installed and healthy.".into(),
             "  ✗  Model Runner (broca)                   The download failed. Check the network connection, then run ck setup again.".into(),
-            "  !  Browser and Computer Use (cerebellum)  installed; the agent browser stays off until Google Chrome is installed.".into(),
+            "  !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.".into(),
             "Settings were written to /settings/subc.jsonc.".into(),
             details,
         ]

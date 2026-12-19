@@ -334,12 +334,175 @@ fn native_host_register_runs_on_macos_only() {
         .unwrap();
     // Registration needs Chrome; without it the step succeeds without running
     // the host, so the module still installs with the agent browser off.
-    let chrome_installed =
-        super::settings::cerebellum_precondition(RuntimePlatform::Macos).is_none();
+    let chrome_installed = super::module_steps::mac_chrome_installed();
     assert_eq!(
         called.load(std::sync::atomic::Ordering::SeqCst),
         chrome_installed
     );
+}
+
+fn cerebellum_backend(root: &ScratchDir, platform: RuntimePlatform) -> SetupBackend {
+    let mut backend = tests::backend_without_user_manager(root);
+    backend.inventory = inventory(root.path());
+    backend.runner = Box::new(Fake::default());
+    backend.platform = platform;
+    backend
+}
+
+fn observe_cerebellum(backend: &mut SetupBackend, target: AlphaTarget) -> SetupObserved {
+    let component = Component::Cerebellum;
+    let index = backend.artifacts.cloned_index().unwrap();
+    let mut observed = installed_observation();
+    observed.platform = PlatformObservation::Supported(target);
+    observed
+        .components
+        .insert(component, ComponentState::Missing);
+    backend.observe_module_steps(
+        &SetupRequest::install(vec![component]),
+        &index,
+        &mut observed,
+    );
+    observed
+}
+
+const CEREBELLUM_PLATFORMS: [(RuntimePlatform, AlphaTarget); 5] = [
+    (RuntimePlatform::Macos, AlphaTarget::DarwinArm64),
+    (RuntimePlatform::Linux, AlphaTarget::LinuxX64),
+    (RuntimePlatform::Linux, AlphaTarget::LinuxArm64),
+    (RuntimePlatform::Windows, AlphaTarget::WindowsX64),
+    (RuntimePlatform::Windows, AlphaTarget::WindowsArm64),
+];
+
+#[test]
+fn cerebellum_writes_automatic_settings_everywhere_and_chrome_parts_only_on_macos() {
+    use crate::setup::install_journal::bootstrap::FileRecovery;
+    let component = Component::Cerebellum;
+    for (platform, target) in CEREBELLUM_PLATFORMS {
+        let root = ScratchDir::new("setup-cerebellum-steps-per-platform");
+        let mut backend = cerebellum_backend(&root, platform);
+        let path = root.join("cerebellum.jsonc");
+        let observed = observe_cerebellum(&mut backend, target);
+        // Setup checks nothing about Chrome before writing the settings: the
+        // module finds Chrome itself. Only macOS adds the native host.
+        let mut expected = vec![SetupOperation::GrantComponentVault { component }];
+        if platform == RuntimePlatform::Macos {
+            expected.push(SetupOperation::RegisterCerebellumNativeHost);
+        }
+        expected.push(SetupOperation::WriteModuleSettings {
+            component,
+            path: path.clone(),
+        });
+        assert_eq!(
+            observed.module_steps.get(&component),
+            Some(&expected),
+            "{target}"
+        );
+        assert_eq!(observed.module_notes.get(&component), None, "{target}");
+
+        let request = SetupRequest::install(vec![component]);
+        let plan = crate::setup::plan_setup(&observed, &request);
+        assert!(plan.is_authorized(), "{target}: {}", plan.render());
+        for step in [
+            SetupOperation::InstallComponent { component },
+            SetupOperation::WriteModuleSettings {
+                component,
+                path: path.clone(),
+            },
+            SetupOperation::EnableComponent { component },
+        ] {
+            assert!(plan.operations.contains(&step), "{target}: {step}");
+        }
+        if platform != RuntimePlatform::Macos {
+            assert!(
+                !plan.operations.iter().any(|step| matches!(
+                    step,
+                    SetupOperation::RegisterCerebellumNativeHost
+                        | SetupOperation::EnsureCerebellumExtension { .. }
+                )),
+                "{target}: {}",
+                plan.render()
+            );
+        }
+        assert!(
+            !plan.render().contains("Google Chrome"),
+            "{target}: {}",
+            plan.render()
+        );
+
+        backend.inventory.start_transaction().unwrap();
+        backend
+            .apply_module_step(&SetupOperation::WriteModuleSettings {
+                component,
+                path: path.clone(),
+            })
+            .unwrap();
+        backend
+            .inventory
+            .commit_transaction(&mut FileRecovery)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"browser\":{\"mode\":\"automatic\"}}\n",
+            "{target}"
+        );
+        assert!(
+            backend.inventory.owns_path("settings-receipt", &path),
+            "{target}"
+        );
+        // The receipt makes the written file setup's own, so the next setup
+        // neither rewrites it nor calls it a file someone else left.
+        let observed = observe_cerebellum(&mut backend, target);
+        assert!(
+            !observed.module_steps[&component]
+                .iter()
+                .any(|step| matches!(step, SetupOperation::WriteModuleSettings { .. })),
+            "{target}"
+        );
+        assert_eq!(observed.module_notes.get(&component), None, "{target}");
+    }
+}
+
+#[test]
+fn cerebellum_leaves_an_existing_settings_file_byte_for_byte_unchanged() {
+    use crate::setup::install_journal::bootstrap::FileRecovery;
+    let component = Component::Cerebellum;
+    let before: &[u8] =
+        b"// mine\n{\"browser\":{\"executable_path\":\"/opt/chrome\",\"expected_identity\":\"x\"}}";
+    for (platform, target) in CEREBELLUM_PLATFORMS {
+        let root = ScratchDir::new("setup-cerebellum-existing-settings");
+        let mut backend = cerebellum_backend(&root, platform);
+        let path = root.join("cerebellum.jsonc");
+        fs::write(&path, before).unwrap();
+        let observed = observe_cerebellum(&mut backend, target);
+        assert!(
+            !observed.module_steps[&component]
+                .iter()
+                .any(|step| matches!(step, SetupOperation::WriteModuleSettings { .. })),
+            "{target}"
+        );
+        assert_eq!(
+            observed.module_notes.get(&component),
+            Some(&vec![format!("{} left as it is", path.display())]),
+            "{target}"
+        );
+        // Even a write step that reaches the file after planning keeps it.
+        backend.inventory.start_transaction().unwrap();
+        backend
+            .apply_module_step(&SetupOperation::WriteModuleSettings {
+                component,
+                path: path.clone(),
+            })
+            .unwrap();
+        backend
+            .inventory
+            .commit_transaction(&mut FileRecovery)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before, "{target}");
+        assert!(
+            !backend.inventory.owns_path("settings-receipt", &path),
+            "{target}"
+        );
+    }
 }
 
 #[test]

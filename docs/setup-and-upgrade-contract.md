@@ -315,8 +315,9 @@ Windows x64 use the same set without the Apple Neural Engine worker; Arm Linux
 and Arm Windows take only `ck-synapse`. Releases that still carry the retired
 `ck-synapse-opctl` install as before, and the file is not placed; a Synapse
 upgrade removes a copy an earlier setup placed. Its commands are `ck synapse`. Setup checks `ck health synapse`, not
-whether the VM or host has a usable inference backend. Cerebellum is not offered
-on Windows and provides only the agent browser on Linux. On macOS its
+whether the VM or host has a usable inference backend. Cerebellum provides only
+the agent browser on Linux. On Windows it is the single program
+`ck-cerebellum.exe`, with no native host and no extension. On macOS its
 native host is a command program and its browser extension zip
 (`ck-cerebellum-extension-darwin-arm64.zip`) is a separate
 release asset, not a binary. Plexus requires `ck-plexus`, `ck-plexus-admin`,
@@ -378,7 +379,11 @@ The command surface is:
   default claustrum key path.
   Per-module settings (such as `broca.jsonc` and `cerebellum.jsonc`) live
   under the config home's `cortexkit/` directory, alongside `subc.jsonc`.
-  Setup does not overwrite existing settings files.
+  Setup does not overwrite existing settings files. On every platform a new
+  Cerebellum install writes `cerebellum.jsonc` as
+  `{"browser":{"mode":"automatic"}}` without checking for Chrome first; the
+  module finds Chrome itself and reports a missing Chrome in its own browser
+  status.
 - `ck setup broca` creates a deployment key only if the local vault has no
   active deployment key, and ensures Broca can read each active key. It does
   not write `session_storage.deployment_key_id`.

@@ -316,16 +316,16 @@ fn plan_setup_with_text(
         return plan;
     }
 
-    // Refuse a direct Windows Cerebellum request even if one of its needs
-    // would independently be unavailable. Installing needs cannot enable it.
-    for component in [Component::Cerebellum, Component::AlfonsoDesktop] {
-        if request.optional_components.contains(&component) {
-            if let Some(message) = component.unavailable_message(*target) {
-                plan.outcomes.push(PlanOutcome::Refusal {
-                    reason: message.into(),
-                });
-                return plan;
-            }
+    // Refuse a direct request for a part this platform doesn't offer, even if
+    // one of its needs would independently be unavailable. Installing needs
+    // cannot enable it.
+    let component = Component::AlfonsoDesktop;
+    if request.optional_components.contains(&component) {
+        if let Some(message) = component.unavailable_message(*target) {
+            plan.outcomes.push(PlanOutcome::Refusal {
+                reason: message.into(),
+            });
+            return plan;
         }
     }
 
@@ -2190,24 +2190,19 @@ mod tests {
 
     #[test]
     fn setup_checklist_offers_parseable_builds_in_component_order() {
-        for (target, omitted) in [
-            (AlphaTarget::DarwinArm64, &[][..]),
-            (AlphaTarget::LinuxX64, &[][..]),
-            (AlphaTarget::LinuxArm64, &[][..]),
-            (AlphaTarget::WindowsX64, &[Component::Cerebellum][..]),
-            (AlphaTarget::WindowsArm64, &[Component::Cerebellum][..]),
-        ] {
+        // Every target offers every part, Browser and Computer Use on Windows
+        // included.
+        for target in AlphaTarget::ALL {
             let mut observed = observed_checklist(&[]);
             observed.platform = PlatformObservation::Supported(target);
             let checklist = SetupChecklist::from_observed(&observed);
             let offered: Vec<_> = checklist.rows().iter().map(|row| row.component).collect();
             assert_eq!(
                 offered,
-                checklist_components()
-                    .filter(|part| !omitted.contains(part))
-                    .collect::<Vec<_>>(),
+                checklist_components().collect::<Vec<_>>(),
                 "{target}"
             );
+            assert!(offered.contains(&Component::Cerebellum), "{target}");
             assert_eq!(checklist_ticks(&checklist), checklist_selection([]));
             assert_eq!(
                 checklist
@@ -2217,24 +2212,6 @@ mod tests {
                     .map(|row| row.component)
                     .collect::<Vec<_>>(),
                 CHECKLIST_LOCKED
-            );
-            for component in omitted {
-                // Installed parts aren't hidden by a platform or release filter.
-                observed
-                    .components
-                    .insert(*component, ComponentState::Configured);
-                observed
-                    .releases
-                    .insert(*component, ReleaseAvailability::NotRequired);
-            }
-            let checklist = SetupChecklist::from_observed(&observed);
-            assert_eq!(
-                checklist
-                    .rows()
-                    .iter()
-                    .map(|row| row.component)
-                    .collect::<Vec<_>>(),
-                checklist_components().collect::<Vec<_>>()
             );
         }
     }
@@ -2767,6 +2744,7 @@ mod tests {
                 Component::Astrocyte,
                 Component::Striatum,
                 Component::Broca,
+                Component::Cerebellum,
                 Component::Callosum,
                 Component::Thalamus,
                 Component::Prefrontal,
@@ -2775,12 +2753,7 @@ mod tests {
                 Component::Engram,
             ]
         );
-        for component in [
-            Component::Synapse,
-            Component::Cerebellum,
-            Component::Plexus,
-            Component::Basal,
-        ] {
+        for component in [Component::Synapse, Component::Plexus, Component::Basal] {
             assert!(plan.outcomes.iter().any(|outcome| matches!(outcome,
                 PlanOutcome::LeftOut { component: omitted, .. } if *omitted == component)));
         }
@@ -2846,7 +2819,7 @@ mod tests {
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{CEREBELLUM}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();
@@ -2913,7 +2886,12 @@ mod tests {
         assert!(plan.outcomes.contains(&PlanOutcome::SetupNote {
             message: "broca needs fusiform and striatum; they will be installed too".into()
         }));
+        // Windows plans Browser and Computer Use like any other platform, so a
+        // missing need is what refuses it there.
         observed.platform = PlatformObservation::Supported(AlphaTarget::WindowsX64);
+        let plan = plan_setup(&observed, &SetupRequest::install(vec![Cerebellum]));
+        assert!(plan.is_authorized(), "{}", plan.render());
+        assert!(plan.validation.contains(&Cerebellum));
         observed.releases.insert(
             Cingulate,
             ReleaseAvailability::Unresolvable {
@@ -2921,11 +2899,11 @@ mod tests {
             },
         );
         let plan = plan_setup(&observed, &SetupRequest::install(vec![Cerebellum]));
-        assert_eq!(
-            plan.blocking_outcome(),
-            Some(&PlanOutcome::Refusal {
-                reason: "Browser and Computer Use is not offered on Windows".into()
-            })
+        assert!(
+            matches!(plan.blocking_outcome(), Some(PlanOutcome::Refusal { reason })
+                if reason.contains("cingulate") && reason.contains("missing release")),
+            "{:?}",
+            plan.blocking_outcome()
         );
     }
 

@@ -17,6 +17,12 @@ use std::path::PathBuf;
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
 const EXTENSION_UPGRADE: &str = "run ck upgrade, then ck setup, to refresh the Chrome extension";
+const MAC_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/// Whether Chrome is installed where the macOS native host registers with it.
+pub(super) fn mac_chrome_installed() -> bool {
+    std::path::Path::new(MAC_CHROME).is_file()
+}
 
 impl SetupBackend {
     fn auth_program(&self) -> PathBuf {
@@ -108,9 +114,7 @@ impl SetupBackend {
             steps.push(SetupOperation::RegisterCerebellumNativeHost);
         }
         let settings = match component {
-            Component::Cerebellum => settings::plan(&path, &self.inventory, || {
-                Ok(settings::cerebellum_precondition(self.platform))
-            })?,
+            Component::Cerebellum => settings::plan(&path, &self.inventory)?,
             _ => settings::Plan::Skip,
         };
         match settings {
@@ -276,7 +280,7 @@ impl SetupBackend {
             SetupOperation::WriteModuleSettings {
                 component: Component::Cerebellum,
                 path,
-            } => settings::ensure_cerebellum(self.platform, path, &mut self.inventory)?,
+            } => settings::ensure_cerebellum(path, &mut self.inventory)?,
             SetupOperation::WriteModuleSettings { component, .. } => {
                 return Err(format!("no module settings writer for {component}"))
             }
@@ -317,11 +321,10 @@ impl SetupBackend {
                 if self.platform != RuntimePlatform::Macos {
                     return Ok(());
                 }
-                // Without Chrome there is nothing to register with, and the
-                // settings step already left the agent browser off; the rest of
-                // the module installs normally.
-                if let Some(absent) = settings::cerebellum_precondition(self.platform) {
-                    format!("Chrome native messaging skipped: {absent}")
+                // Without Chrome there is nothing to register with; the rest
+                // of the module installs normally.
+                if !mac_chrome_installed() {
+                    "Chrome native messaging skipped: Google Chrome not found".into()
                 } else {
                     let host = self.paths.binary_home.join(NATIVE_HOST);
                     let result = self

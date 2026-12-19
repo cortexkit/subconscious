@@ -1496,8 +1496,9 @@ mod tests {
         limited.handle(SetupEvent::Part {
             component: Component::Cerebellum,
             state: PartState::Limited {
-                reason: "installed; the agent browser stays off until Google Chrome is installed."
-                    .into(),
+                reason:
+                    "installed; run ck upgrade, then ck setup, to refresh the Chrome extension."
+                        .into(),
             },
         });
         limited.handle(SetupEvent::Summary {

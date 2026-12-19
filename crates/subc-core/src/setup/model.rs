@@ -110,9 +110,6 @@ impl Component {
 
     pub const fn unavailable_message(self, target: AlphaTarget) -> Option<&'static str> {
         match (self, target) {
-            (Self::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("Browser and Computer Use is not offered on Windows")
-            }
             (Self::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => None,
             (Self::AlfonsoDesktop, _) => {
                 Some("Alfonso Desktop is not offered on this platform (Linux only)")

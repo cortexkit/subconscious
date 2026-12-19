@@ -974,10 +974,15 @@ pub fn component_binaries_for_target(
         (Component::Striatum, _) => &["ck-striatum"],
         (Component::Broca, _) => &["ck-broca", "broca-session"],
         (Component::Cerebellum, AlphaTarget::DarwinArm64) => &["ck-cerebellum", NATIVE_HOST],
-        (Component::Cerebellum, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => {
-            &["ck-cerebellum"]
-        }
-        (Component::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
+        // Linux and Windows ship only the module program: no Chrome native
+        // messaging host and no extension.
+        (
+            Component::Cerebellum,
+            AlphaTarget::LinuxX64
+            | AlphaTarget::LinuxArm64
+            | AlphaTarget::WindowsX64
+            | AlphaTarget::WindowsArm64,
+        ) => &["ck-cerebellum"],
         (Component::Plexus, _) => &["ck-plexus", "ck-plexus-admin"],
         (Component::Basal, _) => &["ck-basal", "ck-basal-worker"],
         (Component::Callosum, _) => &["ck-callosum"],
@@ -3770,6 +3775,58 @@ mod tests {
         );
         index.components.insert("cerebellum".into(), entry);
         index
+    }
+
+    #[test]
+    fn cerebellum_programs_per_target_and_windows_needs_only_its_program() {
+        for (target, programs) in [
+            (
+                AlphaTarget::DarwinArm64,
+                &["ck-cerebellum", "ck-cerebellum-native-host"][..],
+            ),
+            (AlphaTarget::LinuxX64, &["ck-cerebellum"][..]),
+            (AlphaTarget::LinuxArm64, &["ck-cerebellum"][..]),
+            (AlphaTarget::WindowsX64, &["ck-cerebellum"][..]),
+            (AlphaTarget::WindowsArm64, &["ck-cerebellum"][..]),
+        ] {
+            assert_eq!(
+                component_binaries_for_target(Component::Cerebellum, target),
+                programs,
+                "{target}"
+            );
+            assert!(
+                has_checklist_build(Component::Cerebellum, target),
+                "{target}"
+            );
+        }
+        // Windows publishes one program and nothing else: no native host, no
+        // extension and no helpers, and that release is complete.
+        for target in [AlphaTarget::WindowsX64, AlphaTarget::WindowsArm64] {
+            let mut index = darwin_cerebellum_index();
+            let entry = index.components.get_mut("cerebellum").unwrap();
+            entry.assets.clear();
+            entry.assets.insert(
+                target.label().into(),
+                [("ck-cerebellum".into(), asset(Some("0.16.0")))].into(),
+            );
+            let mut source = ReleaseArtifactSource::from_index(index, target);
+            assert_eq!(
+                source.release_availability(Component::Cerebellum).unwrap(),
+                ReleaseAvailability::Available,
+                "{target}"
+            );
+            assert_eq!(
+                source
+                    .release_summary(Component::Cerebellum)
+                    .unwrap()
+                    .assets
+                    .into_iter()
+                    .map(|(binary, _)| binary)
+                    .collect::<Vec<_>>(),
+                ["ck-cerebellum"],
+                "{target}"
+            );
+        }
     }
 
     #[test]

@@ -2,9 +2,9 @@ CortexKit setup
 This installs CortexKit Stack (1 module, download about 20 MB).
 
   ✓  Daemon (subconscious)                  installed, running
-  !  Browser and Computer Use (cerebellum)  installed; the agent browser stays off until Google Chrome is installed.
+  !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.
 
 Done. 1 of 2 parts are installed and healthy.
-  !  Browser and Computer Use (cerebellum)  installed; the agent browser stays off until Google Chrome is installed.
+  !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.
 Settings were written to ~/.config/cortexkit/subc.jsonc.
 Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log

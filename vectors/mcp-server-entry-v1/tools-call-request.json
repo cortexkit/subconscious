@@ -1,0 +1,1 @@
+{"op":"tools/call","payload":{"method":"tools/call","params":{"arguments":{"city":"Lisbon"},"name":"get_forecast"}},"server":"weather"}

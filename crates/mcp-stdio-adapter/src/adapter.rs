@@ -456,7 +456,13 @@ impl AdapterHandler {
                 self.metrics
                     .cache_served_total
                     .fetch_add(1, Ordering::Relaxed);
-                return success_outcome("cache", cached.observed_at_ms, cached.payload, None);
+                return success_outcome(
+                    "cache",
+                    cached.observed_at_ms,
+                    cached.kind,
+                    cached.payload,
+                    None,
+                );
             }
         }
 
@@ -473,10 +479,13 @@ impl AdapterHandler {
             .await
         {
             Ok(forwarded) => {
-                if request.op == Operation::ToolsList && forwarded.cacheable {
+                // Only a JSON-RPC result is cached. A server's error answer is served
+                // once and never replayed, so the next request asks the server again.
+                if request.op == Operation::ToolsList && forwarded.kind == PayloadKind::Result {
                     self.lifecycle.cache_tools(
                         cache_key,
                         CachedTools {
+                            kind: forwarded.kind,
                             payload: forwarded.payload.clone(),
                             observed_at_ms: forwarded.observed_at_ms,
                         },
@@ -485,6 +494,7 @@ impl AdapterHandler {
                 success_outcome(
                     "live",
                     forwarded.observed_at_ms,
+                    forwarded.kind,
                     forwarded.payload,
                     forwarded.spawn_elapsed_ms,
                 )
@@ -807,8 +817,7 @@ impl ChildLifecycle {
                 return Err(LifecycleError::CallOutcomeUnknown);
             }
         };
-        let cacheable = response.get("result").is_some();
-        let Some(payload) = child_payload(response) else {
+        let Some((kind, payload)) = child_payload(response) else {
             self.remove_session(&mut state).await;
             return Err(LifecycleError::ChildFraming {
                 observed_bytes: 0,
@@ -823,8 +832,8 @@ impl ChildLifecycle {
         self.schedule_idle_eviction(Arc::clone(&slot), &mut state, ttl);
 
         Ok(ForwardedResponse {
+            kind,
             payload,
-            cacheable,
             observed_at_ms: epoch_millis(),
             spawn_elapsed_ms,
         })
@@ -1312,15 +1321,35 @@ async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Proce
     Ok((child, tree))
 }
 
+/// Which member of the server's JSON-RPC response the forwarded `payload` came from.
+/// The success envelope names it as `payload_kind`, so a client never has to guess
+/// from the payload's shape whether the server answered with a result or an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PayloadKind {
+    Result,
+    Error,
+}
+
+impl PayloadKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CachedTools {
+    /// Always `Result`: error answers are never cached.
+    kind: PayloadKind,
     payload: Value,
     observed_at_ms: u64,
 }
 
 struct ForwardedResponse {
+    kind: PayloadKind,
     payload: Value,
-    cacheable: bool,
     observed_at_ms: u64,
     spawn_elapsed_ms: Option<u64>,
 }
@@ -1553,11 +1582,18 @@ fn child_request(mut payload: Value, id: u64) -> Value {
     payload
 }
 
-fn child_payload(response: Value) -> Option<Value> {
+/// A response carrying `result` is a result, even if it also carries `error`.
+fn child_payload(response: Value) -> Option<(PayloadKind, Value)> {
     response
         .get("result")
         .cloned()
-        .or_else(|| response.get("error").cloned())
+        .map(|result| (PayloadKind::Result, result))
+        .or_else(|| {
+            response
+                .get("error")
+                .cloned()
+                .map(|error| (PayloadKind::Error, error))
+        })
 }
 
 struct FlightGuard {
@@ -1694,12 +1730,14 @@ impl AdapterRefusal {
 fn success_outcome(
     served_from: &str,
     observed_at_ms: u64,
+    kind: PayloadKind,
     payload: Value,
     spawn_started: Option<u64>,
 ) -> HandlerOutcome {
     let mut body = json!({
         "served_from": served_from,
         "observed_at_ms": observed_at_ms,
+        "payload_kind": kind.as_str(),
         "payload": payload,
     });
     if let Some(spawn_elapsed_ms) = spawn_started {

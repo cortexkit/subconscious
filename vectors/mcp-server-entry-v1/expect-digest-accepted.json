@@ -1,1 +1,1 @@
-{"observed_at_ms":1700000000000,"payload":{"tools":[{"name":"example"}]},"served_from":"cache"}
+{"observed_at_ms":1700000000000,"payload":{"tools":[{"name":"example"}]},"payload_kind":"result","served_from":"cache"}

@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     adapter::{
         AdapterHandler, CachedTools, CredentialResolutionError, CredentialResolver,
-        LifecycleSettings,
+        LifecycleSettings, PayloadKind,
     },
     registry::{parse_document, ServerRegistry},
     settings::MODULE_ID,
@@ -438,6 +438,7 @@ async fn expect_digest_vectors_match_handler_bytes() {
     handler.lifecycle.cache_tools(
         ("plain-value".to_string(), None),
         CachedTools {
+            kind: PayloadKind::Result,
             payload: json!({"tools":[{"name":"example"}]}),
             observed_at_ms: 1_700_000_000_000,
         },

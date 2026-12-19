@@ -54,7 +54,7 @@ advertises support with the `mcp-expect-digest/v1` token in its manifest's
 
 Child stderr is discarded (connected to `/dev/null`), so no refusal ever carries a child's stderr.
 
-Response envelope: `{"served_from": "live" | "cache", "observed_at_ms": <u64>, "payload": <the child's MCP-shaped result or error>}`,
+Response envelope: `{"served_from": "live" | "cache", "observed_at_ms": <u64>, "payload_kind": "result" | "error", "payload": <the child's MCP-shaped result or error>}`,
 plus `spawn_elapsed_ms` (u64, OPTIONAL) present exactly when THIS call paid a child spawn+initialize
 (the lazy-spawn first call after a shed). Callers running vendor-health accounting subtract it:
 cold-start cost is the adapter's scheduling artifact, not vendor latency, and without the field a
@@ -62,11 +62,18 @@ breaker learns the shed schedule instead of vendor health (the 19-backend review
 plexus#4, resolved as attribution-in-the-envelope rather than a warming refusal — one round trip,
 no new caller-facing error code, deadline semantics unchanged: the call stays bounded end-to-end
 by `deadline_ms`, which at its 120s default dwarfs the 30s spawn budget).
-`served_from`/`observed_at_ms` are the adapter's only additions and are ALWAYS present (a live serve
+`served_from`/`observed_at_ms`/`payload_kind` are ALWAYS present (a live serve
 says `"live"` with the serve time), so consumers never branch on field absence. `observed_at_ms`
-is epoch milliseconds wall clock (the domain plexus computes staleness in). The child payload is
+is epoch milliseconds wall clock (the domain plexus computes staleness in). `payload_kind` names
+the member of the child's JSON-RPC response that `payload` holds: `"result"` for its `result`,
+`"error"` for its `error` object (`{code, message, data?}`). A JSON-RPC error from the child is a
+successful route reply, not a refusal, so clients read `payload_kind` instead of guessing from the
+payload's shape. A cache serve is always `"result"`: error answers are never cached. Clients may
+require the field; adapters from 0.9.0 send it. The child payload is
 CONTENT-PRESERVED: parsed and re-emitted with no field added, removed, or rewritten (embedding
 JSON in JSON makes byte identity unclaimable; key order is not guaranteed, content is).
+Sample replies for each case (live, cached, JSON-RPC error, tool call) are in
+[mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
 
 JSON-RPC authority on the child pipe is the ADAPTER'S: the adapter constructs every child-side
 frame, owns the JSON-RPC `id` space (mapping child ids to route correlation — caller-supplied ids

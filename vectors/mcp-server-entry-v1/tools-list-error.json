@@ -1,0 +1,1 @@
+{"observed_at_ms":1700000002000,"payload":{"code":-32602,"data":{"cursor":"expired"},"message":"Invalid cursor"},"payload_kind":"error","served_from":"live"}

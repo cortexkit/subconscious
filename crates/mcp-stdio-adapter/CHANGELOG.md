@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- Every successful tool reply carries `payload_kind`: `"result"` when `payload` is the MCP server's JSON-RPC result, `"error"` when it is the server's JSON-RPC error object. Replies served from the `tools/list` cache say `"result"`, since errors are never cached. Clients can rely on the field from this version on.
+
 ## 0.8.38
 
 - Tool routes accept an optional `expect_digest`. When it no longer matches the installed server entry, the adapter refuses with `server_changed` without starting the server or sending it anything. The manifest advertises `mcp-expect-digest/v1`.

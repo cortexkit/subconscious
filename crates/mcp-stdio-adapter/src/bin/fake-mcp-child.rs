@@ -97,6 +97,15 @@ fn main() {
             );
         }
 
+        if mode == "catalog" {
+            let frame = match catalog_answer(method, &request) {
+                Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+                Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
+            };
+            write_frame(&mut stdout, frame);
+            continue;
+        }
+
         let environment: BTreeMap<_, _> = std::env::vars().collect();
         #[cfg(unix)]
         if mode == "tree" && grandchild.is_none() {
@@ -144,6 +153,67 @@ fn main() {
     #[cfg(unix)]
     if let Some(mut helper) = grandchild {
         let _ = helper.wait();
+    }
+}
+
+/// Answers like a small real MCP server, with nothing that varies between runs:
+/// `tools/list` returns two pages joined by `nextCursor`, `tools/call` runs
+/// `get_forecast`, and an unknown cursor or tool gets a JSON-RPC error as the MCP
+/// specification prescribes.
+fn catalog_answer(method: Option<&str>, request: &Value) -> Result<Value, Value> {
+    match method {
+        Some("tools/list") => match request.pointer("/params/cursor") {
+            None => Ok(json!({
+                "tools": [{
+                    "name": "get_forecast",
+                    "title": "Weather forecast",
+                    "description": "Daily forecast for a city.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "city": {"type": "string", "description": "City name"},
+                            "days": {"type": "integer", "minimum": 1, "maximum": 7},
+                        },
+                        "required": ["city"],
+                    },
+                }],
+                "nextCursor": "page-2",
+            })),
+            Some(cursor) if cursor == "page-2" => Ok(json!({
+                "tools": [{
+                    "name": "list_alerts",
+                    "description": "Active weather alerts for a region.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"region": {"type": "string"}},
+                        "required": ["region"],
+                    },
+                }],
+            })),
+            Some(cursor) => Err(json!({
+                "code": -32602,
+                "message": "Invalid cursor",
+                "data": {"cursor": cursor},
+            })),
+        },
+        Some("tools/call") => {
+            let name = request.pointer("/params/name").and_then(Value::as_str);
+            if name != Some("get_forecast") {
+                return Err(json!({
+                    "code": -32602,
+                    "message": format!("Unknown tool: {}", name.unwrap_or_default()),
+                }));
+            }
+            let city = request
+                .pointer("/params/arguments/city")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            Ok(json!({
+                "content": [{"type": "text", "text": format!("{city}: sunny, high 24 C")}],
+                "isError": false,
+            }))
+        }
+        _ => Err(json!({"code": -32601, "message": "Method not found"})),
     }
 }
 

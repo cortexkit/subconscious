@@ -1,0 +1,1 @@
+{"observed_at_ms":1700000001000,"payload":{"tools":[{"description":"Active weather alerts for a region.","inputSchema":{"properties":{"region":{"type":"string"}},"required":["region"],"type":"object"},"name":"list_alerts"}]},"payload_kind":"result","served_from":"live"}

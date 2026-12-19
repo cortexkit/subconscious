@@ -452,6 +452,25 @@ annotations give apps more display hints:
   It belongs on a named property of an object, including a grouping object.
   Tag a tagged union, array, dynamic map, or opaque JSON setting as a whole,
   not its branches, items, values, or nested JSON schemas. Do not tag the schema root.
+- `x-ck-kind: "bytes"` marks an integer or number as an amount of data, and apps
+  show it in KB, MB or GB. `x-ck-kind: "percent"` marks a number from 0 to 100.
+  `x-ck-kind: "duration"` marks a length of time. On a string the value carries
+  its own unit, for example `"5s"`.
+- `x-ck-unit` gives the unit of an integer or number marked `duration` or
+  `bytes`, so apps can show `600000` milliseconds as 10 minutes. With `duration`
+  it is `"ms"`, `"s"`, `"min"`, `"h"` or `"d"`. With `bytes` it is `"bytes"`,
+  `"KiB"`, `"MiB"` or `"GiB"`, and a bytes value without a unit is in bytes. It
+  is admitted only beside one of those two kinds on a single `"integer"` or
+  `"number"` type, with a unit from that kind's set, and is refused anywhere else.
+- `x-ck-order` is a number that orders sibling settings for display, lowest
+  first. Unmarked settings follow the marked ones. The served schema doesn't keep
+  the module's declaration order (object keys arrive sorted by name), so
+  `x-ck-order` is the only way to order rows.
+- `x-ck-section` is a string that groups settings under one heading. The string
+  is both the section's title and its identity: settings with equal strings form
+  one section, placed at its members' lowest `x-ck-order`, with members in
+  `x-ck-order` inside it. Settings without a section stay in the module's general
+  group.
 
 `x-ck-table` and `x-ck-key-kind` are allowed only on dynamic maps: objects
 with `patternProperties` and no named `properties`. Maps sharing a table id

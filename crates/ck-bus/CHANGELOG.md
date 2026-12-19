@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.74
+
+- Test only: the hand-off rig waits for each box server's leaf link before creating
+  streams. Until then nats-server can hand a connecting client a half-built account
+  whose JetStream setup still deletes the account's store directory, so a stream
+  created meanwhile intermittently failed with "error creating store for stream" or
+  lost its directory. The rig also checks that every stream it creates has a store
+  directory.
+
 ## 0.13.73
 
 - The hub admin and system connections (`ckbus-hub-admin`, `ckbus-hub-system`) no longer

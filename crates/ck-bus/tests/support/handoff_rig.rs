@@ -192,6 +192,24 @@ impl BoxServer {
             &extra,
         );
         server.start().await;
+        // Create no stream before the leaf link is up. The leaf solicitation looks up the
+        // federation account, and resolving that account's service import builds the box
+        // account too. nats-server hands a client that connects to either account during
+        // that build the half-built account, whose JetStream is already usable while the
+        // build still runs its write probe: it creates `<store>/<account>/streams`, then
+        // deletes it and the account directory. A stream created meanwhile fails with
+        // "error creating store for stream" (mkdir ENOENT), or loses its new directory.
+        // The link is listed in /leafz only after that lookup has returned, so by then
+        // both accounts are fully built.
+        let fed_key = fed.public_key();
+        fixture::wait_for(&format!("{tag} leaf link"), DEADLINE, || async {
+            server
+                .leafs()
+                .await
+                .iter()
+                .any(|(_, account)| *account == fed_key)
+        })
+        .await;
         let admin = jetstream::new(connect(&server.url(), &local.user("admin")).await);
         let fed_admin = jetstream::new(connect(&server.url(), &fed.user("admin")).await);
         let local_key = local.public_key();
@@ -348,6 +366,13 @@ async fn create_box_stream(
             server.stream_store_diagnostics(account, &name)
         );
     }
+    // A create that raced the account's JetStream setup can succeed and still have its
+    // directory deleted under it; that only surfaces on the stream's next write.
+    assert!(
+        server.stream_store(account, &name).is_dir(),
+        "JetStream stream {name} in account {account} was created without a store directory\n{}",
+        server.stream_store_diagnostics(account, &name)
+    );
 }
 
 fn service_claims(handoff: HandoffService) -> Vec<Value> {

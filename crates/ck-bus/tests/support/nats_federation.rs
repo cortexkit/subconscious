@@ -511,13 +511,20 @@ impl Server {
             .collect()
     }
 
-    pub(super) fn stream_store_diagnostics(&self, account: &str, stream: &str) -> String {
-        let dir = self.conf.parent().unwrap();
-        let store = dir
+    /// Where this server's file store keeps `stream` of `account`.
+    pub(super) fn stream_store(&self, account: &str, stream: &str) -> PathBuf {
+        self.conf
+            .parent()
+            .unwrap()
             .join("js/jetstream")
             .join(account)
             .join("streams")
-            .join(stream);
+            .join(stream)
+    }
+
+    pub(super) fn stream_store_diagnostics(&self, account: &str, stream: &str) -> String {
+        let dir = self.conf.parent().unwrap();
+        let store = self.stream_store(account, stream);
         let read_log = |path: &Path| {
             std::fs::read_to_string(path)
                 .unwrap_or_else(|error| format!("could not read {}: {error}", path.display()))

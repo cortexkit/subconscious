@@ -127,4 +127,113 @@ assert stat.S_IMODE(record.stat().st_mode) == 0o600, "record mode must be 0600"
 assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700, "record directory mode must be 0700"
 PY
 printf 'PASS: write\n%s\n' "$output"
+rm -rf "$record_dir"
+
+# Staged form: the record is for a program file about to be started, and its
+# commit comes from that file's own --manifest or --version. Probes must run
+# under throwaway XDG directories; TMPDIR keeps those inside the scratch folder.
+export TMPDIR="$TEST_ROOT/tmp" PROBE_LOG="$TEST_ROOT/probe.log"
+mkdir -p "$TMPDIR"
+staged_dir="$TEST_ROOT/staged programs"
+mkdir -p "$staged_dir"
+
+# make_program <path> <--manifest output, empty to fail> <--version output>
+make_program() {
+  local path=$1 manifest=$2 version=$3 manifest_action='exit 1'
+  if [[ -n $manifest ]]; then
+    manifest_action="printf '%s\\n' '$manifest'"
+  fi
+  cat >"$path" <<EOF
+#!/bin/sh
+printf '%s|%s|%s\n' "\$XDG_DATA_HOME" "\$XDG_RUNTIME_DIR" "\$XDG_CONFIG_HOME" >>"\$PROBE_LOG"
+case "\$1" in
+  --manifest) $manifest_action ;;
+  --version) printf '%s\n' '$version' ;;
+  *) exit 64 ;;
+esac
+EOF
+  chmod 755 "$path"
+}
+file_sha256() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+manifest_for() { printf '{"module_id":"widget","provenance":{"build_git_sha":"%s"}}' "$1"; }
+
+staged="$staged_dir/widget"
+make_program "$staged" "$(manifest_for "$BUILD_COMMIT")" 'widget 9.9.9'
+staged_sha256=$(file_sha256 "$staged")
+[[ $staged_sha256 != "$sha256" ]] || fail 'the staged program must differ from the running image'
+staged_plan=$(printf '  module: widget\n  sha256: %s\n  commit: %s\n  record: %s\n  program: %s\n  commit source: %s' \
+  "$staged_sha256" "$BUILD_COMMIT" "$record" "$staged" '--manifest provenance.build_git_sha')
+spawn_note="The record takes effect when 'widget' next spawns. By then the program at its spawn path must be exactly these bytes, or that spawn gets no development proof."
+output=$(run_writer --staged "$staged")
+[[ $output == $'Would write development placement record:\n'"$staged_plan"$'\n'"$spawn_note" && ! -e $record_dir ]] \
+  || fail "staged dry run should bind the staged program's sha256 without writing: $output"
+printf 'PASS: staged dry run\n%s\n' "$output"
+
+staged_expected=$(printf '{"schema":1,"module_id":"widget","program_sha256":"%s","published_commit":"%s"}' \
+  "$staged_sha256" "$BUILD_COMMIT")
+output=$(run_writer --write --staged "$staged")
+[[ $output == $'Writing development placement record:\n'"$staged_plan"$'\n'"$staged_expected"$'\n'"$spawn_note" ]] \
+  || fail "staged write should print the plan, the JSON record and the spawn note: $output"
+printf '%s' "$staged_expected" >"$TEST_ROOT/staged-expected.json"
+cmp "$TEST_ROOT/staged-expected.json" "$record"
+rm -rf "$record_dir"
+printf 'PASS: staged write\n'
+
+version_only="$staged_dir/version only"
+make_program "$version_only" '' "widget 1.2.3 ($BUILD_COMMIT)"
+output=$(run_writer --staged "$version_only" 2>&1) \
+  && [[ $output == *"sha256: $(file_sha256 "$version_only")"* && $output == *"commit: $BUILD_COMMIT"* \
+        && $output == *'commit source: --version'* && ! -e $record_dir ]] \
+  || fail "a program without --manifest should fall back to one commit in --version: $output"
+printf 'PASS: staged --version fallback\n'
+
+# The release branch pushed above now contains the earlier unpublished commit.
+git -C "$owner" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit -qm 'staged unpublished' --allow-empty
+staged_unpublished=$(git -C "$owner" rev-parse HEAD)
+unpublished_program="$staged_dir/unpublished"
+make_program "$unpublished_program" "$(manifest_for "$staged_unpublished")" ''
+expect_refusal staged-unpublished-commit \
+  "commit $staged_unpublished is not on any branch of origin in repository '$owner'" --staged "$unpublished_program" --write
+
+no_commit="$staged_dir/no commit"
+make_program "$no_commit" '' 'widget 1.2.3'
+expect_refusal staged-no-commit \
+  "staged program's --version names no 40-hex build commit" --staged "$no_commit" --write
+
+unstamped="$staged_dir/unstamped"
+make_program "$unstamped" '{"provenance":{"build_git_sha_absence_reason":"dirty tree"}}' "widget 1.2.3 ($BUILD_COMMIT)"
+expect_refusal staged-unstamped-manifest \
+  "staged program's --manifest reports no 40-hex build commit (dirty tree)" --staged "$unstamped" --write
+
+dirty_version="$staged_dir/dirty version"
+make_program "$dirty_version" '' "widget 1.2.3 ($BUILD_COMMIT-dirty)"
+expect_refusal staged-dirty-version \
+  "staged program's --version reports a dirty build" --staged "$dirty_version" --write
+
+symlink="$staged_dir/link"
+ln -s "$staged" "$symlink"
+expect_refusal staged-symlink \
+  "staged program is a symlink, not a program file: $symlink" --staged "$symlink" --write
+
+not_executable="$staged_dir/not executable"
+cp "$staged" "$not_executable"
+chmod 644 "$not_executable"
+expect_refusal staged-not-executable \
+  "staged program is not executable: $not_executable" --staged "$not_executable" --write
+
+RELEASE_DAEMON=1 expect_refusal staged-stamped-release-daemon \
+  'stamped daemon has no dev-placement' --staged "$staged" --write
+
+# Every probe saw throwaway XDG directories inside the scratch TMPDIR, never
+# the test's data home, and the writer removed them afterwards.
+[[ -s $PROBE_LOG ]] || fail 'the staged programs were never probed'
+while IFS='|' read -r data runtime config; do
+  for dir in "$data" "$runtime" "$config"; do
+    [[ $dir == "$TMPDIR/dev-origin-probe-"* ]] \
+      || fail "a probe ran outside a throwaway directory: $data|$runtime|$config"
+  done
+done <"$PROBE_LOG"
+[[ -z $(ls -A "$TMPDIR") ]] || fail "probe directories were left behind: $(ls -A "$TMPDIR")"
+printf 'PASS: staged probes stayed in throwaway directories\n'
 finished=1

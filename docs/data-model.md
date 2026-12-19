@@ -139,6 +139,16 @@ proof. A missing, malformed or mismatched record gives no development proof.
 Placement rollback deletes the record before restart; any release proof for
 the restored program is checked separately.
 
+A module owner who deploys with their own script writes the record with
+`scripts/fleet/write-dev-origin-record.sh <module> --repo <checkout> --staged <program> --write`.
+It reads the commit from the program's own `--manifest` (or, for a program
+without one, its `--version`), refuses a commit that is on no branch of origin,
+and binds the record to that file's sha256. Call it after swapping the new
+program into the spawn path, or just before the restart, so the next spawn is
+marked. Never call it for bytes that will not be the ones started. Without
+`--staged`, the script writes the record for the module's running image, which
+takes effect only when those same bytes are next spawned.
+
 ## 4. Terminal journal
 
 `terminals.jsonl` appends one JSON line per module exit: the module id, the

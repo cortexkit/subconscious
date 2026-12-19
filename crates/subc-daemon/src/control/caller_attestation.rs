@@ -7,6 +7,7 @@
 //! open and carried into the pending relay, never read again.
 
 use super::*;
+use crate::forwarding::{AuthorityClosedRoute, MarkDrainingRoute};
 use crate::spawn_authority::{CallerCapture, SpawnAuthorityRecord};
 use subc_control::ClaimPurpose;
 use subc_protocol::peer::{CallerAttestation, CallerClaim, CALLER_ATTESTATION_CAPABILITY};
@@ -94,17 +95,20 @@ pub(super) fn scope_acts_for_another(stamp: &subc_protocol::scope::ScopeStamp) -
 pub(super) struct ControlMarkPublisher(pub(super) ControlHandler);
 
 impl ControlMarkPublisher {
-    fn after_locks(&self, work: impl FnOnce(&ControlHandler) + Send + 'static) {
-        let handler = self.0.clone();
+    fn after_locks(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(async move { work(&handler) });
+                runtime.spawn(work);
             }
             // Never run it inline: the caller still holds the gate's state.
             Err(_) => {
                 std::thread::spawn(move || {
                     subc_os::protect_current_thread().expect("protect caller attestation thread");
-                    work(&handler);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                        .expect("build caller attestation runtime")
+                        .block_on(work);
                 });
             }
         }
@@ -114,9 +118,18 @@ impl ControlMarkPublisher {
 impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
     fn activate(&self, record: &Arc<SpawnAuthorityRecord>) -> bool {
         let key = record.key();
-        match record.activate(|approved| self.0.forwarding.publish_spawn_mark(&key, approved)) {
+        let mut routes = Vec::new();
+        match record.activate(|approved| {
+            routes = self.0.forwarding.publish_spawn_mark(&key, approved)?;
+            Ok::<_, ForwardingError>(())
+        }) {
             Ok(true) => {
-                self.origin_changed(record);
+                let handler = self.0.clone();
+                let record = record.clone();
+                self.after_locks(async move {
+                    handler.refresh_authority_catalog(&record);
+                    handler.drain_mark_routes(&record, routes).await;
+                });
                 true
             }
             Ok(false) => false,
@@ -150,8 +163,9 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
         };
         match published {
             Ok((closed, alive)) => {
+                let handler = self.0.clone();
                 let record = record.clone();
-                self.after_locks(move |handler| {
+                self.after_locks(async move {
                     handler.after_spawn_authority_published(&record, closed, alive, false);
                 });
             }
@@ -163,12 +177,10 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
     }
 
     fn origin_changed(&self, record: &Arc<SpawnAuthorityRecord>) {
+        let handler = self.0.clone();
         let record = record.clone();
-        self.after_locks(move |handler| {
-            if let Err(err) = handler.registry.catalog_authority_changed() {
-                warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
-                    "failed to advance the catalog after a spawn origin or mark change");
-            }
+        self.after_locks(async move {
+            handler.refresh_authority_catalog(&record);
         });
     }
 }
@@ -328,25 +340,17 @@ impl ControlHandler {
     fn after_spawn_authority_published(
         &self,
         record: &SpawnAuthorityRecord,
-        closed: Vec<crate::forwarding::AuthorityClosedRoute>,
+        closed: Vec<AuthorityClosedRoute>,
         alive: bool,
         planned_exit: bool,
     ) {
-        if let Err(err) = self.registry.catalog_authority_changed() {
-            warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
-                "failed to advance the catalog after a spawn authority change");
-        }
-        if closed.is_empty() {
-            return;
-        }
+        self.refresh_authority_catalog(record);
         let reason = if alive {
             RouteCloseReason::AuthorityChanged
         } else {
             RouteCloseReason::Crash
         };
-        let mut pushes: BTreeMap<String, Vec<EndpointRoute>> = BTreeMap::new();
-        let mut goodbyes = Vec::with_capacity(closed.len() * 2);
-        for closed in closed {
+        for closed in &closed {
             if planned_exit {
                 info!(spawn_module_id = record.module_id(), spawn = record.spawn_number(),
                     target_module_id = %closed.route.module_id, exit_kind = "planned",
@@ -360,21 +364,118 @@ impl ControlHandler {
                     route_channel = closed.client.channel,
                     "closing route because a spawn's authority changed");
             }
+        }
+        self.finish_authority_route_closes(closed, reason, false, &BTreeMap::new());
+    }
+
+    fn refresh_authority_catalog(&self, record: &SpawnAuthorityRecord) {
+        if let Err(err) = self.registry.catalog_authority_changed() {
+            warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
+                "failed to advance the catalog after a spawn authority change");
+        }
+    }
+
+    async fn drain_mark_routes(
+        &self,
+        record: &SpawnAuthorityRecord,
+        routes: Vec<MarkDrainingRoute>,
+    ) {
+        if routes.is_empty() {
+            return;
+        }
+        let mut pushes: BTreeMap<String, Vec<EndpointRoute>> = BTreeMap::new();
+        let mut excluded = BTreeMap::<String, u32>::new();
+        for draining in &routes {
+            let module_id = &draining.route.module_id;
+            pushes
+                .entry(module_id.clone())
+                .or_default()
+                .push(draining.route.client_endpoint_route());
+            *excluded.entry(module_id.clone()).or_default() += draining.excluded_subscriptions;
+        }
+        let reason = RouteCloseReason::AuthorityChanged;
+        let budget = self
+            .rescan
+            .as_ref()
+            .map_or(crate::supervise::DEFAULT_DRAIN_TIMEOUT, |context| {
+                context.supervisor.default_drain_timeout()
+            });
+        let deadline = tokio::time::Instant::now() + budget;
+        for (module_id, routes) in pushes {
+            send_route_control_pushes(
+                &self.forwarding,
+                routes,
+                ClientControlPush::RouteClosing {
+                    module_id,
+                    channels: Vec::new(),
+                    reason,
+                },
+            );
+        }
+
+        // The routes still carry replies and cancellations while new requests
+        // are gated. Long-lived subscriptions do not hold up the reopen.
+        let drained = loop {
+            if routes
+                .iter()
+                .all(|route| route.route.flow.drain_in_flight() == 0)
+            {
+                break true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break false;
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+        };
+
+        let closed = match self
+            .forwarding
+            .release_authority_routes(routes.into_iter().map(|route| route.route))
+        {
+            Ok(closed) => closed,
+            Err(error) => {
+                warn!(module_id = record.module_id(), spawn = record.spawn_number(), %error,
+                    "failed to release the routes drained after first-party mark activation");
+                return;
+            }
+        };
+        let count = closed.len();
+        let targets = closed
+            .iter()
+            .map(|closed| closed.route.module_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        self.finish_authority_route_closes(closed, reason, drained, &excluded);
+        if count != 0 {
+            info!(
+                module_id = record.module_id(),
+                spawn = record.spawn_number(),
+                routes_closed = count,
+                ?targets,
+                "first-party mark activated; closed routes bound before it so they rebind marked"
+            );
+        }
+    }
+
+    fn finish_authority_route_closes(
+        &self,
+        closed: Vec<AuthorityClosedRoute>,
+        reason: RouteCloseReason,
+        drained: bool,
+        excluded: &BTreeMap<String, u32>,
+    ) {
+        let mut pushes: BTreeMap<String, Vec<EndpointRoute>> = BTreeMap::new();
+        let mut goodbyes = Vec::with_capacity(closed.len() * 2);
+        for closed in closed {
             pushes
                 .entry(closed.route.module_id.clone())
                 .or_default()
-                .push(EndpointRoute {
-                    goodbye_target: closed.client.clone(),
-                    principal: closed.route.principal.clone(),
-                    bound_at: closed.route.bound_at,
-                    draining: false,
-                    drain_reason: None,
-                    accepts_close_reasons: closed.route.accepts_close_reasons.clone(),
-                });
+                .push(closed.route.client_endpoint_route());
             goodbyes.push(closed.module);
             goodbyes.push(closed.client);
         }
         for (module_id, routes) in pushes {
+            let excluded_subscriptions = excluded.get(&module_id).copied().unwrap_or_default();
             send_route_control_pushes(
                 &self.forwarding,
                 routes,
@@ -382,9 +483,9 @@ impl ControlHandler {
                     module_id,
                     channels: Vec::new(),
                     reason,
-                    drained: false,
+                    drained,
                     abandoned: 0,
-                    excluded_subscriptions: 0,
+                    excluded_subscriptions,
                     terminal: Some(false),
                 },
             );

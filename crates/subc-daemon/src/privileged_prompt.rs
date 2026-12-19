@@ -497,6 +497,7 @@ mod tests {
             flow: Arc::new(ChannelFlow::new(64 * 1024)),
             scope: None,
             caller_authority: None,
+            unmarked_own_caller: false,
             target_authority: None,
             accepts_close_reasons: None,
         };

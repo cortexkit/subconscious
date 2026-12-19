@@ -117,9 +117,36 @@ pub(crate) struct RouteBinding {
     /// The opener's spawn and authority epoch when the open was attested;
     /// `None` for an opener with no supervised spawn.
     pub caller_authority: Option<AuthorityPair>,
+    /// The bind carried an `own` caller attestation without the mark.
+    pub(crate) unmarked_own_caller: bool,
     /// The serving spawn and its authority epoch when the route was reserved;
     /// `None` for a prefix or unsupervised target.
     pub target_authority: Option<AuthorityPair>,
+}
+
+impl RouteBinding {
+    fn client_goodbye_target(&self) -> GoodbyeTarget {
+        GoodbyeTarget {
+            connection_id: self.client_connection_id,
+            sink: self.client_sink.clone(),
+            negotiated_ver: self.client_negotiated_ver,
+            channel: self.client_channel,
+            epoch: self.client_epoch,
+            kind: GoodbyeTargetKind::Client,
+            module_id: Some(self.module_id.clone()),
+        }
+    }
+
+    pub(crate) fn client_endpoint_route(&self) -> EndpointRoute {
+        EndpointRoute {
+            goodbye_target: self.client_goodbye_target(),
+            principal: self.principal.clone(),
+            bound_at: self.bound_at,
+            draining: false,
+            drain_reason: None,
+            accepts_close_reasons: self.accepts_close_reasons.clone(),
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -218,7 +245,10 @@ use accepting_drain::AcceptingDrain;
 pub(crate) use accepting_drain::AcceptingDrainFinish;
 use capability_fence::refuse_acked_bind_locked;
 pub(crate) use capability_fence::CapabilityFence;
-use route_authority::{authority_stale_locked, spawn_connection_dead, target_authority_locked};
+use route_authority::{
+    authority_stale_locked, bind_predates_caller_mark, spawn_connection_dead,
+    target_authority_locked,
+};
 use target_authority::route_open_reply_body;
 
 /// What the reservation found serving the route.
@@ -495,6 +525,11 @@ pub(crate) struct AuthorityClosedRoute {
     pub module: GoodbyeTarget,
 }
 
+pub(crate) struct MarkDrainingRoute {
+    pub route: Arc<RouteBinding>,
+    pub excluded_subscriptions: u32,
+}
+
 #[derive(Debug)]
 pub(crate) struct PendingRouteBindRelay {
     pub endpoint: ModuleEndpointId,
@@ -648,6 +683,7 @@ struct PendingRouteBindRelayEntry {
     /// The opener's spawn and epoch, captured once at `route.open` admission
     /// and never re-read; commit compares it with `spawn_epochs`.
     caller_authority: Option<AuthorityPair>,
+    unmarked_own_caller: bool,
     /// What served the reserved endpoint, read under the write lock that
     /// reserved it; commit compares a spawn's epoch with `spawn_epochs`.
     target_authority: TargetAuthority,
@@ -2056,6 +2092,7 @@ impl ForwardingTable {
                 build_class,
                 operator_app,
                 caller_authority: authority.caller,
+                unmarked_own_caller: false,
                 target_authority,
                 capability_fence: authority.capability_fence,
                 incarnation: authority.incarnation,
@@ -2078,19 +2115,21 @@ impl ForwardingTable {
         })
     }
 
-    /// Attach the stamp chosen for the reserved endpoint's actual registration,
-    /// before the module can reply and commit the pending route.
-    pub(crate) fn set_pending_operator_app(
+    /// Record the bind facts chosen for the reserved endpoint's actual
+    /// registration, before the module can reply and commit the pending route.
+    pub(crate) fn set_pending_bind_facts(
         &self,
         endpoint: ModuleEndpointId,
         corr: u64,
-        stamp: crate::operator_apps::OperatorAppStamp,
+        operator_app: Option<crate::operator_apps::OperatorAppStamp>,
+        unmarked_own_caller: bool,
     ) -> Result<bool, ForwardingError> {
         let mut inner = self.write_inner()?;
         let Some(pending) = inner.pending_relays.get_mut(&(endpoint, corr)) else {
             return Ok(false);
         };
-        pending.operator_app = Some(stamp);
+        pending.operator_app = operator_app;
+        pending.unmarked_own_caller = unmarked_own_caller;
         Ok(true)
     }
 
@@ -2467,6 +2506,15 @@ impl ForwardingTable {
                 let refused = RouteBindRelayOutcome::DaemonRejected(ErrorBody::new(
                     subc_protocol::error_codes::STALE_AUTHORITY_EPOCH,
                     "the caller's or target's authority changed while the route was binding",
+                ));
+                return Ok(refuse_acked_bind_locked(&mut inner, pending, refused));
+            }
+            // Activation does not bump the epoch. An own bind made before the
+            // mark was published must still retry if it would now carry grants.
+            RouteBindRelayOutcome::Accepted if bind_predates_caller_mark(&inner, &pending) => {
+                let refused = RouteBindRelayOutcome::DaemonRejected(ErrorBody::new(
+                    subc_protocol::error_codes::STALE_AUTHORITY_EPOCH,
+                    "the caller's first-party mark was activated while the route was binding",
                 ));
                 return Ok(refuse_acked_bind_locked(&mut inner, pending, refused));
             }
@@ -4170,6 +4218,7 @@ fn commit_route_locked(
         flow,
         scope: pending.scope,
         caller_authority: pending.caller_authority,
+        unmarked_own_caller: pending.unmarked_own_caller,
         target_authority: pending.target_authority.pair().cloned(),
         accepts_close_reasons: pending.accepts_close_reasons,
     });
@@ -4236,7 +4285,7 @@ fn commit_route_locked(
 /// Resolving by endpoint rather than by module id is what keeps an incumbent
 /// addressable after a swap promoted a candidate over its id. An endpoint that
 /// is in none of the three (a stale one, replaced without a promotion) resolves
-/// to nothing.
+/// to nothing, as it always has.
 fn module_connection_for_endpoint_locked(
     inner: &ForwardingInner,
     endpoint: ModuleEndpointId,

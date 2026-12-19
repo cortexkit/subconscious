@@ -405,8 +405,7 @@ placement on a development daemon (`origin: development`). The spawn's own
 HELLO must declare `hosts_third_party_code: false`; `origin` alone does not
 establish the mark. The mark appears in `catalog.list` and on binds for the
 spawn as an own caller or as a spawn target, not for brokered or relay callers
-or `prefix` targets. A route bound before activation keeps its original
-unmarked attestation.
+or `prefix` targets.
 
 On activation, the approved declarations for either unstamped origin are
 exactly the spawn's HELLO-requested entries. `approved_declarations_digest`
@@ -418,9 +417,14 @@ digest. Requested and effective declarations do not change. Stamped stores
 keep their existing rule, including development declarations from placement
 evidence.
 
+The daemon publishes the mark before draining and closing any route that the
+spawn opened as its own caller to a provider in its approved declarations
+before it was marked. Other routes stay open, and the spawn's authority epoch
+does not change. Shortly after becoming ready, modules should expect the SDK
+to reopen each affected route once, with the mark and the provider's entry.
+
 A lowered spawn shows `origin: other` and `first_party: false` in the catalog
-and on subsequent own-caller binds. Lowering closes that spawn's routes;
-activation does not close routes or change the epoch. See
+and on subsequent own-caller binds. Lowering closes that spawn's routes. See
 [the operating limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
 
 ### Linux operator-app trust and limits

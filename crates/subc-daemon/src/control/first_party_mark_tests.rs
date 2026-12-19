@@ -286,16 +286,33 @@ async fn assert_unstamped_image_wire(origin: CallerOrigin, proven: bool, ready_f
     } else {
         owner.mark_ready(&delivery).unwrap();
     }
-    ack(&mut target, &pending).await;
-    assert_eq!(open_reply(&mut own).await.header.ty, FrameType::Response);
     assert_eq!(body(&pending)["caller"]["first_party"], false);
+    if proven {
+        let closed = route_closed(&mut own).await;
+        let early_handle = bind_handle(&body(&reply), "route_epoch");
+        assert_eq!(closed["channels"], json!([early_handle.0]));
+        expect_route_goodbye(&mut own, early_handle).await;
+        expect_route_goodbye(&mut target, bind_handle(&before, "epoch")).await;
+    }
+    ack(&mut target, &pending).await;
+    let reply = open_reply(&mut own).await;
+    if proven {
+        assert_eq!(reply.header.ty, FrameType::Error, "{}", text(&reply));
+        assert_eq!(
+            body(&reply)["code"],
+            subc_protocol::error_codes::STALE_AUTHORITY_EPOCH
+        );
+        expect_route_goodbye(&mut target, bind_handle(&body(&pending), "epoch")).await;
+    } else {
+        assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+    }
     assert_eq!(
         rig.handler
             .forwarding
             .route_authority_for_test(connection_of(&rig, &own))
             .len(),
-        2,
-        "activation must leave both pre-activation routes open"
+        if proven { 0 } else { 2 },
+        "only a successful activation retires the unmarked declared binds"
     );
 
     if proven {
@@ -686,7 +703,7 @@ async fn first_party_mark_lowered_incumbent_bind_stays_stale_when_a_newer_candid
 }
 
 #[tokio::test]
-async fn first_party_mark_activation_keeps_epochs_and_routes_and_a_pending_bind_commits_unmarked() {
+async fn first_party_mark_activation_keeps_undeclared_caller_and_target_binds_and_epochs() {
     let mut rig = rig().await;
     rig.spawn
         .authority
@@ -722,8 +739,8 @@ async fn first_party_mark_activation_keeps_epochs_and_routes_and_a_pending_bind_
         .expect("activation advances the catalog")
         .unwrap();
 
-    // The pending bind commits with the `first_party: false` it was attested
-    // with, and the earlier route is still bound.
+    // Neither bind has a declaration to pick up. The earlier route stays bound
+    // and the pending bind keeps the caller and target facts it captured.
     ack(&mut target, &pending).await;
     let reply = open_reply(&mut own).await;
     assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
@@ -735,7 +752,7 @@ async fn first_party_mark_activation_keeps_epochs_and_routes_and_a_pending_bind_
             .route_authority_for_test(connection_of(&rig, &own))
             .len(),
         2,
-        "activation closes no route"
+        "activation leaves undeclared caller routes and routes to the marked target alone"
     );
 
     // Routes opened from now on carry the mark on both sides.
@@ -750,6 +767,173 @@ async fn first_party_mark_activation_keeps_epochs_and_routes_and_a_pending_bind_
         catalog_entry(&rig, "mark-target").await["first_party"],
         true
     );
+}
+
+fn approve_mark_provider(rig: &Rig) -> Value {
+    let declaration = json!({"items": ["one"]});
+    let entries = serde_json::from_value(json!({"provider": declaration})).unwrap();
+    rig.spawn.authority.set_approved_for_test(entries);
+    declaration
+}
+
+fn bind_handle(value: &Value, epoch_key: &str) -> (u16, u32) {
+    (
+        u16::try_from(value["route_channel"].as_u64().unwrap()).unwrap(),
+        u32::try_from(value[epoch_key].as_u64().unwrap()).unwrap(),
+    )
+}
+
+async fn expect_route_goodbye(net: &mut Net, handle: (u16, u32)) {
+    let goodbye = net.recv_for("per-route GOODBYE").await.unwrap();
+    assert_eq!(goodbye.header.ty, FrameType::Goodbye, "{}", text(&goodbye));
+    assert_eq!((goodbye.header.channel, goodbye.header.epoch), handle);
+}
+
+#[tokio::test]
+async fn first_party_mark_activation_drains_only_declared_own_routes_and_reopens_marked() {
+    let mut rig = rig().await;
+    let declaration = approve_mark_provider(&rig);
+    let mut provider =
+        unsupervised_target(&rig, "provider", &[CALLER_ATTESTATION_CAPABILITY]).await;
+    let mut other = unsupervised_target(&rig, "other", &[CALLER_ATTESTATION_CAPABILITY]).await;
+    let mut own = claimed(&mut rig, ClaimPurpose::SelfConnection).await;
+    let mut helper = claimed(&mut rig, ClaimPurpose::Helper).await;
+    let mut relay = claimed(&mut rig, ClaimPurpose::Relay).await;
+    for (opener, claim) in [(&mut helper, "brokered"), (&mut relay, "relay")] {
+        let (bind, reply) = open(opener, &mut provider, "provider", false).await;
+        assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+        assert_eq!(bind["caller"]["claim"], claim);
+    }
+    let (_, unaffected) = open(&mut own, &mut other, "other", false).await;
+    assert_eq!(
+        unaffected.header.ty,
+        FrameType::Response,
+        "{}",
+        text(&unaffected)
+    );
+    let (early, reply) = open(&mut own, &mut provider, "provider", false).await;
+    assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+    assert_eq!(early["caller"]["first_party"], false, "{early}");
+    assert!(early["caller"].get("declaration").is_none(), "{early}");
+    let client_handle = bind_handle(&body(&reply), "route_epoch");
+    let module_handle = bind_handle(&early, "epoch");
+
+    // Hold a real request open so the test observes the drain before the old
+    // route is removed. Reopen immediately on the first wire notice.
+    let corr = 17;
+    own.send(
+        Frame::build(
+            FrameType::Request,
+            control_flags(),
+            client_handle.0,
+            client_handle.1,
+            corr,
+            b"{}".to_vec(),
+        )
+        .unwrap(),
+    )
+    .await;
+    let request = provider.recv_for("the in-flight request").await.unwrap();
+    assert_eq!(
+        (request.header.channel, request.header.epoch),
+        module_handle
+    );
+    assert_eq!(request.header.corr, corr);
+    let publisher = publisher(&rig);
+    assert!(publisher.activate(&rig.spawn.authority));
+    let closing = own.recv_for("route.closing").await.unwrap();
+    assert_eq!(closing.header.ty, FrameType::Push);
+    let closing = body(&closing);
+    assert_eq!(closing["op"], "route.closing", "{closing}");
+    assert_eq!(closing["module_id"], "provider", "{closing}");
+    assert_eq!(closing["channels"], json!([client_handle.0]));
+
+    let (reopened, reply) = open(&mut own, &mut provider, "provider", false).await;
+    assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+    assert_eq!(reopened["caller"]["claim"], "own");
+    assert_eq!(reopened["caller"]["first_party"], true, "{reopened}");
+    assert_eq!(reopened["caller"]["declaration"], declaration);
+    assert_eq!(
+        reopened["caller"]["authority_epoch"],
+        early["caller"]["authority_epoch"]
+    );
+    let reopened_handle = bind_handle(&body(&reply), "route_epoch");
+    assert!(!publisher.activate(&rig.spawn.authority));
+
+    provider
+        .send(
+            Frame::build(
+                FrameType::Response,
+                control_flags(),
+                module_handle.0,
+                module_handle.1,
+                corr,
+                b"{}".to_vec(),
+            )
+            .unwrap(),
+        )
+        .await;
+    let response = own.recv_for("the drained reply").await.unwrap();
+    assert_eq!(
+        response.header.ty,
+        FrameType::Response,
+        "{}",
+        text(&response)
+    );
+    assert_eq!(response.header.corr, corr);
+    let closed = own.recv_for("route.closed").await.unwrap();
+    assert_eq!(closed.header.ty, FrameType::Push);
+    let closed = body(&closed);
+    assert_eq!(closed["op"], "route.closed", "{closed}");
+    assert_eq!(closed["channels"], json!([client_handle.0]));
+    assert_eq!(closed["drained"], true, "{closed}");
+    expect_route_goodbye(&mut own, client_handle).await;
+    expect_route_goodbye(&mut provider, module_handle).await;
+
+    use crate::forwarding::{DataRoute::Client, DataRouteState::Bound};
+    let forwarding = &rig.handler.forwarding;
+    for handle in [
+        reopened_handle,
+        bind_handle(&body(&unaffected), "route_epoch"),
+    ] {
+        assert!(matches!(
+            forwarding
+                .lookup_data_route(connection_of(&rig, &own), handle.0, handle.1)
+                .unwrap(),
+            Client(Bound(_))
+        ));
+    }
+    for opener in [&helper, &relay] {
+        assert_eq!(
+            forwarding
+                .route_authority_for_test(connection_of(&rig, opener))
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn first_party_mark_activation_refuses_a_late_ack_for_an_unmarked_declared_bind() {
+    let mut rig = rig().await;
+    approve_mark_provider(&rig);
+    let mut provider =
+        unsupervised_target(&rig, "provider", &[CALLER_ATTESTATION_CAPABILITY]).await;
+    let mut own = claimed(&mut rig, ClaimPurpose::SelfConnection).await;
+    own.send(open_frame("provider", false, None)).await;
+    let pending = next_bind(&mut provider).await;
+    let bind = body(&pending);
+    assert_eq!(bind["caller"]["first_party"], false);
+
+    assert!(publisher(&rig).activate(&rig.spawn.authority));
+    ack(&mut provider, &pending).await;
+    let refused = open_reply(&mut own).await;
+    assert_eq!(refused.header.ty, FrameType::Error, "{}", text(&refused));
+    assert_eq!(
+        body(&refused)["code"],
+        subc_protocol::error_codes::STALE_AUTHORITY_EPOCH
+    );
+    expect_route_goodbye(&mut provider, bind_handle(&bind, "epoch")).await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -2198,23 +2198,30 @@ impl ControlHandler {
         // queue, so revocation after attachment can still race with delivery.
         let operator_app =
             operator_app.and_then(|candidate| candidate.into_current_stamp(&self.launch_table));
-        if let Some(stamp) = &operator_app {
-            if !self
+        let unmarked_own_caller = caller_attestation.as_ref().is_some_and(|caller| {
+            caller.claim == subc_protocol::peer::CallerClaim::Own && !caller.first_party
+        });
+        if (operator_app.is_some() || unmarked_own_caller)
+            && !self
                 .forwarding
-                .set_pending_operator_app(endpoint, relay_corr, stamp.clone())
+                .set_pending_bind_facts(
+                    endpoint,
+                    relay_corr,
+                    operator_app.clone(),
+                    unmarked_own_caller,
+                )
                 .map_err(RouterError::Forwarding)?
-            {
-                reservation.release_and_disarm();
-                return Ok(vec![self.route_open_refusal_frame(
-                    ctx,
-                    &caller,
-                    &frame,
-                    &target_module_id,
-                    "relay_reservation_lost",
-                    "target_unavailable",
-                    "route.bind reservation no longer exists",
-                )?]);
-            }
+        {
+            reservation.release_and_disarm();
+            return Ok(vec![self.route_open_refusal_frame(
+                ctx,
+                &caller,
+                &frame,
+                &target_module_id,
+                "relay_reservation_lost",
+                "target_unavailable",
+                "route.bind reservation no longer exists",
+            )?]);
         }
         let peer = RouteBindPeer::new()
             .with_observed_peer(

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.18
+
+- When a spawn gains its first-party mark, the daemon drains and closes its earlier own-caller routes to providers in its approved declarations, so the SDK can reopen them with the mark and the provider's approved entry. Other routes and the spawn's authority epoch are unchanged.
+
 ## 0.68.17
 
 - Settings schemas may give an integer or number duration or byte count its unit with the `x-ck-unit` display hint (`"ms"`, `"s"`, `"min"`, `"h"`, `"d"` beside `x-ck-kind: "duration"`; `"bytes"`, `"KiB"`, `"MiB"`, `"GiB"` beside `x-ck-kind: "bytes"`), through subc-config 0.2.12. `config.schema` serves it unchanged; anywhere else the declaration is refused as `schema_invalid`.

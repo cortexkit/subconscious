@@ -435,6 +435,12 @@ and its digest are empty before activation and after lowering. Stamped stores
 keep their existing rule, including development declarations from placement
 evidence. The unstamped mark does not approve the configuration.
 
+The daemon publishes the mark, then drains and closes the spawn's earlier
+own-caller routes to providers in its approved declarations. It leaves other
+routes and the spawn's authority epoch alone. Modules should expect the SDK to
+reopen each affected route once shortly after the module becomes ready, so the
+provider sees the new mark and its approved entry.
+
 The daemon rechecks the proof every ten minutes and when the kept index's
 `current` changes. It lowers an unstamped spawn if its proof no longer
 qualifies or the store stops being unstamped. A lowered spawn shows

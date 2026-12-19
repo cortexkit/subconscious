@@ -955,7 +955,7 @@ impl SpawnAuthorityRecord {
 
     /// Activate the mark after the gate found the spawn eligible and ready.
     /// Publish the mark and approved set under the record lock, without an epoch
-    /// bump or route closes. Never activates a dead or lowered record.
+    /// bump. Never activates a dead or lowered record.
     pub(crate) fn activate<E>(
         &self,
         publish: impl FnOnce(&ApprovedDeclarations) -> Result<(), E>,

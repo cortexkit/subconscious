@@ -60,52 +60,72 @@ impl ForwardingTable {
             pair.as_ref()
                 .is_some_and(|pair| pair.key == *key && pair.epoch < epoch)
         };
-        let selected = inner
-            .client_to_module
-            .iter()
-            .filter(|(_, route)| older(&route.caller_authority) || older(&route.target_authority))
-            .map(|(client_key, route)| (*client_key, route.client_epoch))
-            .collect::<Vec<_>>();
-        let mut closed = Vec::new();
-        for (client_key, client_epoch) in selected {
-            let Some(route) = inner.client_to_module.get(&client_key).cloned() else {
-                continue;
-            };
-            let release = release_client_route_locked(&mut inner, client_key, client_epoch);
-            self.record_route_release(&release);
-            if let RouteRelease::Removed(module) = release {
-                closed.push(AuthorityClosedRoute {
-                    client: GoodbyeTarget {
-                        connection_id: route.client_connection_id,
-                        sink: route.client_sink.clone(),
-                        negotiated_ver: route.client_negotiated_ver,
-                        channel: route.client_channel,
-                        epoch: route.client_epoch,
-                        kind: GoodbyeTargetKind::Client,
-                        module_id: Some(route.module_id.clone()),
-                    },
-                    module,
-                    route,
-                });
-            }
-        }
-        Ok(closed)
+        let selected = select_authority_routes_locked(&inner, |route| {
+            older(&route.caller_authority) || older(&route.target_authority)
+        });
+        Ok(self.release_authority_routes_locked(&mut inner, selected))
     }
 
-    /// Publish a spawn's activated mark and approved set for future opens.
-    /// The caller holds the spawn's authority record state. The epoch is
-    /// unchanged and no route is closed: routes
-    /// bound before activation keep the `first_party: false` they were
-    /// attested with.
+    /// Publish the mark before gating new requests on the own routes that
+    /// need to rebind for their declaration. Both steps are atomic with bind
+    /// settlement. The caller holds the spawn's record state; the epoch is
+    /// unchanged.
     pub(crate) fn publish_spawn_mark(
         &self,
         key: &SpawnKey,
         approved: &ApprovedDeclarations,
-    ) -> Result<(), ForwardingError> {
+    ) -> Result<Vec<MarkDrainingRoute>, ForwardingError> {
         let mut inner = self.write_inner()?;
         inner.spawn_approved.insert(key.clone(), approved.clone());
         inner.spawn_marks.insert(key.clone());
-        Ok(())
+        Ok(select_authority_routes_locked(&inner, |route| {
+            route.unmarked_own_caller
+                && route
+                    .caller_authority
+                    .as_ref()
+                    .is_some_and(|caller| caller.key == *key)
+                && approved.entries.contains_key(&route.module_id)
+        })
+        .into_iter()
+        .map(|route| MarkDrainingRoute {
+            excluded_subscriptions: route.flow.begin_drain(),
+            route,
+        })
+        .collect())
+    }
+
+    pub(crate) fn release_authority_routes(
+        &self,
+        routes: impl IntoIterator<Item = Arc<RouteBinding>>,
+    ) -> Result<Vec<AuthorityClosedRoute>, ForwardingError> {
+        let mut inner = self.write_inner()?;
+        Ok(self.release_authority_routes_locked(&mut inner, routes))
+    }
+
+    fn release_authority_routes_locked(
+        &self,
+        inner: &mut ForwardingInner,
+        routes: impl IntoIterator<Item = Arc<RouteBinding>>,
+    ) -> Vec<AuthorityClosedRoute> {
+        routes
+            .into_iter()
+            .filter_map(|route| {
+                let key = ClientRouteKey {
+                    connection_id: route.client_connection_id,
+                    channel: route.client_channel,
+                };
+                let release = release_client_route_locked(inner, key, route.client_epoch);
+                self.record_route_release(&release);
+                match release {
+                    RouteRelease::Removed(module) => Some(AuthorityClosedRoute {
+                        client: route.client_goodbye_target(),
+                        module,
+                        route,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// The epoch published for a spawn, for tests of the commit re-check.
@@ -199,6 +219,40 @@ pub(super) fn authority_stale_locked(
     pair: Option<&AuthorityPair>,
 ) -> bool {
     pair.is_some_and(|pair| published_epoch_locked(inner, &pair.key) > pair.epoch)
+}
+
+pub(super) fn bind_predates_caller_mark(
+    inner: &ForwardingInner,
+    pending: &PendingRouteBindRelayEntry,
+) -> bool {
+    if !pending.unmarked_own_caller {
+        return false;
+    }
+    let Some(caller) = &pending.caller_authority else {
+        return false;
+    };
+    inner.spawn_marks.contains(&caller.key)
+        && inner
+            .spawn_approved
+            .get(&caller.key)
+            .is_some_and(|approved| {
+                inner
+                    .module_id_by_endpoint
+                    .get(&pending.reservation.module_key.endpoint)
+                    .is_some_and(|target| approved.entries.contains_key(target))
+            })
+}
+
+fn select_authority_routes_locked(
+    inner: &ForwardingInner,
+    select: impl Fn(&RouteBinding) -> bool,
+) -> Vec<Arc<RouteBinding>> {
+    inner
+        .client_to_module
+        .values()
+        .filter(|route| select(route))
+        .cloned()
+        .collect()
 }
 
 pub(super) fn spawn_connection_dead(inner: &ForwardingInner, connection: ConnectionId) -> bool {

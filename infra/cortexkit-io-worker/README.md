@@ -35,9 +35,9 @@ wrangler secret put GITHUB_APP_PRIVATE_KEY
 
 | Secret | Source |
 | --- | --- |
-| `GITHUB_WEBHOOK_SECRET` | The secret configured on the org webhook below. |
+| `GITHUB_WEBHOOK_SECRET` | The secret configured on the org webhook below. The operator keeps a copy in the vault record `cortexkit:release-index-github-webhook-secret-local:1`. |
 | `ADMIN_TOKEN` | Operator-chosen bearer for `/releases/v1/reingest`, `/releases/v1/status`, and `/releases/v1/refusals.json`. |
-| `RELEASE_INDEX_SIGNING_KEY` | PKCS#8 Ed25519 PEM from claustrum vault record `cortexkit:release-index-signing:1:ed25519-pem`. |
+| `RELEASE_INDEX_SIGNING_KEY` | PKCS#8 Ed25519 PEM from the claustrum vault record `cortexkit:release-index-signing-local:1:ed25519-pem`. The record is marked this-computer-only, so vault sync never copies it to another computer. |
 | `GITHUB_APP_ID` | GitHub App `cortexkit-ci` (4124360). |
 | `GITHUB_APP_INSTALLATION_ID` | Org installation 142118098. |
 | `GITHUB_APP_PRIVATE_KEY` | PKCS#8 or PKCS#1 RSA PEM of the `cortexkit-ci` App's private key. The key is kept only as this Worker secret; no vault record holds a copy, so rotating it means generating a new key on the App and putting it here. |

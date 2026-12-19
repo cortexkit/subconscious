@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.14
+
+- On macOS, a restart or stop no longer marks a module failed when its drain budget runs out just as the module is exiting. For a short time while a process exits, the macOS kernel skips it when signalling its process group and `killpg` returns EPERM, while waitid does not yet report the exit. The group KILL took that refusal as a failed kill, so the module ended `failed` with a crash exit carrying neither a code nor a signal, and was not restarted. The refusal is now accepted when the leader is still this daemon's unreaped child and no live process remains in the group, as it already was once the leader was a zombie.
+
 ## 0.68.13
 
 - Settings schemas may declare project_ref map keys (`x-ck-key-kind: "project_ref"`), through subc-config 0.2.10.

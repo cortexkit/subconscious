@@ -226,12 +226,18 @@ impl PlainGroup {
         let sent = ordinary_signal();
         #[cfg(target_os = "macos")]
         let sent = match sent {
-            // The macOS kernel skips zombies when signalling a group and
-            // returns EPERM if none can be signalled. Recheck after the signal:
-            // the leader may have just exited, but it still pins the group.
+            // The macOS kernel skips zombies and processes that are part-way
+            // through exiting when signalling a group, and returns EPERM if
+            // none can be signalled. An exiting leader is skipped for a short
+            // time before waitid reports its exit, so the recheck after the
+            // signal accepts the leader whether or not its exit is visible
+            // yet. Either way waitid still finds it as this daemon's unreaped
+            // child (ECHILD otherwise), so it still pins the group number, and
+            // the member scan finds no live process the signal could have
+            // reached.
             Err(error)
                 if error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error())
-                    && matches!(ops.observe(self.leader), Ok(Some(_)))
+                    && ops.observe(self.leader).is_ok()
                     && matches!(ops.has_live_members(self.leader), Ok(false)) =>
             {
                 Ok(())
@@ -350,6 +356,7 @@ mod tests {
     struct Kernel {
         observed: io::Result<Option<ExitStatus>>,
         signal_error: Option<rustix::io::Errno>,
+        live_members: bool,
         calls: RefCell<Vec<Call>>,
     }
 
@@ -368,7 +375,7 @@ mod tests {
         }
 
         fn has_live_members(&self, _: u32) -> io::Result<bool> {
-            Ok(true)
+            Ok(self.live_members)
         }
     }
 
@@ -415,6 +422,7 @@ mod tests {
             let kernel = Kernel {
                 observed: Ok(observed),
                 signal_error: Some(rustix::io::Errno::PERM),
+                live_members: true,
                 calls: RefCell::default(),
             };
             let error = group.signal_with(Signal::KILL, &kernel).unwrap_err();
@@ -425,12 +433,43 @@ mod tests {
         }
     }
 
+    /// After a group TERM, the macOS kernel spends a short time tearing the
+    /// leader down. In that time `killpg` skips it and returns EPERM, waitid
+    /// does not report its exit yet, and `proc_pidinfo` and `getpgid` already
+    /// answer ESRCH, so the member scan finds nothing live. A drain whose
+    /// budget ran out in that window used to take the refused KILL as a failed
+    /// kill and mark the module failed instead of restarting it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_stop_kill_accepts_a_leader_that_is_exiting_but_not_yet_waitable() {
+        let group = PlainGroup::from_spawn(42).unwrap();
+        let kernel = Kernel {
+            observed: Ok(None),
+            signal_error: Some(rustix::io::Errno::PERM),
+            live_members: false,
+            calls: RefCell::default(),
+        };
+        group.signal_with(Signal::KILL, &kernel).unwrap();
+        // The accepted KILL counts as delivered: a second one sends nothing.
+        group.signal_with(Signal::KILL, &kernel).unwrap();
+        let id = Pid::from_raw(42).unwrap();
+        assert_eq!(
+            kernel.calls.into_inner(),
+            [
+                Call::Observe(42),
+                Call::Signal(id, Signal::KILL),
+                Call::Observe(42),
+            ]
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn macos_policy_waits_for_helpers_and_closes_signal_authority_before_reap() {
         let group = PlainGroup::from_spawn(42).unwrap();
         let kernel = Kernel {
             observed: Ok(Some(ExitStatus::from_raw(0))),
             signal_error: None,
+            live_members: true,
             calls: RefCell::default(),
         };
         let start = Instant::now();
@@ -459,6 +498,7 @@ mod tests {
         let kernel = Kernel {
             observed: Err(io::Error::from(rustix::io::Errno::CHILD)),
             signal_error: None,
+            live_members: true,
             calls: RefCell::default(),
         };
         let start = Instant::now();

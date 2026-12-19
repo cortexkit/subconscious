@@ -1111,7 +1111,7 @@ impl ControlHandler {
             .map(|module| (module.module_id.clone(), module.enabled))
             .collect::<Vec<_>>();
         let preview_capability_warnings = if preview {
-            let (_, registrations) = self.runtime_capability_snapshot()?;
+            let registrations = self.registered_capability_modules()?;
             let current_modules = self
                 .supervisor
                 .list()

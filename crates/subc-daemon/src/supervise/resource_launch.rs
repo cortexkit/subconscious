@@ -73,6 +73,24 @@ impl SupervisedModule {
         let snapshot = self.inner.snapshot.try_lock().ok()?;
         Some(ResourceLaunch::from_snapshot(&snapshot))
     }
+
+    /// The module's lifecycle state and whether it is enabled, read from its
+    /// launch record without waiting. `Ok(None)` when the record is locked
+    /// right now, so a caller on a connection's reader can defer its work
+    /// instead of holding up the module's next request.
+    pub(crate) fn try_lifecycle(
+        &self,
+    ) -> Result<Option<(super::ModuleState, bool)>, super::SuperviseError> {
+        match self.inner.snapshot.try_lock() {
+            Ok(snapshot) => Ok(Some((snapshot.state, snapshot.enabled))),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err(super::SuperviseError::StatePoisoned {
+                    module_id: Some(self.inner.module_id.clone()),
+                })
+            }
+        }
+    }
 }
 
 impl SupervisorHandle {

@@ -219,6 +219,11 @@ type AsyncTestPause = (
     tokio::sync::oneshot::Receiver<()>,
 );
 
+/// A test hold for synchronous code on a blocking thread: signal arrival,
+/// then wait for release.
+#[cfg(test)]
+type SyncTestPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 /// Accept-time diagnostics, kept apart from peer observations used for trust.
 #[derive(Clone)]
 pub(crate) enum RouteOpenerConnection {
@@ -453,6 +458,12 @@ pub struct ControlHandler {
     hello_after_launch_check_hold: Option<Arc<std::sync::Barrier>>,
     #[cfg(test)]
     hello_inside_publication_hold: Option<Arc<std::sync::Barrier>>,
+    /// Parks the next HELLO once, after its HELLO_ACK is queued and before
+    /// the capability refresh that follows: it signals the sender, then waits
+    /// on the receiver. Armed after the handler is shared, unlike the holds
+    /// above, so a rig's own HELLO is not caught by it.
+    #[cfg(test)]
+    hello_after_ack_pause: Arc<Mutex<Option<SyncTestPause>>>,
 }
 
 impl fmt::Debug for ControlHandler {
@@ -658,6 +669,8 @@ impl ControlHandler {
             hello_after_launch_check_hold: None,
             #[cfg(test)]
             hello_inside_publication_hold: None,
+            #[cfg(test)]
+            hello_after_ack_pause: Arc::new(Mutex::new(None)),
         }
     }
 

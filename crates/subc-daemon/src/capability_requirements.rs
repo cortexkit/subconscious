@@ -599,6 +599,31 @@ impl CapabilityRequirementEvaluator {
         self.wake.notify_one();
     }
 
+    /// Drop every `provided` verdict that no module in `registered` backs any
+    /// more, and return whether any was dropped.
+    ///
+    /// A recompute that had to be skipped would otherwise leave such a verdict
+    /// standing after its provider deregistered, until the next full
+    /// evaluation. `provided` depends only on registrations, so this check is
+    /// exact without supervisor state. A dropped verdict reads as no verdict,
+    /// which `route.open` and the catalog treat as a retryable unprovided. The
+    /// requirement records keep their last verdict, so the next full
+    /// evaluation still logs the transition away from `provided`.
+    pub(crate) fn withdraw_unbacked_provided(&self, registered: &[RegisteredModule]) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = state.statuses.len();
+        state.statuses.retain(|key, status| {
+            status.verdict != CapabilityVerdict::Provided
+                || registered
+                    .iter()
+                    .any(|module| provides(module.capabilities.as_ref(), &key.capability))
+        });
+        state.statuses.len() != before
+    }
+
     pub(crate) fn statuses(&self) -> Vec<RequirementStatus> {
         self.state
             .lock()
@@ -1514,5 +1539,53 @@ mod tests {
             log_manifest_change("m", &change);
         });
         assert!(logs.is_empty(), "unexpected logs: {logs:?}");
+    }
+
+    #[test]
+    fn withdrawing_unbacked_verdicts_drops_only_provided_ones_whose_provider_left() {
+        let evaluator = CapabilityRequirementEvaluator::new();
+        evaluator.configure(
+            [
+                ("consumer".to_string(), true),
+                ("provider".to_string(), true),
+            ],
+            BTreeMap::new(),
+        );
+        let consumer = registered(
+            "consumer",
+            &[],
+            &[
+                ("archive/v1", CapabilityNeed::Required),
+                ("speech/v1", CapabilityNeed::Required),
+            ],
+        );
+        let provider = registered("provider", &["archive/v1"], &[]);
+        evaluator.evaluate_at_ms(0, &[], &[consumer.clone(), provider.clone()]);
+        assert_eq!(
+            evaluator.verdict("consumer", "archive/v1"),
+            Some(CapabilityVerdict::Provided)
+        );
+        let unprovided = evaluator.verdict("consumer", "speech/v1");
+        assert!(unprovided.is_some_and(|verdict| verdict != CapabilityVerdict::Provided));
+
+        // Every provided verdict is still backed: nothing changes.
+        assert!(!evaluator.withdraw_unbacked_provided(&[consumer.clone(), provider]));
+        assert_eq!(
+            evaluator.verdict("consumer", "archive/v1"),
+            Some(CapabilityVerdict::Provided)
+        );
+
+        // The provider left: its verdict reads as unknown, the other stays.
+        assert!(evaluator.withdraw_unbacked_provided(std::slice::from_ref(&consumer)));
+        assert_eq!(evaluator.verdict("consumer", "archive/v1"), None);
+        assert_eq!(evaluator.verdict("consumer", "speech/v1"), unprovided);
+
+        // The next full evaluation still reports the transition away from
+        // provided, because the requirement record kept its last verdict.
+        let events = evaluator.evaluate_at_ms(1, &[], &[consumer]);
+        assert!(events
+            .iter()
+            .any(|event| event.status.capability == "archive/v1"
+                && event.status.verdict == CapabilityVerdict::NeverProvided));
     }
 }

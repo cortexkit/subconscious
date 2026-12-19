@@ -136,10 +136,23 @@ async fn after_exit(rig: &Rig, body: impl Serialize) -> Frame {
 }
 
 fn hello(module_id: &str) -> Frame {
+    hello_with_manifest(ModuleManifest::builder(module_id, "1.0.0").build())
+}
+
+fn hello_declaring(
+    module_id: &str,
+    capabilities: subc_protocol::manifest::CapabilityDeclarations,
+) -> Frame {
+    let mut manifest = ModuleManifest::builder(module_id, "1.0.0").build();
+    manifest.capabilities = Some(capabilities);
+    hello_with_manifest(manifest)
+}
+
+fn hello_with_manifest(manifest: ModuleManifest) -> Frame {
     let hello = subc_protocol::ModuleHelloBody {
         module_capabilities: None,
         resume_token: None,
-        manifest: ModuleManifest::builder(module_id, "1.0.0").build(),
+        manifest,
         protocol_ver: PROTOCOL_VERSION,
         control_ops: None,
         launch_nonce: None,
@@ -944,6 +957,188 @@ fn channel_operations_actor_wake_during_launch_record_contention_does_not_stall_
         code(&refusal.expect("a contended supervisor must not stall the daemon worker")),
         "busy"
     );
+}
+
+/// How long a reply that must not wait on a held launch record may take.
+const PROMPT: Duration = Duration::from_secs(5);
+
+/// Hold `module`'s launch record on a thread of its own until the returned
+/// sender is used or dropped. Returns once the record is held.
+fn hold_launch_record(
+    module: SupervisedModule,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (locked, wait_locked) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        module.with_resource_snapshot_locked_for_test(|| {
+            locked.send(()).unwrap();
+            // A panic in the test drops the sender, which ends this wait too.
+            let _ = wait_release.recv();
+        })
+    });
+    wait_locked.recv_timeout(PROMPT).unwrap();
+    (release, holder)
+}
+
+/// Send `hello` and return once the daemon has finished handling it, not
+/// only queued its HELLO_ACK: the connection's reader takes the Ping that
+/// follows only after the whole HELLO has run.
+async fn register(net: &mut Net, hello: Frame) {
+    net.send(hello).await;
+    let ack = net.recv_for("the HELLO_ACK").await.unwrap();
+    assert_eq!(ack.header.ty, FrameType::HelloAck, "{}", reply_text(&ack));
+    net.send(Frame::build(FrameType::Ping, control_flags(), 0, 0, CORR + 1, Vec::new()).unwrap())
+        .await;
+    while net
+        .recv_for("the Pong after the HELLO")
+        .await
+        .unwrap()
+        .header
+        .ty
+        != FrameType::Pong
+    {}
+}
+
+// A HELLO queues its HELLO_ACK before it recomputes capability verdicts, and
+// the connection's reader takes the next frame only after the whole HELLO has
+// run. The module may therefore send scope.sync while the recompute is still
+// to come; with its launch record held at that moment, the recompute must not
+// wait on the record, or scope.sync is never read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn channel_operations_launch_record_held_after_hello_ack_still_answers_busy() {
+    let rig = rig().await;
+    let (mut net, _spawn, module, _) = network_primary_with_hello(&rig, "roles-tail", false).await;
+    let (reached, wait_reached) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *rig.handler.hello_after_ack_pause.lock().unwrap() = Some((reached, wait_resume));
+    net.send(hello("roles-tail")).await;
+    let ack = net
+        .recv_for("the HELLO_ACK queued before the capability recompute")
+        .await
+        .unwrap();
+    assert_eq!(ack.header.ty, FrameType::HelloAck, "{}", reply_text(&ack));
+    wait_reached
+        .recv_timeout(PROMPT)
+        .expect("the HELLO parks after queuing its HELLO_ACK");
+    let (release, holder) = hold_launch_record(module);
+    resume.send(()).unwrap();
+    let refusal = tokio::time::timeout(
+        PROMPT,
+        ask_for(
+            &mut net,
+            sync_request(1),
+            "scope.sync queued behind the HELLO's capability recompute",
+        ),
+    )
+    .await
+    .expect("the rest of the HELLO must not wait on the held launch record");
+    assert_eq!(code(&refusal), "busy");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    ok(&ask_for(
+        &mut net,
+        sync_request(1),
+        "scope.sync after releasing the launch record",
+    )
+    .await);
+}
+
+// catalog.update recomputes capability verdicts inline on the module's own
+// reader, which reads every supervised module's state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn channel_operations_catalog_update_does_not_wait_on_another_modules_launch_record() {
+    let rig = rig().await;
+    let (mut net, _spawn, _module, _) = network_primary(&rig, "roles-catalog").await;
+    let other = rig.handler.supervisor.get("claims-module").unwrap();
+    let (release, holder) = hold_launch_record(other);
+    let reply = tokio::time::timeout(
+        PROMPT,
+        ask_for(
+            &mut net,
+            json!({"op":"catalog.update","provides":[],"ready":true}),
+            "catalog.update while another module's launch record is held",
+        ),
+    )
+    .await
+    .expect("catalog.update must not wait on another module's launch record");
+    ok(&reply);
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}
+
+// A recompute skipped because a launch record was held is finished by the
+// capability deadline loop once the record frees, with no further request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn channel_operations_skipped_capability_recompute_finishes_once_the_record_frees() {
+    use crate::capability_requirements::CapabilityVerdict;
+    use subc_protocol::manifest::{CapabilityDeclarations, CapabilityNeed, CapabilityRequirement};
+    const CAPABILITY: &str = "roles-test/v1";
+    let rig = rig().await;
+    rig.handler.capability_evaluator.configure(
+        [
+            ("roles-consumer".to_string(), true),
+            ("roles-provider".to_string(), true),
+        ],
+        Default::default(),
+    );
+    rig.handler.clone().spawn_capability_deadline_loop();
+    let verdict = || {
+        rig.handler
+            .capability_evaluator
+            .verdict("roles-consumer", CAPABILITY)
+    };
+    let (mut consumer, _consumer_spawn, consumer_module, _) =
+        network_primary_with_hello(&rig, "roles-consumer", false).await;
+    let (mut provider, _provider_spawn, _provider_module, _) =
+        network_primary_with_hello(&rig, "roles-provider", false).await;
+    register(
+        &mut consumer,
+        hello_declaring(
+            "roles-consumer",
+            CapabilityDeclarations {
+                requires: vec![CapabilityRequirement {
+                    capability: CAPABILITY.into(),
+                    need: CapabilityNeed::Required,
+                }],
+                provides: Vec::new(),
+                must_never_reach: Vec::new(),
+            },
+        ),
+    )
+    .await;
+    let before = verdict();
+    assert!(
+        before.is_some_and(|verdict| verdict != CapabilityVerdict::Provided),
+        "no module provides the capability yet: {before:?}"
+    );
+    let (release, holder) = hold_launch_record(consumer_module);
+    register(
+        &mut provider,
+        hello_declaring(
+            "roles-provider",
+            CapabilityDeclarations {
+                requires: Vec::new(),
+                provides: vec![CAPABILITY.into()],
+                must_never_reach: Vec::new(),
+            },
+        ),
+    )
+    .await;
+    assert_eq!(
+        verdict(),
+        before,
+        "no recompute can finish while a launch record is held"
+    );
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    tokio::time::timeout(PROMPT, async {
+        while verdict() != Some(CapabilityVerdict::Provided) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the deadline loop must finish the skipped recompute once the record frees");
+    drop((consumer, provider));
 }
 
 #[tokio::test]

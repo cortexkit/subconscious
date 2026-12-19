@@ -524,7 +524,7 @@ impl ControlHandler {
                 "catalog.update requires an active module registration owned by this connection",
             )?]);
         }
-        if let Ok((_, registrations)) = self.runtime_capability_snapshot() {
+        if let Ok(registrations) = self.registered_capability_modules() {
             log_duplicate_claim_events(
                 self.capability_evaluator
                     .duplicate_claims(DuplicateClaimSource::CatalogUpdate, &registrations),

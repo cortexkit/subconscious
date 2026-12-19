@@ -106,43 +106,72 @@ impl ControlHandler {
     }
 }
 
+/// First wait before the deadline loop retries a recompute that a locked
+/// launch record made it skip. Records are held only briefly, so the retry
+/// starts soon and backs off to [`CONTENDED_REFRESH_MAX_RETRY`].
+const CONTENDED_REFRESH_FIRST_RETRY: Duration = Duration::from_millis(5);
+const CONTENDED_REFRESH_MAX_RETRY: Duration = Duration::from_millis(50);
+
 impl ControlHandler {
     /// Wake at each candidate's own deadline so a stalled fresh exec emits its
     /// requirement event without depending on an operator polling a status command.
+    ///
+    /// The loop also finishes recomputes that a caller skipped because a
+    /// module's launch record was locked. It never waits on the record: it
+    /// retries on a short, bounded backoff until a recompute goes through.
     pub fn spawn_capability_deadline_loop(self: Arc<Self>) {
         let handler = Arc::downgrade(&self);
         let evaluator = self.capability_evaluator.clone();
         tokio::spawn(async move {
             loop {
                 evaluator.wait_for_change_or_deadline().await;
-                let Some(handler) = handler.upgrade() else {
-                    break;
-                };
-                handler.refresh_capability_requirements();
+                let mut retry = CONTENDED_REFRESH_FIRST_RETRY;
+                loop {
+                    let Some(handler) = handler.upgrade() else {
+                        return;
+                    };
+                    if handler.try_refresh_capability_requirements() {
+                        break;
+                    }
+                    drop(handler);
+                    tokio::time::sleep(retry).await;
+                    retry = (retry * 2).min(CONTENDED_REFRESH_MAX_RETRY);
+                }
             }
         });
     }
 }
 
 impl ControlHandler {
-    pub(super) fn runtime_capability_snapshot(
+    /// Each supervised module's lifecycle state, read without waiting on its
+    /// launch record. `Ok(None)` when any record is locked right now.
+    ///
+    /// Recomputes run inline on connection readers: after a HELLO has already
+    /// queued its HELLO_ACK, and for a module's own `catalog.update`. Waiting
+    /// there on a held record would also hold up every later request on that
+    /// connection, including the module's own requests that must answer
+    /// `busy` at once while its record is held.
+    fn runtime_capability_modules(&self) -> Result<Option<Vec<RuntimeModule>>, RouterError> {
+        let mut runtime = Vec::new();
+        for module in self.supervisor.list() {
+            let lifecycle = module.try_lifecycle().map_err(|err| {
+                RouterError::backend(0, 0, format!("failed to read capability status: {err}"))
+            })?;
+            let Some((state, enabled)) = lifecycle else {
+                return Ok(None);
+            };
+            runtime.push(RuntimeModule {
+                module_id: module.module_id().to_string(),
+                state,
+                enabled,
+            });
+        }
+        Ok(Some(runtime))
+    }
+
+    pub(super) fn registered_capability_modules(
         &self,
-    ) -> Result<(Vec<RuntimeModule>, Vec<RegisteredModule>), RouterError> {
-        let runtime = self
-            .supervisor
-            .list()
-            .into_iter()
-            .map(|module| {
-                let status = module.status().map_err(|err| {
-                    RouterError::backend(0, 0, format!("failed to read capability status: {err}"))
-                })?;
-                Ok(RuntimeModule {
-                    module_id: status.module_id,
-                    state: status.state,
-                    enabled: status.enabled,
-                })
-            })
-            .collect::<Result<Vec<_>, RouterError>>()?;
+    ) -> Result<Vec<RegisteredModule>, RouterError> {
         // Include every registration, published or not. The capability
         // evaluator counts a module as providing its capabilities as soon as it
         // has registered, even before `catalog.list` shows it, so a HELLO in
@@ -155,15 +184,14 @@ impl ControlHandler {
                 format!("failed to list capability registrations: {err}"),
             )
         })?;
-        let registrations = registrations
+        Ok(registrations
             .into_iter()
             .map(|registration| RegisteredModule {
                 module_id: registration.manifest.module_id,
                 module_version: registration.manifest.module_version,
                 capabilities: registration.manifest.capabilities,
             })
-            .collect();
-        Ok((runtime, registrations))
+            .collect())
     }
 
     /// The capability side effects of a module becoming the active registration
@@ -198,20 +226,56 @@ impl ControlHandler {
         self.supervisor.set_swap_promotion_observer(observer);
     }
 
+    /// Recompute the requirement verdicts now, or, when a module's launch
+    /// record is locked, leave the recompute to the capability deadline loop.
+    /// Never waits on a launch record.
     pub fn refresh_capability_requirements(&self) {
-        match self.runtime_capability_snapshot() {
-            Ok((runtime, registrations)) => {
-                let events = self
-                    .capability_evaluator
-                    .evaluate_now(&runtime, &registrations);
-                if !events.is_empty() {
-                    self.catalog_readiness_revision
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                }
-                log_requirement_events(events, &self.daemon_shutdown);
-            }
-            Err(err) => warn!(error = %err, "failed to recompute capability requirements"),
+        if !self.try_refresh_capability_requirements() {
+            self.capability_evaluator.wake_deadline_loop();
         }
+    }
+
+    /// Recompute the requirement verdicts unless a module's launch record is
+    /// locked. Returns false only when the recompute was skipped for that
+    /// reason; a failed read is logged and counts as done, as before.
+    ///
+    /// A skipped recompute still withdraws every `provided` verdict whose
+    /// provider is no longer registered, so a capability that went away does
+    /// not read as provided until the retry.
+    fn try_refresh_capability_requirements(&self) -> bool {
+        let runtime = match self.runtime_capability_modules() {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                warn!(error = %err, "failed to recompute capability requirements");
+                return true;
+            }
+        };
+        let registrations = match self.registered_capability_modules() {
+            Ok(registrations) => registrations,
+            Err(err) => {
+                warn!(error = %err, "failed to recompute capability requirements");
+                return true;
+            }
+        };
+        let Some(runtime) = runtime else {
+            if self
+                .capability_evaluator
+                .withdraw_unbacked_provided(&registrations)
+            {
+                self.catalog_readiness_revision
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            return false;
+        };
+        let events = self
+            .capability_evaluator
+            .evaluate_now(&runtime, &registrations);
+        if !events.is_empty() {
+            self.catalog_readiness_revision
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        log_requirement_events(events, &self.daemon_shutdown);
+        true
     }
 
     /// Why a registered module is not accepting new route binds, or `None` when

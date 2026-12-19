@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.12
+
+- A held launch record no longer stalls a module's connection through capability recomputes. A HELLO queues its HELLO_ACK and then recomputes capability verdicts, and `catalog.update` recomputes inline as well. Both read every supervised module's launch record with a waiting lock, and the connection reads no further frame until they finish. When a record was held at that moment, a module's next request (such as `scope.sync`) went unanswered instead of getting `busy`, and a CI test timed out after 10 s. Recomputes now read launch records without waiting. If one is locked, the recompute is skipped and the capability deadline loop retries it on a short backoff until it goes through. A skipped recompute withdraws any `provided` verdict whose provider is no longer registered, so that verdict reads as a retryable unprovided rather than a stale `provided`. `catalog.update` and the configuration preview read only registrations for their duplicate-claim checks and no longer touch launch records.
+
 ## 0.68.11
 
 - Serve `supervisor.stop_for_update` and list it in `subc_ops`. It stops the module like `supervisor.set_enabled` with `enabled: false`, under the same approval, and opens an update window (default 10 minutes, at most 30). While the window is open, `route.open` refusals for the module carry `expected_back: true`, `reason: "updating"` and `until_ms`. Any successful start, enable or plain stop ends the window. At its deadline the module stays stopped, refusals say `expected_back: false` again, and the daemon logs one warning naming the module. The window is kept in memory only, so a daemon restart drops it. `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms` while it is open. Requires subc-control 0.52.5.

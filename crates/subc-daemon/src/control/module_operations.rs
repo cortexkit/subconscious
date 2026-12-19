@@ -1284,6 +1284,18 @@ impl ControlHandler {
                 "HELLO registration_channel is false despite the approved channel declaration; registration remains admitted");
         }
 
+        #[cfg(test)]
+        {
+            let pause = self
+                .hello_after_ack_pause
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some((reached, release)) = pause {
+                let _ = reached.send(());
+                let _ = release.recv();
+            }
+        }
         self.apply_registration_capabilities(&registration);
 
         self.supervisor

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.17
+
+- Settings schemas may give an integer or number duration or byte count its unit with the `x-ck-unit` display hint (`"ms"`, `"s"`, `"min"`, `"h"`, `"d"` beside `x-ck-kind: "duration"`; `"bytes"`, `"KiB"`, `"MiB"`, `"GiB"` beside `x-ck-kind: "bytes"`), through subc-config 0.2.12. `config.schema` serves it unchanged; anywhere else the declaration is refused as `schema_invalid`.
+
 ## 0.68.16
 
 - Settings schemas may mark a string setting as a schedule (`x-ck-kind: "schedule"`), through subc-config 0.2.11. An edit with a schedule the module can't run is refused as `value_invalid` with the problem in plain words, for example "must be a valid schedule: day-of-week must be between 0 and 7". The refusal's `settings_field` rule name is left out, as for other rules without a wire name.

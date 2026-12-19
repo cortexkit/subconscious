@@ -100,6 +100,14 @@ let apps present tables and pickers and filter settings by technical level:
   a fallback ladder of models or runners. The Settings form shows reorder controls
   only for such lists. Absent means the order carries no meaning: apps keep the
   stored order when saving and show no reorder controls.
+- `x-ck-unit` says what one step of a plain number means, so apps can show
+  `600000` with `"ms"` as 10 minutes. It is allowed only on a leaf whose `type` is
+  the single string `"integer"` or `"number"` and which has `x-ck-kind: "duration"`
+  (units `"ms"`, `"s"`, `"min"`, `"h"`, `"d"`) or `x-ck-kind: "bytes"` (units
+  `"bytes"`, `"KiB"`, `"MiB"`, `"GiB"`). A unit from the other kind's set, a string
+  or multi-type setting, a group, array or map, a union or one of its branches, and a
+  node with titled `oneOf` values are refused. A bytes setting without a unit still
+  means bytes.
 - `x-ck-level` sets the minimum technical level for showing a setting: `"simple"`,
   `"advanced"`, or `"expert"`, in increasing order. Put it on a named property of
   an object, including a grouping object or a whole array, tagged union, dynamic map,
@@ -234,9 +242,10 @@ Supported assertions include `type`, `enum`, `const`, `oneOf`, `anyOf`, `allOf`,
 lengths and regex patterns, numeric ranges, object properties, patterns, names, sizes and required
 keys, and array items, prefix items, lengths and uniqueness. Boolean subschemas and acyclic local
 JSON Pointer `$ref`s are supported. Unsupported keywords refuse the schema at the keyword's path.
-Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`, `x-ck-key-kind`,
-`x-ck-path`, `x-ck-ordered`, `x-ck-fleet`, or `x-ck-level` inside the opaque schema. `x-ck-level`
-and `x-ck-fleet` are allowed on the opaque setting itself.
+Do not put `x-ck-kind`, `x-ck-unit`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`,
+`x-ck-key-kind`, `x-ck-path`, `x-ck-ordered`, `x-ck-fleet`, or `x-ck-level` inside the opaque
+schema. `x-ck-level` and `x-ck-fleet` are allowed on the opaque setting itself; `x-ck-unit` is
+refused there too, since an opaque setting is neither a duration nor a byte count.
 
 `x-ck-bound` restricts only workspace and project writes. Each is compared against the effective
 value from lower layers, or the schema default if no lower layer supplied a value. An optional

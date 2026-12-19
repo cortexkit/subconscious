@@ -24,6 +24,7 @@
       }
     },
     "x-ck-kind": { "enum": ["credential_ref", "model_ref", "project_ref", "path", "duration", "bytes", "percent", "json", "schedule"] },
+    "x-ck-unit": { "enum": ["ms", "s", "min", "h", "d", "bytes", "KiB", "MiB", "GiB"] },
     "x-ck-table": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" },
     "x-ck-key-kind": { "enum": ["model_ref", "project_ref"] },
     "x-ck-path": { "enum": ["folder", "file"] },

@@ -1709,6 +1709,10 @@ async fn config_settings_vectors_match_real_handler_bytes() {
                                 "type":"string","description":"A model to try.",
                                 "x-ck-required":false,"x-ck-kind":"model_ref"
                             }
+                        },
+                        "idle_timeout":{
+                            "type":"integer","description":"Close an idle session after this long.",
+                            "default":600000,"x-ck-kind":"duration","x-ck-unit":"ms"
                         }
                     }
                 }),
@@ -1739,8 +1743,47 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     assert_eq!(fields["default_model"]["x-ck-kind"], "model_ref");
     assert_eq!(fields["workspace_folders"]["items"]["x-ck-path"], "folder");
     assert_eq!(fields["model_ladder"]["x-ck-ordered"], true);
+    assert_eq!(fields["idle_timeout"]["x-ck-unit"], "ms");
     samples.push(("schema-display-hints.request.json".into(), body));
     samples.push(("schema-display-hints.reply.json".into(), reply));
+
+    // A unit is admitted only beside a numeric duration or byte count, so a
+    // duration written as text is refused at the setting that carries it.
+    let unit_rig = SettingsRig::new();
+    let unit_on_text = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object","unevaluatedProperties":false,
+        "x-ck-layers":["user"],"x-ck-apply":"live",
+        "properties":{"idle_timeout":{
+            "type":"string","description":"Close an idle session after this long.",
+            "default":"10m","x-ck-kind":"duration","x-ck-unit":"min"
+        }}
+    });
+    let error = unit_rig
+        .owner
+        .declare(
+            ConnectionId::new(16),
+            "sample-display-hints",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                unit_on_text.clone(),
+                unit_rig
+                    .root
+                    .join("cortexkit/sample-display-hints.jsonc")
+                    .to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "schema_invalid");
+    assert_eq!(error.detail, "sample-display-hints: /idle_timeout");
+    samples.push((
+        "schema-display-hints-refusals.json".into(),
+        json!({"unit_on_text":{
+            "schema":unit_on_text,
+            "refusal":{"code":error.code,"detail":error.detail}
+        }}),
+    ));
 
     let levels_rig = SettingsRig::new();
     let backends = [("local", "directory"), ("remote", "endpoint")].map(|(mode, key)| {

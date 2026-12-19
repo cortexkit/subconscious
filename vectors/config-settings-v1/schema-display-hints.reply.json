@@ -15,6 +15,18 @@
           "workspace"
         ]
       },
+      "idle_timeout": {
+        "default": 600000,
+        "description": "Close an idle session after this long.",
+        "type": "integer",
+        "x-ck-apply": "live",
+        "x-ck-kind": "duration",
+        "x-ck-layers": [
+          "user",
+          "workspace"
+        ],
+        "x-ck-unit": "ms"
+      },
       "model_ladder": {
         "default": [
           "sample/standard"
@@ -118,5 +130,5 @@
       "workspace"
     ]
   },
-  "schema_digest": "sha256:ac66e451faf3e2ae8685b93f98b87ab591e9b07b08c42ad971efce6c8f909211"
+  "schema_digest": "sha256:84738a278de7243b2bd039612816d86152ec24e1465179aed9413d6a0bd052c0"
 }

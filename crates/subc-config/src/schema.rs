@@ -498,6 +498,7 @@ fn normalize(
     }
     let policy = Value::Object(node.clone());
     validate_vocabulary(&policy, path)?;
+    validate_unit(&policy, parent, path)?;
     if !opaque {
         titled_values::check_declaration(&policy, path)?;
         validate_display_hints(&policy, path)?;
@@ -699,6 +700,31 @@ fn node_has_open_map(node: &Value) -> bool {
 /// The only `patternProperties` key a map with `x-ck-key-kind: "project_ref"`
 /// may declare: the exact form of a project id.
 const PROJECT_KEY_PATTERN: &str = "^pj-[0-9a-f]{16}$";
+
+/// `x-ck-unit` tells the Settings app what one step of a plain number means,
+/// so `600000` with `"ms"` can be shown as 10 minutes. It only describes a
+/// single-typed numeric leaf whose kind is `duration` or `bytes`, and each kind
+/// has its own units. A union branch, a node with `oneOf`, or any other node
+/// may not carry it. Opaque JSON settings are always refused here, because
+/// their kind is `json`.
+fn validate_unit(node: &Value, parent: Option<&Value>, path: &str) -> Result<(), Refusal> {
+    let Some(unit) = node.get("x-ck-unit") else {
+        return Ok(());
+    };
+    let units: &[&str] = match node["x-ck-kind"].as_str() {
+        Some("duration") => &["ms", "s", "min", "h", "d"],
+        Some("bytes") => &["bytes", "KiB", "MiB", "GiB"],
+        _ => return Err(schema_error(path)),
+    };
+    if !unit.as_str().is_some_and(|unit| units.contains(&unit))
+        || !matches!(node["type"].as_str(), Some("integer" | "number"))
+        || node.get("oneOf").is_some()
+        || parent.is_some_and(|parent| parent.get("oneOf").is_some())
+    {
+        return Err(schema_error(path));
+    }
+    Ok(())
+}
 
 fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
     if (node.get("x-ck-table").is_some() || node.get("x-ck-key-kind").is_some())
@@ -2978,6 +3004,153 @@ mod tests {
         union["type"] = json!(["string", "boolean"]);
         union["x-ck-ordered"] = json!(true);
         display_refused_at(display_schema(json!({"ladder":union})), "/ladder");
+    }
+
+    fn with_unit(kind: &str, json_type: &str, unit: &str) -> Value {
+        let mut node = field(json_type, json!(600));
+        node["x-ck-kind"] = json!(kind);
+        node["x-ck-unit"] = json!(unit);
+        node
+    }
+
+    const DURATION_UNITS: [&str; 5] = ["ms", "s", "min", "h", "d"];
+    const BYTES_UNITS: [&str; 4] = ["bytes", "KiB", "MiB", "GiB"];
+
+    #[test]
+    fn display_hints_unit_accepts_every_unit_of_its_kind_and_keeps_values_and_digest_meaning() {
+        let kinds = [
+            ("duration", &DURATION_UNITS[..]),
+            ("bytes", &BYTES_UNITS[..]),
+        ];
+        for (kind, units) in kinds {
+            for unit in units {
+                for json_type in ["integer", "number"] {
+                    let node = with_unit(kind, json_type, unit);
+                    let admitted = schema(json!({"limit": node.clone()}));
+                    assert_eq!(
+                        admitted.normalized()["properties"]["limit"]["x-ck-unit"],
+                        *unit,
+                        "{kind} {json_type} {unit}"
+                    );
+                    admitted
+                        .validate_layer(Layer::User, &json!({"limit": 7}), &context())
+                        .unwrap();
+                    let mut plain = node;
+                    plain.as_object_mut().unwrap().remove("x-ck-unit");
+                    assert_ne!(
+                        admitted.digest().unwrap(),
+                        schema(json!({"limit": plain})).digest().unwrap(),
+                        "the digest covers {kind} {unit}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn display_hints_unit_refuses_a_unit_from_the_other_kind() {
+        for (kind, units) in [
+            ("duration", &BYTES_UNITS[..]),
+            ("bytes", &DURATION_UNITS[..]),
+        ] {
+            for unit in units {
+                let node = with_unit(kind, "integer", unit);
+                display_refused_at(display_schema(json!({"limit": node})), "/limit");
+            }
+        }
+        for unit in ["minutes", "MB", "", "MS"] {
+            let node = with_unit("duration", "integer", unit);
+            display_refused_at(display_schema(json!({"limit": node})), "/limit");
+        }
+        let mut numeric = with_unit("duration", "integer", "ms");
+        numeric["x-ck-unit"] = json!(1000);
+        display_refused_at(display_schema(json!({"limit": numeric})), "/limit");
+    }
+
+    #[test]
+    fn display_hints_unit_requires_a_duration_or_bytes_kind() {
+        let mut bare = field("integer", json!(600));
+        bare["x-ck-unit"] = json!("ms");
+        display_refused_at(display_schema(json!({"limit": bare})), "/limit");
+        for kind in ["percent", "model_ref"] {
+            let node = with_unit(kind, "integer", "ms");
+            display_refused_at(display_schema(json!({"limit": node})), "/limit");
+        }
+    }
+
+    #[test]
+    fn display_hints_unit_requires_a_single_numeric_type() {
+        for kind in ["duration", "bytes"] {
+            let unit = if kind == "duration" { "s" } else { "KiB" };
+            let mut text = with_unit(kind, "string", unit);
+            text["default"] = json!("10");
+            let mut union = with_unit(kind, "integer", unit);
+            union["type"] = json!(["integer", "string"]);
+            let mut list = with_unit(kind, "array", unit);
+            list["default"] = json!([]);
+            list["items"] = field("integer", json!(1));
+            let mut group = object(json!({"value": field("integer", json!(1))}));
+            group["x-ck-kind"] = json!(kind);
+            group["x-ck-unit"] = json!(unit);
+            let mut map = display_map("^[a-z]+$");
+            map["x-ck-kind"] = json!(kind);
+            map["x-ck-unit"] = json!(unit);
+            for node in [text, union, list, group, map] {
+                display_refused_at(display_schema(json!({"limit": node})), "/limit");
+            }
+        }
+    }
+
+    #[test]
+    fn display_hints_unit_refuses_union_branches_but_not_their_fields() {
+        let mut short_kind = field("string", json!("short"));
+        short_kind["const"] = json!("short");
+        let mut long_kind = field("string", json!("long"));
+        long_kind["const"] = json!("long");
+        let mut short = object(json!({"kind": short_kind}));
+        short["required"] = json!(["kind"]);
+        let mut long = object(json!({
+            "kind": long_kind,
+            "wait": with_unit("duration", "integer", "min")
+        }));
+        long["required"] = json!(["kind"]);
+        let union = json!({"oneOf": [short.clone(), long.clone()], "default": {"kind": "short"}});
+        let admitted = schema(json!({"timeout": union.clone()}));
+        assert_eq!(
+            admitted.normalized()["properties"]["timeout"]["oneOf"][1]["properties"]["wait"]
+                ["x-ck-unit"],
+            "min"
+        );
+
+        let mut branch = short;
+        branch["x-ck-kind"] = json!("duration");
+        branch["x-ck-unit"] = json!("ms");
+        let refused = json!({"oneOf": [branch, long], "default": {"kind": "short"}});
+        display_refused_at(display_schema(json!({"timeout": refused})), "/timeout");
+
+        let mut marked = union;
+        marked["x-ck-kind"] = json!("duration");
+        marked["x-ck-unit"] = json!("ms");
+        display_refused_at(display_schema(json!({"timeout": marked})), "/timeout");
+
+        let mut titled = with_unit("duration", "integer", "s");
+        titled["oneOf"] = json!([{"const": 30, "title": "Short"}, {"const": 600, "title": "Long"}]);
+        display_refused_at(display_schema(json!({"timeout": titled})), "/timeout");
+    }
+
+    #[test]
+    fn display_hints_unit_is_refused_on_and_inside_opaque_settings() {
+        let mut opaque = field("object", json!({}));
+        opaque["x-ck-kind"] = json!("json");
+        let mut leaf = opaque.clone();
+        leaf["x-ck-unit"] = json!("ms");
+        display_refused_at(display_schema(json!({"opaque": leaf})), "/opaque");
+        let mut inner = opaque;
+        inner["properties"] = json!({"wait": {"type": "integer", "x-ck-unit": "ms"}});
+        display_refused_at(
+            display_schema(json!({"opaque": inner})),
+            "/opaque/properties/wait/x-ck-unit",
+        );
     }
 
     fn with_level(mut node: Value, level: &str) -> Value {

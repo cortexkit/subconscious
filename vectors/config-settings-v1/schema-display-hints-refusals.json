@@ -1,0 +1,26 @@
+{
+  "unit_on_text": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-display-hints: /idle_timeout"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "idle_timeout": {
+          "default": "10m",
+          "description": "Close an idle session after this long.",
+          "type": "string",
+          "x-ck-kind": "duration",
+          "x-ck-unit": "min"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  }
+}

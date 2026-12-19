@@ -23,7 +23,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-new-sessions.request.json` | Read the invented module whose field applies to new sessions |
 | `schema-new-sessions.reply.json` | A `live` schema holding a field declared `x-ck-apply: new_sessions` |
 | `schema-display-hints.request.json` | Read the invented module whose schema describes a table and pickers |
-| `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, an array of folder paths, and an ordered model ladder |
+| `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, an array of folder paths, an ordered model ladder, and an integer duration whose `x-ck-unit` is `ms` |
+| `schema-display-hints-refusals.json` | A declaration refused for an `x-ck-unit` on a duration written as text |
 | `schema-setting-levels.request.json` | Read the invented module whose settings have technical levels |
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-safety-marks.request.json` | Read the built-in daemon schema |

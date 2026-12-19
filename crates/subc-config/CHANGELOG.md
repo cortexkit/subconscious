@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13
+
+- A `schedule` setting that holds only white space now reads as off, like `""`, matching how white space around a cron expression is already allowed. A number too large for a 32-bit unsigned integer (for example the step in `*/4294967296`) is now refused as `value_invalid` ("has a number too large to use") instead of being read as the largest such number, so every value accepted here parses the same way in a module's scheduler.
+
 ## 0.2.12
 
 - Admit the `x-ck-unit` settings display hint, which says what one step of a plain number means so the Settings app can show `600000` with `"ms"` as 10 minutes. It is allowed only on a leaf whose `type` is the single string `"integer"` or `"number"`: with `x-ck-kind: "duration"` the unit is one of `"ms"`, `"s"`, `"min"`, `"h"`, `"d"`, and with `x-ck-kind: "bytes"` one of `"bytes"`, `"KiB"`, `"MiB"`, `"GiB"` (a bytes setting without a unit still means bytes). A unit from the other kind's set, any other kind or no kind, a string or multi-type setting, a group, array or map, a union or one of its branches, a node with titled `oneOf` values, and an opaque JSON setting or any node inside one are refused as `schema_invalid` at the offending path. Value validation, layer merging, approval semantics and review text don't change; the schema digest covers the hint like the other annotations. Schemas that don't use it keep their digests.

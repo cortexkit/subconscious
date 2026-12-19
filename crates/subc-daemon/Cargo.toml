@@ -69,7 +69,7 @@ cortexkit-fleet-records = "0.2.0"
 semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
-subc-config = { path = "../subc-config", version = "0.2.12" }
+subc-config = { path = "../subc-config", version = "0.2.13" }
 subc-control = { path = "../subc-control", version = "0.52.5" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.4" }
 subc-os = { path = "../subc-os", version = "0.1.73", features = ["tokio"] }

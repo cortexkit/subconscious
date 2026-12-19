@@ -1,6 +1,6 @@
 //! Values of a setting marked `x-ck-kind: "schedule"`.
 //!
-//! A schedule is either `""`, meaning off, or a cron expression of exactly five
+//! A schedule is either empty (`""`, or only white space), meaning off, or a cron expression of exactly five
 //! fields, read in the computer's local time:
 //! `minute hour day-of-month month day-of-week`. The accepted form is kept
 //! small so that every value accepted here is one a module's scheduler can
@@ -26,7 +26,9 @@ const MONTH_DAYS: [u32; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 /// without repeating the submitted text, since a refusal never carries the
 /// refused value.
 pub(super) fn check(text: &str) -> Result<(), String> {
-    if text.is_empty() {
+    // Only white space is off too, as surrounding white space around a cron
+    // expression is already allowed.
+    if text.trim().is_empty() {
         return Ok(());
     }
     let fields: Vec<&str> = text.split_whitespace().collect();
@@ -104,15 +106,16 @@ fn bounded(text: &str, name: &str, low: u32, high: u32) -> Result<u32, String> {
     Ok(n)
 }
 
-/// Plain ASCII digits. A number too large for `u32` reads as `u32::MAX`, which
-/// is outside every field's bounds and still a valid (if useless) step.
+/// Plain ASCII digits that fit in `u32`. A larger number is refused rather than
+/// read as some other value, so a scheduler that parses the same text agrees.
 fn number(text: &str, name: &str) -> Result<u32, String> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
             "{name} may hold only numbers, *, ranges like 1-5, steps like */15 and commas"
         ));
     }
-    Ok(text.parse().unwrap_or(u32::MAX))
+    text.parse()
+        .map_err(|_| format!("{name} has a number too large to use"))
 }
 
 #[cfg(test)]
@@ -151,7 +154,6 @@ mod tests {
             ("0 2 * *", fields.to_owned()),
             ("0 2 * * * *", fields.to_owned()),
             ("@daily", fields.to_owned()),
-            ("   ", fields.to_owned()),
             ("0 2 * * MON", syntax("day-of-week")),
             ("0 0 1 JAN *", syntax("month")),
             ("60 * * * *", "minute must be between 0 and 59".to_owned()),
@@ -167,9 +169,17 @@ mod tests {
             ),
             (
                 "0 0 * * 99999999999",
-                "day-of-week must be between 0 and 7".to_owned(),
+                "day-of-week has a number too large to use".to_owned(),
             ),
             ("*/0 * * * *", "minute step must be at least 1".to_owned()),
+            (
+                "*/4294967296 * * * *",
+                "minute has a number too large to use".to_owned(),
+            ),
+            (
+                "99999999999 * * * *",
+                "minute has a number too large to use".to_owned(),
+            ),
             (
                 "5-1 * * * *",
                 "minute range must go from low to high".to_owned(),

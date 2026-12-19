@@ -645,8 +645,17 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
         write!(out, "; {outcome}")?;
         if let Some(code) = &result.code {
             write!(out, " {code}")?;
-            if result.outcome == ModuleFixOutcome::Refused && code == "plan_changed" {
-                write!(out, " (run `ck doctor` again)")?;
+            if result.outcome == ModuleFixOutcome::Refused {
+                match code.as_str() {
+                    "plan_changed" => write!(out, " (run `ck doctor` again)")?,
+                    // Module fixes are confirmed only through the system's own
+                    // prompt; a computer without one can't approve them here.
+                    "no_presence_prompt" => write!(
+                        out,
+                        " (this computer can't show a Touch ID, Windows Hello or password prompt to approve it; do the fix steps by hand)"
+                    )?,
+                    _ => {}
+                }
             }
         }
     }

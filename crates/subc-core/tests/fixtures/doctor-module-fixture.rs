@@ -352,6 +352,7 @@ fn fix(scenario: &Scenario, id: &str, digest: &str) {
         "failed" => emit(FixOutput::failed("repair_failed").unwrap()),
         "refused" | "module_running" => emit(FixOutput::refused("module_running").unwrap()),
         "plan_changed" => emit(FixOutput::refused("plan_changed").unwrap()),
+        "no_presence_prompt" => emit(FixOutput::refused("no_presence_prompt").unwrap()),
         other => panic!("unknown fix scenario: {other}"),
     }
 }

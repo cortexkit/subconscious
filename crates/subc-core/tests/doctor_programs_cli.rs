@@ -757,6 +757,22 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
 }
 
 #[test]
+fn doctor_explains_a_fix_refused_for_lack_of_an_os_prompt() {
+    let mut rig = Rig::new();
+    rig.program("safe", json!({"fix": "no_presence_prompt"}));
+    let mut tty = Tty::start(&rig.command(&["doctor", "--fix"]));
+    tty.expect(FIX_PROMPT, 1);
+    tty.send("yes\n");
+    let (stdout, _) = tty.finish(1);
+    assert!(
+        stdout.contains(
+            "Module fix module.failed [safe]: applied; refused no_presence_prompt (this computer can't show a Touch ID, Windows Hello or password prompt to approve it; do the fix steps by hand)"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn doctor_plain_fix_prompt_labels_a_risky_fix() {
     let mut rig = Rig::new();
     let program = rig.program("risky", json!({"risky": true, "record_fix": true}));

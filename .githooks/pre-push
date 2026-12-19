@@ -269,6 +269,19 @@ if command -v gh >/dev/null 2>&1; then
   #         = 24h + 23h57m ~= 48h       ->  48h no longer cleared it; 72h does,
   #           with room for one dropped run
   #
+  # Measured 2026-12-19 over 12-04..12-18, the same three repos. No run was
+  # dropped: each repo got one delivery a day. The delay climbed again to about
+  # 20h, then fell back:
+  #   subconscious  `17 3`  12-05 +8h56m, 12-11 +16h31m, 12-15 +20h08m,
+  #                         12-16 +11h17m, 12-18 +6h32m
+  #   cerebellum    `17 4`  12-05 +9h04m, 12-11 +16h38m, 12-15 +20h06m,
+  #                         12-16 +11h07m, 12-18 +6h17m
+  #   fusiform      `0 6`   12-05 +8h56m, 12-11 +16h41m, 12-15 +19h45m,
+  #                         12-16 +10h30m, 12-18 +5h48m
+  # The longest gap between two deliveries since 12-04 was 27h49m. Across the
+  # last 60 runs it is still the 12-02..12-04 drop, 31h42m to 32h19m.
+  # 24h + 20h08m + one dropped day (24h) = 68h, so 72h still clears it.
+  #
   # Measured 2026-12-05 over 11-28..12-05, the same three repos. The delay
   # climbed day by day to almost 24h. Then one daily run never happened: the
   # 12-04 delivery is either the 3 December run at about +25h or the 4 December

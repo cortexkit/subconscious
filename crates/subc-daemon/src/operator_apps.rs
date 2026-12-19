@@ -36,8 +36,9 @@ pub const PHONE_OPERATOR_ENABLED: bool = false;
 pub(crate) const EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) const BIND_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// No release is admitted until an enabling release replaces this sentinel.
-pub const RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+/// TEST BUILD ONLY, never merged or placed on either Mac: admits the private Alfonso
+/// Desktop 0.1.1 VM build on the clean macOS VM. Shipping daemons keep the sentinel.
+pub const RELEASE_FLOOR: Version = Version::new(0, 1, 1);
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {

@@ -43,7 +43,7 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    operation and the requesting process. With the default, `"log"`, it logs
    that a prompt would have been shown and proceeds. Some operations, such as
    in-place daemon upgrade, always enforce. The live `confirm_module_control`
-   setting can also require the system prompt regardless of the legacy mode
+   setting can also require Verify it's you regardless of the legacy mode
    (see [Module-control approval](#module-control-approval)). Tests:
    `privileged_operator_prompt_defaults_to_log_and_accepts_both_modes` (`crates/subc-daemon/src/daemon_config.rs`),
    `privileged_restart_approval_holds_dispatch_until_provider_approves` (`crates/subc-daemon/src/operator_confirm/tests.rs`) and
@@ -222,8 +222,8 @@ and watch-frame samples.
 When `confirm_module_control` is `true`, `supervisor.restart`,
 `supervisor.set_enabled` (in either direction), `supervisor.stop_for_update`,
 `supervisor.swap`,
-`supervisor.reload`, and applying either form of rescan require the computer's
-operator prompt or a grant on the calling connection. Neither rescan preview
+`supervisor.reload`, and applying either form of rescan require Verify it's you
+on the computer or a grant on the calling connection. Neither rescan preview
 needs approval. Other privilege and admission checks still apply; a grant does
 not let a stamped daemon apply a rescan.
 
@@ -714,11 +714,11 @@ array item; discriminated unions can be set or removed as whole values.
 on a stamped daemon. The terminal is not a trusted surface and a client's claim
 to have reviewed a diff grants no authority. Stamp approval is desktop-only.
 When approval is required for another plan, it needs a trusted desktop or phone
-review unless the entire change fits the OS prompt. A small plan must have one
+review unless the entire change fits the Verify it's you prompt. A small plan must have one
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use the interactive OS prompt alone. Stamp, ordinary unstamp, rollback,
+use Verify it's you alone. Stamp, ordinary unstamp, rollback,
 declaration changes and program changes are never small. Recovery unstamp is
 the exception, using the fixed sentence “Config files become authoritative again”. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
@@ -730,7 +730,7 @@ declined approval and unanswered cards return `approval_declined`. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 
 The default `settings_changes: "prompt_loosening"` lets an attested desktop
-channel skip the presence prompt for a change that only tightens rules. Each
+channel skip Verify it's you for a change that only tightens rules. Each
 changed existing leaf must have an `x-ck-bound` schema hint and move in its
 direction from both the last approved effective value and the active effective
 value if they differ: `raise_only` allows a value at least as high, `lower_only`
@@ -742,7 +742,7 @@ a current value keeps the usual approval requirements. `config.plan` and
 `config.plan_get` can report `tightening_only: true` outside the approval digest.
 The flag describes the change, not whether the caller can apply without a
 prompt. For an eligible request from the trusted desktop, the daemon checks
-eligibility again at apply and skips the presence prompt. It records
+eligibility again at apply and skips Verify it's you. It records
 `presence_skipped: "tightening_only"` alongside the `attested_desktop` channel
 in retained history and status. Pruned history does not keep the presence
 reason. No other channel gets the tightening-only exception.
@@ -1279,7 +1279,7 @@ or one that no longer extends its stamped checkpoint, is refused with
 
 The digest is an ordinary configuration plan digest. Apply it with
 `ck config apply <digest>`. On stamped installs, follow the existing configuration
-review process. On unstamped installs, apply requires interactive OS presence;
+review process. On unstamped installs, apply requires Verify it's you on the computer;
 the module-facing `operator.confirm` operation is unchanged. A pending reply
 means the pin has not changed: the vault keeps signing with the old key until
 `policy_root.get` reports the new pin. A direct `config.plan` edit targeting the
@@ -1479,9 +1479,9 @@ sealed bundle. It refuses `get-task-allow`, `disable-library-validation`, and
 `allow-dyld-environment-variables` entitlements even when set to false. Nested
 code must match the cdhash in its parent's seal. Use single-architecture nested
 executables and frameworks with one version so the seal can pin all of them.
-Only a new eligible build requests OS presence. Approval pins the cdhash, not
+Only a new eligible build asks you to verify it's you. Approval pins the cdhash, not
 the path. The build at `path` need not be the caller: the CLI can request
-trust too. The presence prompt names the app bundle path, requesting program
+trust too. The Verify it's you prompt names the app bundle path, requesting program
 and executable path, version, build time and first 16 hex digits of the code
 hash. It says "Only approve a build you just built or installed."
 An approval does not upgrade already-open connections. Their
@@ -1499,8 +1499,8 @@ or recognize trusted dev builds. There is no file fallback.
 #### Windows and Linux executable checksums
 
 On Windows choose `Alfonso.exe`, not the launcher. On Linux choose the app
-executable. The daemon opens the file and hashes the held bytes. The local
-presence prompt (Windows Hello or polkit) names the path, requesting program,
+executable. The daemon opens the file and hashes the held bytes. The Verify
+it's you prompt (Windows Hello or polkit) names the path, requesting program,
 size, version and build time when available, and the first 16 hex characters
 of the SHA-256. It ends with `Only approve a build you just built or installed`.
 The size and digest come from the held bytes. The version and build time are
@@ -1510,7 +1510,7 @@ A changed file requires a new approval. New approvals do not
 mark a process that was started directly: reopen with `ck app open alfonso-desktop`.
 
 On the first open of each trusted path and checksum after the daemon starts,
-the daemon verifies the launched image and asks through Windows Hello or
+the daemon verifies the launched image and asks you to verify it's you through Windows Hello or
 polkit before recognising the process as Alfonso Desktop. The prompt names the
 program path and shows the first 12 hex characters of its SHA-256. Approval
 lasts until the daemon restarts or the record is removed or changed. Opens of
@@ -1532,7 +1532,7 @@ file (case, or a different path to it that resolves the same way). Removal
 withdraws the approval at once, closes every daemon connection of a running
 launch it approved (reason `app_untrusted`, which ends the routes bound on
 them), and waits for an image handoff already in progress, not for a pending
-presence prompt. Removal cancels any pending approval. It does not stop the
+Verify it's you prompt. Removal cancels any pending approval. It does not stop the
 app. If the shorter list
 cannot be saved, the reply is `app_trust_store_unavailable`, but the
 withdrawal stands until the daemon restarts.
@@ -1638,8 +1638,8 @@ The daemon owns the prompt text. For `approve_for_computer`, it shows
 `Approve on the {count} computers listed in the app: {summary}`. For
 `screen_reader`, it shows `{summary}` or, if reuse is requested and allowed,
 `{summary}, and allow screen-reader actions in Alfonso Desktop for 15 minutes`.
-Each prompt adds `Requested by: Alfonso Desktop` on the next line. It uses the same local
-presence check as `ck app trust`: Touch ID or the Mac password, Windows Hello,
+Each prompt adds `Requested by: Alfonso Desktop` on the next line. It uses the same Verify
+it's you check as `ck app trust`: Touch ID or the Mac password, Windows Hello,
 or the polkit password dialog on Linux. It never uses a paired device.
 Without a polkit agent, Linux returns `operator_presence_unavailable`. Neither
 desktop trust nor a safety setting skips the prompt. Wait up to 290 seconds.
@@ -1861,7 +1861,7 @@ stored approvals intact for `config.show`.
 
 `daemon.shutdown_intent` is a client-originated channel-0 request with
 `{"intent":"restart"}`. It uses the same client admission as `supervisor.restart`
-without an operator prompt. Other or missing intents are refused with
+without asking you to verify it's you. Other or missing intents are refused with
 `invalid_params`. The reply contains `intent: "restart"` and a wall-clock
 `expires_at_ms` for display. The daemon itself measures the 120 seconds on a
 clock that keeps counting while the computer sleeps, and each accepted
@@ -1914,7 +1914,7 @@ An `operator.confirm` raised for a request that did not arrive over a paired
 device's route (a command run on this computer, a module's own confirmation)
 is asked in two places at once, and the first final answer decides it:
 
-1. **This computer**, through its local prompt provider (Touch ID, Windows
+1. **This computer**, through Verify it's you (Touch ID, Windows
    Hello, polkit), when it has one that can show a prompt. A computer with no
    person-facing session skips this place.
 2. **The person's paired devices**, when the ready `callosum` registration

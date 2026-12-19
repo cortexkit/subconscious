@@ -13,7 +13,7 @@
   ──────│     The two computers are connected. Nothing is shared yet: Studio PC can't use anything on          │──────  
     Devi│     this computer until you turn on a switch in its details.                                         │        
   ● Cort│                                                                                                      │        
-  ● iPho│     This computer has no system prompt, so your y was the confirmation.                              │        
+  ● iPho│     This computer can't show the Verify it's you prompt, so your y was the confirmation.             │        
   ○ test│                                                                                                      │        
         │                                                                                                      │        
         │                                                                                                      │        

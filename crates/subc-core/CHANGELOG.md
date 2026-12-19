@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.6
+
+- `ck` calls the computer's approval check "Verify it's you" in help, refusals and progress lines: `ck app trust` help, `ck setup operator-prompt` output, operator refusals, `ck hub join` refusals, `ck doctor --fix` ("this computer can't show the Verify it's you prompt"), `ck upgrade --undo` and the stack refusals. A check that ran but failed or went unanswered reads "<what didn't happen>. Verifying it's you didn't complete." Codes and JSON fields are unchanged. Built with subc-daemon 0.68.17, subc-presence 0.2.5, subc-config 0.2.12, subc-client-rs 0.52.11 and ck-ui 0.9.39.
+
 ## 0.25.5
 
 - `ck doctor --fix` explains a module fix refused with `no_presence_prompt`: the computer can't show a Touch ID, Windows Hello or password prompt to approve it, so the fix steps are done by hand. Module fixes are confirmed only through that prompt (cortexkit-doctor 0.6.0).

@@ -382,7 +382,7 @@ pub enum ApprovalChannel {
 impl ApprovalChannel {
     pub const fn description(self) -> &'static str {
         match self {
-            Self::OsPrompt => "OS prompt",
+            Self::OsPrompt => "Verify it's you",
             Self::PhoneCard => "phone card",
             Self::AttestedDesktop => "attested desktop",
             Self::UnverifiedDevelopmentDesktop => "development desktop (unverified)",
@@ -447,7 +447,7 @@ mod approval_channel_tests {
                 "development_placement",
                 "development placement (no approval)",
             ),
-            (ApprovalChannel::OsPrompt, "os_prompt", "OS prompt"),
+            (ApprovalChannel::OsPrompt, "os_prompt", "Verify it's you"),
             (ApprovalChannel::PhoneCard, "phone_card", "phone card"),
             (
                 ApprovalChannel::AttestedDesktop,

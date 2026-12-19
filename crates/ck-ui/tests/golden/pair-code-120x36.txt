@@ -24,8 +24,8 @@
   ──────│                                                                                                      │──────  
   20:49 │    y  They match    n  They don't match    esc  Cancel                                               │        
   20:41 │                                                                                                      │        
-  18:02 │   After y, this computer asks you to confirm.                                                        │        
-  11:31 │   If it has no system prompt, y itself is your confirmation.                                         │        
+  18:02 │   After y, this computer asks you to verify it's you.                                                │        
+  11:31 │   If it can't show the Verify it's you prompt, y itself is your confirmation.                        │        
   09:36 │   If no one answers, pairing stops in 1:47.                                                          │        
         │                                                                                                      │        
         ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯        

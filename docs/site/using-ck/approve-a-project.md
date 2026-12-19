@@ -27,7 +27,7 @@ ck projects list <workspace>
 
 ## Approve a folder
 
-You approve folders yourself, from your own terminal. An agent or a module can't approve one for you. Each approval asks for your computer's check: Touch ID or your password on macOS, Windows Hello or your password on Windows, or your password through polkit on Linux.
+You approve folders yourself, from your own terminal. An agent or a module can't approve one for you. Each approval asks you to verify it's you: Touch ID or your password on macOS, Windows Hello or your password on Windows, or your password through polkit on Linux.
 
 To add a new project and approve its folder in one step:
 
@@ -59,7 +59,7 @@ To withdraw an approval:
 ck projects unapprove <dir>
 ```
 
-Withdrawing an approval doesn't ask for Touch ID or your password.
+Withdrawing an approval doesn't ask you to verify it's you.
 
 Workspaces work the same way:
 

@@ -469,9 +469,9 @@ impl Session {
                 }),
             Err(RpcError::Refusal(Some(error), _)) if error.code == "unknown_control_op" => Ok(Grant::NotRequired),
             Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_DECLINED =>
-                Err(format!("The module-control check was declined. Rerun `{rerun}` to try again.")),
+                Err(format!("Nothing was changed. You declined the Verify it's you prompt. Rerun `{rerun}` to try again.")),
             Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE =>
-                Err(format!("This change needs the check on this computer, which isn't available here. Rerun `{rerun}` to try again.")),
+                Err(format!("Nothing was changed. Verifying it's you didn't complete. Rerun `{rerun}` to try again.")),
             Err(error) => Err(format!("Could not authorize module control: {}", error.text())),
         };
         match result {
@@ -630,18 +630,18 @@ fn rejection(error: ErrorBody) -> String {
                 )
             }
         error_codes::OPERATOR_DECLINED => match reason {
-            Some("person") => "declined at the operator prompt",
-            _ => "operator approval cancelled or withdrawn",
+            Some("person") => "declined at the Verify it's you prompt",
+            _ => "Nothing was done. Verifying it's you didn't complete.",
         }.into(),
         error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-            Some("operator_prompt_setup_required") => "operator prompt needs setup: run `ck setup operator-prompt`",
-            Some("root_user") => "operator prompt cannot authenticate a daemon running as root; run the daemon as your own user",
-            Some("timeout") => "operator prompt timed out without approval",
-            Some("queue_wait") => "refused without asking: operator prompt queue wait expired",
-            Some("queue_full") => "refused without asking: operator prompt queue is full",
+            Some("operator_prompt_setup_required") => "Verify it's you needs setup: run `ck setup operator-prompt`",
+            Some("root_user") => "Verify it's you can't work while the daemon runs as root; run the daemon as your own user",
+            Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.",
+            Some("queue_wait") => "refused without asking: waited too long behind other Verify it's you requests",
+            Some("queue_full") => "refused without asking: too many Verify it's you requests are waiting",
             Some("module_limit") => "refused without asking: too many pending operator requests",
-            Some("provider_stuck") => "no way to ask the operator: confirmation provider is stuck",
-            _ => "no way to ask the operator on this machine",
+            Some("provider_stuck") => "couldn't show the Verify it's you prompt: an earlier one is stuck",
+            _ => "this computer can't show the Verify it's you prompt",
         }.into(),
         _ => error.message,
     };

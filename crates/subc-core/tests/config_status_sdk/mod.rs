@@ -358,7 +358,7 @@ pub async fn seam_guards() {
             assert!(
                 status["status"]["missing_approval_surfaces"]
                     .to_string()
-                    .contains("OS prompt"),
+                    .contains("Verify it's you"),
                 "{status}"
             );
         }

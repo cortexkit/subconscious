@@ -340,7 +340,10 @@ fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome>
 }
 
 fn presence_message(outcome: Outcome) -> String {
-    format!("operator confirmation refused: {outcome:?}")
+    match outcome {
+        Outcome::Declined => "You declined the Verify it's you prompt. Nothing was done.".into(),
+        other => format!("Nothing was done. Verifying it's you didn't complete ({other:?})."),
+    }
 }
 
 /// Confirm a window command without contacting the daemon.

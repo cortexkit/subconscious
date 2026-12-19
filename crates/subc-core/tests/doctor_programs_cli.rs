@@ -766,7 +766,7 @@ fn doctor_explains_a_fix_refused_for_lack_of_an_os_prompt() {
     let (stdout, _) = tty.finish(1);
     assert!(
         stdout.contains(
-            "Module fix module.failed [safe]: applied; refused no_presence_prompt (this computer can't show a Touch ID, Windows Hello or password prompt to approve it; do the fix steps by hand)"
+            "Module fix module.failed [safe]: applied; refused no_presence_prompt (this computer can't show the Verify it's you prompt; do the fix steps by hand)"
         ),
         "{stdout}"
     );

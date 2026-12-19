@@ -370,7 +370,7 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let stderr = text(&undone.stderr);
     assert!(
         stderr.starts_with(
-            "Waiting for confirmation on this computer's screen to undo the update.\n"
+            "Waiting for you to verify it's you on this computer to undo the update.\n"
         ),
         "{stderr}"
     );

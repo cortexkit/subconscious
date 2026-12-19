@@ -2137,7 +2137,11 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                         "presence_unavailable"
                     };
                     assert_eq!(json["refusal"], refusal);
-                    assert!(error.contains(&format!("{outcome:?}")), "{error}");
+                    if outcome == Outcome::Declined {
+                        assert!(error.contains("You declined"), "{error}");
+                    } else {
+                        assert!(error.contains(&format!("{outcome:?}")), "{error}");
+                    }
                 }
                 assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "marker");
             }

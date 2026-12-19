@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5
+
+- Name the check "Verify it's you": the Windows credential and Windows Hello prompts are titled "Verify it's you", and the Linux polkit policy's message reads "Verify it's you to approve a CortexKit request." Existing Linux installs keep the old policy text until `ck setup operator-prompt` is run again.
+
 ## 0.2.4
 
 - Title the Windows credential prompt "CortexKit confirmation".

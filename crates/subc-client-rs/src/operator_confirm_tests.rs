@@ -326,11 +326,19 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
 fn operator_confirm_error_displays_distinct_next_steps() {
     assert_eq!(
         OperatorConfirmError::PresenceSetupRequired.to_string(),
-        "the computer's check isn't set up on this computer; run `ck setup operator-prompt`"
+        "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
     );
     assert_eq!(
         OperatorConfirmError::PresenceBusy.to_string(),
-        "another confirmation is waiting; try again after it is answered"
+        "another Verify it's you request is waiting; try again after it is answered"
+    );
+    assert_eq!(
+        OperatorConfirmError::PresenceUnavailable.to_string(),
+        "Not done. Verifying it's you didn't complete."
+    );
+    assert_eq!(
+        OperatorConfirmError::PresenceTimedOut.to_string(),
+        "Not done. Verifying it's you didn't complete in time."
     );
     assert_eq!(
         OperatorConfirmError::PresenceAppOnly.to_string(),
@@ -391,14 +399,14 @@ async fn operator_confirm_daemon_errors_map_backoff_detail() {
             retry_after_ms: Some(2_001)
         }
         .to_string(),
-        "operator confirmation refused without asking: a recent decline holds new prompts for 3 s"
+        "refused without asking you to verify it's you: a recent decline holds new requests for 3 s"
     );
     assert_eq!(
         OperatorConfirmError::Backoff {
             retry_after_ms: None
         }
         .to_string(),
-        "operator confirmation refused without asking: a recent decline holds new prompts for a short time"
+        "refused without asking you to verify it's you: a recent decline holds new requests for a short time"
     );
 }
 

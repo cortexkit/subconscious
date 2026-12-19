@@ -14,7 +14,7 @@ When the app connects, the daemon checks which build it is:
 
 ## Approvals in the app
 
-The app shows your chats and the approval requests from your modules, and lets you change settings. When you approve something in the app, your computer asks for its own check first, such as Touch ID or your password on a Mac. [Approvals and prompts](../how-it-works/approvals.md) explains why.
+The app shows your chats and the approval requests from your modules, and lets you change settings. When you approve something in the app, your computer first asks you to verify it's you, for example with Touch ID or your password on a Mac. [Approvals and prompts](../how-it-works/approvals.md) explains why.
 
 You can do the same work from the terminal. Type `ck` on its own to open the full-screen terminal view, or see [Using ck](../using-ck/index.md).
 

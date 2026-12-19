@@ -6224,30 +6224,30 @@ fn decode_error_body(body: &[u8]) -> String {
                     }
                 }
                 subc_protocol::error_codes::OPERATOR_DECLINED => match reason {
-                    Some("person") => "declined at the operator prompt".to_string(),
-                    _ => "operator approval cancelled or withdrawn".to_string(),
+                    Some("person") => "declined at the Verify it's you prompt".to_string(),
+                    _ => "Nothing was done. Verifying it's you didn't complete.".to_string(),
                 },
                 subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
                     Some("operator_prompt_setup_required") => {
-                        "operator prompt needs setup: run `ck setup operator-prompt`".to_string()
+                        "Verify it's you needs setup: run `ck setup operator-prompt`".to_string()
                     }
                     Some("root_user") => {
-                        "operator prompt cannot authenticate a daemon running as root; run the daemon as your own user".to_string()
+                        "Verify it's you can't work while the daemon runs as root; run the daemon as your own user".to_string()
                     }
-                    Some("timeout") => "operator prompt timed out without approval".to_string(),
+                    Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.".to_string(),
                     Some("queue_wait") => {
-                        "refused without asking: operator prompt queue wait expired".to_string()
+                        "refused without asking: waited too long behind other Verify it's you requests".to_string()
                     }
                     Some("queue_full") => {
-                        "refused without asking: operator prompt queue is full".to_string()
+                        "refused without asking: too many Verify it's you requests are waiting".to_string()
                     }
                     Some("module_limit") => {
                         "refused without asking: too many pending operator requests".to_string()
                     }
                     Some("provider_stuck") => {
-                        "no way to ask the operator: confirmation provider is stuck".to_string()
+                        "couldn't show the Verify it's you prompt: an earlier one is stuck".to_string()
                     }
-                    _ => "no way to ask the operator on this machine".to_string(),
+                    _ => "this computer can't show the Verify it's you prompt".to_string(),
                 },
                 _ => error.message,
             };
@@ -6778,52 +6778,52 @@ mod tests {
                 (
                     error_codes::OPERATOR_DECLINED,
                     Some("person"),
-                    "declined at the operator prompt",
+                    "declined at the Verify it's you prompt",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("timeout"),
-                    "operator prompt timed out without approval",
+                    "Nothing was done. Verifying it's you didn't complete in time.",
                 ),
                 (
                     error_codes::OPERATOR_DECLINED,
                     Some("caller_cancelled"),
-                    "operator approval cancelled or withdrawn",
+                    "Nothing was done. Verifying it's you didn't complete.",
                 ),
                 (
                     error_codes::OPERATOR_DECLINED,
                     None,
-                    "operator approval cancelled or withdrawn",
+                    "Nothing was done. Verifying it's you didn't complete.",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("operator_prompt_setup_required"),
-                    "operator prompt needs setup: run `ck setup operator-prompt`",
+                    "Verify it's you needs setup: run `ck setup operator-prompt`",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("root_user"),
-                    "operator prompt cannot authenticate a daemon running as root; run the daemon as your own user",
+                    "Verify it's you can't work while the daemon runs as root; run the daemon as your own user",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("unsupported_platform"),
-                    "no way to ask the operator on this machine",
+                    "this computer can't show the Verify it's you prompt",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("no_presence"),
-                    "no way to ask the operator on this machine",
+                    "this computer can't show the Verify it's you prompt",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("queue_wait"),
-                    "refused without asking: operator prompt queue wait expired",
+                    "refused without asking: waited too long behind other Verify it's you requests",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("queue_full"),
-                    "refused without asking: operator prompt queue is full",
+                    "refused without asking: too many Verify it's you requests are waiting",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -6833,7 +6833,7 @@ mod tests {
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("provider_stuck"),
-                    "no way to ask the operator: confirmation provider is stuck",
+                    "couldn't show the Verify it's you prompt: an earlier one is stuck",
                 ),
             ] {
                 let error = decorate_error(operator_error(code, reason), false, None);

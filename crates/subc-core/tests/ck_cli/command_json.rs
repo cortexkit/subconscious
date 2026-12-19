@@ -209,7 +209,7 @@ async fn module_stop_json_keeps_declined_prompt_code() {
     assert_json_error(
         &output,
         Some("operator_declined"),
-        "operator_declined — declined at the operator prompt",
+        "operator_declined — declined at the Verify it's you prompt",
         1,
     );
     daemon.assert_complete().await;

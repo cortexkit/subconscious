@@ -813,7 +813,7 @@ pub(super) async fn run(
             uninstall,
             !ckni && io::stdin().is_terminal() && io::stdout().is_terminal(),
         )
-        .map_err(|error| CkError::rejected(format!("operator prompt setup: {error}"))),
+        .map_err(|error| CkError::rejected(format!("Verify it's you setup: {error}"))),
         Extra::ShareKeys(with) => {
             if subc.is_some() {
                 // The vault CLI independently discovers the default daemon.

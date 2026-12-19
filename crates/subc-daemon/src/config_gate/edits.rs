@@ -846,7 +846,7 @@ impl RuntimeOwner {
             if !presence {
                 return Err(GateError::new(
                     "approval_surface_unavailable",
-                    "policy root changes require interactive operator presence",
+                    "policy root changes need you to verify it's you on this computer",
                 ));
             }
             if !self.unstamped_root_matches(change)? {

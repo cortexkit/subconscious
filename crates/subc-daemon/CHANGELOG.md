@@ -3,6 +3,7 @@
 ## 0.68.17
 
 - Settings schemas may give an integer or number duration or byte count its unit with the `x-ck-unit` display hint (`"ms"`, `"s"`, `"min"`, `"h"`, `"d"` beside `x-ck-kind: "duration"`; `"bytes"`, `"KiB"`, `"MiB"`, `"GiB"` beside `x-ck-kind: "bytes"`), through subc-config 0.2.12. `config.schema` serves it unchanged; anywhere else the declaration is refused as `schema_invalid`.
+- User-facing text calls the computer's approval check "Verify it's you": the safety-level cards ("Dangerous actions also ask you to verify it's you."), the missing approval surface in `config.status` ("Verify it's you (Linux requires the per-user polkit action file)"), and the policy-root refusal messages. Error codes are unchanged. Built with subc-presence 0.2.5 and subc-config 0.2.12.
 
 ## 0.68.16
 

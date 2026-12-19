@@ -689,7 +689,7 @@ or owner, or for an error that reports an unreachable daemon.
 
 The fix stream checks again before it offers a plan; that pass does not emit
 group or finding lines. Each entry in `--only` supplies the key and plan
-digest the app displayed. Duplicate keys are refused. Only the OS prompt
+digest the app displayed. Duplicate keys are refused. Only the Verify it's you prompt
 raised by `ck` authorizes the batch: neither stdin nor `--force` can approve
 it. Closing stdin while waiting cancels the prompt. After approval, `ck`
 finishes the fixes even if stdin or stdout closes. If a write to stdout
@@ -760,7 +760,7 @@ already-approved nested fix finishes and its results are forwarded before
 | Type | Fields and meaning |
 | --- | --- |
 | `start` | `mode:"issue"` |
-| `confirm_wait`, `confirm_result` | One OS prompt for the whole send set, cancelled if stdin closes while waiting. The prompt names up to three recipients by repository and issue title, then gives the remaining count as “and N more”. |
+| `confirm_wait`, `confirm_result` | One Verify it's you prompt for the whole send set, cancelled if stdin closes while waiting. The prompt names up to three recipients by repository and issue title, then gives the remaining count as “and N more”. |
 | `issue_result` | `filed:[{owner,url}]`, `failed:[{owner,sentence}]`, `kept_local:[{owner,sentence}]` from the saved issue preview, `outcome` (`filed`, `partly_filed`, `none_filed`) |
 | `end` | `exit_code` |
 
@@ -771,7 +771,7 @@ is filed in those cases. After approval and a successful recheck, `ck` checks
 GitHub CLI sign-in and files the exact saved text for each target. The sign-in
 state shown in the preview does not authorize filing.
 
-Fix and issue `confirm_wait.prompt` text matches the OS prompt. Long names
+Fix and issue `confirm_wait.prompt` text matches the Verify it's you prompt. Long names
 are shortened with an ellipsis to fit the prompt; `plan` and the issue
 preview retain their full values.
 
@@ -789,7 +789,7 @@ Run the installed `ck` from [the fixed paths listed for the doctor stream](#ckdo
 not one found on `PATH`. On Windows, start it without a console window. The decimal
 `--parent-window` handle is for Windows prompts raised by `ck` itself. Prompts
 raised by the daemon or a child program are not parented in v1. Other systems
-ignore the handle. A system prompt raised by the daemon (such as a settings
+ignore the handle. A Verify it's you prompt raised by the daemon (such as a settings
 approval) or by a child program can appear without a `prompt` line. A reader
 must not wait for one before showing progress. The stream refuses `--yes`
 (including `-y`), `--verbose`, `--convert`, `share-keys`, `join` and

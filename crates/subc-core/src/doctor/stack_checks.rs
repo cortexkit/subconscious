@@ -102,7 +102,7 @@ pub(crate) fn classify_service_and_daemon(
             }
             (_, ManagerState::Running) => (
                 "daemon.unreachable",
-                "The daemon did not answer; an operating-system prompt may be holding it".into(),
+                "The daemon did not answer; a Verify it's you prompt may be holding it".into(),
             ),
             (_, ManagerState::Unknown) => {
                 ("daemon.unreachable", "The daemon did not answer".into())

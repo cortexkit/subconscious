@@ -187,8 +187,8 @@ pub(super) async fn cancel(
             let reason = match code {
                 "no_join_pending" => "No confirmed hub join is waiting, so there is nothing to cancel.",
                 "join_not_cancellable" => "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
-                "operator_declined" => "You declined the prompt; the join continues.",
-                "operator_presence_unavailable" => "This computer couldn't show the confirmation prompt, so nothing was cancelled.",
+                "operator_declined" => "You declined the Verify it's you prompt; the join continues.",
+                "operator_presence_unavailable" => "Nothing was cancelled. Verifying it's you didn't complete.",
                 "hub_unavailable" => "The hub connection isn't ready yet; try again shortly.",
                 _ => UNCONFIRMED,
             };
@@ -487,7 +487,7 @@ fn apply_failure(error: CallFailure, previous: Option<&str>) -> CkError {
         "no_join_pending" => "No join is waiting for confirmation. Run `ck hub status` to check the hub.",
         "join_report_changed" => "The join report changed again. Run `ck hub join` again to review it.",
         "operator_declined" => "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.",
-        "operator_presence_unavailable" => "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.",
+        "operator_presence_unavailable" => "Not joined. Verifying it's you didn't complete. Try again when you can verify it's you on this computer.",
         code => return join_refusal(code).map_or_else(unconfirmed, message),
     })
 }

@@ -450,7 +450,7 @@ impl Flow {
                 }
                 "Waiting for your phone…".into()
             }
-            Stage::Confirming => "Waiting for confirmation on this computer".into(),
+            Stage::Confirming => "Waiting for you to verify it's you".into(),
             Stage::ConfirmationRefused => "Confirmation declined · ⏎ try again".into(),
             Stage::Backoff { until, named } => {
                 if *named {

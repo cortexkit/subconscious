@@ -90,7 +90,7 @@ subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 # Platform bindings stay out of the module SDKs. The CLI shares the Linux
 # policy renderer, but authorization decisions belong only to the daemon.
-subc-presence = { path = "../subc-presence", version = "0.2.4" }
+subc-presence = { path = "../subc-presence", version = "0.2.5" }
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM for `protocol: "none"` teardown, and poll(2) so a module's output

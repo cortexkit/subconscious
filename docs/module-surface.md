@@ -428,7 +428,8 @@ activation does not close routes or change the epoch. See
 On Linux, `operator_app` on a bind means the daemon
 identified the local socket peer as the `alfonso-desktop` process it launched
 from a sealed image matching either the signed release index or a local test
-build recorded with `ck app trust` and approved through polkit when opened.
+build recorded with `ck app trust` and approved with Verify it's you (polkit)
+when opened.
 That approval lasts until the daemon restarts or the record is removed or
 changed. The kernel must still
 identify that peer, restrict ptrace, and show that the non-root app made
@@ -527,7 +528,7 @@ process incarnation, by pid and by the process creation time recorded when
 the pipe connection was accepted. The Windows release switch gates release
 launch and delivery, not explicitly approved test builds. A test build never
 becomes the trusted desktop reviewer for daemon settings; only a release build
-can. A test build needs Windows Hello approval when opened, even if a program
+can. A test build asks you to verify it's you when opened, even if a program
 inserted a trust record by rewriting the daemon's data folder. The approval
 lasts until the daemon restarts or the record is removed or changed.
 Restarting the daemon also forgets the launch entry. Revoking a test build closes

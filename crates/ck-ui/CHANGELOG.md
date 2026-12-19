@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.39
+
+- The pairing screens call the computer's approval check "Verify it's you", for example "Turning a switch on asks you to verify it's you." and "Waiting for you to verify it's you".
+
 ## 0.9.38
 
 - User-facing text says Fonso for the partner (Alfonso stays the app name).

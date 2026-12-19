@@ -3,7 +3,7 @@ title: Approvals and prompts
 description: When CortexKit asks for approval and how you can respond.
 ---
 
-Some actions change what CortexKit is allowed to do, or touch data you care about. For those, CortexKit asks the person at the computer to approve. Depending on the action, you approve with a system prompt on the computer, in the desktop app, or on your phone. [Approvals](https://docs.cortexkit.io/modules/cingulate) shows these requests in the desktop and phone apps and records your answers.
+Some actions change what CortexKit is allowed to do, or touch data you care about. For those, CortexKit asks the person at the computer to approve. Depending on the action, you approve with Verify it's you on the computer, in the desktop app, or on your phone. [Approvals](https://docs.cortexkit.io/modules/cingulate) shows these requests in the desktop and phone apps and records your answers.
 
 ## Why CortexKit asks
 
@@ -19,9 +19,9 @@ Some `ck` commands also ask a plain question in the terminal, such as `Continue?
 
 An approval protects you against an action nobody intended. It can't protect you against another program running as your user that can also answer the prompt. See [The security model](./security-model.md).
 
-## Touch ID, Windows Hello and polkit
+## Verify it's you
 
-For a request that fits in a short summary, CortexKit uses your operating system's own prompt. The prompt names the module and the request, in this form:
+For a request that fits in a short summary, CortexKit asks you to verify it's you, with your operating system's own prompt. The prompt names the module and the request, in this form:
 
 ```text
 approve a request from <module>: <what it wants to do> (requested by <caller>)
@@ -30,24 +30,24 @@ approve a request from <module>: <what it wants to do> (requested by <caller>)
 | Platform | What you see |
 | --- | --- |
 | macOS | The system authentication prompt. Use Touch ID, or your account password. |
-| Windows | Windows Hello when it is set up; otherwise the Windows credential prompt, titled `subc operator confirmation`, on the secure desktop. |
-| Linux | A polkit authentication prompt: "Authenticate to confirm the requested CortexKit operation." |
+| Windows | Windows Hello when it is set up; otherwise the Windows credential prompt, titled `Verify it's you`, on the secure desktop. |
+| Linux | A polkit authentication prompt: "Verify it's you to approve a CortexKit request." |
 
-On Linux, the polkit prompt needs a one-time setup with administrator rights:
+On Linux, Verify it's you needs a one-time setup with administrator rights:
 
 ```sh
 ck setup operator-prompt
 ```
 
-It installs a polkit policy for your user with `sudo`. Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, the prompt needs no setup.
+It installs a polkit policy for your user with `sudo`. Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
 
 On Linux, only someone in your active local session can approve. A prompt from a session that isn't active is refused.
 
 ### Prompts for daemon actions
 
-The Locked [safety preset](./settings.md#safety-levels) requires the computer's own prompt before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If the check is declined or unavailable, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running daemon.
+The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running daemon.
 
-If the installation is stopped, setup or upgrade may need to start the daemon and the modules it normally runs before it can ask. If it cannot start the installed daemon early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers the computer's prompt.
+If the installation is stopped, setup or upgrade may need to start the daemon and the modules it normally runs before it can ask. If it cannot start the installed daemon early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers Verify it's you.
 
 Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. That includes pairing a computer or phone, which at Locked works only from the desktop app or a phone. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
 
@@ -57,13 +57,13 @@ For daemon actions governed by the legacy prompt policy, the default is to recor
 "privileged_operator_prompt": "enforce"
 ```
 
-The daemon reads `privileged_operator_prompt` only when it starts. The separate `confirm_module_control` setting in `daemon.jsonc` takes effect without a restart and can require a prompt even when the legacy policy only logs.
+The daemon reads `privileged_operator_prompt` only when it starts. The separate `confirm_module_control` setting in `daemon.jsonc` takes effect without a restart and can require Verify it's you even when the legacy policy only logs.
 
 ## Approving from the apps
 
-A system prompt has room for a short summary only. When a settings plan needs approval, larger requests need a full review in the desktop app or on your phone:
+The Verify it's you prompt has room for a short summary only. When a settings plan needs approval, larger requests need a full review in the desktop app or on your phone:
 
-- A plan with a single field and a single changed input can use the system prompt if its complete description fits.
+- A plan with a single field and a single changed input can be approved with Verify it's you if its complete description fits.
 - Other settings changes need a review in the desktop app or on your phone.
 - Turning on settings approval for the first time (a "stamp") can be approved only in the desktop app.
 

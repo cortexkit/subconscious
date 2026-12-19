@@ -2041,17 +2041,21 @@ impl fmt::Display for OperatorConfirmError {
         f.write_str(match self {
             Self::Declined => "operator declined the write",
             Self::Backoff { retry_after_ms: None } => {
-                "operator confirmation refused without asking: a recent decline holds new prompts for a short time"
+                "refused without asking you to verify it's you: a recent decline holds new requests for a short time"
             }
-            Self::PresenceUnavailable => "operator confirmation is unavailable",
-            Self::PresenceTimedOut => "nobody answered the confirmation prompt in time",
+            Self::PresenceUnavailable => "Not done. Verifying it's you didn't complete.",
+            Self::PresenceTimedOut => {
+                "Not done. Verifying it's you didn't complete in time."
+            }
             Self::PresenceUnsupportedPlatform => {
-                "operator confirmation has no prompt on this platform"
+                "Not done. This computer can't show the Verify it's you prompt."
             }
             Self::PresenceSetupRequired => {
-                "the computer's check isn't set up on this computer; run `ck setup operator-prompt`"
+                "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
             }
-            Self::PresenceBusy => "another confirmation is waiting; try again after it is answered",
+            Self::PresenceBusy => {
+                "another Verify it's you request is waiting; try again after it is answered"
+            }
             Self::PresenceAppOnly => {
                 "this computer's safety level allows this action only from the Alfonso app"
             }
@@ -2059,7 +2063,9 @@ impl fmt::Display for OperatorConfirmError {
                 "the paired device has no approval key for this computer; set up approvals there first"
             }
             Self::PresenceNotConnected => "the paired device that must confirm isn't connected",
-            Self::PresenceWithdrawn => "the check on the paired device was withdrawn before an answer",
+            Self::PresenceWithdrawn => {
+                "Not done. Verifying it's you on the paired device was withdrawn before an answer."
+            }
             Self::ConnectionLost => "lost the connection to the daemon before it answered",
             Self::SummaryInvalid => "operator confirmation summary is invalid",
             Self::OperationInvalid => "operator confirmation operation is invalid",
@@ -2069,7 +2075,7 @@ impl fmt::Display for OperatorConfirmError {
                 retry_after_ms: Some(_),
             } => return write!(
                 f,
-                "operator confirmation refused without asking: a recent decline holds new prompts for {} s",
+                "refused without asking you to verify it's you: a recent decline holds new requests for {} s",
                 self.backoff_seconds().expect("backoff retry duration is present")
             ),
         })

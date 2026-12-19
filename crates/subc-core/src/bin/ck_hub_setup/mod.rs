@@ -285,7 +285,7 @@ fn registry_failure(error: CallFailure) -> NotDone {
             };
         }
         "operator_declined" => "shared registry approval was declined".into(),
-        "operator_presence_unavailable" => "shared registry approval was unavailable".into(),
+        "operator_presence_unavailable" => "verifying it's you didn't complete".into(),
         "hub_not_ready" => "Fonsos and Projects could not get access to the message hub yet".into(),
         "hub_unavailable" => "Fonsos and Projects could not reach the message hub".into(),
         "identity_log_contended" => "another change to the shared registry was in progress".into(),

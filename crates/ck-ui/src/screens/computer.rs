@@ -388,13 +388,13 @@ fn ceremony(c: &mut Canvas, v: &View, flow: &Flow, session: &Session, l: i32, to
                     c.put(
                         l + 2,
                         by,
-                        "Waiting for confirmation on this computer",
+                        "Waiting for you to verify it's you on this computer",
                         St::NONE,
                     );
                     c.put(
                         l + 2,
                         by + 1,
-                        "If this computer shows a prompt, answer it there.",
+                        "Verify it's you if this computer asks.",
                         St::D,
                     );
                 } else {
@@ -404,13 +404,13 @@ fn ceremony(c: &mut Canvas, v: &View, flow: &Flow, session: &Session, l: i32, to
                     c.put(
                         l,
                         by + 2,
-                        "After y, this computer asks you to confirm.",
+                        "After y, this computer asks you to verify it's you.",
                         St::D,
                     );
                     c.put(
                         l,
                         by + 3,
-                        "If it has no system prompt, y itself is your confirmation.",
+                        "If it can't show the Verify it's you prompt, y itself is your confirmation.",
                         St::D,
                     );
                 }
@@ -442,7 +442,7 @@ fn ceremony(c: &mut Canvas, v: &View, flow: &Flow, session: &Session, l: i32, to
                 c.put(
                     l + 2,
                     ly + lines.len() as i32 + 1,
-                    "This computer has no system prompt, so your y was the confirmation.",
+                    "This computer can't show the Verify it's you prompt, so your y was the confirmation.",
                     St::NONE,
                 );
             }
@@ -705,7 +705,7 @@ fn sharing(c: &mut Canvas, v: &View, flow: &Flow, id: &str, name: &str) {
         c.put(52, y, &s.module, St::D);
         if pending {
             c.put(68, y, spinner(v.tick), St::A);
-            c.put(70, y, "waiting for confirmation on this computer", St::A);
+            c.put(70, y, "waiting for you to verify it's you", St::A);
         } else if let Some(error) = flow.share_problem(id, s) {
             c.put(68, y, &trunc(&error, (c.w - 69).max(0) as usize), St::W);
         } else if s.needs_review {
@@ -732,7 +732,15 @@ fn sharing(c: &mut Canvas, v: &View, flow: &Flow, id: &str, name: &str) {
         if pending.fingerprint == id && pending.enabled {
             c.fill(1, y, c.w - 2, 1, ' ', St::bg(Bg::AccBg));
             c.put(2, y, spinner(v.tick), St::A.on(Bg::AccBg));
-            c.put(4, y, &format!("Turning on \"{}\" for {name}. If this computer shows a prompt, answer it there.", pending.label), St::bg(Bg::AccBg));
+            c.put(
+                4,
+                y,
+                &format!(
+                    "Turning on \"{}\" for {name}. Verify it's you if this computer asks.",
+                    pending.label
+                ),
+                St::bg(Bg::AccBg),
+            );
         }
     } else if let Some((call, error, _)) = &flow.share_error {
         if call.fingerprint == id && error.code == "fed_operator_confirmation_refused" {
@@ -745,11 +753,16 @@ fn sharing(c: &mut Canvas, v: &View, flow: &Flow, id: &str, name: &str) {
         }
     }
     y += 2;
-    c.put(4, y, "Turning a switch on asks you to confirm on this computer. Turning one off happens at once.", St::F);
+    c.put(
+        4,
+        y,
+        "Turning a switch on asks you to verify it's you. Turning one off happens at once.",
+        St::F,
+    );
     c.put(
         4,
         y + 1,
-        "If this computer has no system prompt, ⏎ itself is your confirmation.",
+        "If this computer can't show the Verify it's you prompt, ⏎ itself is your confirmation.",
         St::F,
     );
 }

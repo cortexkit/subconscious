@@ -595,7 +595,7 @@ fn step_one_wraps_the_from_line_and_fingerprint_without_losing_a_character() {
     for word in [
         "⏎  Pair",
         "esc  Close",
-        "You confirm the pairing on this computer.",
+        "Pairing asks you to verify it's you.",
     ] {
         assert!(screen.contains(word), "{word}");
     }
@@ -743,11 +743,9 @@ fn every_state_has_its_status_line() {
     rig.press(KeyCode::Enter);
     assert_eq!(
         rig.status().as_deref(),
-        Some("Waiting for confirmation on this computer")
+        Some("Waiting for you to verify it's you")
     );
-    assert!(rig
-        .screen()
-        .contains("Waiting for confirmation on this computer"));
+    assert!(rig.screen().contains("Waiting for you to verify it's you"));
 
     rig.confirmed(
         "w-1",
@@ -884,7 +882,7 @@ fn a_confirm_waits_past_the_window_expiry() {
     rig.advance(200_000);
     assert_eq!(
         rig.status().as_deref(),
-        Some("Waiting for confirmation on this computer")
+        Some("Waiting for you to verify it's you")
     );
     rig.confirmed("w-1", Ok(Verdict::Granted));
     assert_eq!(rig.status().as_deref(), Some("iPhone is paired."));
@@ -894,7 +892,7 @@ fn a_confirm_waits_past_the_window_expiry() {
     rig.advance(299_000);
     assert_eq!(
         rig.status().as_deref(),
-        Some("Waiting for confirmation on this computer")
+        Some("Waiting for you to verify it's you")
     );
     rig.advance(1_000);
     assert_eq!(
@@ -953,7 +951,7 @@ fn declined_during_the_confirm_waits_and_the_mismatch_reply_decides() {
     rig.watch("w-1", WatchEvent::Declined);
     assert_eq!(
         rig.status().as_deref(),
-        Some("Waiting for confirmation on this computer")
+        Some("Waiting for you to verify it's you")
     );
     rig.confirmed("w-1", Ok(Verdict::Mismatch));
     assert_eq!(
@@ -985,7 +983,7 @@ fn both_channels_lost_reads_unknown_and_sends_no_second_confirm() {
     });
     assert_eq!(
         rig.status().as_deref(),
-        Some("Waiting for confirmation on this computer")
+        Some("Waiting for you to verify it's you")
     );
     rig.confirmed("w-1", Err(ConfirmFailure::Lost));
     assert_eq!(

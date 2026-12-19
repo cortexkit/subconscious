@@ -337,7 +337,7 @@
       "missing_approval_surfaces": [
         "desktop (required for stamp)",
         "phone",
-        "OS prompt (Linux requires the per-user polkit action file)"
+        "Verify it's you (Linux requires the per-user polkit action file)"
       ],
       "pending_proposals": 1,
       "pending_settings_card": "sha256:fefda33846e5646f59b94b2b48b3641a908efec44c71dcf21c320f1ea7d67be4",

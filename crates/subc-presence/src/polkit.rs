@@ -24,7 +24,7 @@ pub fn action_xml(uid: u32) -> String {
 <policyconfig>
   <action id="{}">
     <description>Confirm a CortexKit operation</description>
-    <message>Authenticate to confirm the requested CortexKit operation.</message>
+    <message>Verify it's you to approve a CortexKit request.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

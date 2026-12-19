@@ -652,7 +652,7 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
                     // prompt; a computer without one can't approve them here.
                     "no_presence_prompt" => write!(
                         out,
-                        " (this computer can't show a Touch ID, Windows Hello or password prompt to approve it; do the fix steps by hand)"
+                        " (this computer can't show the Verify it's you prompt; do the fix steps by hand)"
                     )?,
                     _ => {}
                 }

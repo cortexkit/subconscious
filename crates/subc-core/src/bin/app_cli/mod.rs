@@ -8,7 +8,7 @@ use subc_control::{
     AppTrustedReply, AppTrustedRequest, AppUntrustReply, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrust requires a local presence prompt for each new build. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.";
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 

@@ -15,7 +15,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 **Programs pretending to be a module.** When the daemon starts a module, it gives that module a one-time secret. A module proves who it is with that secret, so another program can't register under a module's name or act with a module's rights. On macOS, modules signed with Apple's hardened runtime also refuse to let other programs attach a debugger to them.
 
-**Actions nobody intended.** CortexKit can ask a person to approve important changes with a system prompt, in the desktop app or on the phone. See [Approvals and prompts](./approvals.md).
+**Actions nobody intended.** CortexKit can ask a person to approve important changes with Verify it's you on the computer, in the desktop app or on the phone. See [Approvals and prompts](./approvals.md).
 
 **Your secrets.** Keys, tokens and logins stay in the [Credential Vault](./vault.md), not in settings files.
 

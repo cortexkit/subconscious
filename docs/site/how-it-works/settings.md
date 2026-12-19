@@ -67,7 +67,7 @@ ck config plan               # prepare a plan of the changes and print its diges
 ck config apply <digest>     # request approval for that plan
 ```
 
-A small change can be approved with your system prompt. Larger ones need the desktop app or your phone. See [Approvals and prompts](./approvals.md). If a file changes after you made a plan, the approval fails with `plan_stale`; make a new plan.
+A small change can be approved with Verify it's you on the computer. Larger ones need the desktop app or your phone. See [Approvals and prompts](./approvals.md). If a file changes after you made a plan, the approval fails with `plan_stale`; make a new plan.
 
 Other commands:
 

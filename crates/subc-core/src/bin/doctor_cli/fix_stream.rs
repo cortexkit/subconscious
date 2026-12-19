@@ -181,7 +181,7 @@ fn result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
             ModuleFixSkip::StopFailed => ("failed", "The module could not be stopped for the fix"),
             ModuleFixSkip::OperatorPresenceUnavailable => (
                 "failed",
-                "The module could not be stopped: operator_presence_unavailable",
+                "The module was not stopped. Verifying it's you didn't complete.",
             ),
             ModuleFixSkip::Interrupted | ModuleFixSkip::SignalSetupFailed => {
                 ("failed", "The module fix could not run safely")

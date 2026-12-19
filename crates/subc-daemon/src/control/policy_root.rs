@@ -194,7 +194,7 @@ impl ControlHandler {
         if !self.forwarding.operator_confirms().config_gate_ready() {
             return Err(GateError::new(
                 "approval_surface_unavailable",
-                "policy root changes require interactive operator presence",
+                "policy root changes need you to verify it's you on this computer",
             ));
         }
         let request = owner.claim_approval_request(ctx.connection_id, frame.header.corr)?;
@@ -218,7 +218,7 @@ impl ControlHandler {
             _ => {
                 return Err(GateError::new(
                     "approval_surface_unavailable",
-                    "interactive operator presence is unavailable",
+                    "The policy root wasn't changed. Verifying it's you didn't complete.",
                 ))
             }
         }

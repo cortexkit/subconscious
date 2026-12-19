@@ -47,7 +47,7 @@ On Windows, the daemon runs as the Task Scheduler task `\CortexKit\subc-daemon`.
 
 Not every module runs on Windows yet. Setup leaves out Context and Memory Manager and Agent Coordination, and says so in its plan. It marks Model Catalog, AI Model Routing, and Model Runner as Windows previews.
 
-When an action needs your approval, Windows asks you to confirm with Windows Hello or your password. See [Approvals and prompts](../how-it-works/approvals.md).
+When an action needs your approval, Windows asks you to verify it's you, with Windows Hello or your password. See [Approvals and prompts](../how-it-works/approvals.md).
 
 ## Uninstall
 

@@ -84,13 +84,13 @@ Each module's page explains what it does and its settings.
 
 ## The approval prompts
 
-The setup questions only confirm your choices. Some actions also require separate approval before they go ahead:
+The setup questions only confirm your choices. Some actions also ask you to verify it's you before they go ahead:
 
-- macOS asks for Touch ID or your login password.
-- Windows asks for Windows Hello or your password.
-- Linux asks for your password through polkit. This needs a one-time `ck setup operator-prompt`; see [Install on Linux](./install-linux.md#approval-prompts-on-linux).
+- On macOS, use Touch ID or your login password.
+- On Windows, use Windows Hello or your password.
+- On Linux, enter your password through polkit. This needs a one-time `ck setup operator-prompt`; see [Install on Linux](./install-linux.md#approval-prompts-on-linux).
 
-During setup, this can happen when the first computer becomes the hub, or when a module asks before turning on a feature. If you decline, or the prompt can't be shown, setup still finishes the local install and prints the command to run later. Local features work without the hub. Shared rooms, Fonso locations, and memory sharing wait until the hub and shared registry are set up.
+During setup, this can happen when the first computer becomes the hub, or when a module asks before turning on a feature. If you decline, or Verify it's you can't be shown, setup still finishes the local install and prints the command to run later. Local features work without the hub. Shared rooms, Fonso locations, and memory sharing wait until the hub and shared registry are set up.
 
 [Approvals and prompts](../how-it-works/approvals.md) explains why CortexKit asks.
 

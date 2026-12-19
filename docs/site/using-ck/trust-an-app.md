@@ -24,11 +24,11 @@ ck app trust /path/to/YourBuild.app
 
 The daemon first checks the bundle. It must be signed (an ad-hoc signature is fine), use the hardened runtime, and have a sealed bundle. It refuses a build with entitlements that weaken that protection: `get-task-allow`, `disable-library-validation`, or `allow-dyld-environment-variables`, even when they're set to false.
 
-Then macOS asks for Touch ID or your password. The prompt shows the app's path, the program asking, the version, the build time, and the start of the build's code hash. It says `Only approve a build you just built or installed.` Check the details before you approve.
+Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, the build time, and the start of the build's code hash. It says `Only approve a build you just built or installed.` Check the details before you approve.
 
-On Windows, give the path to `Alfonso.exe` (not the launcher); on Linux, give the path to the desktop executable. Windows Hello or polkit asks for your approval. The prompt names the path, the requesting program, the executable's size, any available version and build time, and the start of the SHA-256 checksum. It ends with `Only approve a build you just built or installed`.
+On Windows, give the path to `Alfonso.exe` (not the launcher); on Linux, give the path to the desktop executable. Windows Hello or polkit asks you to verify it's you. The prompt names the path, the requesting program, the executable's size, any available version and build time, and the start of the SHA-256 checksum. It ends with `Only approve a build you just built or installed`.
 
-The prompt is there because a trusted app can act for you: it can show approval requests and change settings. The prompt checks that you, at this computer, chose to trust the build. [Approvals and prompts](../how-it-works/approvals.md) explains these prompts.
+Verify it's you is there because a trusted app can act for you: it can show approval requests and change settings. It checks that you, at this computer, chose to trust the build. [Approvals and prompts](../how-it-works/approvals.md) explains these prompts.
 
 When it works, `ck` prints `Trusted development build:` and the build's details. If you trust a build that's already trusted, `ck` shows the existing entry and doesn't ask again.
 

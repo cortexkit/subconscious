@@ -99,12 +99,12 @@ until `ck module start` or `ck module restart`.
 ### Module-control approval for setup and upgrade
 
 With `confirm_module_control: true` (the Locked preset), restart, stop, start,
-swap, reload and applying rescans require the computer's approval prompt, even
+swap, reload and applying rescans require Verify it's you on the computer, even
 when `privileged_operator_prompt` is `log`. Rescan previews do not ask. A
-`ck doctor` repair that stops and starts a module can ask twice. Without a local
-system prompt provider, these operations fail with
+`ck doctor` repair that stops and starts a module can ask twice. If this computer
+can't show the Verify it's you prompt, these operations fail with
 `operator_presence_unavailable`; the desktop app and phone cannot substitute
-for this prompt.
+for it.
 
 Non-preview `ck setup` and `ck upgrade` check once on their owner-local
 connection before changing a running installation. When approval is required,
@@ -195,7 +195,7 @@ Workspace and project files cannot set them. Inspect the active settings with
   If the daemon cannot be reached or the value cannot be read, undo asks. A
   decline stops the undo. The [minimum daemon version](#safety-level-limits)
   applies independently of this setting.
-- **`confirm_module_control`** requires the system prompt for state-changing
+- **`confirm_module_control`** requires Verify it's you for state-changing
   module control, independently of the legacy prompt mode. When `false`, the
   legacy `privileged_operator_prompt` policy applies. See
   [Module-control approval for setup and upgrade](#module-control-approval-for-setup-and-upgrade).
@@ -249,7 +249,7 @@ running in a module. `ck safety --json` reports the same read as JSON.
 
 Applying a preset on an unstamped install does not ask for settings approval.
 On a stamped install, the current `settings_changes` policy governs. From the
-defaults, none of the presets fits in a one-field system prompt: apply from
+defaults, none of the presets fits in a one-field Verify it's you prompt: apply from
 the desktop app or have a trusted phone available when you apply from `ck`.
 If a touched file has unapproved edits, settle them before applying the level.
 A stamped apply commits one generation; unstamped plans apply one file at a
@@ -303,7 +303,7 @@ installation or changing its exit status. Bare `ck` still opens the app.
   uses the last active values or the defaults. An edit plan can replace that
   layer in full. Read the plan before approving: the plan data says the layer
   is discarded, but the desktop prompt itself does not. This replacement does
-  not qualify for the one-field system prompt or the tightening-only exception.
+  not qualify for the one-field Verify it's you prompt or the tightening-only exception.
 - **Setup and upgrade from a stopped stack.** At Locked, starting the old
   daemon early also starts its enabled modules. If it cannot be started early,
   the approval comes after installation steps, not before them.
@@ -326,7 +326,7 @@ The terminal is not a trusted review surface: running `apply` requests approval;
 it does not supply it. Release builds currently have no enabled surface that
 can approve a stamp and return `approval_surface_unavailable`, remaining
 unstamped. Development builds with `dev-desktop-approval` can exercise desktop
-approval, still bound to the digest and an interactive OS prompt.
+approval, still bound to the digest and Verify it's you on the computer.
 
 While unstamped, an opted-in module that has sent `config.declare` is told of
 edits to its declared user file within about 2 s through `config.changed`.
@@ -377,7 +377,7 @@ Plans bind the reviewed inputs and base generation. If an input in the plan's
 read set changes, approval fails with `plan_stale`; make a new plan and review
 it again. Status and file previews record a pending proposal, but do not
 approve it. A normal applying rescan, including checked apply, returns
-`config_gated` before the legacy operator prompt. A checked candidate preview
+`config_gated` before the legacy prompt policy asks you to verify it's you. A checked candidate preview
 only compares client text and records no proposal.
 
 Approval and activation are separate. After `config.apply` commits a change,
@@ -493,7 +493,7 @@ an implicit trust root. Check `ck config status` for configuration problems.
 
 Check the fingerprints before running the printed `ck config apply <digest>`.
 Stamped installs use the existing configuration review; unstamped installs
-require interactive OS presence for these commands. Pin moves do not require a
+require Verify it's you on the computer for these commands. Pin moves do not require a
 restart. On an unstamped development install, hand-editing the section and
 rescanning is an operator override outside the pin-move guarantees.
 
@@ -514,8 +514,8 @@ and approve the new digest.
 ### Remove the stamp
 
 `ck config unstamp` builds a plan; `ck config apply <digest>` needs the same
-trusted desktop or phone review, not the OS prompt alone. Ordinary unstamp is
-never a small change; recovery unstamp has the fixed OS-prompt exception below.
+trusted desktop or phone review, not Verify it's you alone. Ordinary unstamp is
+never a small change; recovery unstamp has the fixed Verify it's you exception below.
 Missing or invalid `subc.jsonc` refuses the
 plan. Successful unstamp cancels the pending proposal and reconciles files at
 once as an applying rescan would, keeping the store and history. Opted-in
@@ -542,9 +542,9 @@ wait until the next daemon start.
   device and inode can run unhashed bytes for that spawn. On macOS, observing
   the executable path rather than the running image leaves a swap-before-exec,
   swap-back-before-observation gap. A later spawn rechecks identity.
-- Linux OS approval needs the per-user polkit action installed under
+- On Linux, Verify it's you needs the per-user polkit action installed under
   `/usr/share/polkit-1/actions` (installation requires root). Without it status
-  lists the OS prompt as a missing surface. A policy authorization that did not
+  lists Verify it's you as a missing surface. A policy authorization that did not
   ask a person does not approve a config change.
 
 In `store_missing` or `store_unverified`, supervised modules do not start.

@@ -21,8 +21,8 @@
                                                                                                                         
     Nothing changed: "Run builds on this computer" is still off.                                                        
                                                                                                                         
-    Turning a switch on asks you to confirm on this computer. Turning one off happens at once.                          
-    If this computer has no system prompt, ⏎ itself is your confirmation.                                               
+    Turning a switch on asks you to verify it's you. Turning one off happens at once.                                   
+    If this computer can't show the Verify it's you prompt, ⏎ itself is your confirmation.                              
                                                                                                                         
                                                                                                                         
   Recent                                                                                                         today  

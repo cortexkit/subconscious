@@ -503,7 +503,7 @@ impl Environment for System<'_> {
         Ok(Box::new(locked))
     }
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
-        eprintln!("Waiting for confirmation on this computer's screen to undo the update.");
+        eprintln!("Waiting for you to verify it's you on this computer to undo the update.");
         #[cfg(feature = "test-support")]
         if std::env::var_os("CK_TEST_UPGRADE_UNDO_PRESENCE").is_some() {
             eprintln!("{text}");

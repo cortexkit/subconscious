@@ -16,13 +16,13 @@
     Switch  What Studio PC can do                   Module                                                              
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
     ◉ on    Use this computer's vault               claustrum                                                           
-    ○ off   Run builds on this computer             motor           ⠸ waiting for confirmation on this computer         
+    ○ off   Run builds on this computer             motor           ⠸ waiting for you to verify it's you                
     ○ off   See this computer's Fonsos              entorhinal                                                          
                                                                                                                         
-  ⠸ Turning on "Run builds on this computer" for Studio PC. If this computer shows a prompt, answer it there.           
+  ⠸ Turning on "Run builds on this computer" for Studio PC. Verify it's you if this computer asks.                      
                                                                                                                         
-    Turning a switch on asks you to confirm on this computer. Turning one off happens at once.                          
-    If this computer has no system prompt, ⏎ itself is your confirmation.                                               
+    Turning a switch on asks you to verify it's you. Turning one off happens at once.                                   
+    If this computer can't show the Verify it's you prompt, ⏎ itself is your confirmation.                              
                                                                                                                         
                                                                                                                         
   Recent                                                                                                         today  

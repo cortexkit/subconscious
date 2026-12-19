@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.11
+
+- `OperatorConfirmError`'s `Display` text calls the computer's approval check "Verify it's you". A check that ran but failed or went unanswered reads "Not done. Verifying it's you didn't complete." (with "in time" for `PresenceTimedOut`). Variants and wire codes are unchanged.
+
 ## 0.52.10
 
 - Claim failures name what they used: a claim that fails after connecting carries the real endpoint and connection file in its existing `Connect` fields instead of `claim binding` and an empty path, and a claim that fails before dialing says so.

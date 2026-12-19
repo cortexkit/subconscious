@@ -22,8 +22,8 @@
         │                                                                                                      │        
   Recent│                                                                                                      │ today  
   ──────│                                                                                                      │──────  
-  20:49 │   ⠸ Waiting for confirmation on this computer                                                        │        
-  20:41 │     If this computer shows a prompt, answer it there.                                                │        
+  20:49 │   ⠸ Waiting for you to verify it's you on this computer                                              │        
+  20:41 │     Verify it's you if this computer asks.                                                           │        
   18:02 │                                                                                                      │        
   11:31 │                                                                                                      │        
   09:36 │   If no one answers, pairing stops in 1:38.                                                          │        

@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.38"
+version = "0.9.39"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.10"
+version = "0.52.11"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.5"
+version = "0.25.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4235,7 +4235,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.4",
+ "subc-presence 0.2.5",
  "subc-protocol",
  "subc-transport",
  "tempfile",
@@ -4281,7 +4281,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.4",
+ "subc-presence 0.2.5",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4381,7 +4381,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "block2",
  "objc2",

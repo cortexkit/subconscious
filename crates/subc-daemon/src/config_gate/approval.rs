@@ -744,7 +744,7 @@ pub fn missing_surfaces(facts: &ApprovalFacts, recovery: bool) -> Vec<String> {
         );
     }
     if !facts.os_prompt_available {
-        missing.push("OS prompt (Linux requires the per-user polkit action file)".into());
+        missing.push("Verify it's you (Linux requires the per-user polkit action file)".into());
     }
     missing
 }

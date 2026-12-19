@@ -43,20 +43,18 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
             Some(source)
         };
         let status = if uninstall {
-            println!("Linux will now ask for your password so CortexKit can remove the policy that lets the daemon confirm requests with you.");
+            println!("Linux will now ask for your password so CortexKit can remove the Verify it's you policy.");
             command.status()?
         } else {
-            println!("Linux will now ask for your password so CortexKit can install the policy that lets the daemon confirm requests with you.");
+            println!("Linux will now ask for your password so CortexKit can install the Verify it's you policy.");
             command.status()?
         };
         drop(source);
         if !status.success() {
-            return Err(io::Error::other(format!(
-                "operator prompt setup failed: {status}"
-            )));
+            return Err(io::Error::other(format!("sudo failed ({status})")));
         }
         println!(
-            "Operator prompt policy {}: {destination}",
+            "Verify it's you policy {}: {destination}",
             if uninstall { "removed" } else { "installed" }
         );
         Ok(())
@@ -64,7 +62,7 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (uninstall, interactive);
-        println!("The operator prompt needs no setup on this platform.");
+        println!("Verify it's you needs no setup on this platform.");
         Ok(())
     }
 }

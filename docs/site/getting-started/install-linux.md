@@ -53,10 +53,10 @@ If the install stops, it prints one line starting with `refusal:` that says why.
 
 ## Approval prompts on Linux
 
-Some actions ask you to confirm with your password, through polkit. That needs a small policy file that only an administrator can install. Without it, those actions stop with this message:
+Some actions ask you to verify it's you with your password, through polkit. That needs a small policy file that only an administrator can install. Without it, those actions stop with this message:
 
 ```text
-operator prompt needs setup: run `ck setup operator-prompt`
+Verify it's you needs setup: run `ck setup operator-prompt`
 ```
 
 To install the policy, run:

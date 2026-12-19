@@ -11,7 +11,7 @@ const LINES: OptionSpec = value("-n", "count", "limit the number of retained lin
 pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("app", "<command>", "open desktop apps and manage trusted development builds", false, []),
     command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, []),
-    command!("app trust", "<app-path>", "trust a development build with a macOS presence prompt", true, []),
+    command!("app trust", "<app-path>", "trust a development build after you verify it's you", true, []),
     command!("app trusted", "", "list trusted development builds", true, []),
     command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),
 

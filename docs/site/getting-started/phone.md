@@ -14,7 +14,7 @@ You pair from the computer's terminal view and the phone app at the same time.
 3. Press `a` (**Add a phone**). The computer shows a QR code and the access group the phone will get, under **Access**. If the computer has a group named `phone`, it's chosen for you. To pick another group, press `tab`.
 4. On the phone, open CortexKit, tap **Add a computer**, and scan the code.
 5. The phone shows four words. On the computer, type them and press Enter (**Pair**).
-6. The computer shows `Waiting for confirmation on this computer` and asks for its own check, such as Touch ID or your password. Approve it.
+6. The computer shows `Waiting for you to verify it's you on this computer`. Verify it's you there, for example with Touch ID or your password.
 
 When it works, the computer shows that the phone `is paired.` and which access group it has. Press Enter to close.
 

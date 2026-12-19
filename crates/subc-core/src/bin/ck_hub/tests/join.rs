@@ -159,10 +159,10 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
             "join_not_cancellable",
             "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
         ),
-        ("operator_declined", "You declined the prompt; the join continues."),
+        ("operator_declined", "You declined the Verify it's you prompt; the join continues."),
         (
             "operator_presence_unavailable",
-            "This computer couldn't show the confirmation prompt, so nothing was cancelled.",
+            "Nothing was cancelled. Verifying it's you didn't complete.",
         ),
         ("hub_unavailable", "The hub connection isn't ready yet; try again shortly."),
         (
@@ -205,7 +205,7 @@ async fn join_cancel_prints_the_refusal_code_with_either_placement_of_verbose() 
         assert!(out.is_empty());
         assert_eq!(
             err,
-            "You declined the prompt; the join continues.\nRefusal code: operator_declined\n"
+            "You declined the Verify it's you prompt; the join continues.\nRefusal code: operator_declined\n"
         );
     }
 }
@@ -526,7 +526,7 @@ async fn join_stops_when_the_confirmation_prompt_cannot_be_shown() {
         Err(refusal("operator_presence_unavailable", None)),
     );
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
-    assert_eq!(result.unwrap_err().to_string(), "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.");
+    assert_eq!(result.unwrap_err().to_string(), "Not joined. Verifying it's you didn't complete. Try again when you can verify it's you on this computer.");
 }
 
 async fn assert_join_refusal_messages(code: &str, report_message: &str, apply_message: &str) {
@@ -980,7 +980,7 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
         ),
         (
             "operator_presence_unavailable",
-            "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.",
+            "Not joined. Verifying it's you didn't complete. Try again when you can verify it's you on this computer.",
         ),
     ] {
         let entry = join_apply_refusal(code);

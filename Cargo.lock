@@ -4176,7 +4176,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "regex",
  "ryu",
@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.15"
+version = "0.68.16"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",

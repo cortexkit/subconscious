@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Add the `x-ck-kind` value `schedule` for a string setting that holds when a background task runs. A value is `""` (off) or a five-field cron expression in local time (`minute hour day-of-month month day-of-week`) using numbers only, with `*`, `n`, `a-b`, `*/s`, `a-b/s` and `n/s` pieces in comma-separated lists. Values the scheduler can't run are refused as `value_invalid` with the new `RefusalRule::Schedule { problem }`, which names the problem in plain words without repeating the value; this includes a day of the month that never falls in the chosen months, such as 31 February. A declaration is refused when the kind is on anything but a plain `type: "string"` leaf, or when its default is not a valid schedule. Schemas that don't use the kind keep their digests.
+
 ## 0.2.10
 
 - Add the `x-ck-key-kind` value `project_ref`: the map's keys are exact project ids, and the map lives only in the user's own settings file. A declaration is refused unless the map is a dynamic map whose effective `x-ck-layers` is exactly `["user"]` (declared or inherited) and whose only `patternProperties` pattern is `^pj-[0-9a-f]{16}$`. Table columns may use it under the same rules.

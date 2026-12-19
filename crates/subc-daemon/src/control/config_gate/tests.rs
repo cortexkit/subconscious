@@ -29,6 +29,17 @@ pub(super) fn titled_values_properties() -> Value {
     })
 }
 
+pub(super) fn schedule_properties() -> Value {
+    json!({
+        "cleanup": {
+            "type": "string",
+            "description": "When to clear old entries, in local time. Empty turns it off.",
+            "x-ck-kind": "schedule",
+            "default": "0 3 * * *"
+        }
+    })
+}
+
 fn frame(body: Value) -> Frame {
     Frame::build(
         FrameType::Request,

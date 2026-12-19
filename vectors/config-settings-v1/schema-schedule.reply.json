@@ -1,0 +1,26 @@
+{
+  "module_id": "sample-schedule",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "cleanup": {
+        "default": "0 3 * * *",
+        "description": "When to clear old entries, in local time. Empty turns it off.",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-kind": "schedule",
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:778bc3d1ba689f07deb0f955cc8340a5f9080081574296e9fea70f1acefd60ae"
+}

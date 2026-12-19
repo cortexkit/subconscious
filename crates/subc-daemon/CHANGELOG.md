@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.16
+
+- Settings schemas may mark a string setting as a schedule (`x-ck-kind: "schedule"`), through subc-config 0.2.11. An edit with a schedule the module can't run is refused as `value_invalid` with the problem in plain words, for example "must be a valid schedule: day-of-week must be between 0 and 7". The refusal's `settings_field` rule name is left out, as for other rules without a wire name.
+
 ## 0.68.15
 
 - On Windows, serve a module's launch nonce pipe until its register deadline (spawn time plus the module's register timeout, 120 s by default), the deadline the registration channel already uses. It used to close 1 second after spawn. A module that read its nonce any later under load, for example on a first boot, got "could not read the launch nonce". That failure is cached for the life of the process, so every later vault call failed until the module restarted. Service still ends after the one delivery, when the child exits, or at teardown. When the window ends with the nonce unread while the module still runs, the daemon logs one warning naming the module. Requires subc-os 0.1.73.

@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 mod fleet;
 mod opaque;
 mod safety;
+mod schedule;
 mod titled_values;
 
 pub use safety::safety_line_forbidden;
@@ -725,6 +726,11 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
         return Err(schema_error(path));
     }
     if node.get("x-ck-path").is_some() && (node["type"] != "string" || node["x-ck-kind"] != "path")
+    {
+        return Err(schema_error(path));
+    }
+    // A schedule is cron text, so only a plain text leaf may carry the kind.
+    if node["x-ck-kind"] == "schedule" && (node["type"] != "string" || node.get("oneOf").is_some())
     {
         return Err(schema_error(path));
     }
@@ -1474,6 +1480,9 @@ fn validate(
             return Err(broke(RefusalRule::Pattern {
                 pattern: pattern.into(),
             }));
+        }
+        if s["x-ck-kind"] == "schedule" {
+            schedule::check(text).map_err(|problem| broke(RefusalRule::Schedule { problem }))?;
         }
     }
     if let Some(n) = value.as_f64() {
@@ -2848,6 +2857,74 @@ mod tests {
             node["x-ck-kind"] = json!("path");
             node["x-ck-path"] = json!("folder");
             display_refused_at(display_schema(json!({"path":node})), "/path");
+        }
+    }
+
+    fn schedule_field(default: &str) -> Value {
+        let mut node = field("string", json!(default));
+        node["x-ck-kind"] = json!("schedule");
+        node
+    }
+
+    #[test]
+    fn schedule_kind_checks_values_at_every_layer_and_in_review() {
+        let s = schema(json!({"run": schedule_field("0 2 * * *")}));
+        for text in ["", "0 4 * * 0", "0 9-17/2 * * 1-5", "0 0 31 2 1"] {
+            s.validate_layer(Layer::User, &json!({"run": text}), &context())
+                .unwrap();
+        }
+        let bad = json!({"run": "0 0 * * 8"});
+        let problem = RefusalRule::Schedule {
+            problem: "day-of-week must be between 0 and 7".into(),
+        };
+        for layer in [Layer::User, Layer::Workspace, Layer::Project] {
+            let refusal = s.validate_layer(layer, &bad, &context()).unwrap_err();
+            assert_eq!(refusal.code, RefusalCode::ValueInvalid);
+            assert_eq!(refusal.path, "/run");
+            assert_eq!(refusal.rule.as_deref(), Some(&problem));
+            assert!(refusal
+                .to_string()
+                .ends_with(": schedule: day-of-week must be between 0 and 7"));
+        }
+        let refusal = s
+            .review_tuple(&layers(json!({"run": "0 0 31 2 *"}), json!({})), &context())
+            .unwrap_err();
+        assert_eq!(refusal.code, RefusalCode::ValueInvalid);
+        assert_eq!(refusal.path, "/run");
+        assert_eq!(
+            refusal.rule.as_deref(),
+            Some(&RefusalRule::Schedule {
+                problem: "day-of-month never falls in any of the chosen months".into()
+            })
+        );
+    }
+
+    #[test]
+    fn schedule_kind_refuses_an_invalid_default() {
+        display_refused_at(
+            display_schema(json!({"run": schedule_field("0 2 * * MON")})),
+            "/run",
+        );
+        let mut list = field("array", json!(["0 2 * * *", "60 * * * *"]));
+        list["items"] = schedule_field("");
+        display_refused_at(display_schema(json!({"run": list})), "/run");
+    }
+
+    #[test]
+    fn schedule_kind_requires_a_plain_string_leaf() {
+        let mut integer = field("integer", json!(1));
+        let mut array = field("array", json!([]));
+        array["items"] = field("string", json!(""));
+        let mut union = field("string", json!(""));
+        union["type"] = json!(["string", "boolean"]);
+        let mut titled = field("string", json!(""));
+        titled["oneOf"] = json!([
+            {"const": "", "title": "Off"},
+            {"const": "0 2 * * *", "title": "Nightly"}
+        ]);
+        for node in [&mut integer, &mut array, &mut union, &mut titled] {
+            node["x-ck-kind"] = json!("schedule");
+            display_refused_at(display_schema(json!({"run":node})), "/run");
         }
     }
 

@@ -32,6 +32,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-mcp-access.reply.json` | Per-server Access's ordered raising bound and the subset-only selected folder list |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
+| `schema-schedule.request.json` | Read the invented module whose setting is a schedule |
+| `schema-schedule.reply.json` | The `/cleanup` setting marked `x-ck-kind: schedule`, with the cron default `0 3 * * *` (every day at 03:00 local time) |
 | `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, hidden-setting, and fleet hints |
 | `schema-dependencies.reply.json` | The declared hints, including `x-ck-needs-fleet` on `/archive~1sync`, and the unmet dependencies on a Linux host, including a known provider |
 | `schema-inherits.request.json` | Read a schema with a per-provider strategy override |
@@ -172,6 +174,9 @@ and immutable baseline. No module process is started.
   daemon can reject an apply of a refused plan.
 - `plan-refused-titled-values.json`: refuse a string outside the titled set for
   `/flow_install/self`, identifying the allowed values in the refusal.
+- `plan-refused-schedule.json`: refuse the schedule `0 3 * * 8` for `/cleanup`.
+  The refusal row carries `value_invalid`, the pointer, and the plain-words
+  problem: `must be a valid schedule: day-of-week must be between 0 and 7`.
 - `plan-get.json`: the identical pending view, retrieved by digest.
 - `plan-discard.json`: dropping that pending plan without applying it.
 - `plan-base-changed.json`: `config_changed_since_review` because a touched

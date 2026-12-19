@@ -69,6 +69,7 @@ fn wording(rule: &RefusalRule) -> Option<String> {
         RefusalRule::Undeclared => "is not a setting this module declares".into(),
         RefusalRule::Required { .. } => "is required".into(),
         RefusalRule::Bound { bound } => bound_rule(*bound),
+        RefusalRule::Schedule { problem } => format!("must be a valid schedule: {problem}"),
         _ => return None,
     })
 }
@@ -230,5 +231,15 @@ mod tests {
             "may only raise the inherited value"
         );
         assert_eq!(says(RefusalCode::ValueInvalid, None), GENERIC);
+    }
+
+    #[test]
+    fn refusal_rule_words_a_schedule_problem() {
+        assert_eq!(
+            value_rule(RefusalRule::Schedule {
+                problem: "day-of-week must be between 0 and 7".into()
+            }),
+            "must be a valid schedule: day-of-week must be between 0 and 7"
+        );
     }
 }

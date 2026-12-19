@@ -1873,6 +1873,41 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-titled-values.request.json".into(), body));
     samples.push(("schema-titled-values.reply.json".into(), reply));
 
+    let schedule_rig = SettingsRig::new();
+    let properties = super::super::tests::schedule_properties();
+    let declaration = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object", "unevaluatedProperties": false,
+        "x-ck-layers": ["user"], "x-ck-apply": "live",
+        "properties": properties
+    });
+    let path = schedule_rig.root.join("cortexkit/sample-schedule.jsonc");
+    schedule_rig
+        .owner
+        .declare(
+            ConnectionId::new(17),
+            "sample-schedule",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                declaration,
+                path.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let body = json!({"op":"config.schema","module_id":"sample-schedule"});
+    let reply = self::handler(&schedule_rig)
+        .handle_control_frame(&ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    let cleanup = &reply["schema"]["properties"]["cleanup"];
+    assert_eq!(cleanup["x-ck-kind"], "schedule");
+    assert_eq!(cleanup["default"], "0 3 * * *");
+    samples.push(("schema-schedule.request.json".into(), body));
+    samples.push(("schema-schedule.reply.json".into(), reply));
+
     samples.extend(settings_dependency_samples(&ctx).await);
     samples.extend(settings_inherits_samples(&ctx).await);
     samples.extend(settings_fleet_samples(&ctx).await);

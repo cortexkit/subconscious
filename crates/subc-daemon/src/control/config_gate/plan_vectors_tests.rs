@@ -533,6 +533,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     cases.insert("plan-edit-field-directions.json", directions);
     cases.extend(titled_value_edits().await);
+    cases.insert("plan-refused-schedule.json", schedule_refusal().await);
     cases.extend(opaque_json_edits().await);
     cases.extend(tightening_edits().await);
     cases.insert(
@@ -780,6 +781,37 @@ async fn titled_value_edits() -> [(&'static str, Value); 2] {
             sample(invalid_request, &invalid["view"]),
         ),
     ]
+}
+
+/// A user edit setting a schedule to a day-of-week past 7. The daemon refuses
+/// it at review with the plain-words problem the apps show under the setting.
+async fn schedule_refusal() -> Value {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-schedule");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{\"cleanup\":\"0 3 * * *\"}\n",
+        super::schedule_properties(),
+    );
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let request = json!({
+        "op": "config.plan",
+        "base_generations": {"demo": 0},
+        "edits": [{"module_id": "demo", "layer": "user", "path": "/cleanup", "set": "0 3 * * 8"}],
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    let view = &reply["view"];
+    assert_eq!(
+        view["refusals"],
+        json!([{
+            "module_id": "demo", "path": "/cleanup", "code": "value_invalid",
+            "message": "must be a valid schedule: day-of-week must be between 0 and 7"
+        }])
+    );
+    let normalized = normalized_view(
+        serde_json::from_value(view.clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
 }
 
 fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {

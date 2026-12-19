@@ -60,6 +60,27 @@ applies it only to sessions that start afterwards. Earlier versions refuse it as
 and refuse the module's whole declaration, so a module declares `new_sessions` only after the
 core it runs under accepts it.
 
+`x-ck-kind: "schedule"` marks a string setting that says when a background task runs.
+It is allowed only on a plain `type: "string"` leaf; on any other shape, including a
+titled `oneOf`, the declaration is refused as `schema_invalid`. A value is either `""`,
+meaning off, or a cron expression read in the computer's local time, with exactly five
+fields separated by whitespace: `minute hour day-of-month month day-of-week`. The
+bounds are minute 0-59, hour 0-23, day-of-month 1-31, month 1-12 and day-of-week 0-7,
+where 0 and 7 both mean Sunday. Each field is a comma-separated list of `*`, `n`,
+`a-b`, `*/s`, `a-b/s` or `n/s` (from n up to the field's maximum, every s). Only
+numbers are accepted: no seconds field, no `@daily`-style macros and no month or
+weekday names. A step of 0, a range that runs from high to low, a number outside its
+field's bounds and an empty list item are refused. So is a schedule that names no real
+date: when day-of-month is restricted and day-of-week starts with `*`, at least one
+chosen day must exist in one of the chosen months, counting 29 February. When both day
+fields are restricted, a day matching either one runs, as in standard cron, so
+`0 0 31 2 1` runs every Monday in February. A refused value is `value_invalid` with
+`RefusalRule::Schedule`, whose `problem` names what is wrong in plain words, such as
+"day-of-week must be between 0 and 7", without repeating the value. A default that is
+not a valid schedule refuses the declaration. Apps draw the setting as four choices:
+Off, Every day at HH:MM, Every week on a chosen day at HH:MM, and Custom, which shows the
+raw text. They write plain cron text back.
+
 `x-ck-kind: "model_ref"` marks a single value as a model id. Optional display annotations
 let apps present tables and pickers and filter settings by technical level:
 

@@ -10,6 +10,21 @@ mod origin_tests;
 #[path = "project_commit_tests.rs"]
 mod project_commit_tests;
 
+// A schedule refusal keeps today's wire shape: the pointer, and no
+// `settings_field.rule` name, because the apps decode that field and only
+// know the existing names. Its plain-words text travels in the message.
+#[test]
+fn schedule_refusal_carries_no_wire_rule_name() {
+    let refusal = subc_config::Refusal::new(subc_config::RefusalCode::ValueInvalid, "/run", None)
+        .with_rule(RefusalRule::Schedule {
+            problem: "day-of-week must be between 0 and 7".into(),
+        });
+    let error = GateError::invalid("refused").with_settings_refusal(refusal);
+    let problem = error.view_problem(None);
+    assert_eq!(problem.pointer.as_deref(), Some("/run"));
+    assert_eq!(problem.rule, None);
+}
+
 fn captured(value: Value) -> CapturedInput {
     CapturedInput {
         state: InputState::Present {

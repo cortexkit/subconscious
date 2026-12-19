@@ -164,6 +164,11 @@ pub enum RefusalRule {
     /// `oneOf`: the declared titled string values are malformed. Added last so
     /// the earlier variants keep their discriminants.
     TitledValuesSchema { message: &'static str },
+    /// `x-ck-kind: schedule`: the text is neither `""` (off) nor a cron
+    /// expression the scheduler can run. `problem` says what is wrong in plain
+    /// words, such as "day-of-week must be between 0 and 7", without
+    /// repeating the refused text.
+    Schedule { problem: String },
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -172,8 +177,10 @@ impl std::fmt::Display for Refusal {
             "{:?} at {} ({:?})",
             self.code, self.path, self.project_id
         )?;
-        if let Some(RefusalRule::TitledValuesSchema { message }) = self.rule.as_deref() {
-            write!(f, ": {message}")?;
+        match self.rule.as_deref() {
+            Some(RefusalRule::TitledValuesSchema { message }) => write!(f, ": {message}")?,
+            Some(RefusalRule::Schedule { problem }) => write!(f, ": schedule: {problem}")?,
+            _ => {}
         }
         Ok(())
     }

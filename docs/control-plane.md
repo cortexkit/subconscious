@@ -410,6 +410,24 @@ for that edit. The replacement reads the latest settings at start, including
 any live fields changed in the same edit, so the module does not need to refuse
 the new values at runtime. The daemon does not restart itself after a file edit.
 
+`x-ck-kind: "schedule"` marks a string setting that says when a background
+task runs. It belongs only on a plain `type: "string"` leaf. The value is
+either `""`, meaning off, or a five-field cron expression read in the
+computer's local time: `minute hour day-of-month month day-of-week`, with
+minute 0-59, hour 0-23, day-of-month 1-31, month 1-12 and day-of-week 0-7
+(0 and 7 both mean Sunday). Each field is a comma-separated list of `*`, `n`,
+`a-b`, `*/s`, `a-b/s` or `n/s` (from n up to the field's maximum, every s).
+Only numbers are accepted: there is no seconds field, no `@daily`-style
+macro and no month or weekday name. A schedule that can never run, such as
+31 February, is refused; when both day fields are restricted, a day matching
+either one runs, as in standard cron. The daemon refuses a schedule it can't
+run when the change is reviewed, as `value_invalid`, with a message that names
+the problem, for example "must be a valid schedule: day-of-week must be
+between 0 and 7". A declaration whose default is not a valid schedule is
+refused. Apps draw the setting as four choices: Off, Every day at HH:MM,
+Every week on a chosen day at HH:MM, and Custom, which shows the raw text.
+They write plain cron text back.
+
 `x-ck-kind: "model_ref"` marks a single value as a model id. The following
 annotations give apps more display hints:
 

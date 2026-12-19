@@ -417,9 +417,11 @@ annotations give apps more display hints:
   display maps with the same id in the same module as one table. The rows are
   the union of the maps' keys, and each map supplies one column with its own
   settings path, layers and apply class.
-- `x-ck-key-kind: "model_ref"` tells apps to offer the model catalog picker when
-  adding a map key. It is the only supported key kind and does not check keys
-  against the catalog.
+- `x-ck-key-kind` names what a map's keys are. `"model_ref"` tells apps to offer
+  the model catalog picker when adding a map key and does not check keys against
+  the catalog. `"project_ref"` means the keys are exact project ids: the map lives
+  only in the user's own settings file, never in a repository's project or
+  workspace file, and apps show only one project's entry on that project's page.
 - `x-ck-path: "folder"` or `"file"` tells apps which system picker to offer.
   It requires a string leaf with `x-ck-kind: "path"`. An array of string items
   annotated as folders is shown as one row per folder.
@@ -436,7 +438,9 @@ annotations give apps more display hints:
 `x-ck-table` and `x-ck-key-kind` are allowed only on dynamic maps: objects
 with `patternProperties` and no named `properties`. Maps sharing a table id
 must use the exact same `patternProperties` key pattern string and the same
-`x-ck-key-kind` (or all omit it). `x-ck-ordered` is allowed only on a schema
+`x-ck-key-kind` (or all omit it). A `project_ref` map, including a table column,
+also needs an effective `x-ck-layers` of exactly `["user"]`, declared or inherited,
+and exactly one key pattern, `^pj-[0-9a-f]{16}$`. `x-ck-ordered` is allowed only on a schema
 whose `type` is `"array"`, and only the value `true` is admitted: `false` and
 any other value are refused, since absence is the only way to say unordered.
 A bad value, placement or conflicting column refuses the declaration as

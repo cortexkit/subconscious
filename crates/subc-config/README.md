@@ -66,8 +66,12 @@ let apps present tables and pickers and filter settings by technical level:
 - `x-ck-table` is a table id matching `^[a-z][a-z0-9_]{0,39}$`. Maps with the same id
   in one module form a table whose rows are the union of their keys. Each map is a
   separate column with its own settings path, layers and apply class.
-- `x-ck-key-kind: "model_ref"` is the only supported key kind. It tells apps to offer
-  the model catalog picker for new keys, without validating keys against a catalog.
+- `x-ck-key-kind` names what a map's keys are. Two key kinds are supported:
+  - `"model_ref"`: keys are model ids. Apps offer the model catalog picker for new
+    keys, without validating keys against a catalog.
+  - `"project_ref"`: the map's keys are exact project ids. Such a map lives only in
+    the user's own settings file and is never written by a repository's project or
+    workspace file. Apps show only the entry for one project, on that project's page.
 - `x-ck-path` must be `"folder"` or `"file"` on a string leaf with `x-ck-kind: "path"`.
   It selects the system picker. An array whose string items carry `"folder"` is
   shown as one row per folder.
@@ -83,7 +87,10 @@ let apps present tables and pickers and filter settings by technical level:
 
 `x-ck-table` and `x-ck-key-kind` require a dynamic map (an object with `patternProperties`
 and no named `properties`). All columns of a table must have the exact same key pattern
-string and the same `x-ck-key-kind`, or all omit the key kind. `x-ck-ordered` requires
+string and the same `x-ck-key-kind`, or all omit the key kind. A map with
+`x-ck-key-kind: "project_ref"`, including a table column, also needs an effective
+`x-ck-layers` of exactly `["user"]` (declared on the map or inherited from its parent) and
+exactly one `patternProperties` pattern, the string `^pj-[0-9a-f]{16}$`. `x-ck-ordered` requires
 `type: "array"`, and only the value `true` is admitted: `false` or any other value is
 refused, since absence is the only way to say unordered. Invalid values, placements
 and conflicting columns are refused as `schema_invalid` at the offending path.

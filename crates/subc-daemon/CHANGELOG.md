@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.13
+
+- Settings schemas may declare project_ref map keys (`x-ck-key-kind: "project_ref"`), through subc-config 0.2.10.
+
 ## 0.68.12
 
 - A held launch record no longer stalls a module's connection through capability recomputes. A HELLO queues its HELLO_ACK and then recomputes capability verdicts, and `catalog.update` recomputes inline as well. Both read every supervised module's launch record with a waiting lock, and the connection reads no further frame until they finish. When a record was held at that moment, a module's next request (such as `scope.sync`) went unanswered instead of getting `busy`, and a CI test timed out after 10 s. Recomputes now read launch records without waiting. If one is locked, the recompute is skipped and the capability deadline loop retries it on a short backoff until it goes through. A skipped recompute withdraws any `provided` verdict whose provider is no longer registered, so that verdict reads as a retryable unprovided rather than a stale `provided`. `catalog.update` and the configuration preview read only registrations for their duplicate-claim checks and no longer touch launch records.

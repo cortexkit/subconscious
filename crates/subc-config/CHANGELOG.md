@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- Add the `x-ck-key-kind` value `project_ref`: the map's keys are exact project ids, and the map lives only in the user's own settings file. A declaration is refused unless the map is a dynamic map whose effective `x-ck-layers` is exactly `["user"]` (declared or inherited) and whose only `patternProperties` pattern is `^pj-[0-9a-f]{16}$`. Table columns may use it under the same rules.
+
 ## 0.2.9
 
 - Add `parse_layer` so modules can read settings bytes the same way as the daemon: comments and trailing commas are allowed, but duplicate keys, invalid UTF-8 and numbers that cannot be represented losslessly are rejected.

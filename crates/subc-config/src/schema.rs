@@ -695,6 +695,10 @@ fn node_has_open_map(node: &Value) -> bool {
         .is_some_and(|v| v != &Value::Bool(false))
 }
 
+/// The only `patternProperties` key a map with `x-ck-key-kind: "project_ref"`
+/// may declare: the exact form of a project id.
+const PROJECT_KEY_PATTERN: &str = "^pj-[0-9a-f]{16}$";
+
 fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
     if (node.get("x-ck-table").is_some() || node.get("x-ck-key-kind").is_some())
         && (node["type"] != "object"
@@ -704,6 +708,19 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
             || node
                 .get("properties")
                 .is_some_and(|p| p.as_object().is_none_or(|named| !named.is_empty())))
+    {
+        return Err(schema_error(path));
+    }
+    // A map keyed by project ids holds the user's own per-project choices: only
+    // the user's settings file may set it, never a file inside a repository,
+    // and its keys must be exactly the project id form.
+    if node["x-ck-key-kind"] == "project_ref"
+        && (node.get("x-ck-layers") != Some(&serde_json::json!(["user"]))
+            || node["patternProperties"]
+                .as_object()
+                .is_none_or(|patterns| {
+                    patterns.len() != 1 || !patterns.contains_key(PROJECT_KEY_PATTERN)
+                }))
     {
         return Err(schema_error(path));
     }
@@ -2650,13 +2667,141 @@ mod tests {
     #[test]
     fn display_hints_key_kind_refuses_unknown_values() {
         let mut map = display_map("^[a-z]+$");
-        map["x-ck-key-kind"] = json!("project_ref");
+        map["x-ck-key-kind"] = json!("branch_ref");
         display_refused_at(display_schema(json!({"models":map})), "/models");
     }
 
     #[test]
     fn display_hints_key_kind_requires_a_dynamic_map() {
         assert_display_hint_requires_dynamic_map("x-ck-key-kind", json!("model_ref"));
+    }
+
+    /// A user-only map keyed by project ids. Its value schema is user-only on its
+    /// own, so a map that widens or omits its layers is refused only by the
+    /// project key rule, not by layer narrowing.
+    fn project_map() -> Value {
+        let mut value = field("boolean", json!(false));
+        value["x-ck-layers"] = json!(["user"]);
+        json!({
+            "type":"object","unevaluatedProperties":false,
+            "x-ck-key-kind":"project_ref","x-ck-layers":["user"],
+            "patternProperties":{"^pj-[0-9a-f]{16}$": value}
+        })
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_accepts_a_user_only_project_map() {
+        let schema = schema(json!({"maintenance":project_map()}));
+        assert_eq!(
+            schema.normalized()["properties"]["maintenance"]["x-ck-key-kind"],
+            "project_ref"
+        );
+        schema
+            .validate_layer(
+                Layer::User,
+                &json!({"maintenance":{"pj-0123456789abcdef":true}}),
+                &context(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_accepts_inherited_user_only_layers() {
+        let mut map = project_map();
+        map.as_object_mut().unwrap().remove("x-ck-layers");
+        let mut group = object(json!({"maintenance":map}));
+        group["x-ck-layers"] = json!(["user"]);
+        let schema = schema(json!({"projects":group}));
+        assert_eq!(
+            schema.normalized()["properties"]["projects"]["properties"]["maintenance"]
+                ["x-ck-layers"],
+            json!(["user"])
+        );
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_accepts_table_columns() {
+        let mut first = project_map();
+        first["x-ck-table"] = json!("projects");
+        let second = first.clone();
+        let schema = schema(json!({"maintenance":first,"branches":second}));
+        assert_eq!(
+            schema.normalized()["properties"]["branches"]["x-ck-table"],
+            "projects"
+        );
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_refuses_layers_beyond_user() {
+        for layers in [
+            json!(["user", "workspace"]),
+            json!(["user", "project"]),
+            json!(["user", "workspace", "project"]),
+        ] {
+            let mut map = project_map();
+            map["x-ck-layers"] = layers;
+            display_refused_at(display_schema(json!({"maintenance":map})), "/maintenance");
+        }
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_refuses_missing_layers_beyond_user() {
+        let mut map = project_map();
+        map.as_object_mut().unwrap().remove("x-ck-layers");
+        display_refused_at(
+            display_schema(json!({"maintenance":map.clone()})),
+            "/maintenance",
+        );
+        let mut group = object(json!({"maintenance":map}));
+        group["x-ck-layers"] = json!(["user", "workspace", "project"]);
+        display_refused_at(
+            display_schema(json!({"projects":group})),
+            "/projects/maintenance",
+        );
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_refuses_other_patterns() {
+        for pattern in [
+            "^[a-z]+$",
+            "^pj-[0-9a-f]+$",
+            "^pj-[0-9a-f]{16}",
+            "^(?:pj-[0-9a-f]{16})$",
+        ] {
+            let mut map = project_map();
+            let value = map["patternProperties"]["^pj-[0-9a-f]{16}$"].clone();
+            map["patternProperties"] = json!({pattern: value});
+            display_refused_at(display_schema(json!({"maintenance":map})), "/maintenance");
+        }
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_refuses_two_patterns() {
+        let mut map = project_map();
+        let value = map["patternProperties"]["^pj-[0-9a-f]{16}$"].clone();
+        map["patternProperties"]["^[a-z]+$"] = value;
+        display_refused_at(display_schema(json!({"maintenance":map})), "/maintenance");
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_requires_a_dynamic_map() {
+        assert_display_hint_requires_dynamic_map("x-ck-key-kind", json!("project_ref"));
+        let mut mixed = project_map();
+        mixed["properties"] =
+            json!({"fixed":project_map()["patternProperties"]["^pj-[0-9a-f]{16}$"]});
+        display_refused_at(display_schema(json!({"maintenance":mixed})), "/maintenance");
+    }
+
+    #[test]
+    fn display_hints_project_key_kind_must_match_every_table_column() {
+        let mut projects = project_map();
+        projects["x-ck-table"] = json!("projects");
+        let mut plain = projects.clone();
+        plain.as_object_mut().unwrap().remove("x-ck-key-kind");
+        display_refused_at(
+            display_schema(json!({"first":projects,"second":plain})),
+            "/second",
+        );
     }
 
     #[test]

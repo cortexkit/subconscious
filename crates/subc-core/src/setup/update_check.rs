@@ -22,8 +22,24 @@ use super::{
 pub const BARE_REFRESH_BUDGET: Duration = Duration::from_millis(800);
 pub const TARGET_CHECK_BUDGET: Duration = Duration::from_secs(10);
 
+/// How long `ck upgrade` waits for the one signed-index download that every
+/// target's check reads. Callers hand that download `TARGET_CHECK_BUDGET` as
+/// its own network deadline, and on Windows the download runs in
+/// `powershell.exe`, where that deadline starts counting only once the
+/// process has started. Hosted Windows runners have measured that start at 10 s, 22 s and
+/// 67.4 s (recorded in `release_index.rs`,
+/// `a_hanging_source_refuses_within_the_transport_deadline`), and that test
+/// allows 120 s for it. This wait grants the same 120 s on top of the network
+/// deadline. It is a backstop for a child that never finishes: the download's
+/// own deadline normally ends a slow request first, which reports the index
+/// as unreachable.
+pub const INDEX_CHECK_BUDGET: Duration =
+    Duration::from_secs(TARGET_CHECK_BUDGET.as_secs() + INDEX_TRANSPORT_START_ALLOWANCE_SECS);
+const INDEX_TRANSPORT_START_ALLOWANCE_SECS: u64 = 120;
+
 type SourceFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ReleaseEvidence, ReleaseSourceError>> + Send + 'a>>;
+type PrepareFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 /// The release evidence needed to decide whether one managed artifact is current
 /// and whether the signed index lists it for this host.
@@ -50,6 +66,14 @@ pub struct InstalledBinary {
 }
 
 pub trait ReleaseSource: Send + Sync {
+    /// Does the work every target's `fetch` shares, such as downloading the
+    /// release index, so that an explicit check can wait for it under its own
+    /// bound instead of charging it to whichever target is checked first.
+    /// Failures are kept for `fetch` to report; this only finishes the work.
+    fn prepare(&self) -> PrepareFuture<'_> {
+        Box::pin(async {})
+    }
+
     fn fetch<'a>(&'a self, target: UpgradeTarget) -> SourceFuture<'a>;
 }
 
@@ -174,30 +198,46 @@ impl IndexReleaseSource {
     }
 }
 
+impl IndexReleaseSource {
+    /// Downloads the index unless an earlier call already did, keeping the
+    /// result (success or refusal) for every later reader.
+    async fn ensure_index(&self) {
+        if self.cached.lock().unwrap().is_some() {
+            return;
+        }
+        let url = self.url.clone();
+        let deadline = self.deadline;
+        let result = if let Some(now_ms) = self.report_now_ms {
+            tokio::task::spawn_blocking(move || {
+                release_index::fetch_index_for_report(&url, deadline, now_ms)
+            })
+        } else {
+            tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
+        }
+        .await
+        .unwrap_or_else(|error| {
+            Err(IndexRefusal::Unreachable {
+                url: self.url.clone(),
+                reason: error.to_string(),
+            })
+        });
+        self.cached.lock().unwrap().get_or_insert(result);
+    }
+}
+
 impl ReleaseSource for IndexReleaseSource {
+    fn prepare(&self) -> PrepareFuture<'_> {
+        Box::pin(self.ensure_index())
+    }
+
     fn fetch<'a>(&'a self, target: UpgradeTarget) -> SourceFuture<'a> {
         Box::pin(async move {
-            if let Some(result) = self.cached.lock().unwrap().as_ref() {
-                return evidence_from_index(result, target);
-            }
-            let url = self.url.clone();
-            let deadline = self.deadline;
-            let result = if let Some(now_ms) = self.report_now_ms {
-                tokio::task::spawn_blocking(move || {
-                    release_index::fetch_index_for_report(&url, deadline, now_ms)
-                })
-            } else {
-                tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
-            }
-            .await
-            .unwrap_or_else(|error| {
-                Err(IndexRefusal::Unreachable {
-                    url: self.url.clone(),
-                    reason: error.to_string(),
-                })
-            });
-            let mut cached = self.cached.lock().unwrap();
-            evidence_from_index(cached.get_or_insert(result), target)
+            self.ensure_index().await;
+            let cached = self.cached.lock().unwrap();
+            let result = cached
+                .as_ref()
+                .expect("ensure_index leaves the index result cached");
+            evidence_from_index(result, target)
         })
     }
 }
@@ -414,7 +454,8 @@ pub async fn dashboard_update_at<S: ReleaseSource>(
     }
 }
 
-/// Refreshes each installed roster target using a separate ten-second deadline.
+/// Waits for the shared release index under `INDEX_CHECK_BUDGET`, then checks
+/// each installed roster target under its own ten-second deadline.
 /// This is called by `ck upgrade`, including `--check`; bare `ck` uses the shared 800 ms
 /// deadline above and never acquires a per-target wait.
 pub async fn check_update_metadata<S: ReleaseSource>(
@@ -449,6 +490,21 @@ async fn collect_update_metadata<S: ReleaseSource>(
     now_unix_secs: u64,
 ) -> Result<UpdateMetadata, UpdateCheckError> {
     let mut targets = BTreeMap::new();
+    // The shared work (the signed-index download) gets its own bound. Inside
+    // the per-target loop it would be charged to the first target, whose
+    // ten-second budget it can outgrow on a cold Windows host.
+    if !roster.is_empty()
+        && time::timeout(INDEX_CHECK_BUDGET, source.prepare())
+            .await
+            .is_err()
+    {
+        return Err(UpdateCheckError::IndexUnreachable {
+            reason: format!(
+                "the release index did not arrive within {} seconds",
+                INDEX_CHECK_BUDGET.as_secs()
+            ),
+        });
+    }
     for &target in roster {
         let evidence = match time::timeout(TARGET_CHECK_BUDGET, source.fetch(target)).await {
             Ok(Ok(evidence)) => evidence,
@@ -1224,6 +1280,89 @@ mod tests {
         let error = task.await.unwrap().unwrap_err();
         assert_eq!(error, UpdateCheckError::ExpiredTarget { target: hanging });
         assert!(error.to_string().contains(hanging.label()));
+    }
+
+    /// Stands in for the signed-index download: the first caller pays
+    /// `download` (or waits forever when it is `None`), later callers read the
+    /// result at once.
+    struct SlowIndexSource {
+        download: Option<Duration>,
+        loaded: Mutex<bool>,
+        downloads: Mutex<u32>,
+    }
+
+    impl SlowIndexSource {
+        fn new(download: Option<Duration>) -> Self {
+            Self {
+                download,
+                loaded: Mutex::new(false),
+                downloads: Mutex::new(0),
+            }
+        }
+
+        async fn ensure_downloaded(&self) {
+            if *self.loaded.lock().unwrap() {
+                return;
+            }
+            *self.downloads.lock().unwrap() += 1;
+            match self.download {
+                Some(duration) => time::sleep(duration).await,
+                None => future::pending::<()>().await,
+            }
+            *self.loaded.lock().unwrap() = true;
+        }
+    }
+
+    impl ReleaseSource for SlowIndexSource {
+        fn prepare(&self) -> PrepareFuture<'_> {
+            Box::pin(self.ensure_downloaded())
+        }
+
+        fn fetch<'a>(&'a self, target: UpgradeTarget) -> SourceFuture<'a> {
+            Box::pin(async move {
+                self.ensure_downloaded().await;
+                Ok(ReleaseEvidence {
+                    version: "0.13.0".to_string(),
+                    sha256: Some(digest(target, "0.13.0")),
+                    reports_release_version: true,
+                })
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_shared_index_download_does_not_expire_the_first_target() {
+        let (_dir, cache) = cache("slow-index");
+        // Longer than one target's budget, as a cold powershell.exe start plus
+        // the request can be on Windows. The download is shared by every
+        // target, so it must not count against the first one checked.
+        let source = SlowIndexSource::new(Some(TARGET_CHECK_BUDGET + Duration::from_secs(5)));
+        let roster = upgrade_roster(Component::ALL);
+
+        let metadata = check_update_metadata(&cache, &source, &roster)
+            .await
+            .expect("a slow index download inside its own bound is not a target expiry");
+
+        assert_eq!(metadata.targets.len(), roster.len());
+        assert_eq!(*source.downloads.lock().unwrap(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_index_download_past_its_bound_reports_the_index_unreachable_not_a_target() {
+        let (_dir, cache) = cache("hanging-index");
+        let source = SlowIndexSource::new(None);
+        let roster = upgrade_roster(Component::ALL);
+        let started = time::Instant::now();
+
+        let error = check_update_metadata(&cache, &source, &roster)
+            .await
+            .unwrap_err();
+
+        assert_eq!(started.elapsed(), INDEX_CHECK_BUDGET);
+        assert!(
+            matches!(error, UpdateCheckError::IndexUnreachable { .. }),
+            "{error:?}"
+        );
     }
 
     #[test]

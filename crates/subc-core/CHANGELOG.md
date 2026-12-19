@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.4
+
+- `ck upgrade` waits for the signed release index once, before checking each program, instead of counting the download against the first program checked. On Windows the download runs in `powershell.exe`, whose start alone can take longer than one program's 10-second check, so `ck upgrade` could fail with "update check for ck-nats-engine expired after 10 seconds". The index download now gets its own 10-second network deadline plus 120 seconds for the PowerShell start; if it still does not finish, `ck upgrade` reports the index as unreachable.
+
 ## 0.25.3
 
 - `ck setup` offers Browser and Computer Use (`cerebellum`) on Windows x64 and Windows Arm64. It installs only `ck-cerebellum.exe`: Windows has no Chrome native messaging host and no extension.

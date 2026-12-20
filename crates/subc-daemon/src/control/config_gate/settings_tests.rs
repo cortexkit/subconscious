@@ -1713,6 +1713,17 @@ async fn config_settings_vectors_match_real_handler_bytes() {
                         "idle_timeout":{
                             "type":"integer","description":"Close an idle session after this long.",
                             "default":600000,"x-ck-kind":"duration","x-ck-unit":"ms"
+                        },
+                        "maintenance":{
+                            "title":"Project maintenance","type":"object","unevaluatedProperties":false,
+                            "x-ck-key-kind":"project_ref","x-ck-layers":["user"],
+                            "patternProperties":{"^pj-[0-9a-f]{16}$":{
+                                "title":"Maintenance settings","type":"object","unevaluatedProperties":false,
+                                "properties":{"enabled":{
+                                    "title":"Enable maintenance","type":"boolean",
+                                    "description":"Run automatic maintenance for this project.","default":false
+                                }}
+                            }}
                         }
                     }
                 }),
@@ -1744,6 +1755,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     assert_eq!(fields["workspace_folders"]["items"]["x-ck-path"], "folder");
     assert_eq!(fields["model_ladder"]["x-ck-ordered"], true);
     assert_eq!(fields["idle_timeout"]["x-ck-unit"], "ms");
+    assert_eq!(fields["maintenance"]["x-ck-key-kind"], "project_ref");
     samples.push(("schema-display-hints.request.json".into(), body));
     samples.push(("schema-display-hints.reply.json".into(), reply));
 

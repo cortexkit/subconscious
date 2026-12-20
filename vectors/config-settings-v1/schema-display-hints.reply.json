@@ -27,6 +27,39 @@
         ],
         "x-ck-unit": "ms"
       },
+      "maintenance": {
+        "patternProperties": {
+          "^pj-[0-9a-f]{16}$": {
+            "properties": {
+              "enabled": {
+                "default": false,
+                "description": "Run automatic maintenance for this project.",
+                "title": "Enable maintenance",
+                "type": "boolean",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              }
+            },
+            "title": "Maintenance settings",
+            "type": "object",
+            "unevaluatedProperties": false,
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "title": "Project maintenance",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-key-kind": "project_ref",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
       "model_ladder": {
         "default": [
           "sample/standard"
@@ -130,5 +163,5 @@
       "workspace"
     ]
   },
-  "schema_digest": "sha256:84738a278de7243b2bd039612816d86152ec24e1465179aed9413d6a0bd052c0"
+  "schema_digest": "sha256:e16439d631265016d65a0e75cb2a72e6c4e84133e6792fd2608766d02e1ce35d"
 }

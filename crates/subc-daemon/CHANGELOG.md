@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.19
+
+- Record a user-only `project_ref` map in the settings display-hints sample and check that `config.schema` serves the key kind unchanged. No runtime behavior changed.
+
 ## 0.68.18
 
 - When a spawn gains its first-party mark, the daemon drains and closes its earlier own-caller routes to providers in its approved declarations, so the SDK can reopen them with the mark and the provider's approved entry. Other routes and the spawn's authority epoch are unchanged.

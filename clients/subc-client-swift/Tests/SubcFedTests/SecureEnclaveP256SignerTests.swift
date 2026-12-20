@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import XCTest
 @testable import SubcFed
 
@@ -51,5 +52,23 @@ final class SecureEnclaveP256SignerTests: XCTestCase {
         XCTAssertThrowsError(try SecureEnclaveP256Signer.sign(Data(), keyData: Data(), reason: "")) {
             XCTAssertEqual($0 as? DeviceApprovalError, expected)
         }
+    }
+
+    func testCallerContextWithoutReasonIsRefusedAndLeftValid() {
+        #if targetEnvironment(simulator)
+        let expected = DeviceApprovalError(code: .secureEnclaveUnavailable, field: "secure_enclave")
+        #else
+        let expected = SecureEnclave.isAvailable
+            ? DeviceApprovalError(code: .invalidField, field: "reason")
+            : DeviceApprovalError(code: .secureEnclaveUnavailable, field: "secure_enclave")
+        #endif
+        let context = LAContext()
+        XCTAssertThrowsError(try SecureEnclaveP256Signer.sign(Data(), keyData: Data(), context: context)) {
+            XCTAssertEqual($0 as? DeviceApprovalError, expected)
+        }
+        // The caller owns the context: a refusal does not invalidate it.
+        var error: NSError?
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        XCTAssertNotEqual(error?.code, LAError.Code.invalidContext.rawValue)
     }
 }

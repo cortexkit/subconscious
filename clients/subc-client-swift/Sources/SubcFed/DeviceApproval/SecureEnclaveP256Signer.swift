@@ -98,6 +98,15 @@ public enum SecureEnclaveP256Signer {
         try sign(bytes, keyData: keyData, reason: reason, checkingPublicKey: { _ in })
     }
 
+    /// Sign with a caller-owned `LAContext`, so the caller can call `invalidate()` to dismiss an
+    /// open Face ID or Touch ID prompt, for example when the request it answers expires. The caller
+    /// sets `localizedReason` to fixed app text, never server-provided text; an empty reason is
+    /// refused. Reuse of an earlier authentication is always turned off, and the context is not
+    /// invalidated here: the caller owns its lifetime. An invalidated context fails as `signingFailed`.
+    public static func sign(_ bytes: Data, keyData: Data, context: LAContext) throws -> SecureEnclaveP256Signature {
+        try sign(bytes, keyData: keyData, context: context, checkingPublicKey: { _ in })
+    }
+
     // The checkingPublicKey closure runs before signing so callers can verify the loaded key.
     static func sign(_ bytes: Data, keyData: Data, reason: String,
                      checkingPublicKey: (P256.Signing.PublicKey) throws -> Void) throws -> SecureEnclaveP256Signature {
@@ -105,8 +114,15 @@ public enum SecureEnclaveP256Signer {
         try approvalRequire(!reason.isEmpty, "reason")
         let context = LAContext()
         context.localizedReason = reason
-        context.touchIDAuthenticationAllowableReuseDuration = 0
         defer { context.invalidate() }
+        return try sign(bytes, keyData: keyData, context: context, checkingPublicKey: checkingPublicKey)
+    }
+
+    static func sign(_ bytes: Data, keyData: Data, context: LAContext,
+                     checkingPublicKey: (P256.Signing.PublicKey) throws -> Void) throws -> SecureEnclaveP256Signature {
+        try requireEnclave()
+        try approvalRequire(!context.localizedReason.isEmpty, "reason")
+        context.touchIDAuthenticationAllowableReuseDuration = 0
         do {
             let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)
             try checkingPublicKey(key.publicKey)

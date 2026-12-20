@@ -3,9 +3,10 @@
 use async_nats::jetstream::stream;
 use cortexkit_bus_naming::federation::{
     cuts_object_store, fleet_record_results_bucket, fleet_records_bucket, hub_idlog_stream,
-    hub_inbox_stream, hub_memory_stream, hub_rooms_stream, residence_bucket, spend_totals_bucket,
-    vault_manifest_active_bucket, vault_recovery_key_bucket, vault_shared_logins_bucket,
-    vault_synced_items_bucket, BoxId, HubKind, HubStreamSpec,
+    hub_inbox_stream, hub_memory_stream, hub_plexus_events_stream, hub_rooms_stream,
+    plexus_watches_bucket, residence_bucket, spend_totals_bucket, vault_manifest_active_bucket,
+    vault_recovery_key_bucket, vault_shared_logins_bucket, vault_synced_items_bucket, BoxId,
+    HubKind, HubStreamSpec,
 };
 
 use super::seams::HubStream;
@@ -41,6 +42,8 @@ pub fn config_for(hub_stream: &HubStream) -> Result<stream::Config, String> {
         HubStream::FleetRecordResults => {
             fleet_record_results_bucket(HubKind::SelfHosted).backing_stream
         }
+        HubStream::PlexusEvents => hub_plexus_events_stream(),
+        HubStream::PlexusWatches => plexus_watches_bucket(HubKind::SelfHosted).backing_stream,
     };
     Ok(hub_config(&spec))
 }
@@ -113,6 +116,11 @@ mod tests {
                 HubStream::FleetRecordResults,
                 fleet_record_results_bucket(HubKind::SelfHosted).backing_stream,
             ),
+            (HubStream::PlexusEvents, hub_plexus_events_stream()),
+            (
+                HubStream::PlexusWatches,
+                plexus_watches_bucket(HubKind::SelfHosted).backing_stream,
+            ),
         ] {
             let config = config_for(&stream).unwrap();
             assert_eq!(
@@ -122,6 +130,16 @@ mod tests {
                 config.name
             );
         }
+    }
+
+    #[test]
+    fn plexus_event_config_keeps_deduplication_and_storage_limits() {
+        let config = config_for(&HubStream::PlexusEvents).unwrap();
+        assert_eq!(config.name, "HUB_PLEXUS_EVENTS");
+        assert_eq!(config.subjects, ["ck.fleet.plexus.events.>"]);
+        assert_eq!(config.duplicate_window, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(config.max_bytes, 1024 * 1024 * 1024);
+        assert_eq!(config.discard, stream::DiscardPolicy::Old);
     }
 
     #[test]

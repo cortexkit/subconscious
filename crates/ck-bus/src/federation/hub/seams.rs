@@ -44,6 +44,8 @@ pub enum HubStream {
     VaultSyncedItems,
     FleetRecords,
     FleetRecordResults,
+    PlexusEvents,
+    PlexusWatches,
 }
 
 /// The hub instance, through ck-bus's own users on its loopback admin listener.

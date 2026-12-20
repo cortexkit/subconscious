@@ -1333,6 +1333,19 @@ mod leaf_link {
             "a stream already at the shipped settings must not receive an update request"
         );
 
+        hub.ensure_streams(&record, &[HubStream::PlexusEvents])
+            .await
+            .unwrap();
+        let mut events = js.get_stream("HUB_PLEXUS_EVENTS").await.unwrap();
+        let config = &events.info().await.unwrap().config;
+        assert_eq!(config.subjects, ["ck.fleet.plexus.events.>"]);
+        assert_eq!(config.duplicate_window, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(config.max_bytes, 1024 * 1024 * 1024);
+        assert_eq!(
+            config.discard,
+            async_nats::jetstream::stream::DiscardPolicy::Old
+        );
+
         let kv_streams = [
             HubStream::VaultSharedLogins,
             HubStream::VaultManifestActive,
@@ -1341,6 +1354,7 @@ mod leaf_link {
             HubStream::VaultSyncedItems,
             HubStream::FleetRecords,
             HubStream::FleetRecordResults,
+            HubStream::PlexusWatches,
         ];
         hub.ensure_streams(&record, &kv_streams).await.unwrap();
         for (bucket, max_value, max_bytes) in [
@@ -1351,6 +1365,7 @@ mod leaf_link {
             ("vault-synced-items", 256 * 1024, 64 * 1024 * 1024),
             ("fleet-records", 128 * 1024, 256 * 1024 * 1024),
             ("fleet-record-results", 8 * 1024, 64 * 1024 * 1024),
+            ("plexus-watches", 64 * 1024, 64 * 1024 * 1024),
         ] {
             let kv = js.get_key_value(bucket).await.unwrap();
             let mut stream = js.get_stream(format!("KV_{bucket}")).await.unwrap();

@@ -33,10 +33,12 @@
       "$JS.hub.API.$KV.fleet-records.revoke.*",
       "$JS.hub.API.$KV.fleet-records.setting.*",
       "$JS.hub.API.$KV.fleet-record-results.*.0123456789abcdef0123456789abcdef",
+      "$JS.hub.API.$KV.plexus-watches.>",
       "$O.cuts.>",
       "ck.fleet.idlog",
       "ck.fleet.room.>",
       "ck.fleet.memory.*.*",
+      "ck.fleet.plexus.events.>",
       "$JS.hub.API.STREAM.INFO.HUB_IDLOG",
       "$JS.hub.API.STREAM.MSG.GET.HUB_IDLOG",
       "$JS.hub.API.DIRECT.GET.HUB_IDLOG",
@@ -127,6 +129,20 @@
       "$JS.hub.API.CONSUMER.CREATE.KV_fleet-record-results.>",
       "$JS.hub.API.CONSUMER.INFO.KV_fleet-record-results.>",
       "$JS.hub.API.CONSUMER.DELETE.KV_fleet-record-results.>",
+      "$JS.hub.API.STREAM.INFO.HUB_PLEXUS_EVENTS",
+      "$JS.hub.API.DIRECT.GET.HUB_PLEXUS_EVENTS",
+      "$JS.hub.API.DIRECT.GET.HUB_PLEXUS_EVENTS.>",
+      "$JS.hub.API.CONSUMER.CREATE.HUB_PLEXUS_EVENTS",
+      "$JS.hub.API.CONSUMER.CREATE.HUB_PLEXUS_EVENTS.>",
+      "$JS.hub.API.CONSUMER.INFO.HUB_PLEXUS_EVENTS.>",
+      "$JS.hub.API.CONSUMER.DELETE.HUB_PLEXUS_EVENTS.>",
+      "$JS.hub.API.STREAM.INFO.KV_plexus-watches",
+      "$JS.hub.API.DIRECT.GET.KV_plexus-watches",
+      "$JS.hub.API.DIRECT.GET.KV_plexus-watches.>",
+      "$JS.hub.API.CONSUMER.CREATE.KV_plexus-watches",
+      "$JS.hub.API.CONSUMER.CREATE.KV_plexus-watches.>",
+      "$JS.hub.API.CONSUMER.INFO.KV_plexus-watches.>",
+      "$JS.hub.API.CONSUMER.DELETE.KV_plexus-watches.>",
       "$JS.hub.API.STREAM.PURGE.OBJ_cuts"
     ],
     "subscribe": [
@@ -326,6 +342,26 @@
       ],
       "work_queue": false
     },
+    "hub_plexus_events": {
+      "allow_direct": false,
+      "allow_rollup_hdrs": false,
+      "deny_delete": false,
+      "discard": "old",
+      "duplicate_window_seconds": 86400,
+      "kind": "hub_plexus_events",
+      "max_age_seconds": 2592000,
+      "max_bytes": 1073741824,
+      "max_consumers": 256,
+      "max_message_size": 1048576,
+      "max_msgs_per_subject": null,
+      "name": "HUB_PLEXUS_EVENTS",
+      "replicas": null,
+      "storage": "file",
+      "subjects": [
+        "ck.fleet.plexus.events.>"
+      ],
+      "work_queue": false
+    },
     "hub_rooms": {
       "allow_direct": true,
       "allow_rollup_hdrs": false,
@@ -345,6 +381,54 @@
         "ck.fleet.room.>"
       ],
       "work_queue": false
+    },
+    "plexus_watches_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_plexus_watches",
+        "max_age_seconds": 0,
+        "max_bytes": 67108864,
+        "max_consumers": 256,
+        "max_message_size": 65536,
+        "max_msgs_per_subject": 1,
+        "name": "KV_plexus-watches",
+        "replicas": 3,
+        "storage": "file",
+        "subjects": [
+          "$KV.plexus-watches.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "plexus-watches",
+      "history": 1
+    },
+    "plexus_watches_self_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_plexus_watches",
+        "max_age_seconds": 0,
+        "max_bytes": 67108864,
+        "max_consumers": 256,
+        "max_message_size": 65536,
+        "max_msgs_per_subject": 1,
+        "name": "KV_plexus-watches",
+        "replicas": 1,
+        "storage": "file",
+        "subjects": [
+          "$KV.plexus-watches.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "plexus-watches",
+      "history": 1
     },
     "residence_hosted": {
       "backing_stream": {

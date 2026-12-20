@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.75
+
+- The hub creates the `HUB_PLEXUS_EVENTS` stream and `plexus-watches` bucket on
+  bring-online so Service Connections jobs can share events and watch cursors.
+  The event stream deduplicates stable `Nats-Msg-Id` values for one day and
+  discards the oldest events at its 1 GiB limit.
+
 ## 0.13.74
 
 - Test only: the hand-off rig waits for each box server's leaf link before creating

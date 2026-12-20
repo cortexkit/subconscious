@@ -670,8 +670,13 @@ fn catalog_manifest_fields(
     entry.roles = manifest.provides;
     entry.control_ops = control_ops;
     entry.hosts_third_party_code = manifest.hosts_third_party_code;
+    let display_name = crate::cortexkit_modules::presented_name(
+        &manifest.module_id,
+        manifest.display_name.as_deref(),
+    )
+    .map(str::to_owned);
     entry
-        .with_display_name(manifest.display_name)
+        .with_display_name(display_name)
         .with_module_name(manifest.module_name)
         .with_icon(manifest.icon)
         .with_module_version(Some(manifest.module_version))

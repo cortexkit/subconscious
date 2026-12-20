@@ -116,6 +116,15 @@ configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
 
+When a module-control operation, a module-control grant, or an in-place daemon
+upgrade needs the local OS prompt, the daemon also opens an [operator review](#operator-review)
+on the marked Alfonso Desktop and through Connected Devices when it advertises
+review support. The local prompt's text, queue and provider rules are unchanged.
+An existing grant or an operator-app shortcut does not open a review. The first
+valid approval or decline wins; a decline on any surface counts toward the same
+caller cooldown. The other surfaces close on that decision, expiry, cancellation
+or loss of the requesting connection. Other privileged prompts are unchanged.
+
 ### Observed module health
 
 List and cached health rows include `observed` when the daemon has data for a
@@ -223,8 +232,8 @@ and watch-frame samples.
 When `confirm_module_control` is `true`, `supervisor.restart`,
 `supervisor.set_enabled` (in either direction), `supervisor.stop_for_update`,
 `supervisor.swap`,
-`supervisor.reload`, and applying either form of rescan require Verify it's you
-on the computer or a grant on the calling connection. Neither rescan preview
+`supervisor.reload`, and applying either form of rescan require an interactive
+approval or a grant on the calling connection. Neither rescan preview
 needs approval. Other privilege and admission checks still apply; a grant does
 not let a stamped daemon apply a rescan.
 
@@ -237,8 +246,8 @@ only module-control operations on this connection, until it closes or 30
 minutes pass from approval, whichever comes first. Each covered operation
 records `operator_confirm_audit` with reason `module_control_approval` and the
 approval id. `operator_declined` and `operator_presence_unavailable` clear any
-grant for the connection. The app shortcut and phone cards cannot answer this
-check.
+grant for the connection. An app shortcut cannot answer this check; an operator
+review on an eligible Desktop or paired device can.
 
 ### Catalog state
 
@@ -1781,6 +1790,14 @@ summary-only `operator.confirm` and `app.confirm`. The one-use attempt is bound
 to the connection, watch generation, request ID and digest. The prompt shows
 only `Approve the review shown in Alfonso. Check code {code}.`
 
+For a daemon-authored review only, an Approve press can replace that review's
+own plain OS prompt. The daemon invalidates and withdraws the plain prompt,
+waits for its provider to release the slot, then runs the fresh check described
+above. It does not replace another request's prompt or accept the withdrawn
+prompt's result. A paired device can still win during this handoff. If the check
+fails or is cancelled, the plain prompt is not shown again; the review stays
+open for a fresh Desktop press or a paired-device answer until expiry.
+
 The daemon invalidates the attempt before withdrawing the prompt when the
 review, watch or connection ends, the mark is revoked, or the answer is
 cancelled. A late provider success cannot decide the review. The slot stays
@@ -2455,6 +2472,21 @@ shortcut, even for an operation in `confirm_operations`, and an OS prompt
 alone cannot confirm it. Omitting `review` leaves summary-only behavior
 unchanged.
 
+**Daemon-authored reviews.** The daemon uses the same canonical and delivery
+formats when it asks for its own privileged operation or module-control grant.
+Only these reviews carry the display name `CortexKit` in `asked_by`. The title
+names the operation, and the entries identify its target and the OS-resolved
+requesting process when known. A grant also names its scope and lifetime.
+The requested operation still receives its regular control response, not an
+`operator.confirm` reply. With no eligible review surface, the regular local
+OS prompt can still answer a daemon-authored review; it cannot substitute for
+a review submitted by a module.
+
+A module display name that folds to `CortexKit` (compatibility forms, case,
+whitespace and letter look-alikes) is displayed by module ID instead, both
+in prompts and reviews and in the catalog. If the ID also folds to `CortexKit`,
+the display says `a module`. Structured module IDs do not change.
+
 **Validation.** The daemon stops at the first failure, in this order:
 
 1. Permission and route checks: `operator_request_not_permitted` or
@@ -2565,10 +2597,10 @@ entry (`operator_confirm_outcome`) has these `details` keys:
 | Key | Value |
 | --- | --- |
 | `request_id`, `review_digest` | The frozen review binding. |
-| `asked_by` | Asking module ID, not its display name. |
+| `asked_by` | Asking module ID, not its display name, or `CortexKit` for a daemon-authored review. |
 | `outcome` | `approved`, `declined`, `expired`, `withdrawn` or `unavailable`. |
 | `sections`, `entries` | Counts, not text. |
-| `answered_on` | The deciding surface, only for `approved` or `declined`. |
+| `answered_on` | The deciding surface, only for `approved` or `declined`. For a daemon-authored review: `local_prompt`, `desktop` or `paired_device`. |
 | `device` | The answering fingerprint, only for `approved` or `declined` on a paired device. |
 
 See the [operator-review wire vectors](../vectors/operator-review-v1/README.md)

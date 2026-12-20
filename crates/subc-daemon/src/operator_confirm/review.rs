@@ -86,17 +86,63 @@ impl ReviewRoute {
 
 struct OpenReview {
     serial: u64,
-    route: ReviewRoute,
-    ctx: RouteCtx,
-    /// Only the version and correlation are used to address the module reply.
-    reply_to: Frame,
-    module: String,
-    principal: String,
+    requester: ReviewRequester,
     ledger: Option<ActivityLedger>,
     desktop_received: bool,
     legs: HashMap<ReviewSurface, ReviewLeg>,
     data: FrozenReview,
     expiry: Option<tokio::task::AbortHandle>,
+}
+
+impl OpenReview {
+    fn expired(&self, wall_now_ms: u64) -> bool {
+        // A service prompt with nobody to show the review to is still just
+        // the legacy OS prompt, which runs on a monotonic timer.
+        if matches!(
+            self.requester,
+            ReviewRequester::Service {
+                local: ServiceLocal::Prompt,
+                ..
+            }
+        ) && !self.desktop_received
+            && !self.legs.values().any(|leg| leg.live)
+        {
+            Instant::now() >= self.data.deadline
+        } else {
+            self.data.expired(wall_now_ms)
+        }
+    }
+}
+
+enum ReviewRequester {
+    Module {
+        route: ReviewRoute,
+        ctx: RouteCtx,
+        /// Only the version and correlation are used to address the module reply.
+        reply_to: Frame,
+        module: String,
+        principal: String,
+    },
+    Service {
+        request: Arc<Request>,
+        started: Instant,
+        shown: bool,
+        local: ServiceLocal,
+    },
+}
+
+enum ServiceLocal {
+    Prompt,
+    Failed(Outcome),
+    Desktop,
+}
+
+pub(crate) struct ServiceReview {
+    pub(crate) document: OperatorReview,
+    pub(crate) opened_by: String,
+    pub(crate) forwarding: Weak<ForwardingTable>,
+    pub(crate) registry: Arc<crate::Registry>,
+    pub(crate) ledger: Option<ActivityLedger>,
 }
 
 pub(crate) struct FrozenReview {
@@ -234,6 +280,7 @@ enum End {
     Expired,
     Withdrawn(&'static str),
     Unavailable,
+    Local(Outcome),
 }
 
 fn review_error(frame: &Frame, invalid: OperatorReviewInvalid) -> Frame {
@@ -325,16 +372,7 @@ impl OperatorConfirms {
         if let Some(refusal) = refusal {
             return vec![refusal.frame(frame)];
         }
-        #[cfg(not(test))]
-        let request_id = phone::presence_request_id();
-        #[cfg(test)]
-        let fixture = state.reviews.fixture.take();
-        #[cfg(test)]
-        let request_id = fixture
-            .as_ref()
-            .map(|fixture| fixture.request_id.clone())
-            .or_else(phone::presence_request_id);
-        let Some(request_id) = request_id else {
+        let Some(request_id) = state.reviews.next_request_id() else {
             return vec![Outcome::unavailable("provider_error").frame(frame)];
         };
         let data = match FrozenReview::new(
@@ -345,7 +383,7 @@ impl OperatorConfirms {
             names,
             now,
             #[cfg(test)]
-            fixture,
+            state.reviews.fixture.take(),
         ) {
             Ok(data) => data,
             Err(CanonicalReviewError::Invalid(invalid)) => {
@@ -366,44 +404,22 @@ impl OperatorConfirms {
         state.next_id += 1;
         let serial = state.next_id;
         state.modules.insert(module.to_owned(), serial);
-        let mut legs: HashMap<_, _> = state
-            .reviews
-            .surfaces
-            .iter()
-            .filter_map(|(&surface, send)| {
-                (surface.accepts(&data.route)
-                    && send
-                        .send(ReviewEvent::Open {
-                            request_id: request_id.clone(),
-                        })
-                        .is_ok())
-                .then_some((surface, ReviewLeg::default()))
-            })
-            .collect();
-        if let Some((surface, cancel)) =
-            review_devices::start(self, forwarding, registry, &request_id, &data)
-        {
-            legs.insert(
-                surface,
-                ReviewLeg {
-                    paired_cancel: Some(cancel),
-                    ..ReviewLeg::default()
-                },
-            );
-        }
+        let legs = self.open_review_legs(&state, forwarding, registry, &data);
         let mut review = OpenReview {
             serial,
-            route,
-            ctx: ctx.clone(),
-            reply_to: Frame {
-                header: subc_protocol::EnvelopeHeader {
-                    len: 0,
-                    ..frame.header
+            requester: ReviewRequester::Module {
+                route,
+                ctx: ctx.clone(),
+                reply_to: Frame {
+                    header: subc_protocol::EnvelopeHeader {
+                        len: 0,
+                        ..frame.header
+                    },
+                    body: Vec::new(),
                 },
-                body: Vec::new(),
+                module: module.to_owned(),
+                principal,
             },
-            module: module.to_owned(),
-            principal,
             ledger: ledger.cloned(),
             desktop_received: false,
             legs,
@@ -423,10 +439,124 @@ impl OperatorConfirms {
         }
         Vec::new()
     }
+
+    fn open_review_legs(
+        self: &Arc<Self>,
+        state: &State,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<crate::Registry>,
+        data: &FrozenReview,
+    ) -> HashMap<ReviewSurface, ReviewLeg> {
+        let mut legs: HashMap<_, _> = state
+            .reviews
+            .surfaces
+            .iter()
+            .filter_map(|(&surface, send)| {
+                (surface.accepts(&data.route)
+                    && send
+                        .send(ReviewEvent::Open {
+                            request_id: data.request_id.clone(),
+                        })
+                        .is_ok())
+                .then_some((surface, ReviewLeg::default()))
+            })
+            .collect();
+        if let Some((surface, cancel)) =
+            review_devices::start(self, forwarding, registry, &data.request_id, data)
+        {
+            legs.insert(
+                surface,
+                ReviewLeg {
+                    paired_cancel: Some(cancel),
+                    ..ReviewLeg::default()
+                },
+            );
+        }
+        legs
+    }
+
+    pub(super) fn open_service_review(
+        self: &Arc<Self>,
+        state: &mut State,
+        request: &Arc<Request>,
+        started: Instant,
+    ) {
+        let Some(service) = request
+            .review
+            .as_ref()
+            .and_then(|input| input.lock().unwrap_or_else(|p| p.into_inner()).take())
+        else {
+            return;
+        };
+        let Some(forwarding) = service.forwarding.upgrade() else {
+            return;
+        };
+        let Some(id) = state.reviews.next_request_id() else {
+            return;
+        };
+        if !valid_summary(&service.document.title)
+            || service
+                .document
+                .validate_content(&service.document.title)
+                .is_err()
+        {
+            return;
+        }
+        let deadline = request.delivery_deadline;
+        let Ok(data) = FrozenReview::freeze(
+            id.clone(),
+            service.document.title.clone(),
+            service.document,
+            crate::cortexkit_modules::SERVICE_DISPLAY_NAME,
+            service.opened_by,
+            ReviewTarget::Local,
+            deadline,
+            deadline.saturating_duration_since(started),
+            #[cfg(test)]
+            state.reviews.fixture.take(),
+        ) else {
+            return;
+        };
+        let legs = self.open_review_legs(state, &forwarding, &service.registry, &data);
+        let confirms = Arc::clone(self);
+        let expiry_id = id.clone();
+        let expiry = tokio::spawn(async move { confirms.expire_review(expiry_id).await });
+        state.reviews.open.insert(
+            id,
+            OpenReview {
+                serial: request.id,
+                requester: ReviewRequester::Service {
+                    request: Arc::clone(request),
+                    started,
+                    shown: false,
+                    local: ServiceLocal::Prompt,
+                },
+                ledger: service.ledger,
+                desktop_received: false,
+                legs,
+                data,
+                expiry: Some(expiry.abort_handle()),
+            },
+        );
+    }
 }
 
 pub(super) fn pending_queue_count(state: &State) -> usize {
-    state.queue.len() + state.reviews.open.len()
+    state.queue.len()
+        + state
+            .reviews
+            .open
+            .values()
+            .filter(|review| {
+                !matches!(
+                    review.requester,
+                    ReviewRequester::Service {
+                        local: ServiceLocal::Prompt,
+                        ..
+                    }
+                )
+            })
+            .count()
 }
 
 impl FrozenReview {
@@ -469,6 +599,32 @@ impl FrozenReview {
                 );
             (ReviewTarget::Local, name)
         };
+        Self::freeze(
+            request_id,
+            summary,
+            content,
+            names.asked_by(),
+            opened_by.to_owned(),
+            route,
+            now + WINDOW,
+            WINDOW,
+            #[cfg(test)]
+            fixture,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn freeze(
+        request_id: String,
+        summary: String,
+        content: OperatorReview,
+        asked_by: &str,
+        opened_by: String,
+        route: ReviewTarget,
+        deadline: Instant,
+        remaining: Duration,
+        #[cfg(test)] fixture: Option<ReviewFixtureInputs>,
+    ) -> Result<Self, CanonicalReviewError> {
         let sections = content.sections.len();
         let entries = content
             .sections
@@ -477,8 +633,8 @@ impl FrozenReview {
             .sum();
         let computer_name =
             any_device::computer_name().unwrap_or_else(|| "Unnamed computer".into());
-        let asked_by = names.asked_by().to_owned();
-        let expires_at_ms = wall_ms() + WINDOW.as_millis() as u64;
+        let asked_by = asked_by.to_owned();
+        let expires_at_ms = wall_ms().saturating_add(remaining.as_millis() as u64);
         #[cfg(test)]
         let (computer_name, expires_at_ms) = fixture
             .map(|fixture| (fixture.computer_name, fixture.expires_at_ms))
@@ -486,7 +642,7 @@ impl FrozenReview {
         let canonical = OperatorReviewHeader::new(
             computer_name.clone(),
             asked_by.clone(),
-            opened_by.to_owned(),
+            opened_by.clone(),
             request_id.clone(),
             expires_at_ms,
             summary.clone(),
@@ -496,12 +652,12 @@ impl FrozenReview {
         Ok(Self {
             request_id,
             summary,
-            deadline: now + WINDOW,
+            deadline,
             expires_at_ms,
             check_code: canonical.check_code(),
             canonical,
             asked_by,
-            opened_by: opened_by.to_owned(),
+            opened_by,
             computer_name,
             route,
             sections,
@@ -515,6 +671,14 @@ impl FrozenReview {
 }
 
 impl Reviews {
+    fn next_request_id(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture {
+            return Some(fixture.request_id.clone());
+        }
+        phone::presence_request_id()
+    }
+
     fn wall_ms(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.wall_now_ms {
@@ -527,38 +691,51 @@ impl Reviews {
 impl OperatorConfirms {
     /// Only this removal consumes an open review. Effects use terminal metadata
     /// only; no task started here retains the raw request or frozen document.
-    fn end_review(&self, state: &mut State, id: &str, end: End, route_live: bool) {
+    fn end_review(self: &Arc<Self>, state: &mut State, id: &str, end: End, route_live: bool) {
         let Some(mut review) = state.reviews.open.remove(id) else {
             return;
         };
         if let Some(expiry) = review.expiry.take() {
             expiry.abort();
         }
-        if state.modules.get(&review.module) == Some(&review.serial) {
-            state.modules.remove(&review.module);
-        }
-
-        let (reason, outcome, decision) = match &end {
-            End::Decision(decision) => {
-                if !decision.approve {
-                    state.backoff.insert(
-                        (review.module.clone(), review.principal.clone()),
-                        Instant::now() + Duration::from_secs(30),
-                    );
-                }
-                (
-                    ReviewEnded::Answered,
-                    if decision.approve {
-                        "approved"
-                    } else {
-                        "declined"
-                    },
-                    Some(decision),
-                )
+        let (reason, outcome, answered_on, device) = match &end {
+            End::Decision(decision) => (
+                ReviewEnded::Answered,
+                if decision.approve {
+                    "approved"
+                } else {
+                    "declined"
+                },
+                Some(match decision.answered_on {
+                    OperatorReviewAnsweredOn::Desktop => "desktop",
+                    OperatorReviewAnsweredOn::PairedDevice => "paired_device",
+                    OperatorReviewAnsweredOn::ThisDevice => "this_device",
+                    _ => "paired_device",
+                }),
+                decision.device.as_deref(),
+            ),
+            End::Expired => (ReviewEnded::Expired, "expired", None, None),
+            End::Withdrawn(_) => (ReviewEnded::Withdrawn, "withdrawn", None, None),
+            End::Unavailable => (ReviewEnded::Unavailable, "unavailable", None, None),
+            End::Local(outcome) if outcome.code == "confirmed" => (
+                ReviewEnded::Answered,
+                "approved",
+                Some("local_prompt"),
+                None,
+            ),
+            End::Local(outcome) if outcome.presence_answer().is_some() => (
+                ReviewEnded::Answered,
+                "declined",
+                Some("local_prompt"),
+                None,
+            ),
+            End::Local(outcome) if outcome.reason.as_deref() == Some("timeout") => {
+                (ReviewEnded::Expired, "expired", None, None)
             }
-            End::Expired => (ReviewEnded::Expired, "expired", None),
-            End::Withdrawn(_) => (ReviewEnded::Withdrawn, "withdrawn", None),
-            End::Unavailable => (ReviewEnded::Unavailable, "unavailable", None),
+            End::Local(outcome) if outcome.code == error_codes::OPERATOR_DECLINED => {
+                (ReviewEnded::Withdrawn, "withdrawn", None, None)
+            }
+            End::Local(_) => (ReviewEnded::Unavailable, "unavailable", None, None),
         };
         for (surface, mut leg) in review.legs.drain() {
             if let Some(attempt) = leg.attempt.take() {
@@ -573,93 +750,246 @@ impl OperatorConfirms {
         }
 
         let digest = review.data.canonical.digest();
-        if route_live {
-            let frame = match &end {
-                End::Decision(decision) if decision.approve => {
-                    let reply = OperatorConfirmReply::confirmed_review(
-                        id.to_owned(),
-                        digest.to_owned(),
-                        decision.answered_on,
-                        decision.device.clone(),
+        let asked_by = match review.requester {
+            ReviewRequester::Module {
+                module,
+                principal,
+                ctx,
+                reply_to,
+                ..
+            } => {
+                if state.modules.get(&module) == Some(&review.serial) {
+                    state.modules.remove(&module);
+                }
+                if matches!(&end, End::Decision(decision) if !decision.approve) {
+                    state.backoff.insert(
+                        (module.clone(), principal),
+                        Instant::now() + Duration::from_secs(30),
                     );
-                    Frame::build_with_version(
-                        review.reply_to.header.ver,
-                        FrameType::Response,
-                        Flags::new(false, Priority::Passive, false),
-                        0,
-                        0,
-                        review.reply_to.header.corr,
-                        serde_json::to_vec(&reply).expect("serializable review reply"),
-                    )
-                    .expect("bounded review reply")
                 }
-                End::Decision(_) => Outcome::declined("person").frame(&review.reply_to),
-                End::Expired => Outcome::unavailable("timeout").frame(&review.reply_to),
-                End::Withdrawn(reason) => Outcome::declined(reason).frame(&review.reply_to),
-                End::Unavailable => {
-                    Outcome::unavailable("review_unsupported").frame(&review.reply_to)
+                if route_live {
+                    self.send_module_review_reply(state, id, digest, &end, ctx, &reply_to);
                 }
-            };
-            let egress = review.ctx.egress;
-            let timeout = state.limits.delivery_budget();
-            tokio::spawn(async move {
-                let _ = tokio::time::timeout(timeout, egress.send(frame)).await;
-            });
-        }
+                module
+            }
+            ReviewRequester::Service {
+                request,
+                started,
+                mut shown,
+                local,
+            } => {
+                if !matches!(end, End::Local(_)) {
+                    if let Some(active) = state
+                        .prompt
+                        .as_mut()
+                        .filter(|active| active.request.id == request.id)
+                    {
+                        shown |= active.handle.is_some();
+                        if !active.committed {
+                            active.committed = true;
+                            active
+                                .withdrawn
+                                .get_or_insert((Instant::now(), "review_closed"));
+                            self.wake.notify_one();
+                        }
+                    }
+                    let mut result = match &end {
+                        End::Decision(decision) if decision.approve => {
+                            Outcome::from_provider(ProviderResult::Approved)
+                        }
+                        End::Decision(_) => Outcome::declined("person"),
+                        End::Expired => Outcome::unavailable("timeout"),
+                        End::Withdrawn(reason) => Outcome::declined(reason),
+                        End::Unavailable => match local {
+                            ServiceLocal::Failed(outcome) => outcome,
+                            _ => Outcome::unavailable("review_unsupported"),
+                        },
+                        End::Local(_) => unreachable!(),
+                    };
+                    result.service_answered_on = answered_on;
+                    self.commit(state, request, result, Some(started), shown);
+                }
+                crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into()
+            }
+        };
         if let Some(ledger) = review.ledger {
             let mut details = serde_json::json!({
                 "request_id": id,
-                "asked_by": review.module,
+                "asked_by": asked_by,
                 "outcome": outcome,
                 "review_digest": digest,
                 "sections": review.data.sections,
                 "entries": review.data.entries,
             });
-            if let Some(decision) = decision {
-                details["answered_on"] = serde_json::json!(decision.answered_on);
-                if let Some(device) = &decision.device {
-                    details["device"] = serde_json::json!(device);
-                }
+            if let Some(answered_on) = answered_on {
+                details["answered_on"] = serde_json::json!(answered_on);
             }
-            let record = ActivityRecordRequest {
-                kind: "operator_confirm_outcome".into(),
-                summary: "Operator review ended".into(),
-                subject: None,
-                details: details.as_object_mut().map(std::mem::take),
-                on: None,
-            };
-            tokio::spawn(async move {
-                let result = ledger
-                    .record(
-                        "subc".into(),
-                        record,
-                        ActivityActor {
-                            principal: Principal::Direct,
-                            scope_owner: None,
-                            agent_id: None,
-                            run_id: None,
-                            flow_id: None,
-                            project_root: None,
-                            workdir: None,
-                            project_id: None,
-                        },
-                        wall_ms(),
-                    )
-                    .await;
-                if let Err(reason) = result {
-                    tracing::warn!(target: "subc_daemon::operator_confirm", reason, "activity ledger did not record operator review outcome");
-                }
-            });
+            if let Some(device) = device {
+                details["device"] = serde_json::json!(device);
+            }
+            record_review_outcome(ledger, details);
         }
     }
 
-    fn with_open_review<T>(&self, id: &str, act: impl FnOnce(&mut State) -> T) -> Option<T> {
+    #[allow(clippy::too_many_arguments)]
+    fn send_module_review_reply(
+        &self,
+        state: &State,
+        id: &str,
+        digest: &str,
+        end: &End,
+        ctx: RouteCtx,
+        reply_to: &Frame,
+    ) {
+        let frame = match end {
+            End::Decision(decision) if decision.approve => {
+                let reply = OperatorConfirmReply::confirmed_review(
+                    id.to_owned(),
+                    digest.to_owned(),
+                    decision.answered_on,
+                    decision.device.clone(),
+                );
+                Frame::build_with_version(
+                    reply_to.header.ver,
+                    FrameType::Response,
+                    Flags::new(false, Priority::Passive, false),
+                    0,
+                    0,
+                    reply_to.header.corr,
+                    serde_json::to_vec(&reply).expect("serializable review reply"),
+                )
+                .expect("bounded review reply")
+            }
+            End::Decision(_) => Outcome::declined("person").frame(reply_to),
+            End::Expired => Outcome::unavailable("timeout").frame(reply_to),
+            End::Withdrawn(reason) => Outcome::declined(reason).frame(reply_to),
+            End::Unavailable => Outcome::unavailable("review_unsupported").frame(reply_to),
+            End::Local(_) => unreachable!(),
+        };
+        let egress = ctx.egress;
+        let timeout = state.limits.delivery_budget();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(timeout, egress.send(frame)).await;
+        });
+    }
+}
+
+fn record_review_outcome(ledger: ActivityLedger, mut details: serde_json::Value) {
+    let record = ActivityRecordRequest {
+        kind: "operator_confirm_outcome".into(),
+        summary: "Operator review ended".into(),
+        subject: None,
+        details: details.as_object_mut().map(std::mem::take),
+        on: None,
+    };
+    tokio::spawn(async move {
+        let result = ledger
+            .record(
+                "subc".into(),
+                record,
+                ActivityActor {
+                    principal: Principal::Direct,
+                    scope_owner: None,
+                    agent_id: None,
+                    run_id: None,
+                    flow_id: None,
+                    project_root: None,
+                    workdir: None,
+                    project_id: None,
+                },
+                wall_ms(),
+            )
+            .await;
+        if let Err(reason) = result {
+            tracing::warn!(target: "subc_daemon::operator_confirm", reason, "activity ledger did not record operator review outcome");
+        }
+    });
+}
+
+impl OperatorConfirms {
+    fn service_review_key(state: &State, serial: u64) -> Option<&str> {
+        state.reviews.open.iter().find_map(|(id, review)| {
+            (review.serial == serial && matches!(review.requester, ReviewRequester::Service { .. }))
+                .then_some(id.as_str())
+        })
+    }
+
+    pub(super) fn service_review_expired(&self, state: &State, serial: u64) -> bool {
+        Self::service_review_key(state, serial)
+            .is_some_and(|id| state.reviews.open[id].expired(state.reviews.wall_ms()))
+    }
+
+    pub(super) fn settle_local_service_review(
+        self: &Arc<Self>,
+        state: &mut State,
+        serial: u64,
+        outcome: &Outcome,
+    ) {
+        if let Some(id) = Self::service_review_key(state, serial).map(str::to_owned) {
+            self.end_review(state, &id, End::Local(outcome.clone()), true);
+        }
+    }
+
+    pub(super) fn hold_for_service_review(
+        &self,
+        state: &mut State,
+        serial: u64,
+        prompt_shown: bool,
+        outcome: &Outcome,
+    ) -> bool {
+        let Some(id) = Self::service_review_key(state, serial).map(str::to_owned) else {
+            return false;
+        };
+        let review = state
+            .reviews
+            .open
+            .get_mut(&id)
+            .expect("service review checked");
+        if !review.desktop_received && !review.legs.values().any(|leg| leg.live) {
+            return false;
+        }
+        if let ReviewRequester::Service { local, shown, .. } = &mut review.requester {
+            *shown = prompt_shown;
+            *local = ServiceLocal::Failed(outcome.clone());
+        }
+        true
+    }
+
+    pub(super) fn withdraw_service_reviews(
+        self: &Arc<Self>,
+        state: &mut State,
+        predicate: impl Fn(&Request) -> bool,
+        reason: &'static str,
+    ) -> bool {
+        let ids: Vec<_> = state.reviews.open.iter().filter(|(_, review)| {
+            matches!(&review.requester, ReviewRequester::Service { request, .. } if predicate(request))
+        }).map(|(id, _)| id.clone()).collect();
+        for id in &ids {
+            self.end_review(state, id, End::Withdrawn(reason), true);
+        }
+        !ids.is_empty()
+    }
+
+    fn with_open_review<T>(
+        self: &Arc<Self>,
+        id: &str,
+        act: impl FnOnce(&mut State) -> T,
+    ) -> Option<T> {
         // The first lookup copies only identity. Never wait for forwarding
         // while holding the confirm lock, including from the expiry task.
         let (serial, route) = {
-            let state = self.lock();
+            let mut state = self.lock();
             let review = state.reviews.open.get(id)?;
-            (review.serial, review.route.clone())
+            match &review.requester {
+                ReviewRequester::Module { route, .. } => (review.serial, route.clone()),
+                ReviewRequester::Service { .. } => {
+                    if review.expired(state.reviews.wall_ms()) {
+                        self.end_review(&mut state, id, End::Expired, true);
+                        return None;
+                    }
+                    return Some(act(&mut state));
+                }
+            }
         };
         route
             .with_live(|live| {
@@ -667,7 +997,7 @@ impl OperatorConfirms {
                 let review = state.reviews.open.get(id).filter(|r| r.serial == serial)?;
                 if !live {
                     self.end_review(&mut state, id, End::Withdrawn("route_closed"), false);
-                } else if review.data.expired(state.reviews.wall_ms()) {
+                } else if review.expired(state.reviews.wall_ms()) {
                     self.end_review(&mut state, id, End::Expired, true);
                 } else {
                     return Some(act(&mut state));
@@ -677,7 +1007,7 @@ impl OperatorConfirms {
             .flatten()
     }
 
-    async fn expire_review(&self, id: String) {
+    async fn expire_review(self: &Arc<Self>, id: String) {
         loop {
             let Some(deadline) =
                 self.with_open_review(&id, |state| state.reviews.open[&id].data.deadline)
@@ -727,7 +1057,7 @@ impl OperatorConfirms {
     /// The caller already holds the forwarding write lock and is removing
     /// this route or endpoint. It must not be looked up again from here.
     pub(super) fn withdraw_review_routes(
-        &self,
+        self: &Arc<Self>,
         matches: impl Fn(ModuleRouteKey) -> bool,
         reason: &'static str,
     ) {
@@ -736,7 +1066,7 @@ impl OperatorConfirms {
             .reviews
             .open
             .iter()
-            .filter(|(_, review)| matches(review.route.key))
+            .filter(|(_, review)| matches!(&review.requester, ReviewRequester::Module { route, .. } if matches(route.key)))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -744,13 +1074,13 @@ impl OperatorConfirms {
         }
     }
 
-    pub(super) fn cancel_review(&self, connection: ConnectionId, corr: u64) -> bool {
+    pub(super) fn cancel_review(self: &Arc<Self>, connection: ConnectionId, corr: u64) -> bool {
         let id = self
             .lock()
             .reviews
             .open
             .iter()
-            .find(|(_, r)| r.ctx.connection_id == connection && r.reply_to.header.corr == corr)
+            .find(|(_, r)| matches!(&r.requester, ReviewRequester::Module { ctx, reply_to, .. } if ctx.connection_id == connection && reply_to.header.corr == corr))
             .map(|(id, _)| id.clone());
         if let Some(id) = id {
             self.with_open_review(&id, |state| {
@@ -807,7 +1137,7 @@ impl OperatorConfirms {
     /// wait or call back into forwarding/confirm. Report success only when
     /// delivery was queued. Never capture the document in a task.
     pub(crate) fn offer_review(
-        &self,
+        self: &Arc<Self>,
         surface: ReviewSurface,
         id: &str,
         deliver: impl FnOnce(&FrozenReview, Option<u64>) -> bool,
@@ -840,7 +1170,12 @@ impl OperatorConfirms {
         .unwrap_or(false)
     }
 
-    fn fail_review_leg_locked(&self, state: &mut State, id: &str, surface: ReviewSurface) {
+    fn fail_review_leg_locked(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: &str,
+        surface: ReviewSurface,
+    ) {
         let review = state.reviews.open.get_mut(id).expect("open review checked");
         let Some(leg) = review.legs.get_mut(&surface).filter(|leg| leg.live) else {
             return;
@@ -850,14 +1185,24 @@ impl OperatorConfirms {
         if let Some(attempt) = leg.attempt.take() {
             attempt.invalidate();
         }
-        if !review.desktop_received && !review.legs.values().any(|leg| leg.live) {
+        let local_still_possible = matches!(
+            review.requester,
+            ReviewRequester::Service {
+                local: ServiceLocal::Prompt | ServiceLocal::Desktop,
+                ..
+            }
+        );
+        if !local_still_possible
+            && !review.desktop_received
+            && !review.legs.values().any(|leg| leg.live)
+        {
             self.end_review(state, id, End::Unavailable, true);
         }
     }
 
     /// Closing a surface invalidates its attempt before withdrawing the prompt.
     /// It does not undo delivery to a Desktop watch that has seen a review.
-    pub(crate) fn close_review_surface(&self, surface: ReviewSurface) {
+    pub(crate) fn close_review_surface(self: &Arc<Self>, surface: ReviewSurface) {
         let ids = {
             let mut state = self.lock();
             state.reviews.surfaces.remove(&surface);
@@ -879,7 +1224,7 @@ impl OperatorConfirms {
         }
     }
 
-    pub(super) fn review_surfaces_closed(&self, connection: ConnectionId) {
+    pub(super) fn review_surfaces_closed(self: &Arc<Self>, connection: ConnectionId) {
         let surfaces: Vec<_> = self
             .lock()
             .reviews
@@ -924,7 +1269,7 @@ impl OperatorConfirms {
     /// person's decision. Use the ID of the offer to end that same leg even
     /// when the peer sent a different ID. Returns true only for a decision.
     pub(crate) fn finish_paired_review(
-        &self,
+        self: &Arc<Self>,
         surface: ReviewSurface,
         id: &str,
         attempt: u64,
@@ -977,7 +1322,7 @@ impl OperatorConfirms {
     }
 
     pub(crate) fn decline_desktop_review(
-        &self,
+        self: &Arc<Self>,
         surface: ReviewSurface,
         id: &str,
         digest: &str,
@@ -1013,12 +1358,42 @@ impl OperatorConfirms {
                 return Err(ReviewPress::NotOpen);
             }
             Self::review_lookup(state, surface, id, digest)?;
-            let prompt = self
-                .reserve_review_prompt_locked(state)
-                .map_err(|error| match error {
-                    ReviewPromptRefused::Busy => ReviewPress::Busy,
-                    ReviewPromptRefused::ProviderStuck => ReviewPress::LocalUnavailable,
-                })?;
+            let own_prompt = match &state.reviews.open[id].requester {
+                ReviewRequester::Service {
+                    request,
+                    local: ServiceLocal::Prompt,
+                    ..
+                } => Some(request.id),
+                _ => None,
+            };
+            let prompt = if own_prompt.is_some_and(|id| {
+                state
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|active| active.request.id == id && !active.committed)
+            }) {
+                let (released, wait) = oneshot::channel();
+                // Invalidate only the service prompt for this review. Keep the
+                // fresh check's reservation across the handoff so the queue
+                // cannot run another provider before the check.
+                let prompt = self
+                    .reserve_review_prompt_after(state, Some(wait))
+                    .map_err(ReviewPress::from_prompt_refusal)?;
+                let active = state.prompt.as_mut().expect("own service prompt checked");
+                active.committed = true;
+                active.withdrawn = Some((Instant::now(), "desktop_review"));
+                active.release_for_desktop = Some(released);
+                let review = state.reviews.open.get_mut(id).expect("open review checked");
+                if let ReviewRequester::Service { local, shown, .. } = &mut review.requester {
+                    *local = ServiceLocal::Desktop;
+                    *shown = active.handle.is_some();
+                }
+                self.wake.notify_one();
+                prompt
+            } else {
+                self.reserve_review_prompt_locked(state)
+                    .map_err(ReviewPress::from_prompt_refusal)?
+            };
             state.next_id += 1;
             let attempt = state.next_id;
             let review = state.reviews.open.get_mut(id).expect("open review checked");
@@ -1046,7 +1421,7 @@ impl OperatorConfirms {
     /// The transport rechecks its mark before it submits the provider result.
     /// `false` consumes a failed or cancelled attempt without declining.
     pub(crate) fn finish_desktop_review(
-        &self,
+        self: &Arc<Self>,
         surface: ReviewSurface,
         id: &str,
         digest: &str,
@@ -1133,6 +1508,7 @@ pub(crate) struct ReviewPrompt {
     confirms: Arc<OperatorConfirms>,
     provider: Arc<dyn OperatorProvider>,
     control: Arc<PromptControl>,
+    after: Option<oneshot::Receiver<()>>,
 }
 
 impl ReviewPrompt {
@@ -1143,21 +1519,30 @@ impl ReviewPrompt {
 
     /// Keep the reservation in the blocking task, not the async answer waiter.
     /// Aborting the waiter must not release a slot still used by the provider.
-    pub(crate) fn run(self, text: String) -> tokio::task::JoinHandle<ProviderResult> {
-        tokio::task::spawn_blocking(move || {
-            let prompt = self;
-            let control = prompt.control.clone();
-            if control
-                .0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .cancelled
-            {
-                return ProviderResult::Unavailable;
+    pub(crate) fn run(mut self, text: String) -> tokio::task::JoinHandle<ProviderResult> {
+        tokio::spawn(async move {
+            if let Some(after) = self.after.take() {
+                if after.await.is_err() {
+                    return ProviderResult::Unavailable;
+                }
             }
-            prompt
-                .provider
-                .prompt_gate(&text, Box::new(move |handle| control.publish(handle)))
+            tokio::task::spawn_blocking(move || {
+                let prompt = self;
+                let control = prompt.control.clone();
+                if control
+                    .0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .cancelled
+                {
+                    return ProviderResult::Unavailable;
+                }
+                prompt
+                    .provider
+                    .prompt_gate(&text, Box::new(move |handle| control.publish(handle)))
+            })
+            .await
+            .unwrap_or(ProviderResult::Unavailable)
         })
     }
 }
@@ -1175,6 +1560,15 @@ pub(crate) enum ReviewPromptRefused {
     ProviderStuck,
 }
 
+impl ReviewPress {
+    fn from_prompt_refusal(error: ReviewPromptRefused) -> Self {
+        match error {
+            ReviewPromptRefused::Busy => Self::Busy,
+            ReviewPromptRefused::ProviderStuck => Self::LocalUnavailable,
+        }
+    }
+}
+
 impl OperatorConfirms {
     /// The standalone app.confirm review check uses the same slot as a
     /// Desktop press; neither joins the summary prompt queue.
@@ -1188,15 +1582,26 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         state: &mut State,
     ) -> Result<ReviewPrompt, ReviewPromptRefused> {
+        if state
+            .prompt
+            .as_ref()
+            .is_some_and(|active| !active.local_finished())
+            && !state.stuck
+        {
+            return Err(ReviewPromptRefused::Busy);
+        }
+        self.reserve_review_prompt_after(state, None)
+    }
+
+    fn reserve_review_prompt_after(
+        self: &Arc<Self>,
+        state: &mut State,
+        after: Option<oneshot::Receiver<()>>,
+    ) -> Result<ReviewPrompt, ReviewPromptRefused> {
         if state.stuck {
             return Err(ReviewPromptRefused::ProviderStuck);
         }
-        if state.review_prompt_busy
-            || state
-                .prompt
-                .as_ref()
-                .is_some_and(|active| !active.local_finished())
-        {
+        if state.review_prompt_busy {
             return Err(ReviewPromptRefused::Busy);
         }
         state.review_prompt_busy = true;
@@ -1204,6 +1609,7 @@ impl OperatorConfirms {
             confirms: self.clone(),
             provider: state.provider.clone(),
             control: Arc::new(PromptControl::default()),
+            after,
         })
     }
 }

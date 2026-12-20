@@ -666,7 +666,11 @@ async fn assert_detail_may_be_omitted(
     assert_ended(events, &id, ReviewEnded::Answered).await;
 }
 
-fn offer(confirms: &OperatorConfirms, surface: ReviewSurface, id: &str) -> (String, Option<u64>) {
+fn offer(
+    confirms: &Arc<OperatorConfirms>,
+    surface: ReviewSurface,
+    id: &str,
+) -> (String, Option<u64>) {
     let mut result = None;
     assert!(confirms.offer_review(surface, id, |review, attempt| {
         assert_eq!(review.summary, SUMMARY);

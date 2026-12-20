@@ -1,0 +1,48 @@
+{
+  "computer_name": "Example computer",
+  "expires_at_ms": 1796688000000,
+  "opened_by": "a program on this computer",
+  "service_reviews": [
+    {
+      "number": 16,
+      "request": {"op":"supervisor.restart","module_id":"held-target"},
+      "module_display_name": "Example Module",
+      "request_id": "00000000000000000000000000000016",
+      "summary": "Restart module Example Module",
+      "review_digest": "05c2f84cd03c2998d0e6d9f6d67b1f2012fe9214bb8ec91188d591ebb5c3f58f",
+      "review": "eyJhc2tlZF9ieSI6IkNvcnRleEtpdCIsImNvbXB1dGVyX25hbWUiOiJFeGFtcGxlIGNvbXB1dGVyIiwiZXhwaXJlc19hdF9tcyI6MTc5NjY4ODAwMDAwMCwiZm9ybWF0Ijoib3BlcmF0b3ItcmV2aWV3LWNhbm9uaWNhbC92MSIsIm9wZW5lZF9ieSI6ImEgcHJvZ3JhbSBvbiB0aGlzIGNvbXB1dGVyIiwicmVxdWVzdF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE2IiwicmV2aWV3Ijp7ImZvcm1hdCI6Im9wZXJhdG9yLXJldmlldy92MSIsInNlY3Rpb25zIjpbeyJlbnRyaWVzIjpbeyJsYWJlbCI6IlJlc3RhcnQgbW9kdWxlIEV4YW1wbGUgTW9kdWxlIn0seyJkZXRhaWwiOiJoZWxkLXRhcmdldCIsImxhYmVsIjoiTW9kdWxlIGlkIn0seyJkZXRhaWwiOiJFeGFtcGxlIE1vZHVsZSIsImxhYmVsIjoiTW9kdWxlIn1dLCJoZWFkaW5nIjoiV2hhdCB3aWxsIGhhcHBlbiJ9LHsiZW50cmllcyI6W3sibGFiZWwiOiJhbiB1bmlkZW50aWZpZWQgbG9jYWwgcHJvY2VzcyJ9XSwiaGVhZGluZyI6IldobyBhc2tlZCJ9XSwidGl0bGUiOiJSZXN0YXJ0IG1vZHVsZSBFeGFtcGxlIE1vZHVsZSJ9LCJzdW1tYXJ5IjoiUmVzdGFydCBtb2R1bGUgRXhhbXBsZSBNb2R1bGUifQ"
+    },
+    {
+      "number": 17,
+      "request": {"op":"daemon.upgrade_in_place","executable_sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+      "request_id": "00000000000000000000000000000017",
+      "summary": "Upgrade the daemon in place",
+      "review_digest": "a2a0b77b03b780db42953a585a59d047eb34b2e2c6703c7a938f0bb58e370bfa",
+      "review": "eyJhc2tlZF9ieSI6IkNvcnRleEtpdCIsImNvbXB1dGVyX25hbWUiOiJFeGFtcGxlIGNvbXB1dGVyIiwiZXhwaXJlc19hdF9tcyI6MTc5NjY4ODAwMDAwMCwiZm9ybWF0Ijoib3BlcmF0b3ItcmV2aWV3LWNhbm9uaWNhbC92MSIsIm9wZW5lZF9ieSI6ImEgcHJvZ3JhbSBvbiB0aGlzIGNvbXB1dGVyIiwicmVxdWVzdF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE3IiwicmV2aWV3Ijp7ImZvcm1hdCI6Im9wZXJhdG9yLXJldmlldy92MSIsInNlY3Rpb25zIjpbeyJlbnRyaWVzIjpbeyJsYWJlbCI6IlVwZ3JhZGUgdGhlIGRhZW1vbiBpbiBwbGFjZSJ9XSwiaGVhZGluZyI6IldoYXQgd2lsbCBoYXBwZW4ifSx7ImVudHJpZXMiOlt7ImxhYmVsIjoiYW4gdW5pZGVudGlmaWVkIGxvY2FsIHByb2Nlc3MifV0sImhlYWRpbmciOiJXaG8gYXNrZWQifV0sInRpdGxlIjoiVXBncmFkZSB0aGUgZGFlbW9uIGluIHBsYWNlIn0sInN1bW1hcnkiOiJVcGdyYWRlIHRoZSBkYWVtb24gaW4gcGxhY2UifQ"
+    },
+    {
+      "number": 18,
+      "request": {"op":"supervisor.authorize_module_control"},
+      "request_id": "00000000000000000000000000000018",
+      "summary": "Authorize module control",
+      "review_digest": "b4d36089e919ead5f5d0d7f73ffa585df19b744e183156290e60d1f0eece64a7",
+      "review": "eyJhc2tlZF9ieSI6IkNvcnRleEtpdCIsImNvbXB1dGVyX25hbWUiOiJFeGFtcGxlIGNvbXB1dGVyIiwiZXhwaXJlc19hdF9tcyI6MTc5NjY4ODAwMDAwMCwiZm9ybWF0Ijoib3BlcmF0b3ItcmV2aWV3LWNhbm9uaWNhbC92MSIsIm9wZW5lZF9ieSI6ImEgcHJvZ3JhbSBvbiB0aGlzIGNvbXB1dGVyIiwicmVxdWVzdF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE4IiwicmV2aWV3Ijp7ImZvcm1hdCI6Im9wZXJhdG9yLXJldmlldy92MSIsInNlY3Rpb25zIjpbeyJlbnRyaWVzIjpbeyJsYWJlbCI6IkF1dGhvcml6ZSBtb2R1bGUgY29udHJvbCJ9LHsiZGV0YWlsIjoiUmVzdGFydCwgc3RvcCwgc3RhcnQsIHN3YXAsIHJlbG9hZCBhbmQgcmVzY2FuIG1vZHVsZXMiLCJsYWJlbCI6IlNjb3BlIn0seyJkZXRhaWwiOiIzMCBtaW51dGVzIG9yIHVudGlsIHRoZSByZXF1ZXN0aW5nIGNvbm5lY3Rpb24gY2xvc2VzIiwibGFiZWwiOiJMaWZldGltZSJ9XSwiaGVhZGluZyI6IldoYXQgd2lsbCBoYXBwZW4ifSx7ImVudHJpZXMiOlt7ImxhYmVsIjoiYW4gdW5pZGVudGlmaWVkIGxvY2FsIHByb2Nlc3MifV0sImhlYWRpbmciOiJXaG8gYXNrZWQifV0sInRpdGxlIjoiQXV0aG9yaXplIG1vZHVsZSBjb250cm9sIn0sInN1bW1hcnkiOiJBdXRob3JpemUgbW9kdWxlIGNvbnRyb2wifQ"
+    }
+  ],
+  "reserved_module_names": [
+    {
+      "number": 19,
+      "manifest": {"module_id":"example-module","display_name":"CortexKit"},
+      "catalog": {"module_id":"example-module","display_name":"example-module"},
+      "summary": "Change a fixture setting",
+      "prompt": "approve a request from example-module: Change a fixture setting (requested by example-module)"
+    },
+    {
+      "number": 20,
+      "manifest": {"module_id":"CortexKit","display_name":"С ο г Τ е Х К і т"},
+      "catalog": {"module_id":"CortexKit","display_name":"a module"},
+      "summary": "Change a fixture setting",
+      "prompt": "approve a request from a module: Change a fixture setting (requested by a module)"
+    }
+  ]
+}

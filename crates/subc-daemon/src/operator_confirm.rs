@@ -363,6 +363,7 @@ pub(crate) struct Outcome {
     retry_after_ms: Option<u64>,
     os_error_domain: Option<String>,
     os_error_code: Option<isize>,
+    service_answered_on: Option<&'static str>,
 }
 impl Outcome {
     fn presence_answer(&self) -> Option<subc_protocol::session::PresenceOutcome> {
@@ -387,6 +388,7 @@ impl Outcome {
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
+            service_answered_on: None,
         }
     }
     pub(crate) fn declined(reason: &'static str) -> Self {
@@ -397,6 +399,7 @@ impl Outcome {
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
+            service_answered_on: None,
         }
     }
     fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
@@ -411,6 +414,7 @@ impl Outcome {
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
+            service_answered_on: None,
         }
     }
     fn from_provider(result: ProviderResult) -> Self {
@@ -422,6 +426,7 @@ impl Outcome {
                 retry_after_ms: None,
                 os_error_domain: None,
                 os_error_code: None,
+                service_answered_on: None,
             },
             ProviderResult::Declined => Self::declined("person"),
             ProviderResult::Unavailable => Self::unavailable("provider_error"),
@@ -572,7 +577,8 @@ fn audit_with_presence(
         principal, outcome = outcome.code, reason,
         presence = if device.is_some() { "phone" } else { "computer" }, device,
         any_device, any_device_outcome, any_device_reason,
-        decided_by = if presence.winning_device.is_some() { "device" } else { "local" },
+        decided_by = if presence.winning_device.is_some() || outcome.service_answered_on == Some("paired_device") { "device" } else { "local" },
+        answered_on = outcome.service_answered_on,
         approval_id = outcome.module_control_grant.map(|grant| grant.id),
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
         wait_ms = wait.as_millis() as u64, prompt_ms = prompt.as_millis() as u64,
@@ -592,7 +598,7 @@ pub(crate) struct PromptNames<'a> {
     opener_display_name: Option<&'a str>,
 }
 
-const GENERIC_MODULE_PROMPT_NAME: &str = "a module";
+use crate::cortexkit_modules::GENERIC_MODULE_DISPLAY_NAME as GENERIC_MODULE_PROMPT_NAME;
 
 impl<'a> PromptNames<'a> {
     pub(crate) fn new(
@@ -611,12 +617,17 @@ impl<'a> PromptNames<'a> {
     }
 }
 
-fn module_prompt_name<'a>(module_id: &'a str, display_name: Option<&'a str>) -> Option<&'a str> {
-    display_name.or_else(|| {
-        validate_display_name(module_id)
-            .is_ok()
-            .then_some(module_id)
-    })
+pub(crate) fn module_prompt_name<'a>(
+    module_id: &'a str,
+    display_name: Option<&'a str>,
+) -> Option<&'a str> {
+    crate::cortexkit_modules::presented_name(module_id, display_name)
+        .filter(|name| validate_display_name(name).is_ok())
+        .or_else(|| {
+            validate_display_name(module_id)
+                .is_ok()
+                .then_some(module_id)
+        })
 }
 
 pub(crate) fn valid_summary(summary: &str) -> bool {
@@ -692,16 +703,20 @@ struct Request {
     shortcut_audit: bool,
     phone: Option<PhoneContext>,
     any_device: Option<AnyDeviceContext>,
+    review: Option<Mutex<Option<review::ServiceReview>>>,
 }
 struct Active {
     request: Arc<Request>,
     started: Option<Instant>,
     handle: Option<Arc<dyn OperatorWithdraw>>,
+    // The local provider can no longer decide. A Desktop handoff sets this
+    // before the overall service review has an answer.
     committed: bool,
     withdrawn: Option<(Instant, &'static str)>,
     withdraw_started: bool,
     any_device: Option<any_device::Race>,
     any_device_audit: any_device::Audit,
+    release_for_desktop: Option<oneshot::Sender<()>>,
 }
 
 impl Active {
@@ -715,6 +730,7 @@ impl Active {
             withdraw_started: false,
             any_device: None,
             any_device_audit: any_device::Audit::NotAsked,
+            release_for_desktop: None,
         }
     }
 
@@ -1018,6 +1034,7 @@ impl OperatorConfirms {
             shortcut_audit: shortcut.is_some(),
             phone,
             any_device,
+            review: None,
         });
         state.modules.insert(pending.module_id.clone(), pending.id);
         if let Some(shortcut) = shortcut {
@@ -1044,6 +1061,7 @@ impl OperatorConfirms {
         caller: String,
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
+        review: Option<review::ServiceReview>,
     ) -> Outcome {
         self.approve_client(
             ctx,
@@ -1054,6 +1072,7 @@ impl OperatorConfirms {
             key,
             shortcut,
             ClientPrompt::Privileged,
+            review,
         )
         .await
     }
@@ -1065,6 +1084,7 @@ impl OperatorConfirms {
         text: String,
         caller: String,
         key: DeclineKey,
+        review: review::ServiceReview,
     ) -> Outcome {
         self.approve_client(
             ctx,
@@ -1075,6 +1095,7 @@ impl OperatorConfirms {
             key,
             None,
             ClientPrompt::ModuleControlGrant,
+            Some(review),
         )
         .await
     }
@@ -1110,6 +1131,7 @@ impl OperatorConfirms {
             key,
             None,
             ClientPrompt::Presence,
+            None,
         )
         .await
     }
@@ -1134,6 +1156,7 @@ impl OperatorConfirms {
             key,
             None,
             ClientPrompt::Presence,
+            None,
         )
         .await
     }
@@ -1155,6 +1178,7 @@ impl OperatorConfirms {
             DeclineKey::for_caller(caller, ctx.connection_id),
             None,
             ClientPrompt::Presence,
+            None,
         )
         .await
     }
@@ -1177,6 +1201,7 @@ impl OperatorConfirms {
             key,
             None,
             ClientPrompt::Presence,
+            None,
         )
         .await
     }
@@ -1192,6 +1217,7 @@ impl OperatorConfirms {
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
         prompt: ClientPrompt,
+        review: Option<review::ServiceReview>,
     ) -> Outcome {
         let (answer, receive) = oneshot::channel();
         let id = {
@@ -1251,6 +1277,7 @@ impl OperatorConfirms {
                 shortcut_audit: shortcut.is_some(),
                 phone: None,
                 any_device: None,
+                review: review.map(|review| Mutex::new(Some(review))),
             });
             if let Some(shortcut) = shortcut {
                 self.start_shortcut(&mut state, pending, shortcut);
@@ -1313,6 +1340,12 @@ impl OperatorConfirms {
         let prompt = started.map(|at| now.duration_since(at)).unwrap_or_default();
         let person_declined = outcome.code == error_codes::OPERATOR_DECLINED
             && outcome.reason.as_deref() == Some("person");
+        if request.review.is_some() && outcome.service_answered_on.is_none() {
+            self.settle_local_service_review(state, request.id, &outcome);
+            if started.is_some() && outcome.presence_answer().is_some() {
+                outcome.service_answered_on = Some("local_prompt");
+            }
+        }
         if person_declined && matches!(request.kind, RequestKind::Module(_)) {
             state.backoff.insert(
                 (request.module_id.clone(), request.principal.clone()),
@@ -1342,6 +1375,8 @@ impl OperatorConfirms {
             &request.module_id,
             if request.shortcut_audit {
                 "Operator shortcut request"
+            } else if request.review.is_some() {
+                "Privileged confirmation"
             } else {
                 &request.summary
             },
@@ -1482,6 +1517,7 @@ impl OperatorConfirms {
             );
             matched = true;
         }
+        matched |= self.withdraw_service_reviews(&mut state, predicate, reason);
         self.wake.notify_one();
         matched
     }
@@ -1548,13 +1584,29 @@ impl OperatorConfirms {
             }
         }
         state.stuck = false;
+        if let Some(released) = active.release_for_desktop.take() {
+            let _ = released.send(());
+        }
         if !active.committed {
-            let expired = Instant::now() >= active.request.delivery_deadline;
+            let expired = Instant::now() >= active.request.delivery_deadline
+                || self.service_review_expired(&state, active.request.id);
             let mut outcome = if expired {
                 Outcome::unavailable("timeout")
             } else {
                 Outcome::from_provider(result)
             };
+            if !expired
+                && outcome.presence_answer().is_none()
+                && self.hold_for_service_review(
+                    &mut state,
+                    active.request.id,
+                    active.handle.is_some(),
+                    &outcome,
+                )
+            {
+                self.wake.notify_one();
+                return;
+            }
             if let Some(race) = &mut active.any_device {
                 // Once the local leg times out, a late provider answer cannot win.
                 if let Some(local) = race.local_failure.as_ref().filter(|_| !expired) {
@@ -1687,6 +1739,7 @@ impl OperatorConfirms {
                 }) {
                     active.started = Some(now);
                     let request = Arc::clone(&active.request);
+                    self.open_service_review(&mut state, &request, now);
                     let provider = Arc::clone(&state.provider);
                     let this = Arc::clone(&self);
                     tokio::spawn(async move {
@@ -1694,8 +1747,12 @@ impl OperatorConfirms {
                         let publish_to = Arc::clone(&this);
                         let id = request.id;
                         let result = tokio::task::spawn_blocking(move || {
-                            if request.any_device.is_some()
-                                && publish_to.any_device_prompt_already_ended(id)
+                            if (request.any_device.is_some()
+                                && publish_to.any_device_prompt_already_ended(id))
+                                || (request.review.is_some()
+                                    && publish_to.lock().prompt.as_ref().is_some_and(|active| {
+                                        active.request.id == id && active.committed
+                                    }))
                             {
                                 return ProviderResult::Unavailable;
                             }

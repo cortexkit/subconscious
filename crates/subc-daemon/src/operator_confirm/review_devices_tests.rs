@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "service_review_tests.rs"]
+mod service;
 use crate::operator_confirm::{
     review::{ReviewEvent, ReviewPress, ReviewSurface},
     review_devices::ready_connection,

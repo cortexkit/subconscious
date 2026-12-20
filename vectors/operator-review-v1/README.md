@@ -6,6 +6,12 @@ and test-only correlations. They start with a permitted module and a live local
 route unless a `route_binding` context overrides it. Desktop watches and
 Connected Devices registrations are absent at the start of each case.
 
+[`service-samples.json`](service-samples.json) adds daemon-authored reviews
+and module display-name projections. Each service review records the control
+request, fixed carrier fields and exact unpadded canonical bytes and digest.
+The recorded `review` is carried as `canonical` on a Desktop watch. The name
+samples record the projected catalog fields and exact local prompt text.
+
 ## Reading the cases
 
 - `frame` steps describe channel-0 exchanges. `direction` is relative to the
@@ -52,6 +58,11 @@ is significant.
 | 13 | Paired-device approval | An any-device `presence.request` carries the review; a verified `presence.review_answer` binds the digest and device. The module gets `answered_on: "paired_device"` and `device`. |
 | 14 | Device route | The single-device request targets only the phone that opened the route, even with a Desktop watch present. Approval yields `answered_on: "this_device"` and `device`. If that device's live watch cannot take reviews, Connected Devices answers its leg `review_unsupported` and the module gets `review_unsupported`. |
 | 15 | No review surface | Connected Devices supports only the older any-device request, and there is no watch. The daemon sends no review to either surface and refuses `review_unsupported`; a free OS prompt slot cannot substitute. |
+| 16 | Daemon restart review | CortexKit asks to restart Example Module, with its structured module ID and the resolved requester description. |
+| 17 | In-place upgrade review | CortexKit names the upgrade, but does not show the client's unverified replacement hash. |
+| 18 | Module-control grant review | CortexKit states the grant's scope and its 30-minute, connection-bound lifetime. |
+| 19 | Reserved display name | A module claiming `CortexKit` appears by its ID in the catalog and prompts. |
+| 20 | Reserved display name and ID | Look-alike letters and spaces also match; when the ID is reserved too, the catalog and prompts say `a module` without changing the structured ID. |
 
 ## Verification
 
@@ -61,3 +72,5 @@ on the recorded exchanges. This test does not run a daemon: it replays the
 protocol-owned validation and checks the expected frame shapes, correlations,
 and reasons for the recorded post-admission scenarios. `scripts/gate.sh fast`
 also checks the published file checksums.
+`scripts/test-daemon-lib.sh -- service_review` replays the service samples against
+the real control, watch, relay and catalog handlers.

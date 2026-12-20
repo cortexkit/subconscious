@@ -3,6 +3,7 @@
 
 use crate::caller_identity::CallerIdentity;
 use std::path::Path;
+use subc_protocol::operator_review::{OperatorReview, OperatorReviewEntry, OperatorReviewSection};
 
 const SUMMARY_LIMIT: usize = 200;
 const TARGET_LIMIT: usize = 64;
@@ -20,7 +21,17 @@ pub enum PrivilegedOperation<'a> {
     ReleaseReserved { module_id: &'a str },
 }
 
-impl PrivilegedOperation<'_> {
+impl<'a> PrivilegedOperation<'a> {
+    pub(crate) fn named_target(self) -> Option<&'a str> {
+        match self {
+            Self::Restart { module_id }
+            | Self::Swap { module_id }
+            | Self::Reload { module_id }
+            | Self::SetEnabled { module_id, .. }
+            | Self::ReleaseReserved { module_id } => Some(module_id),
+            Self::UpgradeInPlace | Self::Rescan => None,
+        }
+    }
     pub(crate) fn is_module_control(self) -> bool {
         match self {
             Self::Restart { .. }
@@ -33,6 +44,10 @@ impl PrivilegedOperation<'_> {
     }
 
     fn description(self) -> String {
+        self.description_with(None)
+    }
+
+    fn description_with(self, display_name: Option<&str>) -> String {
         let (verb, target) = match self {
             Self::UpgradeInPlace => return "Upgrade the daemon in place".into(),
             Self::Restart { module_id } => ("Restart module", module_id),
@@ -53,8 +68,89 @@ impl PrivilegedOperation<'_> {
                 return "Apply the daemon config file as it reads when approved (rescan)".into();
             }
         };
-        format!("{verb} {}", truncate_target(&sanitize(target)))
+        format!(
+            "{verb} {}",
+            truncate_target(&sanitize(display_name.unwrap_or(target)))
+        )
     }
+}
+
+pub(crate) fn service_review_document(
+    operation: Option<PrivilegedOperation<'_>>,
+    target_name: Option<&str>,
+    caller: &CallerIdentity,
+) -> OperatorReview {
+    fn entry(label: &str, detail: String) -> OperatorReviewEntry {
+        OperatorReviewEntry {
+            label: label.into(),
+            detail: Some(detail),
+        }
+    }
+
+    let title = operation.map_or_else(
+        || "Authorize module control".into(),
+        |operation| {
+            operation
+                .description_with(target_name)
+                .trim_end()
+                .to_owned()
+        },
+    );
+    let mut entries = vec![OperatorReviewEntry {
+        label: title.clone(),
+        detail: None,
+    }];
+    if let Some(target) = operation.and_then(PrivilegedOperation::named_target) {
+        let safe_id = sanitize(target);
+        let safe_id = safe_id.trim();
+        let safe_id = if safe_id.is_empty() {
+            "(blank)"
+        } else {
+            safe_id
+        };
+        // Registered identifiers fit this limit; a rejected request can still
+        // name an oversized or malformed target before dispatch validates it.
+        let id = safe_id.chars().take(255).collect::<String>();
+        entries.push(entry("Module id", id.trim_end().into()));
+        if let Some(name) = target_name.filter(|name| *name != target) {
+            let safe_name = sanitize(name);
+            if !safe_name.trim().is_empty() {
+                entries.push(entry("Module", safe_name.trim().into()));
+            }
+        }
+    } else if operation.is_none() {
+        entries.push(entry(
+            "Scope",
+            "Restart, stop, start, swap, reload and rescan modules".into(),
+        ));
+        entries.push(entry(
+            "Lifetime",
+            "30 minutes or until the requesting connection closes".into(),
+        ));
+    }
+    let requester = match caller.pid().zip(caller.executable()) {
+        Some((pid, path)) => {
+            let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
+            format!("pid {pid} ({path})")
+        }
+        None => caller.description(),
+    };
+    OperatorReview::new(
+        &title,
+        vec![
+            OperatorReviewSection {
+                heading: "What will happen".into(),
+                entries,
+            },
+            OperatorReviewSection {
+                heading: "Who asked".into(),
+                entries: vec![OperatorReviewEntry {
+                    label: requester,
+                    detail: None,
+                }],
+            },
+        ],
+    )
 }
 
 /// Build a summary from a typed operation and an OS-resolved connection caller.

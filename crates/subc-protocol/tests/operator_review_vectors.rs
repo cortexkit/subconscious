@@ -191,6 +191,12 @@ fn operator_review_vectors_checksums() {
     let expected = [
         format!("{:x}  README.md", Sha256::digest(README)),
         format!("{:x}  samples.json", Sha256::digest(SAMPLES)),
+        format!(
+            "{:x}  service-samples.json",
+            Sha256::digest(include_bytes!(
+                "../../../vectors/operator-review-v1/service-samples.json"
+            ))
+        ),
     ];
     assert_eq!(SUMS.lines().collect::<Vec<_>>(), expected);
 }

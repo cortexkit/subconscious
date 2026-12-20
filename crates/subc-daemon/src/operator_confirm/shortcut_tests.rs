@@ -146,6 +146,7 @@ impl ShortcutFixture {
                         "direct".into(),
                         DeclineKey::for_caller(&CallerIdentity::default(), ctx.connection_id),
                         Some(context),
+                        None,
                     )
                     .await
             }))

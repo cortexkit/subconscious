@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.68.21"
+version = "0.68.22"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -59,6 +59,7 @@ ed25519-dalek = "2"
 fs4 = "1"
 getrandom = "0.2"
 hmac = "0.12"
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 memchr = "2"
 regex = "1"
 rlimit = "0.11"

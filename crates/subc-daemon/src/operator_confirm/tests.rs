@@ -2878,6 +2878,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                         "direct".into(),
                         key.clone(),
                         None,
+                        None,
                     )
                     .await
             };
@@ -2892,6 +2893,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     "Restart module".into(),
                     "direct".into(),
                     key,
+                    None,
                     None,
                 )
                 .await
@@ -2952,6 +2954,7 @@ async fn config_gate_queue_uses_strict_presence_provider_not_legacy_policy_grant
             "Restart module".into(),
             "direct".into(),
             DeclineKey::Connection(client.connection_id),
+            None,
             None,
         )
         .await;

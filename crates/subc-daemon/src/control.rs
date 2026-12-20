@@ -1990,6 +1990,72 @@ impl ControlHandler {
             .map(|owner| owner.active_daemon_settings())
     }
 
+    fn service_review(
+        &self,
+        connection: ConnectionId,
+        operation: Option<PrivilegedOperation<'_>>,
+        caller: &CallerIdentity,
+    ) -> crate::operator_confirm::review::ServiceReview {
+        use crate::cortexkit_modules::{display_name, presented_name};
+        use crate::registry::CatalogModule;
+
+        let target_name = operation
+            .and_then(PrivilegedOperation::named_target)
+            .and_then(|id| {
+                let manifest_name = match self.registry.catalog_module(id).ok().flatten() {
+                    Some(CatalogModule::Live { registration, .. }) => {
+                        registration.manifest.display_name
+                    }
+                    Some(CatalogModule::Installed(_, _, Some(declaration))) => {
+                        declaration.manifest.display_name
+                    }
+                    _ => None,
+                };
+                presented_name(id, manifest_name.as_deref().or_else(|| display_name(id)))
+                    .map(str::to_owned)
+            });
+        let marked_desktop = {
+            let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+            self.connection_operator_app(stamps.get(&connection))
+                .is_some_and(|app| app.app == "alfonso-desktop")
+        };
+        // Daemon control requests arrive on channel zero, not on the bound
+        // module routes that can carry a paired-device harness and fingerprint.
+        let opened_by = if marked_desktop {
+            "Alfonso Desktop".into()
+        } else if let Some(id) = self
+            .forwarding
+            .module_id_for_connection(connection)
+            .ok()
+            .flatten()
+        {
+            let name = self
+                .registry
+                .get_module(&id)
+                .ok()
+                .flatten()
+                .and_then(|r| r.manifest.display_name);
+            crate::operator_confirm::module_prompt_name(&id, name.as_deref())
+                .unwrap_or(crate::cortexkit_modules::GENERIC_MODULE_DISPLAY_NAME)
+                .to_owned()
+        } else {
+            "a program on this computer".into()
+        };
+        crate::operator_confirm::review::ServiceReview {
+            // The replacement image is verified in Runtime::start, after
+            // approval. Never present the client's claimed hash as verified.
+            document: crate::privileged_prompt::service_review_document(
+                operation,
+                target_name.as_deref(),
+                caller,
+            ),
+            opened_by,
+            forwarding: Arc::downgrade(&self.forwarding),
+            registry: Arc::clone(&self.registry),
+            ledger: self.activity.clone(),
+        }
+    }
+
     async fn authorize_module_control(
         &self,
         ctx: &RouteCtx,
@@ -2019,6 +2085,7 @@ impl ControlHandler {
                     module_control_prompt_text(&caller),
                     caller.description(),
                     crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id),
+                    self.service_review(ctx.connection_id, None, &caller),
                 )
                 .await;
             let Some(grant) = outcome.module_control_grant else {
@@ -2100,6 +2167,7 @@ impl ControlHandler {
                             caller.description(),
                             key,
                             shortcut,
+                            Some(self.service_review(ctx.connection_id, Some(operation), &caller)),
                         )
                         .await;
                     if outcome.code != "confirmed" {

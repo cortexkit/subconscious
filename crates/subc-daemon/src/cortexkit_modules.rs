@@ -1,5 +1,61 @@
 //! Built-in names and settings capabilities of CortexKit modules.
 
+pub(crate) const SERVICE_DISPLAY_NAME: &str = "CortexKit";
+pub(crate) const GENERIC_MODULE_DISPLAY_NAME: &str = "a module";
+
+/// Keep the daemon's display name for daemon-authored requests only. This
+/// projection does not change module identifiers or registration authority.
+pub(crate) fn presented_name<'a>(id: &'a str, name: Option<&'a str>) -> Option<&'a str> {
+    match name {
+        Some(name) if !reserved_name(name) => Some(name),
+        _ if reserved_name(id) => Some(GENERIC_MODULE_DISPLAY_NAME),
+        Some(_) => Some(id),
+        None => None,
+    }
+}
+
+fn reserved_name(name: &str) -> bool {
+    // NFKC maps lunate sigma to ordinary sigma, which no longer looks like C.
+    let lunate;
+    let name = if name.contains(['Ϲ', 'ϲ']) {
+        lunate = name.replace(['Ϲ', 'ϲ'], "c");
+        lunate.as_str()
+    } else {
+        name
+    };
+    icu_normalizer::ComposingNormalizer::new_nfkc()
+        .normalize(name)
+        .chars()
+        // Invisible characters (a soft hyphen in a display name, a zero-width
+        // space in a module id) must not split the reserved word.
+        .filter(|&c| !c.is_whitespace() && !default_ignorable(c))
+        .flat_map(|c| {
+            // Fold look-alikes of the letters in CortexKit, not arbitrary names.
+            match c {
+                'С' | 'с' => 'c',
+                'Ο' | 'ο' | 'О' | 'о' => 'o',
+                'Г' | 'г' => 'r',
+                'Τ' | 'τ' | 'Т' | 'т' => 't',
+                'Ε' | 'ε' | 'Е' | 'е' => 'e',
+                'Χ' | 'χ' | 'Х' | 'х' => 'x',
+                'Κ' | 'κ' | 'К' | 'к' => 'k',
+                'Ι' | 'ι' | 'І' | 'і' | 'Ӏ' | 'ӏ' | 'ı' => 'i',
+                _ => c,
+            }
+            .to_lowercase()
+        })
+        .eq("cortexkit".chars())
+}
+
+/// Unicode default-ignorable code points: rendered as nothing by most text views.
+fn default_ignorable(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F
+        | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8 | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF)
+}
+
 struct Module {
     id: &'static str,
     name: &'static str,
@@ -86,6 +142,34 @@ pub(crate) fn providers_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_review_reserves_the_daemon_display_name_after_folding() {
+        for name in [
+            "CortexKit",
+            "  cORtEX kIT  ",
+            "ＣｏｒｔｅｘＫｉｔ",
+            "СοrтеΧКіт",
+            "ϹοrτεΧΚιτ",
+            "Cortex\u{200B}Kit",
+            "Cor\u{00AD}texKit",
+        ] {
+            assert_eq!(presented_name("example", Some(name)), Some("example"));
+            assert_eq!(
+                presented_name(name, Some(name)),
+                Some(GENERIC_MODULE_DISPLAY_NAME)
+            );
+        }
+        assert_eq!(
+            presented_name("CortexKit", None),
+            Some(GENERIC_MODULE_DISPLAY_NAME)
+        );
+        assert_eq!(
+            presented_name("example", Some("CortexKit Tools")),
+            Some("CortexKit Tools")
+        );
+        assert!(MODULES.iter().all(|module| !reserved_name(module.name)));
+    }
 
     #[test]
     fn looks_up_built_in_module_names_and_settings_capabilities() {

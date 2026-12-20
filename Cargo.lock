@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.21"
+version = "0.68.22"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4264,6 +4264,7 @@ dependencies = [
  "fs4",
  "getrandom 0.2.17",
  "hmac",
+ "icu_normalizer",
  "loom",
  "memchr",
  "p256",

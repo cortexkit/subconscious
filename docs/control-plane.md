@@ -66,6 +66,7 @@ so over a second, client connection. Test:
 | `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
+| `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
@@ -1312,6 +1313,10 @@ currently admits no release build; a development build can be stamped after
 explicit approval on macOS, Windows and Linux. Linux has its own release floor
 and platform identity checks (see below).
 
+When the daemon supports both [review operations](#desktop-review-watch-and-answer)
+and the connection has a current `alfonso-desktop` mark, the reply includes
+`"operator_review":{"watch":true,"answer":true}`. Otherwise the field is omitted.
+
 When an unstamped macOS connection identifies a development build with signing
 identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
 
@@ -1668,7 +1673,7 @@ reply through `SubcConsumer::app_confirm_screen_reader`.
 Only `confirmed` lets the app send the deletion request to the account server
 or sign the approval, fleet grant, or fleet setting, or carry out the requested
 screen-reader action. The daemon neither performs the action nor issues a token.
-Presence refusals are daemon-origin errors:
+Except for `approve_review` (below), presence refusals include daemon-origin errors:
 `operator_declined` with `detail.reason: "person"`, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open
@@ -1677,6 +1682,125 @@ the same caller. `operator_presence_unavailable` carries an open
 outcomes as not confirmed.
 
 See [`app-confirm-v1`](../vectors/app-confirm-v1/README.md) for wire samples.
+
+#### `approve_review`
+
+After a fresh Approve press on a full review from another computer, a paired
+Alfonso Desktop asks its own daemon for a presence check before signing. It
+uses the same channel-0 `app.confirm` request and authority rules, and only
+sends this action when `HELLO_ACK.subc_ops` lists `app.confirm.approve_review`:
+
+```json
+{"op":"app.confirm","action":"approve_review","computer":"Büro PC","check_code":"4F2-9AC"}
+```
+
+`computer` follows the `approve_for_computer` name rules above. `check_code`
+must match `^[0-9A-F]{3}-[0-9A-F]{3}$`. An invalid field returns
+`invalid_control_body` without showing a prompt. There is no `summary` field.
+The prompt reads:
+
+```text
+Approve the review from {computer}. Check code {code}.
+Requested by: Alfonso Desktop
+```
+
+The daemon tries to reserve the shared OS prompt slot immediately; it never
+queues this action. The slot stays reserved until the provider returns, even if
+the check is cancelled. Success is the usual `RESPONSE`
+`{"op":"app.confirm","outcome":"confirmed"}`. Failures are ERROR frames with
+code `operator_presence_unavailable` and `detail.reason`:
+
+| `detail.reason` | Meaning |
+| --- | --- |
+| `busy` | Another prompt holds the slot. |
+| `check_failed` | The OS check was cancelled, dismissed, or failed to verify. |
+| `no_presence`, `provider_stuck`, `provider_error`, `unsupported_platform` | The local provider is unavailable. |
+
+None of these is a decline or starts backoff. `approve_review` is for approvals
+only; the presence check does not replace the press on the review screen.
+
+### Desktop review watch and answer
+
+`HELLO_ACK.subc_ops` advertises `operator.review_watch` and
+`operator.review_answer`; `connection.describe` reports support on Desktop's
+own connection. Every watch and answer requires a current `operator_app` mark
+for `alfonso-desktop` on that connection. A frame received without the mark,
+including after revocation, gets ERROR `operator_carrier_required`. The daemon
+checks the mark again before accepting a successful OS check.
+
+**Watch.** Send `{"op":"operator.review_watch"}` as a channel-0 `REQUEST` with
+`FLAG_SUBSCRIPTION`. The daemon sends `PUSH` frames on the request correlation.
+Only one watch per connection is allowed; a second gets ERROR
+`already_watching`. `CANCEL` on the watch correlation or a connection close
+ends the watch. Device-route reviews are never offered on a watch and cannot
+be answered there.
+
+Each watch starts with a snapshot, including after reconnect:
+
+```json
+{"event":"snapshot_begin","watch":7,"count":1}
+{"event":"open","watch":7,"request_id":"<request ID>","review_digest":"<digest>","summary":"<title>","canonical":"<base64url>","expires_at_ms":1796688000000}
+{"event":"snapshot_end","watch":7}
+```
+
+`watch` is the daemon's generation for this subscription. Desktop enables
+answering only after `snapshot_end`. After the snapshot, `open` introduces a
+review and `ended` closes it:
+
+```json
+{"event":"ended","watch":7,"request_id":"<request ID>","reason":"answered"}
+```
+
+If a review counted in `snapshot_begin` ends before its `open` is sent, the
+daemon sends `ended` in its place, inside the snapshot. `count` counts both
+kinds. Desktop ignores `ended` for a request it never saw open. The reasons
+are `answered` (without saying how another surface answered), `expired`,
+`withdrawn`, `unavailable`, and `withdrawn_here` (delivery ended on this
+watch when its mark was revoked).
+
+On revocation, the daemon ends the watch, sends `ended` with
+`reason: "withdrawn_here"` for reviews it delivered there, invalidates the
+connection's pending attempt and answers a press whose OS check was already up
+with `not_open`. When revocation also closes the connection (explicit untrust
+does so immediately), the close itself ends the watch and any pending answer;
+`withdrawn_here` and `not_open` are best effort, and Desktop treats every
+review shown on that connection as ended there.
+
+**Answer.** After verifying and showing the full review with its check code,
+Desktop sends a channel-0 `REQUEST` for a fresh press on that review:
+
+```json
+{"op":"operator.review_answer","watch":7,"request_id":"<request ID>","review_digest":"<digest>","decision":"approve"}
+```
+
+`decision` is `approve` or `decline`. The review must have been offered on this
+connection's current watch generation. An explicit `decline` needs no OS
+check. For `approve`, the daemon reserves the computer's one OS prompt slot
+immediately or returns `busy`; nothing queues. The slot is shared with
+summary-only `operator.confirm` and `app.confirm`. The one-use attempt is bound
+to the connection, watch generation, request ID and digest. The prompt shows
+only `Approve the review shown in Alfonso. Check code {code}.`
+
+The daemon invalidates the attempt before withdrawing the prompt when the
+review, watch or connection ends, the mark is revoked, or the answer is
+cancelled. A late provider success cannot decide the review. The slot stays
+reserved until the provider returns. Desktop never resends an answer after
+disconnect; it opens a new watch and requires a fresh press if the review is
+still open.
+
+The answer's own correlation receives a `RESPONSE` with
+`{"op":"operator.review_answer","outcome":"<outcome>"}`. These outcomes are not
+ERROR frames:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `confirmed` | The current OS check verified and approved the review. |
+| `declined` | An explicit Decline ended the review. |
+| `check_failed` | The OS check was cancelled, dismissed or failed to verify. The review stays open; there is no decline or backoff. |
+| `local_unavailable` | The local provider could not show an OS prompt. The review stays open. |
+| `busy` | The slot was occupied. Nothing was queued; try again with a fresh press. |
+| `not_open` | The review ended, was not offered on this watch, or the watch generation or attempt is no longer current. Nothing changed. |
+| `digest_mismatch` | The review digest does not match. Nothing changed. |
 
 ### 2.1 `route.open`
 
@@ -1882,7 +2006,8 @@ harnesses:
   the signature on each desktop approval.
 
 The `callosum` connection must have a verified, ready registration that
-advertises `presence-request/v1` in `capabilities.provides`. The body is:
+advertises `presence-request/v1` in `capabilities.provides`. The summary-only
+request body is:
 
 ```json
 {"op":"presence.request","request_id":"<opaque random ID>","device":"<device fingerprint>","summary":"<confirm summary>","asked_by":"<asking module display name or ID>","expires_at_ms":1796688000000}
@@ -1908,11 +2033,29 @@ request. Even when the routine shortcut allows trusted phones to confirm
 declared operations without a prompt, paired desktop routes still require a
 signed approval.
 
+#### Review on a paired device's route
+
+For a review, the same ready, verified `callosum` registration must advertise
+both `presence-request/v1` and `presence-request-review/v1` in
+`capabilities.provides`. The single-device `presence.request` adds `review`
+(the unpadded base64url canonical bytes), `review_digest`, `computer_name` and
+`opened_by`. The daemon supplies `computer_name` (`Unnamed computer` when it
+has no display name) and sets `opened_by` to `your paired phone` for a
+`fed-phone:` route or `your paired Desktop` for a `fed-app:` route.
+
+Connected Devices delivers the review **only** to the device named by the
+route binding. It is never offered to a local Desktop watch or any other
+device, and it never falls back to a summary or an OS prompt. The reply is
+[`presence.review_answer`](#paired-review-replies); its `device` on a decision
+must match the fingerprint frozen from the route binding. If the device
+cannot show the review, the module gets `operator_presence_unavailable` with
+`detail.reason: "review_unsupported"`.
+
 ### Any-device presence
 
-An `operator.confirm` raised for a request that did not arrive over a paired
-device's route (a command run on this computer, a module's own confirmation)
-is asked in two places at once, and the first final answer decides it:
+A summary-only `operator.confirm` raised on a route that did not come from a
+paired device (for example, a command run on this computer) is asked in two
+places at once, and the first final answer decides it:
 
 1. **This computer**, through Verify it's you (Touch ID, Windows
    Hello, polkit), when it has one that can show a prompt. A computer with no
@@ -1962,6 +2105,42 @@ whole confirmation, not to each place. Shortcuts that confirm declared
 operations without a prompt are decided before either place is asked, as
 today. A `callosum` that doesn't advertise `presence-request-any/v1` never
 receives this form, and the confirmation is asked locally only.
+
+#### Review on a local route
+
+A local review is offered to eligible [Desktop watches](#desktop-review-watch-and-answer)
+and to Connected Devices at once. The daemon sends the any-device
+`presence.request` only to a ready, verified `callosum` registration that
+advertises both `presence-request-any/v1` and `presence-request-review/v1` in
+`capabilities.provides`. For a review this form adds `review` (the unpadded
+base64url canonical bytes), `review_digest` and `opened_by`, retains
+`any_device: true`, and has no `device`. Older registrations see no review
+traffic, and the daemon never retries as a summary-only confirmation.
+
+Before relaying either form, Connected Devices verifies the bytes and header
+as described in [Operator review](#operator-review), including matching
+`opened_by` to the canonical header. It delivers only to eligible devices
+that opted in to reviews and whose announced body limit fits the notice.
+`scope` is part of the device's signed statement only (`any` for this form,
+`device` for the single-device form), never a daemon frame field.
+
+#### Paired review replies
+
+Connected Devices replies on channel 0 with a `RESPONSE` on the original
+correlation using `presence.review_answer`, not `presence.request`:
+
+```json
+{"op":"presence.review_answer","request_id":"<request ID>","review_digest":"<64 lowercase hex digits>","outcome":"verified","device":"<32 lowercase hex digits>"}
+```
+
+`verified` is an approval; `declined` is an explicit decline. Both require a
+valid `device` fingerprint (32 lowercase hex digits). `unavailable` carries
+`reason` instead of `device`, for example `not_connected` when no device is
+eligible. A decision counts only from the ready, nonce-proven registration on
+the original correlation with matching `request_id` and `review_digest`. A
+legacy, malformed, mismatched, unavailable or late reply is a failed leg,
+never an approval or a person's decline. If the review ends while the leg is
+pending, the daemon withdraws it with `CANCEL` on the original correlation.
 
 ### In-place upgrade receipt
 
@@ -2013,7 +2192,8 @@ to a module that lists it.
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
-| `operator.confirm` | Request | Ask the person at the machine to confirm one in-flight write (section 5.1). |
+| `operator.confirm` | Request | Ask the person to confirm one in-flight write, optionally with a review (section 5.1). |
+| `operator.review_ready` | Request | Read the current availability hints for operator review surfaces (section 5.1). |
 | `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
 | `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
 
@@ -2216,11 +2396,14 @@ SDK preserves validation refusals as `CatalogUpdateError::Rejected(ErrorBody)`.
 
 A module serving a route may ask the person to confirm a write before doing
 it. The daemon accepts the request on any connection but refuses it unless the
-conditions under `operator_request_not_permitted` below hold. The request names a `summary` and the caller's `route_channel` and
-`route_epoch` on the module's connection. Only `outcome: "confirmed"` confirms.
+conditions under `operator_request_not_permitted` below hold. The request names
+a `summary` and the caller's `route_channel` and `route_epoch` on the module's
+connection. It may also attach a [review](#operator-review). Only
+`outcome: "confirmed"` confirms, and a review confirmation must carry the
+binding fields described below.
 
-A request with `kind: "operation"` and an `operation` in the manifest's
-`confirm_operations` may use the audit-gated shortcut on trusted desktop app
+A summary-only request with `kind: "operation"` and an `operation` in the
+manifest's `confirm_operations` may use the audit-gated shortcut on trusted desktop app
 or phone routes. With `routine_actions: "no_prompt"`, a Direct route (one
 opened by a client that is neither a module nor a trusted app or phone) may
 also use it, but only for `routine_operations`; the ledger records
@@ -2229,13 +2412,14 @@ shortcut. With `routine_actions: "prompt"`, none of these routes uses the
 shortcut. `presence.request` is unchanged.
 
 With `dangerous_from_terminal: "refuse"`, an undeclared operation on a Direct
-or module-opened route is refused with `operator_presence_unavailable` and
-`detail.reason: "app_only"`, without a prompt. An absent or unknown `kind`, an
+or module-opened route is refused without a prompt. For a summary-only
+request the code is `operator_presence_unavailable` with
+`detail.reason: "app_only"`. An absent or unknown `kind`, an
 absent operation name or a name outside `confirm_operations` counts as
 undeclared. `kind: "enrollment"` never takes a shortcut, so under `refuse` it
 is refused on these routes too.
 
-Refusals:
+Summary-only refusals:
 
 | Code | Meaning |
 | --- | --- |
@@ -2247,6 +2431,148 @@ Refusals:
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
 
+#### Operator review
+
+A module can attach the full list of changes for the person to review:
+
+```json
+{
+  "op":"operator.confirm", "route_channel":3, "route_epoch":1,
+  "summary":"Enable calendar access",
+  "review":{
+    "format":"operator-review/v1", "title":"Enable calendar access",
+    "sections":[{"heading":"Allow reading", "entries":[{"label":"Calendar", "detail":"Work"}]}]
+  }
+}
+```
+
+Send `review` only when the current connection's `HELLO_ACK.subc_ops` lists
+`operator.confirm.review/v1`. Check again on reconnect: an older daemon can
+silently ignore `review` and run the summary path. Never retry a review as a
+summary-only confirmation. On a supporting daemon, the presence of the member,
+even if `null` or malformed, selects the review path. A review never takes a
+shortcut, even for an operation in `confirm_operations`, and an OS prompt
+alone cannot confirm it. Omitting `review` leaves summary-only behavior
+unchanged.
+
+**Validation.** The daemon stops at the first failure, in this order:
+
+1. Permission and route checks: `operator_request_not_permitted` or
+   `dangerous_from_terminal`.
+2. The JSON shape of `review`: a missing required field, `null` or a wrong
+   JSON type gives `type_invalid`; an unknown member gives `unknown_member`.
+3. `review.format` must be `operator-review/v1` (`format`).
+4. The existing summary rules apply (`operator_summary_invalid`).
+5. `summary` must exactly equal `review.title` (`summary_mismatch`).
+6. There must be 1–64 sections (`no_sections`, `too_many_sections`). Each
+   section may have 0–1,000 entries, with at most 4,096 entries in total
+   (`too_many_entries`).
+7. Check each string in document order. The title and headings must have
+   1–200 Unicode scalar values; labels and `detail` must have 1–1,024 UTF-8
+   bytes. Text must be printable and single-line, with no control or bidi
+   formatting characters, U+2028, U+2029 or leading or trailing whitespace.
+   `detail` may be omitted, but an empty string is invalid. The reasons are
+   `text_invalid` and `text_too_long`.
+8. Apply `backoff` and admission limits. A review counts as one pending
+   confirmation for `module_limit` and `queue_full`. `queue_wait` does not
+   apply; a stuck or unavailable OS provider does not cause an admission
+   refusal.
+9. The canonical review, including the header, must fit in 65,536 bytes
+   (`too_large`). Nothing is shortened.
+
+The shape, format, title match, count, text and size failures use
+`operator_review_invalid` with the listed `detail.reason`. Its `detail.path`
+is structural, rooted at `review`, with dots and zero-based indexes, such as
+`review.sections[2].entries[7].label`. For `unknown_member` it points to the
+containing object, never the submitted key. A size failure points to `review`.
+
+**Binding.** At admission the daemon freezes a fresh opaque `request_id`
+(16 random bytes in lowercase hex), an absolute wall-clock `expires_at_ms`
+and a monotonic deadline (a 290-second window). The canonical review is the
+UTF-8 RFC 8785 serialization of an object with
+`"format":"operator-review-canonical/v1"`, `computer_name`, `asked_by`,
+`opened_by`, `request_id`, `expires_at_ms`, `summary` and `review`. The daemon
+supplies the names of this computer, the asking module and the route opener.
+`review_digest` is the canonical bytes' SHA-256 digest (64 lowercase hex
+digits, no prefix). The check code is the first six digest digits uppercased
+and grouped as `XXX-XXX`. The binding does not change on redelivery.
+
+The canonical bytes travel as unpadded base64url, in `canonical` on a Desktop
+watch and `review` in `presence.request`, beside `review_digest`. Before
+showing the review or signing an approval, a receiver decodes the bytes,
+verifies the digest, parses the canonical body strictly and checks that its
+`request_id`, `expires_at_ms` and `summary` match the carrying frame. A mismatch
+must not be shown or signed.
+
+**Delivery and outcome.** A local route can use [Desktop watches](#desktop-review-watch-and-answer)
+and [any-device presence](#review-on-a-local-route). A paired device's route
+uses [only that device](#review-on-a-paired-devices-route). If no Desktop watch
+was open at admission and Connected Devices was not asked or answers
+`unavailable`, the review ends as `unavailable`. The same applies if the last
+live leg fails before any Desktop watch received the review. Once a watch
+has received it, a failed paired leg or closed watch does not end the review;
+a new watch can see it again until a decision, expiry or withdrawal.
+
+Only one transition out of `open` can decide the review. A decision needs the
+original route binding still live, both deadlines still ahead, and a current
+attempt matching the request ID and digest. A successful decision sends a
+`RESPONSE` on the module's original correlation:
+
+```json
+{"op":"operator.confirm","outcome":"confirmed","request_id":"<request ID>","review_digest":"<digest>","answered_on":"desktop"}
+```
+
+`answered_on` is `desktop`, `paired_device` (any-device) or `this_device`
+(the device whose route it was). The last two also include `device`, the
+answering fingerprint. A module must reject a review confirmation missing
+`request_id` or `review_digest`. There is at most one reply; no reply arrives
+if the route dies before it can be delivered. A lost reply is not proof of
+success.
+
+Review refusals are ERROR frames and carry no confirmation binding fields:
+
+| Code | `detail.reason` or meaning |
+| --- | --- |
+| `operator_request_not_permitted`, `dangerous_from_terminal` | Permission or route policy refused the review. |
+| `operator_summary_invalid` | The summary is invalid. |
+| `operator_review_invalid` | `type_invalid`, `unknown_member`, `format`, `summary_mismatch`, `no_sections`, `too_many_sections`, `too_many_entries`, `text_invalid`, `text_too_long`, `too_large`. |
+| `operator_presence_unavailable` | `module_limit` or `queue_full` at admission, `review_unsupported` if no eligible surface can show the review, or `timeout` when either deadline expires. |
+| `operator_declined` | `person` for an explicit decline, `backoff` with `detail.retry_after_ms` during the cooldown, or `route_closed`, `module_closed`, `caller_cancelled` for withdrawal. |
+
+`busy`, `check_failed` and `local_unavailable` are Desktop answer outcomes,
+not module refusals.
+
+**Readiness.** `operator.review_ready` is a module request advertised in
+`HELLO_ACK.subc_ops`. It takes no fields beyond `op`:
+
+```json
+{"op":"operator.review_ready"}
+{"op":"operator.review_ready","desktop":true,"paired_devices":false}
+```
+
+`desktop` means a Desktop watch with a current mark is open now.
+`paired_devices` means Connected Devices is ready and advertises both
+`presence-request-review/v1` and `presence-request-any/v1`. These flags are
+hints, not a promise of per-device eligibility or delivery.
+
+**Privacy and ledger.** A request with `review` is sensitive before validation.
+The daemon never writes its summary, review, raw frame or prompt text to logs,
+ledger records or errors. Canonical bytes are kept only while the review is
+open, including any copies held by delivery or prompt tasks. Pre-admission
+refusals write no review ledger record. An admitted review's terminal activity
+entry (`operator_confirm_outcome`) has these `details` keys:
+
+| Key | Value |
+| --- | --- |
+| `request_id`, `review_digest` | The frozen review binding. |
+| `asked_by` | Asking module ID, not its display name. |
+| `outcome` | `approved`, `declined`, `expired`, `withdrawn` or `unavailable`. |
+| `sections`, `entries` | Counts, not text. |
+| `answered_on` | The deciding surface, only for `approved` or `declined`. |
+| `device` | The answering fingerprint, only for `approved` or `declined` on a paired device. |
+
+See the [operator-review wire vectors](../vectors/operator-review-v1/README.md)
+for reproducible canonical bytes, digests and complete sample exchanges.
 
 ### 5.2 `config.fleet_deliver`
 

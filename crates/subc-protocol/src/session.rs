@@ -13,12 +13,15 @@ use serde_json::Value;
 use crate::{
     call_mode::CallMode,
     manifest::{CapabilityDeclarations, ProviderRole},
+    operator_review::OperatorReview,
     scope::{
         ScopeEnd, ScopeEndResult, ScopeEnded, ScopeRecord, ScopeRecordResult, ScopeStamp,
         ScopeStatus,
     },
     BindIdentity, Principal, RouteCloseReason, RouteTarget,
 };
+
+pub use crate::operator_review::OPERATOR_CONFIRM_REVIEW_CAPABILITY;
 
 pub const MODULE_CONTROL_OP_HEALTH_CHECK: &str = "health.check";
 pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE: &str = "catalog.update";
@@ -33,8 +36,13 @@ pub const APP_LAUNCH_SUSPENDED_CAPABILITY: &str = "app-launch-suspended/v1";
 pub const PRESENCE_REQUEST_CAPABILITY: &str = "presence-request/v1";
 /// Catalog capability for asking for presence on any paired device.
 pub const ANY_DEVICE_PRESENCE_CAPABILITY: &str = "presence-request-any/v1";
+/// Catalog capability required in addition to the applicable presence capability for a review.
+pub const PRESENCE_REQUEST_REVIEW_CAPABILITY: &str = "presence-request-review/v1";
 /// Daemon-to-module channel-0 operation for checking presence on paired devices.
 pub const PRESENCE_REQUEST_OP: &str = "presence.request";
+/// Reply operation for a review-bearing presence request.
+pub const PRESENCE_REVIEW_ANSWER_OP: &str = "presence.review_answer";
+pub const OPERATOR_REVIEW_READY_OP: &str = "operator.review_ready";
 
 /// Ask the phone that opened the route to verify an `operator.confirm` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +59,15 @@ pub struct PresenceRequest {
     pub asked_by: String,
     /// The confirmation delivery deadline in Unix wall-clock milliseconds.
     pub expires_at_ms: u64,
+    /// Unpadded base64url of the frozen canonical review, if this is a review request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
 }
 
 impl PresenceRequest {
@@ -68,7 +85,27 @@ impl PresenceRequest {
             summary,
             asked_by,
             expires_at_ms,
+            review: None,
+            review_digest: None,
+            computer_name: None,
+            opened_by: None,
         }
+    }
+
+    /// Attach all review fields together, after checking the peer's catalog capabilities.
+    #[must_use]
+    pub fn with_review(
+        mut self,
+        review: String,
+        review_digest: String,
+        computer_name: String,
+        opened_by: String,
+    ) -> Self {
+        self.review = Some(review);
+        self.review_digest = Some(review_digest);
+        self.computer_name = Some(computer_name);
+        self.opened_by = Some(opened_by);
+        self
     }
 }
 
@@ -91,6 +128,14 @@ pub struct AnyDevicePresenceRequest {
     pub asked_by: String,
     /// The confirmation delivery deadline in Unix wall-clock milliseconds.
     pub expires_at_ms: u64,
+    /// Unpadded base64url of the frozen canonical review, if this is a review request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_digest: Option<String>,
+    /// Who opened the route, as in the canonical header; sent only with a review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
 }
 
 impl AnyDevicePresenceRequest {
@@ -110,7 +155,19 @@ impl AnyDevicePresenceRequest {
             summary,
             asked_by,
             expires_at_ms,
+            review: None,
+            review_digest: None,
+            opened_by: None,
         }
+    }
+
+    /// Attach the review fields together, after checking the peer's catalog capabilities.
+    #[must_use]
+    pub fn with_review(mut self, review: String, review_digest: String, opened_by: String) -> Self {
+        self.review = Some(review);
+        self.review_digest = Some(review_digest);
+        self.opened_by = Some(opened_by);
+        self
     }
 }
 
@@ -163,6 +220,66 @@ pub enum PresenceOutcome {
     Declined,
     /// The phone check could not be completed.
     Unavailable,
+}
+
+/// Answer a review on the original presence request's correlation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PresenceReviewAnswer {
+    op: PresenceReviewAnswerOp,
+    pub request_id: String,
+    pub review_digest: String,
+    #[serde(flatten)]
+    pub outcome: PresenceReviewOutcome,
+}
+
+impl PresenceReviewAnswer {
+    pub fn new(request_id: String, review_digest: String, outcome: PresenceReviewOutcome) -> Self {
+        Self {
+            op: PresenceReviewAnswerOp::Op,
+            request_id,
+            review_digest,
+            outcome,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum PresenceReviewOutcome {
+    Verified {
+        #[serde(deserialize_with = "presence_device_fingerprint")]
+        device: String,
+    },
+    Declined {
+        #[serde(deserialize_with = "presence_device_fingerprint")]
+        device: String,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+fn presence_device_fingerprint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let device = String::deserialize(d)?;
+    if device.len() == 32
+        && device
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(device)
+    } else {
+        Err(serde::de::Error::custom(
+            "invalid presence device fingerprint",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum PresenceReviewAnswerOp {
+    #[serde(rename = "presence.review_answer")]
+    Op,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,6 +731,14 @@ pub struct OperatorConfirmRequest {
     /// only when the manifest lists this name in `confirm_operations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// A present value, even JSON null, selects the review path. The daemon
+    /// checks permission and route before parsing the review's shape.
+    #[serde(
+        default,
+        deserialize_with = "present_review",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review: Option<Value>,
 }
 
 impl OperatorConfirmRequest {
@@ -627,6 +752,7 @@ impl OperatorConfirmRequest {
             route_epoch,
             kind: None,
             operation: None,
+            review: None,
         }
     }
 
@@ -643,6 +769,19 @@ impl OperatorConfirmRequest {
         self.operation = operation;
         self
     }
+
+    /// Attach a review after checking the current connection's HELLO_ACK capability.
+    #[must_use]
+    pub fn with_review(mut self, review: OperatorReview) -> Self {
+        self.review = Some(
+            serde_json::to_value(review).expect("review contains only JSON strings and arrays"),
+        );
+        self
+    }
+}
+
+fn present_review<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// The `kind` of an [`OperatorConfirmRequest`].
@@ -691,6 +830,15 @@ impl<'de> Deserialize<'de> for OperatorConfirmKind {
 pub struct OperatorConfirmReply {
     op: OperatorConfirmOp,
     pub outcome: String,
+    /// A caller must check both binding fields before accepting a review confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_on: Option<OperatorReviewAnsweredOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl OperatorConfirmReply {
@@ -698,8 +846,37 @@ impl OperatorConfirmReply {
         Self {
             op: OperatorConfirmOp::Confirm,
             outcome: "confirmed".to_string(),
+            request_id: None,
+            review_digest: None,
+            answered_on: None,
+            device: None,
         }
     }
+
+    /// Confirm a review. Supply a device for `paired_device` and `this_device` only.
+    pub fn confirmed_review(
+        request_id: String,
+        review_digest: String,
+        answered_on: OperatorReviewAnsweredOn,
+        device: Option<String>,
+    ) -> Self {
+        Self {
+            request_id: Some(request_id),
+            review_digest: Some(review_digest),
+            answered_on: Some(answered_on),
+            device,
+            ..Self::confirmed()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OperatorReviewAnsweredOn {
+    Desktop,
+    PairedDevice,
+    ThisDevice,
 }
 
 // A required, single-valued field both emits the op and refuses a missing or
@@ -708,6 +885,31 @@ impl OperatorConfirmReply {
 enum OperatorConfirmOp {
     #[serde(rename = "operator.confirm")]
     Confirm,
+}
+
+/// Availability hints for review surfaces, not guarantees of device eligibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OperatorReviewReadyReply {
+    op: OperatorReviewReadyOp,
+    pub desktop: bool,
+    pub paired_devices: bool,
+}
+
+impl OperatorReviewReadyReply {
+    pub fn new(desktop: bool, paired_devices: bool) -> Self {
+        Self {
+            op: OperatorReviewReadyOp::Op,
+            desktop,
+            paired_devices,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum OperatorReviewReadyOp {
+    #[serde(rename = "operator.review_ready")]
+    Op,
 }
 
 impl From<HealthReport> for ModuleControlResponse {

@@ -100,6 +100,9 @@ pub use app_trust::*;
 mod connection_describe;
 pub use connection_describe::*;
 
+mod operator_review;
+pub use operator_review::*;
+
 pub mod disk;
 
 mod scope_watch;
@@ -199,11 +202,16 @@ pub mod ops {
     pub const ACTIVITY_QUERY: &str = "activity.query";
     pub const ACTIVITY_SUBSCRIBE: &str = "activity.subscribe";
     pub const APP_CONFIRM: &str = "app.confirm";
+    /// Capability advertised for the `approve_review` action of `app.confirm`.
+    pub const APP_CONFIRM_APPROVE_REVIEW: &str = "app.confirm.approve_review";
     pub const APP_OPEN: &str = "app.open";
     pub const APP_TRUST: &str = "app.trust";
     pub const APP_TRUSTED: &str = "app.trusted";
     pub const APP_UNTRUST: &str = "app.untrust";
     pub const CONNECTION_DESCRIBE: &str = "connection.describe";
+    pub const OPERATOR_REVIEW_WATCH: &str = "operator.review_watch";
+    pub const OPERATOR_REVIEW_ANSWER: &str = "operator.review_answer";
+    pub const OPERATOR_REVIEW_READY: &str = "operator.review_ready";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_WATCH: &str = "updates.watch";
 }

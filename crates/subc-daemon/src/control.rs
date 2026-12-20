@@ -172,6 +172,7 @@ pub(crate) mod claims;
 #[path = "control/config_advertisement_tests.rs"]
 mod config_advertisement_tests;
 mod config_gate;
+mod operator_review;
 #[cfg(all(test, unix))]
 pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
 pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};
@@ -344,6 +345,7 @@ pub struct ControlHandler {
     pub(crate) test_operator_app_harness: Option<Arc<str>>,
     pub(crate) operator_apps:
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
+    review_connections: Arc<Mutex<operator_review::ReviewConnections>>,
     /// One launch entry per app, behind a leaf lock: no other lock is taken
     /// while it is held. Entries are memory-only, so a daemon or
     /// installed-service restart drops them and a relaunched daemon never
@@ -596,6 +598,7 @@ impl ControlHandler {
             #[cfg(feature = "test-support")]
             test_operator_app_harness: None,
             operator_apps: Arc::new(Mutex::new(HashMap::new())),
+            review_connections: Arc::default(),
             launch_table: std::sync::Arc::new(crate::app_open::LaunchTable::new()),
             app_open_launch_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
@@ -1131,6 +1134,8 @@ impl ControlHandler {
                             | "supervisor.live_roots"
                             | subc_protocol::policy_root::GET_OP
                             | "activity.record"
+                            | ops::OPERATOR_REVIEW_WATCH
+                            | ops::OPERATOR_REVIEW_ANSWER
                     )
                 });
                 if !allowed {
@@ -1311,6 +1316,7 @@ impl ControlHandler {
                     || self
                         .cancel_config_settings_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_scope_subscription(ctx.connection_id, frame.header.corr)
+                    || self.cancel_review_control(ctx.connection_id, frame.header.corr)
                 {
                     Ok(Vec::new())
                 } else {
@@ -1327,6 +1333,15 @@ impl ControlHandler {
                 let op = serde_json::from_slice::<ControlOpProbe>(&frame.body).ok();
                 if let Some(probe) = &op {
                     self.record_control_usage(ctx.connection_id, &probe.op);
+                }
+                match op.as_ref().map(|probe| probe.op.as_str()) {
+                    Some(ops::OPERATOR_REVIEW_WATCH) => {
+                        return self.handle_review_watch(ctx, frame).await
+                    }
+                    Some(ops::OPERATOR_REVIEW_ANSWER) => {
+                        return self.handle_review_answer(ctx, frame).await
+                    }
+                    _ => {}
                 }
                 let claim_present = op.as_ref().is_some_and(|probe| probe.op == "claim.present");
                 let module_app_launch = op
@@ -1445,6 +1460,12 @@ impl ControlHandler {
                     .is_some_and(|probe| probe.op == "operator.confirm")
                 {
                     return self.handle_operator_confirm(ctx, frame).await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == ops::OPERATOR_REVIEW_READY)
+                {
+                    return self.handle_review_ready(ctx, frame).await;
                 }
                 if op
                     .as_ref()
@@ -1714,6 +1735,7 @@ impl ControlHandler {
         self.close_updates_subscriptions(connection_id);
         self.close_config_settings_subscriptions(connection_id);
         self.close_scope_subscriptions(connection_id);
+        self.close_review_control(connection_id);
         #[cfg(test)]
         self.pause_cleanup_for_test(0);
         if let Some(spawn) = self.supervisor.registration_spawn(connection_id) {

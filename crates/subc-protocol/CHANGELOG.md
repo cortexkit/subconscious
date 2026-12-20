@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.7
+
+- Add negotiated operator review requests, replies and paired-device presence bodies, with validation and canonical review encoding and verification. Summary-only confirmation bodies retain their existing wire shapes.
+- The any-device `presence.request` carries `opened_by` with a review (`AnyDevicePresenceRequest::with_review` takes it), so every header field a device compares is on the frame.
+
 ## 0.40.6
 
 - Refuse manifests at HELLO when a display name, module name, operation title, or group title contains a line or paragraph separator or a disallowed invisible formatting character. The same characters are no longer accepted in federated peer names.

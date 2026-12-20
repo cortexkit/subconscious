@@ -3,7 +3,11 @@ use super::{
     RouteCtx, RouterError,
 };
 use crate::{
-    daemon_config::ScreenReaderActions, operator_apps::COMPILED_APP, operator_confirm::DeclineKey,
+    daemon_config::ScreenReaderActions,
+    operator_apps::COMPILED_APP,
+    operator_confirm::{
+        review::ReviewPromptRefused, DeclineKey, OperatorOsErrorKind, Outcome, ProviderResult,
+    },
 };
 use subc_config::safety_line_forbidden;
 use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
@@ -38,6 +42,24 @@ impl ControlHandler {
             return Ok(vec![invalid_action(&frame)?]);
         };
         let (mut text, screen_reader_reuse) = match request.action {
+            AppConfirmAction::ApproveReview {
+                computer,
+                check_code,
+            } if valid_prompt_value(&computer, 64) && valid_check_code(&check_code) => {
+                let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso Desktop");
+                // This path neither enters the confirmation queue nor audits the prompt.
+                if let Err(reason) = self.approve_paired_review(text).await {
+                    return Ok(vec![Outcome::unavailable(reason).frame(&frame)]);
+                }
+                if !self.has_app_confirm_mark(ctx) {
+                    return Ok(vec![refusal()?]);
+                }
+                return Ok(vec![control_response_body_frame(
+                    &frame,
+                    &AppConfirmReply::confirmed(),
+                    ops::APP_CONFIRM,
+                )?]);
+            }
             AppConfirmAction::DeleteAccount => ("delete your CortexKit account.".to_owned(), None),
             AppConfirmAction::ApproveForComputer { computer, summary }
                 if valid_prompt_value(&computer, 64)
@@ -106,6 +128,36 @@ impl ControlHandler {
         )?])
     }
 
+    async fn approve_paired_review(&self, text: String) -> Result<(), &'static str> {
+        let prompt = self
+            .forwarding
+            .operator_confirms()
+            .reserve_review_prompt()
+            .map_err(|error| match error {
+                ReviewPromptRefused::Busy => "busy",
+                ReviewPromptRefused::ProviderStuck => "provider_stuck",
+            })?;
+        match prompt.run(text).await {
+            Ok(ProviderResult::Approved) => Ok(()),
+            Ok(
+                ProviderResult::Declined
+                | ProviderResult::LocalAuthenticationError {
+                    failure: OperatorOsErrorKind::Declined,
+                    ..
+                },
+            ) => Err("check_failed"),
+            Ok(
+                ProviderResult::NoPresence
+                | ProviderResult::LocalAuthenticationError {
+                    failure: OperatorOsErrorKind::NoPresence,
+                    ..
+                },
+            ) => Err("no_presence"),
+            Ok(ProviderResult::UnsupportedPlatform) => Err("unsupported_platform"),
+            _ => Err("provider_error"),
+        }
+    }
+
     fn screen_reader_window_allowed(&self) -> bool {
         self.config_runtime
             .as_ref()
@@ -119,6 +171,16 @@ impl ControlHandler {
         self.connection_operator_app(stamps.get(&ctx.connection_id))
             .is_some_and(|mark| COMPILED_APP.id == Some(mark.app.as_str()))
     }
+}
+
+fn valid_check_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    bytes.len() == 7
+        && bytes[3] == b'-'
+        && [bytes[..3].iter(), bytes[4..].iter()]
+            .into_iter()
+            .flatten()
+            .all(|&b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
 }
 
 fn valid_prompt_value(value: &str, max_chars: usize) -> bool {

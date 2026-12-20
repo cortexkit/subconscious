@@ -30,8 +30,12 @@ use crate::{
 
 mod any_device;
 pub(crate) use any_device::AnyDeviceContext;
+pub(crate) mod attempt;
 mod phone;
 pub(crate) use phone::PhoneContext;
+pub(crate) mod review;
+pub(crate) mod review_devices;
+pub(crate) mod review_watch;
 mod shortcut;
 pub(crate) use shortcut::ShortcutContext;
 
@@ -760,6 +764,8 @@ struct State {
     cooldowns: HashMap<DeclineKey, Instant>,
     module_control_grants: HashMap<ConnectionId, ModuleControlGrant>,
     prompt: Option<Active>,
+    review_prompt_busy: bool,
+    reviews: review::Reviews,
     stuck: bool,
     running: bool,
     next_id: u64,
@@ -818,6 +824,8 @@ impl Default for OperatorConfirms {
                 cooldowns: HashMap::new(),
                 module_control_grants: HashMap::new(),
                 prompt: None,
+                review_prompt_busy: false,
+                reviews: review::Reviews::default(),
                 stuck: false,
                 running: false,
                 next_id: 0,
@@ -953,7 +961,8 @@ impl OperatorConfirms {
             Some(Outcome::unavailable("provider_stuck"))
         } else if state.modules.contains_key(module_id) {
             Some(Outcome::unavailable("module_limit"))
-        } else if shortcut.is_none() && phone.is_none() && state.queue.len() >= 4 {
+        } else if shortcut.is_none() && phone.is_none() && review::pending_queue_count(&state) >= 4
+        {
             Some(Outcome::unavailable("queue_full"))
         } else {
             None
@@ -1201,7 +1210,7 @@ impl OperatorConfirms {
                 Some(client_backoff(operation, *until - now))
             } else if shortcut.is_none() && state.stuck {
                 Some(Outcome::unavailable("provider_stuck"))
-            } else if shortcut.is_none() && state.queue.len() >= 4 {
+            } else if shortcut.is_none() && review::pending_queue_count(&state) >= 4 {
                 Some(Outcome::unavailable("queue_full"))
             } else {
                 None
@@ -1260,7 +1269,7 @@ impl OperatorConfirms {
     }
 
     fn enqueue(self: &Arc<Self>, state: &mut State, pending: Arc<Request>) {
-        if state.prompt.is_none() && state.queue.is_empty() {
+        if !state.review_prompt_busy && state.prompt.is_none() && state.queue.is_empty() {
             state.prompt = Some(Active::new(pending));
         } else {
             state.queue.push_back(pending);
@@ -1477,18 +1486,21 @@ impl OperatorConfirms {
         matched
     }
     pub(crate) fn route_closed(self: &Arc<Self>, key: ModuleRouteKey) {
+        self.withdraw_review_routes(|route| route == key, "route_closed");
         self.withdraw_matching(
             |r| matches!(r.kind, RequestKind::Module(k) if k == key),
             "route_closed",
         );
     }
     pub(crate) fn module_closed(self: &Arc<Self>, endpoint: ModuleEndpointId) {
+        self.withdraw_review_routes(|route| route.endpoint == endpoint, "module_closed");
         self.withdraw_matching(
             |r| matches!(r.kind, RequestKind::Module(k) if k.endpoint == endpoint),
             "module_closed",
         );
     }
     pub(crate) fn connection_closed(self: &Arc<Self>, connection: crate::ConnectionId) {
+        self.review_surfaces_closed(connection);
         self.withdraw_matching(
             |r| {
                 matches!(r.kind, RequestKind::Privileged { .. })
@@ -1499,6 +1511,9 @@ impl OperatorConfirms {
         self.lock().module_control_grants.remove(&connection);
     }
     pub(crate) fn cancel(self: &Arc<Self>, connection: crate::ConnectionId, corr: u64) -> bool {
+        if self.cancel_review(connection, corr) {
+            return true;
+        }
         self.withdraw_matching(
             |r| r.ctx.connection_id == connection && r.frame.header.corr == corr,
             "caller_cancelled",
@@ -1658,7 +1673,7 @@ impl OperatorConfirms {
                 {
                     state.prompt = None;
                 }
-                if state.prompt.is_none() {
+                if !state.review_prompt_busy && state.prompt.is_none() {
                     if let Some(request) = state.queue.pop_front() {
                         state.prompt = Some(Active::new(request));
                     }
@@ -1732,6 +1747,8 @@ impl OperatorConfirms {
     }
 }
 
+#[cfg(test)]
+mod operator_review_desktop;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_provider;
 #[cfg(test)]

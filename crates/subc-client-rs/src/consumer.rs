@@ -107,6 +107,8 @@ pub use reservation::{
     CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
 };
 mod app_ops;
+mod operator_review;
+pub use operator_review::*;
 mod catalog;
 use app_ops::ControlRequestKind;
 pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
@@ -1868,7 +1870,7 @@ impl SubcConsumer {
                 .map_err(|_| CallError::not_sent("activity subscription permit closed"))?;
             match self
                 .shared
-                .send_subscription_with_identity(
+                .send_subscription_kind(
                     SubscriptionSend {
                         expected_handle: None,
                         channel: 0,
@@ -1880,7 +1882,7 @@ impl SubcConsumer {
                         deadline,
                         permit: RoutePermit::legacy(permit),
                     },
-                    true,
+                    operator_review::SubscriptionKind::ActivityRead,
                 )
                 .await
             {
@@ -4567,8 +4569,8 @@ impl Shared {
         // Resolve the identity for the same generation that supplied the
         // writer, without holding the lock while reading launch credentials.
         let control_body = (retain_late_route_open
-            || control_kind == ControlRequestKind::ActivityRead)
-            .then(|| self.control_body_with_identity(&body, claim_bound));
+            || matches!(control_kind, ControlRequestKind::ActivityRead))
+        .then(|| self.control_body_with_identity(&body, claim_bound));
         let (tx, rx) = oneshot::channel();
         let frame = {
             let mut inner = self.lock_inner();
@@ -4577,6 +4579,7 @@ impl Shared {
                     "connection changed before request registration",
                 ));
             }
+            control_kind.check_connection(generation)?;
             // Check the version retained for the authenticated connection under
             // the same lock as registration, so reconnecting cannot send a
             // rootless identity after a check on a different connection.
@@ -4636,8 +4639,7 @@ impl Shared {
         let mut registration =
             PendingRegistration::new(Arc::clone(self), key, retain_late_route_open);
         registration.unary_cancel = cancel.clone();
-        registration.withdraw_on_drop =
-            (control_kind == ControlRequestKind::AppConfirm).then(tokio::runtime::Handle::current);
+        registration.withdraw_on_drop = control_kind.withdraw_on_drop();
 
         match timeout_at(
             deadline,
@@ -4839,14 +4841,14 @@ impl Shared {
         self: &Arc<Self>,
         subscription: SubscriptionSend,
     ) -> Result<Subscription, CallError> {
-        self.send_subscription_with_identity(subscription, false)
+        self.send_subscription_kind(subscription, operator_review::SubscriptionKind::Ordinary)
             .await
     }
 
-    async fn send_subscription_with_identity(
+    async fn send_subscription_kind(
         self: &Arc<Self>,
         subscription: SubscriptionSend,
-        activity_read: bool,
+        kind: operator_review::SubscriptionKind,
     ) -> Result<Subscription, CallError> {
         let SubscriptionSend {
             expected_handle,
@@ -4897,7 +4899,7 @@ impl Shared {
             (generation, corr, writer, inner.claim_bound)
         };
 
-        let body = if activity_read {
+        let body = if matches!(kind, operator_review::SubscriptionKind::ActivityRead) {
             let body = self.control_body_with_identity(&body, claim_bound)?;
             serde_json::to_vec(&body).map_err(|err| CallError::not_sent(err.to_string()))?
         } else {
@@ -4958,6 +4960,7 @@ impl Shared {
             let mut entry =
                 PendingEntry::subscription(events_tx, closed_tx, ended_tx, permit, priority);
             entry.retry = retry;
+            entry.review_watch = matches!(kind, operator_review::SubscriptionKind::ReviewWatch);
             inner.pending.insert(key, entry);
         }
         let mut registration = PendingRegistration::new(Arc::clone(self), key, false);
@@ -5869,23 +5872,6 @@ struct RequestSend {
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
 }
 
-impl RequestSend {
-    fn control(body: Vec<u8>, deadline: Instant) -> Self {
-        Self {
-            binary: false,
-            expected_handle: None,
-            channel: 0,
-            epoch: 0,
-            body,
-            priority: Priority::Interactive,
-            admission_class: AdmissionClass::Normal,
-            deadline,
-            retain_late_route_open: false,
-            route_open_reverse_requests: None,
-        }
-    }
-}
-
 struct SubscriptionSend {
     expected_handle: Option<RouteHandle>,
     channel: u16,
@@ -6320,6 +6306,7 @@ struct PendingEntry {
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
     route_open_module: Option<String>,
     retry: Option<SubscriptionRetry>,
+    review_watch: bool,
     completion: PendingCompletion,
 }
 
@@ -6355,6 +6342,7 @@ impl PendingEntry {
             route_open_reverse_requests,
             route_open_module: None,
             retry: None,
+            review_watch: false,
             completion: PendingCompletion::Unary(tx),
         }
     }
@@ -6374,6 +6362,7 @@ impl PendingEntry {
             route_open_reverse_requests: None,
             route_open_module: None,
             retry: None,
+            review_watch: false,
             completion: PendingCompletion::Subscription {
                 events,
                 closed,
@@ -6962,9 +6951,7 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         }
         FrameType::StreamEnd => shared.settle_pending(key, PendingTerminal::StreamEnd),
         FrameType::StreamData => shared.route_stream_data(key, frame.body),
-        FrameType::Push if frame.header.channel == 0 => {
-            shared.control_push(&frame.body);
-        }
+        FrameType::Push if frame.header.channel == 0 => shared.route_control_push(key, frame.body),
         FrameType::Push => shared.route_push(
             RouteHandle::new(frame.header.channel, frame.header.epoch, generation),
             frame.body,

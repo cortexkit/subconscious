@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.5
+
+- Add operator review confirmation and review readiness to `SubcProvider`.
+  Reviews require support on the current connection and a bound confirmation
+  reply. The SDK never retries a review as a summary-only confirmation.
+
 ## 0.29.4
 
 - Accept fleet settings snapshots in `config.get` and `config.review`. A fleet layer has neither a file path nor a proposal ID, and the reader refused it as an invalid layer. Every other layer still needs exactly one of the two.

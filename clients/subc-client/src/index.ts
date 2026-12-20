@@ -193,3 +193,6 @@ export { prepareHelperClaim } from "./registration-channel.js";
 export type { HelperClaimHandoff, RegistrationErrorCode } from "./registration-channel.js";
 export { isRetryableClaimCode, ClaimError, readClaimMintRequest, readClaimMintReply, readClaimPresentRequest, readClaimPresentReply, readClaimRefusal } from "./claim.js";
 export type { ClaimPurpose, ClaimMintRequest, ClaimMintReply, ClaimPresentRequest, ClaimPresentReply, ClaimRateLimitedDetail, ClaimRefusalCode } from "./claim.js";
+export type {
+  OperatorReview, OperatorReviewSection, OperatorReviewEntry, OperatorReviewConfirmation, OperatorReviewReadyReply,
+} from "./operator-review.js";

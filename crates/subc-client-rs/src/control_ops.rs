@@ -29,10 +29,18 @@ enum ControlRequest {
 enum PresenceRequestForm {
     Device(PresenceRequest),
     AnyDevice(AnyDevicePresenceRequest),
+    Review(PresenceReviewRequest),
 }
 
 impl PresenceRequestForm {
-    fn decode(body: &serde_json::Value, bytes: &[u8]) -> Result<Self, ErrorBody> {
+    fn decode(
+        body: &serde_json::Value,
+        bytes: &[u8],
+        handle: &ModuleHandle,
+    ) -> Result<Self, ErrorBody> {
+        if PresenceReviewRequest::has_review_fields(body) {
+            return PresenceReviewRequest::decode(body, bytes, handle).map(Self::Review);
+        }
         let bad_request = || ErrorBody::new("bad_request", "invalid presence.request body");
         if body.get("any_device").is_some() {
             serde_json::from_slice(bytes)
@@ -47,14 +55,17 @@ impl PresenceRequestForm {
         }
     }
 
-    async fn serve<H: ModuleHandler>(
-        self,
-        handler: &H,
-        cancel: CancellationToken,
-    ) -> PresenceReply {
+    async fn serve<H: ModuleHandler>(self, handler: &H, cancel: CancellationToken) -> ControlReply {
         match self {
-            Self::Device(request) => handler.presence_request(request, cancel).await,
-            Self::AnyDevice(request) => handler.any_device_presence_request(request, cancel).await,
+            Self::Device(request) => {
+                ControlReply::Presence(handler.presence_request(request, cancel).await)
+            }
+            Self::AnyDevice(request) => {
+                ControlReply::Presence(handler.any_device_presence_request(request, cancel).await)
+            }
+            Self::Review(request) => {
+                ControlReply::PresenceReview(request.serve(handler, cancel).await)
+            }
         }
     }
 }
@@ -63,6 +74,7 @@ impl PresenceRequestForm {
 #[serde(untagged)]
 enum ControlReply {
     Presence(PresenceReply),
+    PresenceReview(subc_protocol::session::PresenceReviewAnswer),
     Custom(serde_json::Value),
 }
 
@@ -84,7 +96,7 @@ pub(crate) async fn request<H: ModuleHandler>(
         return Ok(false);
     };
     let request = if op == PRESENCE_REQUEST_OP {
-        match PresenceRequestForm::decode(&body, &frame.body) {
+        match PresenceRequestForm::decode(&body, &frame.body, handle) {
             Ok(request) => ControlRequest::Presence(request),
             Err(error) => {
                 let refusal = reply(frame, Err(error))?;
@@ -148,7 +160,7 @@ pub(crate) async fn request<H: ModuleHandler>(
                             }
                             reply = &mut presence => reply,
                         };
-                        Ok(ControlReply::Presence(reply))
+                        Ok(reply)
                     }
                     ControlRequest::Custom(op, body) => handler
                         .on_control_request(&op, body, cancellation.clone())

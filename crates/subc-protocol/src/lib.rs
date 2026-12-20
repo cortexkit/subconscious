@@ -49,6 +49,7 @@ pub mod framed_body;
 pub mod machine_id;
 pub mod manifest;
 pub mod module_id;
+pub mod operator_review;
 pub mod peer;
 pub mod policy_root;
 pub mod provider_declarations;
@@ -383,6 +384,7 @@ pub mod error_codes {
     pub const OPERATOR_PRESENCE_UNAVAILABLE: &str = "operator_presence_unavailable";
     /// The summary of an `operator.confirm` breaks the daemon's summary rules.
     pub const OPERATOR_SUMMARY_INVALID: &str = "operator_summary_invalid";
+    pub const OPERATOR_REVIEW_INVALID: &str = "operator_review_invalid";
     /// An `operator.confirm` is not from a nonce-proven module connection for
     /// an open route with a verified opener on that connection.
     pub const OPERATOR_REQUEST_NOT_PERMITTED: &str = "operator_request_not_permitted";

@@ -70,11 +70,42 @@ pub enum AppConfirmScreenReaderOutcome {
     },
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) enum ControlRequestKind {
     Ordinary,
     ActivityRead,
     AppConfirm,
+    ReviewAnswer(operator_review::ReviewAnswerFence),
+}
+
+impl ControlRequestKind {
+    pub(super) fn check_connection(&self, generation: u64) -> Result<(), CallError> {
+        match self {
+            Self::ReviewAnswer(fence) => fence.check(generation),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn withdraw_on_drop(&self) -> Option<tokio::runtime::Handle> {
+        matches!(self, Self::AppConfirm | Self::ReviewAnswer(_))
+            .then(tokio::runtime::Handle::current)
+    }
+}
+
+impl RequestSend {
+    pub(super) fn control(body: Vec<u8>, deadline: Instant) -> Self {
+        Self {
+            binary: false,
+            expected_handle: None,
+            channel: 0,
+            epoch: 0,
+            body,
+            priority: Priority::Interactive,
+            admission_class: AdmissionClass::Normal,
+            deadline,
+            retain_late_route_open: false,
+            route_open_reverse_requests: None,
+        }
+    }
 }
 
 impl SubcConsumer {
@@ -101,7 +132,8 @@ impl SubcConsumer {
     /// Ask the person at this computer to confirm an action from trusted Alfonso
     /// Desktop. This waits up to 290 seconds, independent of `call_timeout`.
     /// Use `AppConfirmAction::ApproveForComputer` before each approval signature
-    /// for a request from another computer, or `AppConfirmAction::ApproveGrant`
+    /// for a summary request from another computer, `AppConfirmAction::ApproveReview`
+    /// for a full review from another computer, or `AppConfirmAction::ApproveGrant`
     /// before signing a fleet grant or setting. Use `app_confirm_screen_reader`
     /// for actions invoked through the computer's accessibility interface.
     /// Dropping the future or closing the connection withdraws a pending prompt.

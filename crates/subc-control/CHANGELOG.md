@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.6
+
+- Add wire bodies for `operator.review_watch` and `operator.review_answer`, review operation and capability names, and the `already_watching` refusal code.
+- Add `AppConfirmAction::ApproveReview` for a paired computer's local presence check and an optional `connection.describe.operator_review` capability object. Existing app actions and connection replies without that object keep their wire shape.
+
 ## 0.52.5
 
 - Add `SupervisorStopForUpdateRequest { module_id, within_ms }` (op `supervisor.stop_for_update`, `ops::SUPERVISOR_STOP_FOR_UPDATE`, `SupervisorStopForUpdateRequest::OP`) and its reply `SupervisorStopForUpdateReply { module_id, applied, until_ms }`, standalone bodies outside the exhaustive control enums. The op stops a module as `supervisor.set_enabled` with `enabled: false` does and holds an update window: until it ends, a refused `route.open` to the module reports `expected_back: true` with `reason: "updating"` and `until_ms`. `within_ms` defaults to `STOP_FOR_UPDATE_DEFAULT_WITHIN_MS` (10 minutes); 0 or more than `STOP_FOR_UPDATE_MAX_WITHIN_MS` (30 minutes) is refused `invalid_params`. Send it only to a daemon that lists the op in `server.describe` `subc_ops`.

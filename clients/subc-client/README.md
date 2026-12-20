@@ -171,6 +171,23 @@ inherits `call()`'s retry and eviction behaviour. `call()` with
 refuses locally with code `tool_provider_requires_call_tool` before opening a
 route.
 
+### Operator reviews
+
+Inside a provider handler, pass its route handle to
+`provider.confirmOperatorReview(review, context.handle, operation)`. The SDK uses
+`review.title` as the summary and returns the confirmed `request_id` and
+`review_digest`, along with the answering surface and device when supplied. Apply
+only the unchanged write that was reviewed, and only once. The helper waits up
+to 290 seconds; allow at least 300 seconds on the initiating consumer call.
+
+`provider.supportsOperatorReview()` reads the current connection's advertisement.
+`provider.operatorReviewReady()` reports whether Desktop and paired-device
+review surfaces are ready; it is only a hint. The confirmation helper checks
+support again at the time of the request. It will not retry or fall back to a
+summary, and a reply without both binding fields is not an approval.
+`provider.confirmOperator(summary, context.handle, operation)` is for writes
+that only need legacy summary confirmation, not a fallback for reviews.
+
 ### Owning scopes
 
 A supervised, registered provider can publish scopes for its current launch.

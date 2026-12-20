@@ -17,6 +17,10 @@ mod app_confirm_tests;
 mod module_control_tests;
 #[path = "phone_tests.rs"]
 mod phone_tests;
+#[path = "review_devices_tests.rs"]
+mod review_devices_tests;
+#[path = "review_tests.rs"]
+mod review_tests;
 #[path = "shortcut_tests.rs"]
 mod shortcut_tests;
 

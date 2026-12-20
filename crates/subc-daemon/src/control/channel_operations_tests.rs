@@ -572,6 +572,7 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("activity.record", true),
     ("claim.mint", true),
     ("operator.confirm", true),
+    ("operator.review_ready", true),
     ("scope.sync", true),
     ("scope.apply", true),
     ("scope.describe", true),

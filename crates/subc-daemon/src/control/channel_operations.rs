@@ -57,6 +57,7 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     ops::ACTIVITY_RECORD,
     "claim.mint",
     "operator.confirm",
+    subc_protocol::session::OPERATOR_REVIEW_READY_OP,
     #[cfg(windows)]
     subc_protocol::session::APP_LAUNCH_SUSPENDED_OP,
     #[cfg(windows)]

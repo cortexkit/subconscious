@@ -82,7 +82,7 @@ impl Generations {
         self.metadata.latest()
     }
 
-    fn install(&self, ack: &ModuleHelloAckBody, connection: ModuleHandleShared) {
+    pub(super) fn install(&self, ack: &ModuleHelloAckBody, connection: ModuleHandleShared) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let installed = self
             .metadata
@@ -708,7 +708,7 @@ impl ScopeRequest {
     fn prepare(
         shared: &Arc<ModuleHandleShared>,
         op: &'static str,
-        request: &ModuleControlRequestFromModule,
+        request: &impl serde::Serialize,
         resume_sync: bool,
     ) -> Result<Self, ScopeCallError> {
         let body = serde_json::to_vec(request).map_err(|err| {
@@ -744,7 +744,7 @@ impl ScopeRequest {
     pub(super) async fn call(
         shared: &Arc<ModuleHandleShared>,
         op: &'static str,
-        request: &ModuleControlRequestFromModule,
+        request: &impl serde::Serialize,
     ) -> Result<ModuleControlReply, ScopeCallError> {
         let Self {
             guard,

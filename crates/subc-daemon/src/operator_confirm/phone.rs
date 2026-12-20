@@ -123,6 +123,13 @@ pub(super) fn ready_presence_connection(
     registry: &Registry,
     capability: &str,
 ) -> Option<ConnectionId> {
+    ready_presence_connection_with(registry, &[capability])
+}
+
+pub(super) fn ready_presence_connection_with(
+    registry: &Registry,
+    capabilities: &[&str],
+) -> Option<ConnectionId> {
     let (_, registrations) = registry.list_modules_with_nonce_verification().ok()?;
     registrations
         .into_iter()
@@ -134,7 +141,11 @@ pub(super) fn ready_presence_connection(
                     .manifest
                     .capabilities
                     .as_ref()
-                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == capability)))
+                    .is_some_and(|caps| {
+                        capabilities
+                            .iter()
+                            .all(|required| caps.provides.iter().any(|cap| cap == required))
+                    }))
             .then_some(registration.connection_id)
         })
 }
@@ -162,41 +173,19 @@ pub(super) async fn exchange(
     deadline: Instant,
     body: &impl serde::Serialize,
 ) -> Option<ModuleControlRpcOutcome> {
-    let pending = forwarding
-        .begin_module_control_rpc_for(PHONE_MODULE, PRESENCE_REQUEST_OP, deadline)
-        .ok()?;
-    let mut rpc = PresenceRpc {
-        forwarding,
-        endpoint: pending.endpoint,
-        sink: pending.module_sink,
-        version: pending.negotiated_ver,
-        corr: pending.corr,
-        sent: false,
-        answered: false,
-    };
-    if connection != rpc.endpoint.connection_id || Instant::now() >= deadline {
-        return None;
-    }
-    let frame = Frame::build_with_version(
-        rpc.version,
-        FrameType::Request,
-        control_flags(),
-        0,
-        0,
-        rpc.corr,
-        serde_json::to_vec(body).ok()?,
-    )
-    .ok()?;
+    let (mut rpc, reply) =
+        PresenceRpc::begin(forwarding, connection, deadline, PRESENCE_REQUEST_OP)?;
+    let frame = rpc.request(serde_json::to_vec(body).ok()?)?;
     rpc.sink.send(frame).await.ok()?;
     rpc.sent = true;
-    let reply = pending.receiver.await.ok()?;
-    rpc.answered = !matches!(reply, ModuleControlRpcOutcome::DeadlineElapsed);
+    let reply = reply.await.ok()?;
+    rpc.received(&reply);
     Some(reply)
 }
 
 // The task owns the RPC so withdrawal never takes the forwarding lock while
 // holding the confirm-state lock. Dropping this guard also rejects late replies.
-struct PresenceRpc<'a> {
+pub(super) struct PresenceRpc<'a> {
     forwarding: &'a ForwardingTable,
     endpoint: ModuleEndpointId,
     sink: FrameSink,
@@ -204,6 +193,56 @@ struct PresenceRpc<'a> {
     corr: u64,
     sent: bool,
     answered: bool,
+}
+
+impl<'a> PresenceRpc<'a> {
+    pub(super) fn begin(
+        forwarding: &'a ForwardingTable,
+        connection: ConnectionId,
+        deadline: Instant,
+        expected_op: &str,
+    ) -> Option<(Self, oneshot::Receiver<ModuleControlRpcOutcome>)> {
+        let pending = forwarding
+            .begin_module_control_rpc_for(PHONE_MODULE, expected_op, deadline)
+            .ok()?;
+        let rpc = Self {
+            forwarding,
+            endpoint: pending.endpoint,
+            sink: pending.module_sink,
+            version: pending.negotiated_ver,
+            corr: pending.corr,
+            sent: false,
+            answered: false,
+        };
+        (connection == rpc.endpoint.connection_id && Instant::now() < deadline)
+            .then_some((rpc, pending.receiver))
+    }
+
+    fn request(&self, body: Vec<u8>) -> Option<Frame> {
+        Frame::build_with_version(
+            self.version,
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            self.corr,
+            body,
+        )
+        .ok()
+    }
+
+    pub(super) fn try_send_request(&mut self, body: Vec<u8>) -> bool {
+        self.sent = self.request(body).is_some_and(|frame| {
+            !self.sink.egress_terminal()
+                && self.sink.try_send(frame).is_ok()
+                && !self.sink.egress_terminal()
+        });
+        self.sent
+    }
+
+    pub(super) fn received(&mut self, reply: &ModuleControlRpcOutcome) {
+        self.answered = !matches!(reply, ModuleControlRpcOutcome::DeadlineElapsed);
+    }
 }
 
 impl Drop for PresenceRpc<'_> {

@@ -24,6 +24,12 @@ pub enum AppConfirmAction {
         #[serde(default, skip_serializing_if = "is_false")]
         reuse: bool,
     },
+    /// Verify local presence before approving a review from another computer.
+    /// Kept last so existing variants keep their discriminants.
+    ApproveReview {
+        computer: String,
+        check_code: String,
+    },
 }
 
 fn is_false(value: &bool) -> bool {

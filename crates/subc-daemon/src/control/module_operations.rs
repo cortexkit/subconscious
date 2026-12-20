@@ -1967,6 +1967,26 @@ impl ControlHandler {
     ) -> Result<Vec<Frame>, RouterError> {
         let mut secondary_error = None;
         let outcome = match frame.header.ty {
+            FrameType::Response
+                if self
+                    .forwarding
+                    .pending_module_control_op(connection_id, frame.header.corr)
+                    .map_err(RouterError::Forwarding)?
+                    .as_deref()
+                    == Some(subc_protocol::session::PRESENCE_REVIEW_ANSWER_OP) =>
+            {
+                // Parse review replies only in their transport. Even a malformed
+                // reply must not send its contents to generic dispatch or logging.
+                self.forwarding
+                    .complete_module_control_rpc(
+                        connection_id,
+                        frame.header.corr,
+                        None,
+                        ModuleControlRpcOutcome::RawResponse(frame.body),
+                    )
+                    .map_err(RouterError::Forwarding)?;
+                return Ok(Vec::new());
+            }
             FrameType::Response => match module_control_response_probe(&frame.body) {
                 Ok(probe)
                     if probe.op == "route.bind"
@@ -2155,6 +2175,7 @@ fn module_subc_ops() -> Vec<String> {
     SUBC_CONTROL_OPS
         .iter()
         .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
+        .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter())
         .map(|op| (*op).to_string())
         .collect()
 }

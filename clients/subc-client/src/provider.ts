@@ -59,9 +59,14 @@ import {
 import { ModuleConfig, type ModuleConfigOptions } from "./config.js";
 import { LIVE_UPGRADE_CAPABILITY, LOCAL_ENDPOINT_CLIENTS_ONLY, RESUME_REFUSED,
   raceAbort, resumeDeadline, untilResumeDeadline } from "./live-upgrade.js";
+import {
+  OPERATOR_CONFIRM_REVIEW_CAPABILITY, readOperatorReviewConfirmation,
+  type OperatorReview, type OperatorReviewConfirmation, type OperatorReviewReadyReply,
+} from "./operator-review.js";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const CONTROL_REQUEST_TIMEOUT_MS = 10_000;
+const OPERATOR_CONFIRM_TIMEOUT_MS = 290_000;
 const BODY_READ_TIMEOUT_MS = 30_000;
 const WRITE_TIMEOUT_MS = 30_000;
 const DEFAULT_RESTORED_DEBOUNCE_MS = 250;
@@ -476,6 +481,13 @@ interface OpenedProviderConnection {
   ack: ModuleHelloAckBody;
 }
 
+interface PendingProviderRequest {
+  resolve: (frame: Frame) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  privateRefusal?: boolean;
+}
+
 interface ReconnectCycle {
   readonly generation: number;
   socket: SubcSocket | null;
@@ -656,7 +668,7 @@ export class SubcProvider {
   // Only the current connection's handlers are keyed by route and correlation
   // id. Retired upgrade handlers keep their cancellation signals but no routes.
   private readonly inflight = new Map<string, AbortController>();
-  private readonly pending = new Map<string, { resolve: (frame: Frame) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Map<string, PendingProviderRequest>();
   private readonly liveRoutes = new Map<number, RouteHandle>();
   private connectionToken = newConnectionToken();
   private nextCorr = HELLO_CORR + 1n;
@@ -732,6 +744,90 @@ export class SubcProvider {
     return this.connectionEpoch;
   }
 
+  /** Whether the current connection advertised support for structured operator reviews. */
+  supportsOperatorReview(): boolean {
+    return !this.closeStarted && !this.closedErr && !this.reconnecting && this.upgradeDeadline === undefined
+      && this.advertisesControlOp(OPERATOR_CONFIRM_REVIEW_CAPABILITY);
+  }
+
+  /** Read the daemon's current review surface hints. */
+  async operatorReviewReady(): Promise<OperatorReviewReadyReply> {
+    this.checkControlSendAllowed();
+    const op = "operator.review_ready";
+    if (!this.advertisesControlOp(op)) {
+      throw new SubcProviderError(`${op} is not supported by the daemon`, "not_supported", "not_sent");
+    }
+    const reply = await this.controlCall({ op }) as Partial<OperatorReviewReadyReply>;
+    if (typeof reply.desktop !== "boolean" || typeof reply.paired_devices !== "boolean") {
+      throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    }
+    return { op, desktop: reply.desktop, paired_devices: reply.paired_devices };
+  }
+
+  /** Confirm one unchanged write on this route using only the legacy summary. Never retried. */
+  async confirmOperator(summary: string, route: RouteHandle, operation?: string): Promise<void> {
+    await this.confirmOperatorRequest(route, operation, { summary });
+  }
+
+  /** Confirm one unchanged review on this route. Never retried or downgraded to a summary. */
+  async confirmOperatorReview(review: OperatorReview, route: RouteHandle, operation?: string): Promise<OperatorReviewConfirmation> {
+    this.checkControlSendAllowed();
+    if (!this.supportsOperatorReview()) {
+      throw new SubcProviderError("operator review is not supported by the daemon", "not_supported", "not_sent");
+    }
+
+    let snapshot: OperatorReview;
+    try {
+      snapshot = JSON.parse(JSON.stringify(review)) as OperatorReview;
+      if (typeof snapshot?.title !== "string") throw new Error();
+    } catch {
+      // An omitted review (including one removed by toJSON) would ask for a different confirmation.
+      throw new SubcProviderError("invalid operator review document", "invalid_control_body", "not_sent");
+    }
+
+    const reply = await this.confirmOperatorRequest(route, operation, { summary: snapshot.title, review: snapshot });
+    const confirmed = readOperatorReviewConfirmation(reply);
+    if (!confirmed) throw new SubcProviderError("invalid operator review confirmation", "protocol_error");
+    return confirmed;
+  }
+
+  private async confirmOperatorRequest(
+    route: RouteHandle,
+    operation: string | undefined,
+    content: { summary: string; review?: OperatorReview },
+  ): Promise<unknown> {
+    this.checkControlSendAllowed();
+    this.assertLiveHandle(route);
+    const op = "operator.confirm";
+    const isReview = content.review !== undefined;
+    if (!isReview && !this.advertisesControlOp(op)) {
+      throw new SubcProviderError(`${op} is not supported by the daemon`, "not_supported", "not_sent");
+    }
+    if (operation !== undefined && (typeof operation !== "string" || operation.length === 0)) {
+      throw new SubcProviderError("invalid operator confirmation operation", "invalid_control_body", "not_sent");
+    }
+    const bytes = encodeJson({
+      op, route_channel: route.channel, route_epoch: route.epoch, ...content,
+      ...(operation === undefined ? {} : { kind: "operation", operation }),
+    });
+    const response = await this.sendControlRequest(op, bytes, {
+      timeoutMs: OPERATOR_CONFIRM_TIMEOUT_MS, withdrawOnTimeout: true, privateRefusal: isReview,
+    });
+    try {
+      if (response.header.ty === FrameType.Response) {
+        const reply = parseJson(response.body) as { op?: unknown; outcome?: unknown } | null;
+        if (reply?.op === op && reply.outcome === "confirmed") return reply;
+      }
+    } catch {
+      // A malformed reply can contain review text; never include its body in the error.
+    }
+    throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+  }
+
+  private advertisesControlOp(op: string): boolean {
+    return Array.isArray(this.subcOps) && this.subcOps.includes(op);
+  }
+
   /** Replace this owner's scope set. Omitted scopes end; per-record refusals remain reply data. */
   async scopeSync(generation: number, scopes: readonly ScopeRecord[]): Promise<ScopeSyncReply> {
     return this.sendScopeSync({ generation, scopes });
@@ -798,30 +894,49 @@ export class SubcProvider {
     await this.controlCall({ op: "module.drain_ready" });
   }
 
-  private async controlCall(body: object): Promise<unknown> {
+  private checkControlSendAllowed(): void {
     this.checkUpgradeFence();
     if (this.closedErr) throw this.closedErr;
     if (this.reconnecting) throw new SubcProviderError("provider is reconnecting", "connection_lost", "not_sent");
+  }
+
+  private async controlCall(body: object): Promise<unknown> {
+    this.checkControlSendAllowed();
     const op = (body as { op: string }).op;
+    const response = await this.sendControlRequest(op, encodeJson(body));
+    const reply = parseJson(response.body) as { op?: string };
+    if (!reply || reply.op !== op) throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    return reply;
+  }
+
+  private sendControlRequest(
+    op: string,
+    bytes: Uint8Array,
+    { timeoutMs = CONTROL_REQUEST_TIMEOUT_MS, withdrawOnTimeout = false, privateRefusal = false } = {},
+  ): Promise<Frame> {
+    const { sock, generation } = this;
     const corr = this.allocateCorr();
     const key = `0:0:${corr}`;
-    const frame = buildFrame(FrameType.Request, controlFlags(), 0, 0, corr, encodeJson(body));
-    const response = await new Promise<Frame>((resolve, reject) => {
+    const frame = buildFrame(FrameType.Request, controlFlags(), 0, 0, corr, bytes);
+    return new Promise<Frame>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.pending.delete(key)) reject(new SubcProviderError(`${op} timed out`, "request_timeout"));
-      }, CONTROL_REQUEST_TIMEOUT_MS);
-      const pending = { resolve, reject, timer };
+        if (this.pending.get(key) !== pending) return;
+        this.pending.delete(key);
+        if (withdrawOnTimeout) {
+          const cancel = buildFrame(FrameType.Cancel, controlFlags(), 0, 0, corr, new Uint8Array(0));
+          void this.sendOn(sock, generation, cancel).catch(() => undefined);
+        }
+        reject(new SubcProviderError(`${op} timed out`, "request_timeout"));
+      }, timeoutMs);
+      const pending = { resolve, reject, timer, privateRefusal };
       this.pending.set(key, pending);
-      this.sendOn(this.sock, this.generation, frame).catch((error) => {
+      this.sendOn(sock, generation, frame).catch((error) => {
         if (this.pending.get(key) !== pending) return;
         this.pending.delete(key);
         clearTimeout(timer);
         reject(error);
       });
     });
-    const reply = parseJson(response.body) as { op?: string };
-    if (!reply || reply.op !== op) throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
-    return reply;
   }
 
   /** Send a reverse request on exactly one installed route generation. */
@@ -1047,7 +1162,7 @@ export class SubcProvider {
         if (frame.header.ty === FrameType.Error) {
           this.pending.delete(pendingKey);
           clearTimeout(pending.timer);
-          pending.reject(providerErrorFromFrame(frame));
+          pending.reject(providerErrorFromFrame(frame, pending.privateRefusal));
           return true;
         }
       }
@@ -1930,16 +2045,17 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-function providerErrorFromFrame(frame: Frame): SubcProviderError {
+function providerErrorFromFrame(frame: Frame, privateRefusal = false): SubcProviderError {
   try {
     const body = parseJson(frame.body) as { code?: string; message?: string; detail?: unknown };
     return new SubcProviderError(
-      body.message ?? "subc error",
+      privateRefusal ? "operator review was refused" : body.message ?? "subc error",
       body.code,
       isEstablishedRouteDead(frame.header.flags, body.code) ? "not_sent" : "terminal",
       body.detail,
     );
   } catch {
+    if (privateRefusal) return new SubcProviderError("invalid operator review refusal", "protocol_error");
     return new SubcProviderError(Buffer.from(frame.body).toString("utf8") || "subc error");
   }
 }

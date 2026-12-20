@@ -354,6 +354,44 @@ async fn describe(stream: &mut UnixStream, corr: u64) -> Value {
     .await
 }
 
+fn review_watch_request(corr: u64) -> Frame {
+    let flags = Flags::new(false, Priority::Interactive, false);
+    let flags = Flags(flags.0 | subc_protocol::FLAG_SUBSCRIPTION);
+    let body = serde_json::to_vec(&subc_control::OperatorReviewWatchRequest::new()).unwrap();
+    Frame::build(FrameType::Request, flags, 0, 0, corr, body).unwrap()
+}
+
+async fn review_watch(stream: &mut UnixStream, corr: u64) -> u64 {
+    write_frame(stream, &review_watch_request(corr))
+        .await
+        .unwrap();
+    let opening = recv(stream).await;
+    assert_eq!(
+        (opening.header.ty, opening.header.corr),
+        (FrameType::Push, corr)
+    );
+    let opening: Value = serde_json::from_slice(&opening.body).unwrap();
+    let generation = opening["watch"].as_u64().unwrap();
+    assert_eq!(
+        opening,
+        json!({"event":"snapshot_begin","watch":generation,"count":0})
+    );
+    let end = recv(stream).await;
+    assert_eq!((end.header.ty, end.header.corr), (FrameType::Push, corr));
+    let end: Value = serde_json::from_slice(&end.body).unwrap();
+    assert_eq!(end, json!({"event":"snapshot_end","watch":generation}));
+    generation
+}
+
+fn review_answer(generation: u64) -> subc_control::OperatorReviewAnswerRequest {
+    subc_control::OperatorReviewAnswerRequest::new(
+        generation,
+        "absent-review".into(),
+        "absent-digest".into(),
+        subc_control::OperatorReviewDecision::Approve,
+    )
+}
+
 // The signed executable is this test binary. The launcher's allowlisted
 // environment selects the app branch of the sole non-ignored test.
 async fn run_probe(dumpable: bool) {
@@ -371,6 +409,7 @@ async fn run_probe(dumpable: bool) {
     );
     let mut result = first;
     let mut corr = 1;
+    let mut review_generation = None;
     loop {
         control
             .write_all(format!("{result}\n").as_bytes())
@@ -404,6 +443,36 @@ async fn run_probe(dumpable: bool) {
                 describe(&mut daemon, corr).await
             }
             b'd' => describe(&mut daemon, corr).await,
+            b'w' => {
+                let generation = review_watch(&mut daemon, corr).await;
+                review_generation = Some(generation);
+                request(&mut daemon, corr + 10_000, &review_answer(generation)).await
+            }
+            b'x' => {
+                write_frame(&mut daemon, &review_watch_request(corr))
+                    .await
+                    .unwrap();
+                let reply = recv(&mut daemon).await;
+                assert_eq!(
+                    (reply.header.ty, reply.header.corr),
+                    (FrameType::Error, corr)
+                );
+                serde_json::from_slice(&reply.body).unwrap()
+            }
+            b'a' => {
+                let req = frame(
+                    FrameType::Request,
+                    corr,
+                    &review_answer(review_generation.unwrap()),
+                );
+                write_frame(&mut daemon, &req).await.unwrap();
+                let reply = recv(&mut daemon).await;
+                assert_eq!(
+                    (reply.header.ty, reply.header.corr),
+                    (FrameType::Error, corr)
+                );
+                serde_json::from_slice(&reply.body).unwrap()
+            }
             b'r' => {
                 daemon = local(&info).await;
                 describe(&mut daemon, corr).await
@@ -417,6 +486,11 @@ fn assert_description(body: &Value, stamp: Option<&Value>, reason: Option<&str>)
     assert_eq!(body["op"], "connection.describe", "{body}");
     assert_eq!(body["local"], true, "{body}");
     assert_eq!(body.get("operator_app"), stamp, "{body}");
+    assert_eq!(
+        body.get("operator_review"),
+        stamp.map(|_| json!({"watch":true,"answer":true})).as_ref(),
+        "{body}"
+    );
     assert_eq!(
         body.get("linux_app"),
         reason
@@ -586,6 +660,14 @@ async fn stamp_real_daemon() {
             Some("peer_identity_unverified")
         };
         assert_description(&description, expected_stamp, expected_reason);
+        if expected_stamp.is_none() {
+            probe.write_all(b"x").await.unwrap();
+            probe.flush().await.unwrap();
+            assert_eq!(
+                probe_reply(&mut probe).await["code"],
+                "operator_carrier_required"
+            );
+        }
 
         if withdraw_stamp || probe_mode == PROBE_DUMPABLE {
             let mut provider = provider(&info).await;
@@ -626,6 +708,19 @@ async fn stamp_real_daemon() {
                 );
                 continue;
             }
+            if expected_stamp.is_some() {
+                probe.write_all(b"w").await.unwrap();
+                probe.flush().await.unwrap();
+                assert_eq!(
+                    probe_reply(&mut probe).await,
+                    json!({"op":"operator.review_answer","outcome":"not_open"})
+                );
+                assert_eq!(
+                    request(&mut provider, 200, &json!({"op":"operator.review_ready"})).await
+                        ["desktop"],
+                    true
+                );
+            }
             probe.write_all(b"u").await.unwrap();
             probe.flush().await.unwrap();
             let expected_reason = if has_peer_pidfd {
@@ -634,6 +729,19 @@ async fn stamp_real_daemon() {
                 "peer_identity_unverified"
             };
             assert_description(&probe_reply(&mut probe).await, None, Some(expected_reason));
+            if expected_stamp.is_some() {
+                assert_eq!(
+                    request(&mut provider, 201, &json!({"op":"operator.review_ready"})).await
+                        ["desktop"],
+                    false
+                );
+                probe.write_all(b"a").await.unwrap();
+                probe.flush().await.unwrap();
+                assert_eq!(
+                    probe_reply(&mut probe).await["code"],
+                    "operator_carrier_required"
+                );
+            }
             let next_bind = relay_bind(&mut probe, &mut provider).await;
             assert!(next_bind.get("operator_app").is_none(), "{next_bind}");
         }

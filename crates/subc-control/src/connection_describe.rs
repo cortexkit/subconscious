@@ -44,6 +44,23 @@ pub struct ConnectionDescribeReply {
     /// Why the caller's daemon-launched Linux app did not receive a stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux_app: Option<ConnectionLinuxApp>,
+    /// Review operations available to the currently marked connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_review: Option<ConnectionOperatorReview>,
+}
+
+/// A snapshot of review support, not a grant of authority for later requests.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConnectionOperatorReview {
+    pub watch: bool,
+    pub answer: bool,
+}
+
+impl ConnectionOperatorReview {
+    pub fn new(watch: bool, answer: bool) -> Self {
+        Self { watch, answer }
+    }
 }
 
 /// Diagnostic only. Modules receive the separate `operator_app` stamp on
@@ -85,6 +102,7 @@ impl ConnectionDescribeReply {
             operator_app,
             dev_build: None,
             linux_app: None,
+            operator_review: None,
         }
     }
 }

@@ -18,6 +18,16 @@ pub use live_upgrade::{ResumeRefused, ResumeScopeSync, UpgradeNotice};
 pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
 mod operator_app;
+mod operator_review;
+#[cfg(test)]
+mod operator_review_test_support;
+mod presence_review;
+pub use consumer::{
+    OperatorReviewAnswerOutcome, OperatorReviewDecision, OperatorReviewEndReason,
+    OperatorReviewSubscription, ReviewWatchEvent, VerifiedOperatorReview,
+};
+pub use operator_review::*;
+pub use presence_review::PresenceReviewRequest;
 pub mod policy_cache;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in;
@@ -380,6 +390,7 @@ pub struct ScopeDescribeReply {
 enum ModuleControlReply {
     Control(Box<ModuleControlResponseToModule>),
     RouteAuthorize(RouteAuthorizeResponse),
+    OperatorReviewReady(OperatorReviewReady),
 }
 
 impl ModuleControlReply {
@@ -672,6 +683,8 @@ struct ModuleHandleShared {
     supports_scope_watch: bool,
     supports_route_authorize: bool,
     supports_operator_confirm: bool,
+    supports_operator_review: bool,
+    supports_operator_review_ready: bool,
     supports_fleet_deliver: bool,
     supports_activity: bool,
     connection_runtime: tokio::runtime::Handle,
@@ -800,6 +813,14 @@ impl ModuleHandleShared {
                 .iter()
                 .any(|op| op == subc_protocol::scope::ROUTE_AUTHORIZE_OP),
             supports_operator_confirm: ack.subc_ops.iter().any(|op| op == OPERATOR_CONFIRM_OP),
+            supports_operator_review: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == OPERATOR_CONFIRM_REVIEW_CAPABILITY),
+            supports_operator_review_ready: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == operator_review::OPERATOR_REVIEW_READY_OP),
             supports_fleet_deliver: ack
                 .subc_ops
                 .iter()
@@ -1421,49 +1442,11 @@ impl ModuleHandle {
         if !shared.supports_operator_confirm {
             return Err(OperatorConfirmError::Unsupported);
         }
-        // Use the same absolute deadline for both capacity and the reply: a
-        // slow writer must not extend the time a confirmation can remain live.
-        let deadline = Instant::now() + duration;
-        let body = serde_json::to_vec(
-            &OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
+        let request =
+            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
                 .with_kind(kind)
-                .with_operation(operation),
-        )
-        .map_err(|_| OperatorConfirmError::ConnectionLost)?;
-        let (corr, writer, rx) = shared.begin_operator_confirm()?;
-        let mut guard = OperatorConfirmGuard {
-            shared: Arc::clone(&shared),
-            runtime: shared.connection_runtime.clone(),
-            writer: writer.clone(),
-            corr,
-            accepted: false,
-            armed: true,
-        };
-        let frame = Frame::build_with_version(
-            shared.negotiated_ver,
-            FrameType::Request,
-            control_flags(),
-            0,
-            0,
-            corr,
-            body,
-        )
-        .map_err(|_| OperatorConfirmError::ConnectionLost)?;
-        tokio::select! {
-            result = timeout_at(deadline, shared.queue_request(&writer, frame)) => {
-                result.map_err(|_| OperatorConfirmError::ConnectionLost)?
-                    .map_err(|_| OperatorConfirmError::ConnectionLost)?;
-            }
-            _ = shared.close_token.cancelled() => {
-                return Err(OperatorConfirmError::ConnectionLost);
-            }
-        }
-        guard.accepted = true;
-        let reply = timeout_at(deadline, rx)
-            .await
-            .map_err(|_| OperatorConfirmError::ConnectionLost)?
-            .map_err(|_| OperatorConfirmError::ConnectionLost)?;
-        guard.armed = false;
+                .with_operation(operation);
+        let reply = shared.send_operator_confirm(request, duration).await?;
         match reply.header.ty {
             FrameType::Response => {
                 match serde_json::from_slice::<OperatorConfirmReply>(&reply.body) {
@@ -2435,6 +2418,21 @@ pub trait ModuleHandler: Send + Sync + 'static {
         _cancel: CancellationToken,
     ) -> PresenceReply {
         PresenceReply::new(PresenceOutcome::Unavailable, Some("not_supported".into()))
+    }
+
+    /// Handle a review on the device that opened the route or on any paired device.
+    /// Advertise [`PRESENCE_REQUEST_REVIEW_CAPABILITY`] in addition to the applicable
+    /// presence capability. Verify the canonical review and its binding to the
+    /// request before relaying it. Stop any prompts when `cancel` fires on CANCEL
+    /// or disconnect; the SDK discards late answers and supplies the reply's binding.
+    async fn presence_review_request(
+        &self,
+        _request: PresenceReviewRequest,
+        _cancel: CancellationToken,
+    ) -> PresenceReviewOutcome {
+        PresenceReviewOutcome::Unavailable {
+            reason: "not_supported".into(),
+        }
     }
 
     /// Atomically apply a complete view, or leave the previous view intact and

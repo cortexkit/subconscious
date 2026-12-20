@@ -675,6 +675,9 @@ impl ControlHandler {
             if let Some(capture) = captures.get(connection) {
                 let _ = capture.revoked.set(cdhash.into());
             }
+            // Invalidate the press before closing the connection. The close ends
+            // the watch and pending answer if the final frames cannot get out.
+            self.revoke_review_watch(*connection);
             self.forwarding.request_connection_close(
                 *connection,
                 CloseReason::new("app_untrusted", "The desktop build's trust was removed."),
@@ -709,6 +712,7 @@ impl ControlHandler {
             {
                 continue;
             }
+            self.revoke_review_watch(*connection);
             stamps.remove(connection);
             reviewers.remove(connection);
             self.forwarding.request_connection_close(
@@ -998,6 +1002,16 @@ impl ControlHandler {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) async fn linux_review_stamp(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<OperatorAppStamp> {
+        self.deliverable_stamp(connection, Instant::now() + EVIDENCE_BUDGET)
+            .await
+            .into_stamp()
+    }
+
+    #[cfg(target_os = "linux")]
     async fn deliverable_stamp(
         &self,
         connection: ConnectionId,
@@ -1144,6 +1158,7 @@ impl ControlHandler {
             local,
             self.connection_operator_app(stamp.as_ref()),
         );
+        operator_review::describe_review_capability(&mut reply);
         reply.linux_app = linux_app;
         if reply.operator_app.is_none() {
             reply.dev_build = recognized.dev_build;
@@ -1191,6 +1206,7 @@ impl ControlHandler {
         };
         let operator_app = self.connection_operator_app(stamp.as_ref());
         let mut reply = subc_control::ConnectionDescribeReply::new(local, operator_app);
+        operator_review::describe_review_capability(&mut reply);
         if reply.operator_app.is_none() {
             reply.dev_build = recognized.dev_build;
             #[cfg(target_os = "macos")]
@@ -1227,11 +1243,18 @@ impl ControlHandler {
         use crate::operator_confirm::{
             audit, AnyDeviceContext, Outcome, PhoneContext, PromptNames, ShortcutContext,
         };
+        let review = crate::operator_confirm::review::SensitiveReview::classify(&frame.body);
         let registration = self
             .registry
             .get_module_by_connection(ctx.connection_id)
             .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?;
         let Some(registration) = registration else {
+            if review.is_some() {
+                return Ok(vec![Outcome::refusal(
+                    subc_protocol::error_codes::OPERATOR_REQUEST_NOT_PERMITTED,
+                )
+                .frame(&frame)]);
+            }
             let outcome = Outcome::refusal("not_registered");
             audit(
                 "",
@@ -1245,6 +1268,117 @@ impl ControlHandler {
             );
             return Ok(vec![outcome.frame(&frame)]);
         };
+        if let Some(review) = review {
+            let not_permitted = || {
+                vec![
+                    Outcome::refusal(subc_protocol::error_codes::OPERATOR_REQUEST_NOT_PERMITTED)
+                        .frame(&frame),
+                ]
+            };
+            let Some((channel, epoch)) = review.route() else {
+                return Ok(not_permitted());
+            };
+            let module_id = &registration.manifest.module_id;
+            let nonce = self
+                .hello_launch_nonces
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .nonce(ctx.connection_id)
+                .map(str::to_owned);
+            let nonce_proven = self
+                .confirm_channel_proven(ctx.connection_id, module_id)
+                .unwrap_or_else(|| {
+                    nonce.as_deref().is_some_and(|nonce| {
+                        self.supervisor
+                            .spawned_consumer_authorized(module_id, nonce)
+                    })
+                });
+            if !nonce_proven {
+                return Ok(not_permitted());
+            }
+            let declared = review.operation().is_some_and(|operation| {
+                registration
+                    .manifest
+                    .confirm_operations
+                    .as_ref()
+                    .is_some_and(|operations| operations.contains(&operation))
+            });
+            let restrict = !declared
+                && self
+                    .active_daemon_settings()
+                    .is_some_and(|settings| settings.refuse_dangerous_from_terminal);
+            let route_facts = self
+                .forwarding
+                .with_operator_route(ctx.connection_id, channel, epoch, |binding| {
+                    binding
+                        .filter(|b| !matches!(b.principal, Principal::Unverified))
+                        .map(|binding| {
+                            let opener_module = match &binding.principal {
+                                Principal::Reserved { module_id } => Some(module_id.clone()),
+                                _ => None,
+                            };
+                            let device = PhoneContext::fingerprint(binding).is_some();
+                            (
+                                Arc::clone(&binding.flow),
+                                binding.client_connection_id,
+                                opener_module,
+                                device,
+                            )
+                        })
+                })
+                .map_err(RouterError::Forwarding)?;
+            let Some((flow, opener, opener_module, device)) = route_facts else {
+                return Ok(not_permitted());
+            };
+            let opener_display = opener_module.and_then(|id| {
+                self.registry
+                    .get_module(&id)
+                    .ok()
+                    .flatten()?
+                    .manifest
+                    .display_name
+            });
+            let stamp = if restrict && !device {
+                self.operator_shortcut_stamp(opener).await
+            } else {
+                None
+            };
+            let confirms = self.forwarding.operator_confirms();
+            return self
+                .forwarding
+                .with_operator_route(ctx.connection_id, channel, epoch, |binding| {
+                    let binding = binding.filter(|binding| Arc::ptr_eq(&flow, &binding.flow));
+                    let trusted = device
+                        || stamp.as_ref().is_some_and(|stamp| {
+                            binding.is_some_and(|binding| {
+                                binding
+                                    .operator_app
+                                    .as_ref()
+                                    .map_or(stamp.launch_incarnation.is_none(), |bound| {
+                                        bound.same_generation(stamp)
+                                    })
+                            })
+                        });
+                    confirms.admit_review(
+                        ctx,
+                        &frame,
+                        review,
+                        module_id,
+                        nonce_proven,
+                        binding,
+                        restrict && !trusted,
+                        PromptNames::new(
+                            module_id,
+                            registration.manifest.display_name.as_deref(),
+                            opener_display.as_deref(),
+                        ),
+                        &self.forwarding,
+                        &self.registry,
+                        self.activity.as_ref(),
+                    )
+                })
+                .map_err(RouterError::Forwarding);
+        }
         let request = match serde_json::from_slice::<OperatorConfirmRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => {

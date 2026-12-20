@@ -110,8 +110,9 @@ pub(super) fn hello_ack_ops() -> Vec<String> {
 }
 
 fn pin_describe_samples(samples: &mut Samples) {
-    let stamped =
+    let mut stamped =
         ConnectionDescribeReply::new(true, Some(OperatorApp::new(COMPILED_APP.id.unwrap(), 4242)));
+    super::operator_review::describe_review_capability(&mut stamped);
     samples.pin("connection-describe-operator-app.json", &stamped);
 
     let mut reply = ConnectionDescribeReply::new(true, None);

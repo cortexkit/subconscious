@@ -41,6 +41,8 @@
   "config.safety_question",
   "config.safety_asked",
   "app.confirm",
+  "operator.review_watch",
+  "operator.review_answer",
   "claim.mint",
   "claim.present",
   "catalog.update",
@@ -53,8 +55,11 @@
   "scope.describe",
   "scope.watch",
   "route.authorize",
+  "operator.review_ready",
   "operator.confirm",
   "policy_root.get",
   "policy_root.rotate",
-  "config.fleet_deliver"
+  "config.fleet_deliver",
+  "operator.confirm.review/v1",
+  "app.confirm.approve_review"
 ]

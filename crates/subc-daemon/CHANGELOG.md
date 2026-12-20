@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.68.21
+
+- Operator reviews: a module's `operator.confirm` can carry a full sectioned review (up to 64 KiB canonical) that the
+  person verifies once. Reviews never take summary prompts or shortcuts, and an answer is bound to the admitted request,
+  route, review digest and attempt. A marked Alfonso Desktop watches open reviews (`operator.review_watch`) and answers
+  one (`operator.review_answer`, `app.confirm` `approve_review`) behind one OS prompt at a time; Connected Devices relays
+  reviews to paired phones and Desktops when it advertises review support for the route. `HELLO_ACK` advertises the
+  operations and `operator.review_ready` reports which surfaces can show a review. Revoking the Desktop mark invalidates
+  its attempt before the mark is removed; when the revocation also closes the connection, the close ends the watch.
+  Malformed reviews are refused with value-free paths and never fall back to a summary confirmation.
+
 ## 0.68.20
 
 - Synchronize the configuration delivery restart tests on supervisor process events instead of the child fixture's launch log. No runtime behavior changed.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.12
+
+- Add operator review confirmation and readiness on module connections, a verified Desktop review watch and answer helper, and a separate cancellable review handler for paired-device presence. Review confirmation never falls back to a summary-only request.
+
 ## 0.52.11
 
 - `OperatorConfirmError`'s `Display` text calls the computer's approval check "Verify it's you". A check that ran but failed or went unanswered reads "Not done. Verifying it's you didn't complete." (with "in time" for `PresenceTimedOut`). Variants and wire codes are unchanged.

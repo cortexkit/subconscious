@@ -43,12 +43,19 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "config.safety_question",
     "config.safety_asked",
     ops::APP_CONFIRM,
+    ops::OPERATOR_REVIEW_WATCH,
+    ops::OPERATOR_REVIEW_ANSWER,
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_TRUST,
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_TRUSTED,
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_UNTRUST,
+];
+
+pub(super) const SUBC_HELLO_CAPABILITIES: &[&str] = &[
+    subc_protocol::session::OPERATOR_CONFIRM_REVIEW_CAPABILITY,
+    ops::APP_CONFIRM_APPROVE_REVIEW,
 ];
 
 /// Client ops omitted from `subc_ops` advertise via their own capability.
@@ -87,6 +94,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     SCOPE_DESCRIBE_OP,
     ops::SCOPE_WATCH,
     subc_protocol::scope::ROUTE_AUTHORIZE_OP,
+    ops::OPERATOR_REVIEW_READY,
     "operator.confirm",
     #[cfg(windows)]
     subc_protocol::session::APP_LAUNCH_SUSPENDED_OP,

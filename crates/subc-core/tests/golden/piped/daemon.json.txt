@@ -92,6 +92,8 @@ exit: Some(0)
     "config.safety_question",
     "config.safety_asked",
     "app.confirm",
+    "operator.review_watch",
+    "operator.review_answer",
     "app.trust",
     "app.trusted",
     "app.untrust"

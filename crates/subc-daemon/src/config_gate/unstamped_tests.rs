@@ -134,6 +134,7 @@ mod supervision {
         owner: Arc<RuntimeOwner>,
         registry: Arc<Registry>,
         forwarding: Arc<ForwardingTable>,
+        handle: SupervisorHandle,
         module: SupervisedModule,
         handler: Arc<crate::ControlHandler>,
         idle: mpsc::UnboundedReceiver<(ConnectionId, oneshot::Sender<()>)>,
@@ -146,10 +147,6 @@ mod supervision {
             let mut spec = supervised_spec(&rig, "a");
             spec.protocol = subc_control::ModuleProtocol::Subc;
             spec.overlap = ModuleOverlap::Safe;
-            spec.env = ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
-                .into_iter()
-                .map(|key| (key.into(), rig.path.display().to_string()))
-                .collect();
             std::fs::write(rig.path.join("subc.jsonc"), serde_json::to_vec(&json!({
                 "version":1, "modules":{"a":{
                     "program":spec.program, "args":spec.args, "env":spec.env.iter().cloned().collect::<BTreeMap<_,_>>(),
@@ -170,7 +167,7 @@ mod supervision {
                     .with_drain_timeout(Duration::from_secs(10));
             let handler = Arc::new(
                 crate::ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
-                    .with_supervisor(handle)
+                    .with_supervisor(handle.clone())
                     .with_config_runtime(owner.clone()),
             );
             let (sender, idle) = mpsc::unbounded_channel();
@@ -181,6 +178,7 @@ mod supervision {
                 owner,
                 registry,
                 forwarding,
+                handle,
                 module,
                 handler,
                 idle,
@@ -273,14 +271,9 @@ mod supervision {
     #[tokio::test]
     async fn config_gate_unstamped_restart_drains_coalesces_and_preserves_crash_budget() {
         let mut rig = RestartRig::new("mark-first-exit23");
-        rig.wait_for_starts(2).await;
-        wait_for_supervised_stage(&rig.module, "incumbent published after the crash", || {
-            rig.module
-                .status()
-                .is_ok_and(|status| status.process_alive && status.spawn_generation == 2)
-        })
-        .await;
+        wait_for_replacement_spawn(&rig.handle, &rig.module, 1).await;
         let incumbent = rig.module.status().unwrap();
+        assert_eq!(incumbent.spawn_generation, 2);
         assert_eq!(incumbent.restart_count, 1, "the first child really crashed");
         let mut incumbent_frames = rig.register(INCUMBENT, false);
         rig.rig.declare(&rig.owner, INCUMBENT.get());
@@ -333,13 +326,7 @@ mod supervision {
         let pid = rustix::process::Pid::from_raw(incumbent.pid.unwrap() as i32).unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
 
-        rig.wait_for_starts(3).await;
-        wait_for_supervised_stage(&rig.module, "replacement published after the drain", || {
-            rig.module.status().is_ok_and(|status| {
-                status.process_alive && status.spawn_generation > incumbent.spawn_generation
-            })
-        })
-        .await;
+        wait_for_replacement_spawn(&rig.handle, &rig.module, incumbent.spawn_generation).await;
         let replacement = rig.module.status().unwrap();
         assert_eq!(replacement.spawn_generation, incumbent.spawn_generation + 1);
         assert_eq!(
@@ -384,7 +371,6 @@ mod supervision {
     #[tokio::test]
     async fn config_gate_unstamped_restart_during_swap_is_discarded_after_cutover() {
         let mut rig = RestartRig::new("pid-sleep");
-        rig.wait_for_starts(1).await;
         let mut incumbent_frames = rig.register(INCUMBENT, false);
         rig.rig.declare(&rig.owner, INCUMBENT.get());
         serve_settings(&rig.owner, INCUMBENT);

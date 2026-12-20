@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.20
+
+- Synchronize the configuration delivery restart tests on supervisor process events instead of the child fixture's launch log. No runtime behavior changed.
+
 ## 0.68.19
 
 - Record a user-only `project_ref` map in the settings display-hints sample and check that `config.schema` serves the key kind unchanged. No runtime behavior changed.

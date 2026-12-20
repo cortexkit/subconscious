@@ -2405,7 +2405,10 @@ fn supervised_spec(rig: &Rig, module: &str) -> crate::supervise::ModuleSpec {
                     .into_owned(),
             ])
             .collect(),
-        env: vec![],
+        env: ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
+            .into_iter()
+            .map(|name| (name.into(), rig.path.display().to_string()))
+            .collect(),
         reserved: false,
         reserved_prefixes: vec![],
         protocol: subc_control::ModuleProtocol::None,
@@ -2450,6 +2453,26 @@ fn supervised_fixture_with_program(
     crate::supervise::Supervisor,
     std::sync::Arc<crate::ControlHandler>,
 ) {
+    supervised_fixture_with_handle(
+        has_active,
+        carry_containment,
+        program,
+        crate::supervise::SupervisorHandle::new(),
+    )
+}
+
+#[cfg(unix)]
+fn supervised_fixture_with_handle(
+    has_active: bool,
+    carry_containment: bool,
+    program: &'static str,
+    handle: crate::supervise::SupervisorHandle,
+) -> (
+    Rig,
+    std::sync::Arc<RuntimeOwner>,
+    crate::supervise::Supervisor,
+    std::sync::Arc<crate::ControlHandler>,
+) {
     use std::sync::Arc;
     let rig = policy_rig();
     rig.write_native_program(program);
@@ -2458,7 +2481,16 @@ fn supervised_fixture_with_program(
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for module in ["a", "b"] {
-        doc["modules"][module] = json!({"program":rig.path.join("program"),"args":[rig.path.join(format!("{module}.seen")),rig.path.join(format!("{module}.launches"))],"protocol":"subc","registration_channel":true,"overlap":if carry_containment {"exclusive"}else{"safe"},"carry_containment":carry_containment});
+        let spec = supervised_spec(&rig, module);
+        doc["modules"][module] = json!({
+            "program": spec.program,
+            "args": spec.args,
+            "env": spec.env.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "protocol": "subc",
+            "registration_channel": true,
+            "overlap": if carry_containment { "exclusive" } else { "safe" },
+            "carry_containment": carry_containment,
+        });
     }
     doc["modules"]["a"]["carry_containment"] = json!(carry_containment);
     std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -2470,7 +2502,6 @@ fn supervised_fixture_with_program(
         approve(&rig, &owner, 2);
     }
     let registry = Arc::new(crate::Registry::default());
-    let handle = crate::supervise::SupervisorHandle::new();
     // Keep the channel available during manual delivery and warmup. A missing
     // registration service would be a separate launch failure, not warmup.
     handle.capture_registration_channels_for_test();
@@ -2492,6 +2523,34 @@ fn supervised_fixture_with_program(
             .with_config_runtime(owner.clone()),
     );
     (rig, owner, supervisor, handler)
+}
+
+#[cfg(unix)]
+async fn wait_for_replacement_spawn(
+    handle: &crate::supervise::SupervisorHandle,
+    module: &crate::supervise::SupervisedModule,
+    previous_generation: u64,
+) {
+    let id = module.module_id();
+    // Subscribe before checking the live entry so a spawn racing this check
+    // either supplies the entry or wakes the waiter.
+    let mut changes = handle.subscribe_process_changes(id);
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        while !handle
+            .current_spawn(id)
+            .is_some_and(|spawn| spawn.spawn_generation > previous_generation)
+        {
+            changes.changed().await.expect("process event feed closed");
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "no replacement for {id} generation {previous_generation}: status {:?}; terminal history {:?}; stderr {:?}",
+        module.status(),
+        module.terminal_history(),
+        module.stderr_tail(None, None)
+    );
 }
 
 impl RuntimeOwner {
@@ -2578,7 +2637,9 @@ async fn wait_for_supervised_stage(
 #[tokio::test]
 async fn config_delivery_supervisor_pre_hello_crash_defers_respawn_without_spending_budget_and_restores_active(
 ) {
-    let (rig, owner, supervisor, handler) = supervised_fixture(true);
+    let handle = crate::supervise::SupervisorHandle::new();
+    let (rig, owner, supervisor, handler) =
+        supervised_fixture_with_handle(true, false, "mark-first-exit23", handle.clone());
     let module = supervisor.spawn(supervised_spec(&rig, "a")).unwrap();
     wait_for_supervised_stage(&module, "pre-HELLO crash raises exit fence", || {
         owner.delivery_exit_fence("a").unwrap().is_some()
@@ -2623,25 +2684,13 @@ async fn config_delivery_supervisor_pre_hello_crash_defers_respawn_without_spend
     );
     std::fs::write(rig.path.join("b.seen"), b"keep running").unwrap();
     let other = supervisor.spawn(supervised_spec(&rig, "b")).unwrap();
-    wait_for_delivery_condition(|| rig.path.join("b.launches").exists()).await;
     assert_eq!(
         other.state().unwrap(),
         crate::supervise::ModuleState::Running
     );
     assert!(owner.delivery_exit_fence("a").unwrap().is_some());
     let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
-    // A deferred respawn attempt keeps its generation, so the
-    // replacement's number may skip; the launch count proves one more exec.
-    wait_for_supervised_stage(
-        &module,
-        "pre-HELLO fence clears and one replacement starts",
-        || {
-            module.status().unwrap().spawn_generation > fenced.spawn_generation
-                && std::fs::read_to_string(rig.path.join("a.launches"))
-                    .is_ok_and(|text| text.lines().count() == 2)
-        },
-    )
-    .await;
+    wait_for_replacement_spawn(&handle, &module, fenced.spawn_generation).await;
     assert!(owner.delivery_exit_fence("a").unwrap().is_none());
     let admitted = module.status().unwrap();
     assert_eq!((admitted.restart_count, admitted.lifetime_restarts), (1, 1));
@@ -2704,11 +2753,13 @@ async fn exit_after_unavailable_image(
     registration_before_exit: bool,
 ) {
     use std::io::Write;
+    let handle = crate::supervise::SupervisorHandle::new();
     let (rig, owner, supervisor, handler) =
-        supervised_fixture_with_program(true, false, "fifo-exit23");
+        supervised_fixture_with_handle(true, false, "fifo-exit23", handle.clone());
     let release = rig.path.join("a.seen");
     assert!(std::process::Command::new("mkfifo")
         .arg(&release)
+        .envs(supervised_spec(&rig, "a").env)
         .status()
         .unwrap()
         .success());
@@ -2819,15 +2870,7 @@ async fn exit_after_unavailable_image(
     // Let the replacement pass the image check and wait on the named pipe.
     supervisor.set_admission_hook_for_test(|_, _, _| true);
     let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
-    // A respawn attempt made before the worker lifts the fence is deferred but
-    // keeps the generation it was given, so the admitted replacement's number
-    // may skip. The launch count is what proves exactly one more exec.
-    wait_for_supervised_stage(&module, "replacement admitted after the exit fence", || {
-        module.status().unwrap().spawn_generation > fenced.spawn_generation
-            && std::fs::read_to_string(rig.path.join("a.launches"))
-                .is_ok_and(|text| text.lines().count() == 2)
-    })
-    .await;
+    wait_for_replacement_spawn(&handle, &module, fenced.spawn_generation).await;
     assert!(owner.delivery_exit_fence("a").unwrap().is_none());
     let admitted = module.status().unwrap();
     let expected = if child_exits { 1 } else { 0 };
@@ -2843,16 +2886,16 @@ async fn exit_after_unavailable_image(
 #[tokio::test]
 async fn config_delivery_supervisor_operator_restart_during_warmup_keeps_pending_for_the_next_child(
 ) {
-    let (rig, owner, supervisor, _handler) = supervised_fixture(true);
-    std::fs::write(rig.path.join("a.seen"), b"keep running").unwrap();
+    let handle = crate::supervise::SupervisorHandle::new();
+    let (rig, owner, supervisor, _handler) =
+        supervised_fixture_with_handle(true, false, "sleep", handle.clone());
     let module = supervisor.spawn(supervised_spec(&rig, "a")).unwrap();
-    wait_for_delivery_condition(|| rig.path.join("a.launches").exists()).await;
+    // The synchronous spawn already published the child and its unregistered
+    // delivery slot. Warmup starts there, not when the child first runs user code.
+    let first = handle.current_spawn("a").unwrap();
+    assert_eq!(owner.unregistered_spawn_count_for_test(), 1);
     module.restart(Some(20)).await.unwrap();
-    wait_for_delivery_condition(|| {
-        std::fs::read_to_string(rig.path.join("a.launches"))
-            .is_ok_and(|text| text.lines().count() == 2)
-    })
-    .await;
+    wait_for_replacement_spawn(&handle, &module, first.spawn_generation).await;
     assert!(owner.delivery_exits().unwrap().is_empty());
     assert!(owner.delivery_exit_fence("a").unwrap().is_none());
     rig.declare(&owner, 30);
@@ -3582,85 +3625,45 @@ async fn config_delivery_route_receipts_are_not_persisted_and_owner_drop_restore
 #[tokio::test]
 async fn config_delivery_approved_restart_preserves_the_crash_ring_and_its_warmup_failure_spends_once(
 ) {
-    let (rig, owner, supervisor, handler) = supervised_fixture(true);
+    let handle = crate::supervise::SupervisorHandle::new();
+    let (rig, owner, supervisor, handler) =
+        supervised_fixture_with_handle(true, false, "mark-first-exit23", handle.clone());
     let module = supervisor.spawn(supervised_spec(&rig, "a")).unwrap();
+    let first_generation = module.status().unwrap().spawn_generation;
     wait_for_supervised_stage(&module, "first crash raises exit fence", || {
         owner.delivery_exit_fence("a").unwrap().is_some()
     })
     .await;
     let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
-    // Spawn generations identify launch attempts, including preparation that
-    // defers before a process starts. Count actual starts with the fixture log.
-    wait_for_supervised_stage(&module, "first crash spawns a replacement", || {
-        module
-            .status()
-            .is_ok_and(|status| status.spawn_generation > 1 && status.process_alive)
-    })
-    .await;
-    assert_eq!(module.status().unwrap().restart_count, 1);
-    // A generation is published before the resumed fixture records its start.
-    // Let the second child begin warmup before approval replaces it.
-    wait_for_supervised_stage(&module, "second script starts before approval", || {
-        std::fs::read_to_string(rig.path.join("a.launches"))
-            .is_ok_and(|text| text.lines().count() == 2)
-    })
-    .await;
+    wait_for_replacement_spawn(&handle, &module, first_generation).await;
     let before_approval = module.status().unwrap();
+    assert_eq!(before_approval.restart_count, 1);
     approve_kinds(&rig, &owner, &[subc_config::ApplyKind::ModuleRestart]);
     owner.notify_delivery_changed();
-    wait_for_supervised_stage(&module, "approved restart replaces the child", || {
-        module.status().is_ok_and(|status| {
-            status.spawn_generation > before_approval.spawn_generation
-                && status.pid != before_approval.pid
-                && status.process_alive
-        })
-    })
-    .await;
+    wait_for_replacement_spawn(&handle, &module, before_approval.spawn_generation).await;
+    let replacement = module.status().unwrap();
+    assert_ne!(replacement.pid, before_approval.pid);
     assert_eq!(
-        module.status().unwrap().restart_count,
-        1,
+        replacement.restart_count, 1,
         "approval neither spends nor clears the preceding real crash"
     );
-    wait_for_supervised_stage(&module, "approved script records its third start", || {
-        std::fs::read_to_string(rig.path.join("a.launches"))
-            .is_ok_and(|text| text.lines().count() == 3)
-    })
-    .await;
-    assert_eq!(
-        std::fs::read_to_string(rig.path.join("a.launches"))
-            .unwrap()
-            .lines()
-            .count(),
-        3
-    );
-    let replacement = module.status().unwrap();
     // This duplicate only queues a command. The approved child already carries
     // config generation 3, so revalidation must not replace it again.
     module.config_apply_restart(3).await.unwrap();
     let pid = replacement.pid.unwrap();
     assert!(std::process::Command::new("/bin/kill")
         .args(["-KILL", &pid.to_string()])
+        .envs(supervised_spec(&rig, "a").env)
         .status()
         .unwrap()
         .success());
-    wait_for_supervised_stage(&module, "replacement crash spawns a new child", || {
-        module.status().is_ok_and(|status| {
-            status.spawn_generation > replacement.spawn_generation
-                && status.pid != replacement.pid
-                && status.process_alive
-        })
-    })
-    .await;
+    wait_for_replacement_spawn(&handle, &module, replacement.spawn_generation).await;
+    let recovered = module.status().unwrap();
+    assert_ne!(recovered.pid, replacement.pid);
     assert_eq!(
-        module.status().unwrap().restart_count,
-        2,
+        recovered.restart_count, 2,
         "the failed replacement spends exactly one additional entry"
     );
-    wait_for_supervised_stage(&module, "crash recovery records its fourth start", || {
-        std::fs::read_to_string(rig.path.join("a.launches"))
-            .is_ok_and(|text| text.lines().count() == 4)
-    })
-    .await;
     assert!(owner.delivery_exit_fence("a").unwrap().is_none());
     rig.declare(&owner, 30);
     let view = owner

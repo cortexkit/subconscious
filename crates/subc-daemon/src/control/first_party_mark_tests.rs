@@ -791,6 +791,11 @@ async fn expect_route_goodbye(net: &mut Net, handle: (u16, u32)) {
 
 #[tokio::test]
 async fn first_party_mark_activation_drains_only_declared_own_routes_and_reopens_marked() {
+    check_mark_drain(false).await;
+    check_mark_drain(true).await;
+}
+
+async fn check_mark_drain(busy_refusals: bool) {
     let mut rig = rig().await;
     let declaration = approve_mark_provider(&rig);
     let mut provider =
@@ -811,7 +816,7 @@ async fn first_party_mark_activation_drains_only_declared_own_routes_and_reopens
         "{}",
         text(&unaffected)
     );
-    let (early, reply) = open(&mut own, &mut provider, "provider", false).await;
+    let (early, reply) = open(&mut own, &mut provider, "provider", busy_refusals).await;
     assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
     assert_eq!(early["caller"]["first_party"], false, "{early}");
     assert!(early["caller"].get("declaration").is_none(), "{early}");
@@ -847,6 +852,30 @@ async fn first_party_mark_activation_drains_only_declared_own_routes_and_reopens
     assert_eq!(closing["op"], "route.closing", "{closing}");
     assert_eq!(closing["module_id"], "provider", "{closing}");
     assert_eq!(closing["channels"], json!([client_handle.0]));
+
+    // The first request already reached the provider. Only a new request on
+    // the draining route can get a proof of non-delivery.
+    own.send(
+        Frame::build(
+            FrameType::Request,
+            control_flags(),
+            client_handle.0,
+            client_handle.1,
+            corr + 1,
+            b"{}".to_vec(),
+        )
+        .unwrap(),
+    )
+    .await;
+    let refused = own.recv_for("pre-forward refusal").await.unwrap();
+    assert_eq!(refused.header.ty, FrameType::Error);
+    assert!(refused.header.flags.is_daemon_origin());
+    assert_eq!(
+        (refused.header.channel, refused.header.epoch),
+        client_handle
+    );
+    assert_eq!(refused.header.corr, corr + 1);
+    assert_eq!(body(&refused)["code"], "module_reloading");
 
     let (reopened, reply) = open(&mut own, &mut provider, "provider", false).await;
     assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));

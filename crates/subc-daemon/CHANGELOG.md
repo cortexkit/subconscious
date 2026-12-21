@@ -3,6 +3,7 @@
 ## 0.68.24
 
 - A settings plan uses the daemon's own list of changed fields. A module's `config.review` reply now decides only whether to refuse. Before, one module that listed its settings in larger groups made `ck config plan` and `ck config stamp` fail for the whole computer with `module_review_invalid`.
+- When a route closes to apply newly verified permissions, requests refused before forwarding now get a daemon-origin `module_reloading` error. Callers can reopen the route. Requests already sent to the module are not replayed.
 
 ## 0.68.23
 

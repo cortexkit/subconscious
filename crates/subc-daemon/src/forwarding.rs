@@ -4452,6 +4452,7 @@ pub(crate) use stalled_cancels::StalledCancels;
 #[derive(Debug, Default)]
 struct ChannelFlowState {
     closed: bool,
+    authority_drain: bool,
     credits: CreditLedger,
     last_busy_warn: Option<tokio::time::Instant>,
     /// Requests whose client delivery ended with `frame_too_large` while the
@@ -4515,6 +4516,9 @@ impl ChannelFlow {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.authority_drain {
+            return RequestAdmission::ModuleReloading;
+        }
         if state.closed {
             return RequestAdmission::Stale;
         }
@@ -4650,19 +4654,6 @@ impl ChannelFlow {
     #[cfg(test)]
     pub(crate) fn available_permits(&self) -> usize {
         self.sem.available_permits()
-    }
-
-    pub(crate) fn begin_drain(&self) -> u32 {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.mark_closed(&mut state);
-        self.sem.close();
-        if let Some(sem) = &self.watch_sem {
-            sem.close();
-        }
-        state.credits.capture_subscription_exclusions()
     }
 
     pub(crate) fn close(&self) {

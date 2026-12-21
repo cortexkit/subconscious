@@ -88,7 +88,7 @@ impl ForwardingTable {
         })
         .into_iter()
         .map(|route| MarkDrainingRoute {
-            excluded_subscriptions: route.flow.begin_drain(),
+            excluded_subscriptions: route.flow.begin_authority_drain(),
             route,
         })
         .collect())

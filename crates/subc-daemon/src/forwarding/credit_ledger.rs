@@ -183,6 +183,34 @@ impl ChannelFlow {
         }
     }
 
+    pub(crate) fn begin_drain(&self) -> u32 {
+        self.drain_credits(false)
+    }
+
+    pub(super) fn begin_authority_drain(&self) -> u32 {
+        self.drain_credits(true)
+    }
+
+    pub(crate) fn draining_for_authority(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .authority_drain
+    }
+
+    fn drain_credits(&self, authority_change: bool) -> u32 {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        // The provider stays live when only this caller needs to rebind.
+        // Publish the reason before waking waiters, and retain it across teardown.
+        state.authority_drain |= authority_change;
+        self.mark_closed(&mut state);
+        self.sem.close();
+        if let Some(sem) = &self.watch_sem {
+            sem.close();
+        }
+        state.credits.capture_subscription_exclusions()
+    }
+
     pub(super) fn mark_closed(&self, state: &mut ChannelFlowState) {
         if !state.closed {
             if let Some(signal) = &self.observed {

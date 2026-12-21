@@ -573,7 +573,10 @@ fn manifest_is_query_only_and_flow_capable_without_tools() {
         value["flow_operations"],
         json!(["module.resources", "module.profile"])
     );
-    assert_eq!(value["capabilities"]["provides"], json!(["flow-scopes/v1"]));
+    assert_eq!(
+        value["capabilities"]["provides"],
+        json!(["flow-scopes/v1", "doctor/v1"])
+    );
     assert_eq!(value["provides"].as_array().unwrap().len(), 1);
     let ops = value["provides"][0]["operations"].as_array().unwrap();
     assert!(ops.iter().all(|op| op["kind"] == "query"));

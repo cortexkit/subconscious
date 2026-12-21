@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21
+
+- `ck doctor` tells you if the program that runs the Message Bus Server or Shared Hub is missing or not executable.
+
 ## 0.1.20
 
 - Build against the client 0.52 release line.

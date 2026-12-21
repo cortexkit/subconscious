@@ -184,6 +184,7 @@ impl Fixture {
         assert_eq!(body.manifest.module_id, module_id);
         assert_eq!(body.manifest.registration_channel, Some(true));
         assert!(body.manifest.provides.is_empty());
+        assert_eq!(body.manifest.capabilities.unwrap().provides, ["doctor/v1"]);
         let ack = ModuleHelloAckBody {
             resume_token: None,
             negotiated_ver: PROTOCOL_VERSION,

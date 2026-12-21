@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.46
+
+- `ck doctor` explains when two settings files keep apps from connecting to the MCP Gateway.
+
 ## 0.2.45
 
 - Test against `subc-daemon` 0.68.1.

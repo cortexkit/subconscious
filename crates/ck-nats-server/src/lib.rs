@@ -190,6 +190,11 @@ fn settings_declaration(module_id: &str) -> ConfigDeclareRequest {
 
 fn manifest(module_id: &str) -> ModuleManifest {
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
+        .capabilities(Some(subc_protocol::manifest::CapabilityDeclarations {
+            provides: vec!["doctor/v1".into()],
+            requires: vec![],
+            must_never_reach: vec![],
+        }))
         .registration_channel(true)
         .display_name(Some(display_name(module_id).to_string()))
         .expect("message bus display names are valid")

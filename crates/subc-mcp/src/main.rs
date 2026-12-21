@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod doctor;
 mod held_call;
 mod managed_settings;
 mod manifest;
@@ -123,7 +124,6 @@ const TOOLS_SEARCH_NAME: &str = "tools_search";
 const TOOLS_INVOKE_NAME: &str = "tools_invoke";
 const ACK_ONLY_TOOL_RESPONSE_TEXT: &str = "Queued for context compaction.";
 const MANIFEST_MODULE_ID: &str = "ck-subc-mcp";
-const CK_DOMAIN_HEADLINE: &str = "CortexKit MCP gateway";
 /// Capability a tool-provider module lists in its manifest's
 /// `capabilities.provides` to have each Claude Code tool call bound to the
 /// conversation that made it, instead of to the MCP connection.
@@ -1365,33 +1365,16 @@ fn service_error_to_reverse_error(error: ServiceError) -> ErrorData {
     }
 }
 
+fn main() -> process::ExitCode {
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
+        return doctor::run();
+    }
+    run_gateway()
+}
+
 #[tokio::main]
-async fn main() {
-    // Offline discovery must stay ahead of all mode parsing and network setup so
-    // assembly tooling can read a manifest from a machine with no running daemon.
-    if env::args_os().nth(1).is_some_and(|arg| arg == "--manifest") {
-        manifest::print_manifest(manifest::supervision_manifest(
-            MANIFEST_MODULE_ID.to_string(),
-        ));
-        process::exit(0);
-    }
-    // `ck` probes external commands before dispatch, so answer before logging or
-    // launch attestation can add output or require a supervised environment.
-    if env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--ck-domain")
-    {
-        println!("{CK_DOMAIN_HEADLINE}");
-        process::exit(0);
-    }
-    // Side-effect-free provenance probe, evaluated before any runtime arg
-    // parsing or I/O so `ck-subc-mcp --version` never reaches shim/module setup.
-    if env::args_os().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
-        process::exit(0);
-    }
-    if env::args_os().nth(1).is_some_and(|arg| arg == "--version") {
-        println!("ck-subc-mcp {}", env!("CARGO_PKG_VERSION"));
+async fn run_gateway() -> ! {
+    if manifest::print_offline_probe() {
         process::exit(0);
     }
 

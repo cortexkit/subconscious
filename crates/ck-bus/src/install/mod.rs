@@ -54,8 +54,8 @@ pub const DEFAULT_PORT: u16 = 14222;
 pub const DEFAULT_MONITOR_PORT: u16 = 18222;
 
 const SYSTEM_ACCOUNT_FILE: &str = "system_account";
-const OPERATOR_JWT_FILE: &str = "operator.jwt";
-const SERVER_CONF_FILE: &str = "server.conf";
+pub(crate) const OPERATOR_JWT_FILE: &str = "operator.jwt";
+pub(crate) const SERVER_CONF_FILE: &str = "server.conf";
 const JWT_DIR: &str = "jwt";
 const JS_DIR: &str = "js";
 const CEREMONY_DIR: &str = "ceremony";

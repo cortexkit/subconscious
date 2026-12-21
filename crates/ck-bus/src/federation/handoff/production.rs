@@ -133,7 +133,7 @@ struct Connection {
     user: String,
 }
 
-fn journal_path(store: &Store, machine: &BoxId) -> PathBuf {
+pub(crate) fn journal_path(store: &Store, machine: &BoxId) -> PathBuf {
     store.root().join(format!("handoff-v1-{machine}.sqlite3"))
 }
 

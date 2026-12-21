@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.76
+
+- `ck doctor` explains when a damaged account, access record, or sharing queue, or missing server files, prevents the Message Bus from working.
+
 ## 0.13.75
 
 - The hub creates the `HUB_PLEXUS_EVENTS` stream and `plexus-watches` bucket on

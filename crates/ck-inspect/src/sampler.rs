@@ -1,5 +1,9 @@
 use crate::profile::Profile;
 
+#[cfg(target_os = "macos")]
+#[path = "doctor/profiler.rs"]
+mod profiler;
+
 #[cfg(any(target_os = "macos", test))]
 #[cfg(unix)]
 use std::{io::Read, path::Path, process::Stdio};
@@ -186,7 +190,7 @@ pub(crate) async fn capture(
             std::path::PathBuf::from(cortexkit_store_types::module_data_dir(&profile.module_id))
                 .join("dsym");
         sample_with(
-            Path::new("/usr/bin/sample"),
+            Path::new(profiler::SAMPLE),
             profile,
             deadline,
             &dsym_root,

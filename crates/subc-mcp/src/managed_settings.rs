@@ -17,8 +17,16 @@ use tokio::sync::Notify;
 
 const SETTINGS_UNSUPPORTED: &str =
     "MCP gateway settings need a daemon with project settings (config.settings.projects/v1)";
-const LEGACY_FILE: &str = "mcp.jsonc";
-const USER_FILE: &str = "subc-mcp.jsonc";
+pub(super) const LEGACY_FILE: &str = "mcp.jsonc";
+pub(super) const USER_FILE: &str = "subc-mcp.jsonc";
+
+pub(super) fn config_dir() -> Result<PathBuf> {
+    let home = PathBuf::from(cortexkit_store_types::resolve_config_home());
+    if !home.is_absolute() {
+        return Err(other_error("MCP settings require an absolute config home"));
+    }
+    Ok(home.join("cortexkit"))
+}
 
 #[derive(Default)]
 pub(super) struct GatewaySettings {
@@ -163,11 +171,7 @@ pub(super) struct GatewayModule {
 
 impl GatewayModule {
     pub(super) fn new(subc: SubcClient, module_id: String) -> Result<Self> {
-        let home = PathBuf::from(cortexkit_store_types::resolve_config_home());
-        if !home.is_absolute() {
-            return Err(other_error("MCP settings require an absolute config home"));
-        }
-        let config_dir = home.join("cortexkit");
+        let config_dir = config_dir()?;
         let data_dir = PathBuf::from(cortexkit_store_types::resolve_data_home())
             .join("cortexkit")
             .join("subc-mcp");

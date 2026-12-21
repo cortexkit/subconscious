@@ -193,6 +193,15 @@ jobs:
             fi
             bash scripts/gate.sh fast vector "$directory"
           done
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify doctor log manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked cortexkit-log-manifest --version 0.3.4
+          for crate in ck-bus ck-nats-server ck-inspect subc-mcp; do
+            cortexkit-log-manifest --check --crate "crates/$crate"
+          done
 
   path-dependencies:
     name: Path dependencies

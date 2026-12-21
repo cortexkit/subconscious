@@ -14,7 +14,7 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Map, Value};
 
-use crate::bootstrap::store::{read_json, write_atomic};
+use crate::bootstrap::store::{read_json_with, write_atomic};
 
 pub const HUB_RECORD_FILE: &str = "hub.json";
 
@@ -73,8 +73,15 @@ pub fn record_path(store_root: &Path) -> PathBuf {
 }
 
 pub fn read(store_root: &Path) -> RecordFile {
+    read_with(store_root, |path| std::fs::read(path))
+}
+
+pub(crate) fn read_with(
+    store_root: &Path,
+    read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> RecordFile {
     let path = record_path(store_root);
-    match read_json(&path) {
+    match read_json_with(&path, read) {
         Ok(None) => RecordFile::Absent,
         Ok(Some(value)) => match parse(&value) {
             Ok(record) => RecordFile::Present(Box::new(record)),

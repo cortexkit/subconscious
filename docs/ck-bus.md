@@ -22,6 +22,21 @@ sentinel reports message-plane health separately from NATS readiness.
 
 An acceptance row may retire its F-PROV fixture only after every gate covering that row is discharged and no row still runs against that fixture; an absent dependency is a named skip or rig failure, never a pass.
 
+## Diagnosing a stopped bus
+
+Run `ck doctor` for the bus's read-only checks. `ck setup` reruns the managed
+local server setup, including `ck-bus install-plan` and `ck-bus install-apply`;
+this can re-create the local server configuration and operator record. The setup
+step that only turns on the server's monitoring port edits an existing
+configuration and cannot re-create it.
+Setup does not replace a present engine just to repair a missing execute bit.
+
+The hub has a separate configuration that ck-bus writes when a computer starts
+hosting it or the hub's keys rotate. A computer can retain hub records after it
+stops hosting, so the doctor check does not use those files to decide whether
+the computer is the current hub. The queue check only reads its SQLite header,
+and skips it when a journal or write-ahead sidecar is present.
+
 ## Live hints
 
 `ck.{acct}.live.<module>.<kind>` is the transient sibling of `event`, for example

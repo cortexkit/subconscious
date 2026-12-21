@@ -1,6 +1,6 @@
 [package]
 name = "ck-inspect"
-version = "0.5.27"
+version = "0.5.28"
 edition = "2021"
 license = "MIT"
 description = "Read-only supervised process inspection over subc routes."
@@ -15,6 +15,7 @@ required-features = ["test-support"]
 
 [dependencies]
 async-trait = "0.1"
+cortexkit-doctor = { version = "0.6.1", default-features = false }
 cortexkit-store-types = "0.2.3"
 rustc-demangle = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -30,7 +31,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 rustix = { version = "1", features = ["process", "param"] }
 
 [dev-dependencies]
-ck-inspect = { path = ".", version = "0.5.23", features = ["test-support"] }
+ck-inspect = { path = ".", version = "0.5.28", features = ["test-support"] }
+cortexkit-doctor-conformance = "=0.6.1"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]

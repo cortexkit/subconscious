@@ -13,6 +13,7 @@ mod credentials;
 // streams.
 #[allow(dead_code)]
 mod bootstrap;
+mod doctor;
 // The offline `install-plan` and `install-apply` commands `ck setup` drives.
 mod install;
 // `ckbus.credential` and `ckbus.nonce_sign`: participant credentials, the census write
@@ -104,7 +105,10 @@ impl ModuleHandler for BusHandler {
     }
 }
 
-fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn main() -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("doctor")) {
+        return Ok(doctor::run());
+    }
     install_nats_tls_provider();
     // Version and install commands need neither the async runtime nor supervision.
     let args: Vec<String> = env::args_os()
@@ -113,12 +117,13 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .collect();
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("ck-bus {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return Ok(std::process::ExitCode::SUCCESS);
     }
     if let Some(status) = install::run(&args) {
         std::process::exit(status);
     }
-    run_supervised()
+    run_supervised()?;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 fn install_nats_tls_provider() {

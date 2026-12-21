@@ -116,6 +116,7 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
             provides: vec![
                 BIND_NO_PROJECT_CAPABILITY.to_string(),
                 MESSAGE_BUS_CAPABILITY.to_string(),
+                "doctor/v1".into(),
             ],
             requires: vec![],
             must_never_reach: vec![],
@@ -545,7 +546,7 @@ mod advertise_tests {
     use super::*;
 
     #[test]
-    fn manifest_declares_no_project_binds_and_the_message_bus() {
+    fn manifest_declares_no_project_binds_message_bus_and_doctor() {
         let manifest = advertise(ModuleManifest::builder("ckbus", "0.0.0"));
         let provides = manifest
             .capabilities
@@ -556,7 +557,8 @@ mod advertise_tests {
             provides,
             vec![
                 BIND_NO_PROJECT_CAPABILITY.to_string(),
-                "message-bus/v1".to_string()
+                "message-bus/v1".to_string(),
+                "doctor/v1".to_string(),
             ]
         );
     }

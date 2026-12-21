@@ -152,16 +152,7 @@ impl HighWater {
             .unwrap_or_else(|poison| poison.into_inner());
         let mut entries = self.load()?;
         let key = Self::key(module_id, generation);
-        let next = match self.epoch_of(&entries, &key)? {
-            None => 0,
-            Some(epoch) => epoch
-                .checked_add(1)
-                .ok_or_else(|| HighWaterRefusal::EntryDamaged {
-                    path: self.path.clone(),
-                    key: key.clone(),
-                    reason: "the recorded epoch is the largest representable".to_string(),
-                })?,
-        };
+        let next = self.next_epoch(&entries, &key)?;
         // Every other entry, a damaged one included, is carried over byte-for-byte as
         // parsed, so adding a generation never repairs or drops another's record.
         entries.insert(key, json!({ "epoch": next }));
@@ -175,11 +166,29 @@ impl HighWater {
     }
 
     fn load(&self) -> Result<Map<String, Value>, HighWaterRefusal> {
+        self.load_with(|path| fs::read(path))
+    }
+
+    pub(crate) fn count_damaged_entries(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    ) -> Result<usize, HighWaterRefusal> {
+        let entries = self.load_with(read)?;
+        Ok(entries
+            .keys()
+            .filter(|key| self.next_epoch(&entries, key).is_err())
+            .count())
+    }
+
+    fn load_with(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    ) -> Result<Map<String, Value>, HighWaterRefusal> {
         let damaged = |reason: String| HighWaterRefusal::FileDamaged {
             path: self.path.clone(),
             reason,
         };
-        let bytes = match fs::read(&self.path) {
+        let bytes = match read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
             Err(error) => return Err(damaged(format!("unreadable: {error}"))),
@@ -188,6 +197,19 @@ impl HighWater {
             Ok(Value::Object(entries)) => Ok(entries),
             Ok(_) => Err(damaged("not a JSON object".to_string())),
             Err(error) => Err(damaged(format!("not JSON: {error}"))),
+        }
+    }
+
+    fn next_epoch(&self, entries: &Map<String, Value>, key: &str) -> Result<u64, HighWaterRefusal> {
+        match self.epoch_of(entries, key)? {
+            None => Ok(0),
+            Some(epoch) => epoch
+                .checked_add(1)
+                .ok_or_else(|| HighWaterRefusal::EntryDamaged {
+                    path: self.path.clone(),
+                    key: key.to_owned(),
+                    reason: "the recorded epoch is the largest representable".to_string(),
+                }),
         }
     }
 

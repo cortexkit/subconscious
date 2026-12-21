@@ -19,8 +19,10 @@ fn main() {
     # Keep MSVC's output path short enough in deeply nested checkouts.
     Push-Location $scratch
     try {
-        & rustc ck.rs -o ck.exe
+        & rustc ck.rs -C target-feature=+crt-static -o ck.exe
         if ($LASTEXITCODE -ne 0) { throw 'Failed to build ck fixture' }
+        & rustc ck.rs -C target-feature=-crt-static -o dynamic-crt.exe
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to build dynamic CRT fixture' }
         Move-Item -LiteralPath ck.exe -Destination $source
     } finally {
         Pop-Location
@@ -28,7 +30,7 @@ fn main() {
 
     $companions = @('ck-subc', 'ck-subc-mcp', 'ck-script-runner-bun', 'ck-script-runner-python', 'ck-nats-server', 'ck-nats-engine', 'ck-bus', 'ck-menu')
     foreach ($binary in $companions) {
-        "$binary fixture" | Set-Content -LiteralPath (Join-Path $source "$binary.exe") -Encoding ascii
+        Copy-Item -LiteralPath (Join-Path $source 'ck.exe') -Destination (Join-Path $source "$binary.exe")
     }
 
     foreach ($arch in @('x64', 'arm64')) {
@@ -52,6 +54,26 @@ fn main() {
         }
         Write-Output "Windows package fixtures passed for ${arch}: 9 archives and sidecars"
     }
+
+    # Replace a companion rather than ck to test the whole package inventory.
+    Copy-Item -LiteralPath (Join-Path $scratch 'dynamic-crt.exe') -Destination (Join-Path $source 'ck-script-runner-bun.exe') -Force
+    $rejectedDist = Join-Path $scratch 'rejected archives'
+    $diagnostics = @()
+    $rejected = $false
+    try {
+        & "$PSScriptRoot/package-windows-archives.ps1" -SourceDirectory $source -DistDirectory $rejectedDist -Arch x64 2>&1 |
+            ForEach-Object { $diagnostics += "$_" }
+    } catch {
+        if ($_.Exception.Message -cne 'Refusing to package Windows x64: runtime import check failed') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or ($diagnostics -join "`n") -notmatch 'ck-script-runner-bun\.exe: non-inbox VC runtime imports: .*VCRUNTIME') {
+        throw "Expected rejection of the dynamic CRT fixture: $($diagnostics -join '; ')"
+    }
+    if (Test-Path -LiteralPath $rejectedDist) {
+        throw 'Package with a non-inbox runtime must not write any archives'
+    }
+    Write-Output 'Windows package fixture passed: rejected dynamic CRT companion before writing archives'
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force
 }

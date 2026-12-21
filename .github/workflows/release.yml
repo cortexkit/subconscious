@@ -235,6 +235,11 @@ jobs:
       needs.create-subconscious-release.result == 'success'))
     needs: create-subconscious-release
     runs-on: windows-latest
+    env:
+      # Release executables and the embedded registration helper must load on
+      # Windows without a separately installed Visual C++ Redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     permissions:
       contents: write
     strategy:
@@ -265,28 +270,9 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu
 
-      - name: Check Windows archive layout and menu version
-        if: matrix.arch == 'x64'
-        shell: pwsh
-        run: |
-          ./scripts/release/test-package-windows-archives.ps1
-          $core = (& ./${{ matrix.source }}/ck.exe --version | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $core -notmatch '^ck (\d+\.\d+\.\d+)$') {
-              throw "Unrecognized ck --version output: $core"
-          }
-          $expected = "ck-menu $($Matches[1])"
-          $menu = (& ./${{ matrix.source }}/ck-menu.exe --version | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $menu -cne $expected) {
-              throw "Menu reported '$menu', expected '$expected'"
-          }
-
-      - name: Package test-support ck separately from release archives
+      - name: Build test-support ck in a separate target directory
         if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: |
-          cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck --features test-support
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -LiteralPath target/rehearsal/${{ matrix.target }}/release/ck.exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
+        run: cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck --features test-support
 
       - name: Build NATS engine with checksum-verified Go
         shell: bash
@@ -308,6 +294,22 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.arch == 'arm64' && 'amd64_arm64' || 'amd64' }}
+      - name: Check Windows archive layout, runtime guard, and menu version
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          python -B scripts/release/test_windows_imports.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/release/test-package-windows-archives.ps1
+          $core = (& ./${{ matrix.source }}/ck.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $core -notmatch '^ck (\d+\.\d+\.\d+)$') {
+              throw "Unrecognized ck --version output: $core"
+          }
+          $expected = "ck-menu $($Matches[1])"
+          $menu = (& ./${{ matrix.source }}/ck-menu.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $menu -cne $expected) {
+              throw "Menu reported '$menu', expected '$expected'"
+          }
       - name: Build pinned static Python runner
         shell: bash
         run: |
@@ -322,7 +324,20 @@ jobs:
       # an accepted alpha limitation, not a fallback to a development certificate.
       - name: Package unsigned convention-named archives and digest sidecars
         shell: pwsh
-        run: ./scripts/release/package-windows-archives.ps1 -SourceDirectory ${{ matrix.source }} -DistDirectory dist -Arch ${{ matrix.arch }}
+        run: |
+          # The Bun executable also ships the registration helper as embedded data.
+          python scripts/release/check_windows_imports.py clients/subc-client/native/subc-registration-win32-${{ matrix.arch }}.node
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/release/package-windows-archives.ps1 -SourceDirectory ${{ matrix.source }} -DistDirectory dist -Arch ${{ matrix.arch }}
+
+      - name: Package test-support ck separately from release archives
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $exe = 'target/rehearsal/${{ matrix.target }}/release/ck.exe'
+          python scripts/release/check_windows_imports.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath $exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
 
       - name: Upload release archives
         if: github.event_name == 'push'

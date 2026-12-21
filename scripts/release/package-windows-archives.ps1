@@ -6,9 +6,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$DistDirectory,
 
-    # Asset tuple suffix. The x64 build lands in target/release; a cross-built
-    # arm64 lands in target/<triple>/release, and the archive name is the only
-    # thing that tells the two apart downstream.
+    # Architecture suffix for archive names. Both builds land in target/<triple>/release.
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64"
 )
@@ -17,6 +15,20 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $binaries = @("ck", "ck-subc", "ck-subc-mcp", "ck-script-runner-bun", "ck-script-runner-python", "ck-nats-server", "ck-nats-engine", "ck-bus", "ck-menu")
+$sourcePaths = @(foreach ($binary in $binaries) {
+    $sourcePath = Join-Path $SourceDirectory "$binary.exe"
+    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+        throw "Missing release binary: $sourcePath"
+    }
+    $sourcePath
+})
+
+# Inspect exactly the files that will be archived, including cross-built and
+# non-Rust binaries, before running ck or writing any archives.
+python "$PSScriptRoot/check_windows_imports.py" @sourcePaths
+if ($LASTEXITCODE -ne 0) {
+    throw "Refusing to package Windows ${Arch}: runtime import check failed"
+}
 
 # The shipped ck must not carry the test-only release-index key path; it answers
 # for its own build shape. Only the host-native x64 binary can be executed on
@@ -32,15 +44,11 @@ if ($Arch -eq "x64") {
 
 New-Item -ItemType Directory -Force -Path $DistDirectory | Out-Null
 
-foreach ($binary in $binaries) {
-    $sourcePath = Join-Path $SourceDirectory "$binary.exe"
+foreach ($sourcePath in $sourcePaths) {
+    $binary = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
     $archiveName = "$binary-windows-$Arch.zip"
     $archivePath = Join-Path $DistDirectory $archiveName
     $sidecarPath = "$archivePath.sha256"
-
-    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
-        throw "Missing release binary: $sourcePath"
-    }
 
     Remove-Item -LiteralPath $archivePath, $sidecarPath -Force -ErrorAction SilentlyContinue
     Compress-Archive -LiteralPath $sourcePath -DestinationPath $archivePath -Force

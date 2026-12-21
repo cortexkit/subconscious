@@ -2261,6 +2261,15 @@ or use `"outcome":"terminated"`. Success replies with `{}`. Settle, connection
 loss, graceful shutdown, and the 30-second deadline reconcile the actual state:
 cleanup ends an app that is still suspended, or clears the pending job's kill
 limit for a running app.
+
+An error reply to `app.launch_suspended` means no app is left behind. If the
+daemon had already created the app, it ends it and hands the module no handle to
+close. The one exception is a handle the daemon had copied into the module and
+could not close again; the daemon logs that. Only an error reply proves this. If
+the request ends without a reply, for example because the connection closed, the
+module can't tell whether an app was created, and the cleanup above ends one
+that is still suspended.
+
 Windows retains job membership after release; membership alone does not mean the
 app is in the daemon's or module's job. If the daemon exits abruptly after the module
 resumes the app but before the daemon releases the pending job, Windows closes

@@ -4,6 +4,8 @@
 //! Refusals retain the last applied view; no approved view is represented without
 //! inventing empty configuration bytes. Anchor-pending reports retry on the next
 //! `config.changed` hint. Review and apply hooks never occupy the frame reader.
+//! Decoded views retain unrecognized source names in [`ConfigView::source_layers`]
+//! but the SDK does not pass them to review or apply hooks.
 //!
 //! # A small module adopting the gate
 //!
@@ -418,11 +420,15 @@ pub(crate) fn review<H: ModuleHandler>(
                 )
             } else {
                 match serde_json::from_slice::<ConfigReviewRequest>(&frame.body) {
-                    Ok(request) => (
-                        FrameType::Response,
-                        serde_json::to_vec(&handler.config_review(request).await),
-                    ),
-                    Err(_) => (
+                    Ok(request)
+                        if !request.base.as_ref().is_some_and(has_unknown_config_source) =>
+                    {
+                        (
+                            FrameType::Response,
+                            serde_json::to_vec(&handler.config_review(request).await),
+                        )
+                    }
+                    _ => (
                         FrameType::Error,
                         serde_json::to_vec(&ErrorBody::new(
                             "invalid_request",
@@ -449,6 +455,11 @@ pub(crate) fn review<H: ModuleHandler>(
         }
     });
     true
+}
+
+fn has_unknown_config_source(view: &ConfigView) -> bool {
+    view.source_layers()
+        .any(|(_, layer)| layer.known_layer().is_none())
 }
 
 #[derive(Default)]
@@ -603,6 +614,7 @@ impl Delivery {
             .filter(|_| self.view.is_none() && reply.pending.is_some());
         if recovery.as_ref().is_some_and(|active| {
             active.status != ConfigStatus::Active
+                || has_unknown_config_source(active)
                 || active
                     .layers
                     .iter()
@@ -619,10 +631,11 @@ impl Delivery {
         if !matches!(
             view.status,
             ConfigStatus::Active | ConfigStatus::Pending | ConfigStatus::Unstamped
-        ) || view
-            .layers
-            .iter()
-            .any(|layer| layer.layer.known_layer().is_none())
+        ) || has_unknown_config_source(&view)
+            || view
+                .layers
+                .iter()
+                .any(|layer| layer.layer.known_layer().is_none())
         {
             self.error(
                 handler,

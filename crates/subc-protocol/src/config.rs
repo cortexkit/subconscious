@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeStruct, Deserialize, Serialize};
 use serde_json::Value;
 pub use subc_config::{Digest, FieldChange, Layer};
 
@@ -74,7 +74,7 @@ macro_rules! open_string_enum {
 pub(crate) use open_string_enum;
 
 open_string_enum! {
-    /// Snapshot layer identity. An unknown layer must not be merged or delivered.
+    /// Settings layer identity on the wire. An unknown layer does not define merge precedence.
     ConfigLayer {
         Default => "default", Fleet => "fleet", User => "user", Workspace => "workspace",
         Project => "project"
@@ -89,6 +89,19 @@ impl ConfigLayer {
             Self::Workspace => Some(Layer::Workspace),
             Self::Project => Some(Layer::Project),
             Self::Unknown(_) => None,
+        }
+    }
+
+    fn from_known(layer: Layer) -> Self {
+        match layer {
+            Layer::Default => Self::Default,
+            Layer::Fleet => Self::Fleet,
+            Layer::User => Self::User,
+            Layer::Workspace => Self::Workspace,
+            Layer::Project => Self::Project,
+            // A newer subc-config can add a layer before this decoder knows its name.
+            _ => serde_json::from_value(serde_json::to_value(layer).expect("serialize Layer"))
+                .expect("Layer serializes as a string"),
         }
     }
 }
@@ -234,22 +247,21 @@ impl TryFrom<SnapshotWire> for ConfigLayerSnapshot {
 /// represents current files before stamping, not an approved generation.
 /// Unknown statuses or snapshot layers must not be activated.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfigView {
     /// Set only by clients from the config.get reply; never sent by the daemon
     /// in a view. Delivery state, not part of the approved configuration.
-    #[serde(skip)]
     pub declaration_pending: Option<ConfigDeclarationPending>,
     pub generation: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub effective: Value,
-    /// JSON pointer to the source layer of each effective field.
+    /// JSON pointer to the known source layer of each effective field. A missing
+    /// entry can mean the layer is not known to this version; see [`Self::source_layers`].
     pub sources: BTreeMap<String, Layer>,
     pub layers: Vec<ConfigLayerSnapshot>,
     pub status: ConfigStatus,
+    unknown_sources: BTreeMap<String, ConfigLayer>,
 }
 impl ConfigView {
     pub fn new(
@@ -268,7 +280,76 @@ impl ConfigView {
             sources,
             layers,
             status,
+            unknown_sources: BTreeMap::new(),
         }
+    }
+
+    /// All source layers, including names this version does not know. A known
+    /// entry in [`Self::sources`] takes precedence over a retained unknown entry.
+    pub fn source_layers(&self) -> impl Iterator<Item = (&str, ConfigLayer)> + '_ {
+        self.sources
+            .iter()
+            .map(|(pointer, &layer)| (pointer.as_str(), ConfigLayer::from_known(layer)))
+            .chain(
+                self.unknown_sources
+                    .iter()
+                    .filter(|(pointer, _)| !self.sources.contains_key(*pointer))
+                    .map(|(pointer, layer)| (pointer.as_str(), layer.clone())),
+            )
+    }
+}
+
+impl Serialize for ConfigView {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let fields =
+            5 + usize::from(self.attempt.is_some()) + usize::from(self.project_id.is_some());
+        let mut wire = serializer.serialize_struct("ConfigView", fields)?;
+        wire.serialize_field("generation", &self.generation)?;
+        if let Some(attempt) = self.attempt {
+            wire.serialize_field("attempt", &attempt)?;
+        }
+        if let Some(project_id) = &self.project_id {
+            wire.serialize_field("project_id", project_id)?;
+        }
+        wire.serialize_field("effective", &self.effective)?;
+        wire.serialize_field("sources", &self.source_layers().collect::<BTreeMap<_, _>>())?;
+        wire.serialize_field("layers", &self.layers)?;
+        wire.serialize_field("status", &self.status)?;
+        wire.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ConfigView {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "ConfigView")]
+        struct Wire {
+            generation: u64,
+            attempt: Option<u64>,
+            project_id: Option<String>,
+            effective: Value,
+            sources: BTreeMap<String, ConfigLayer>,
+            layers: Vec<ConfigLayerSnapshot>,
+            status: ConfigStatus,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let mut view = Self::new(
+            wire.generation,
+            wire.effective,
+            BTreeMap::new(),
+            wire.layers,
+            wire.status,
+        );
+        view.attempt = wire.attempt;
+        view.project_id = wire.project_id;
+        for (pointer, layer) in wire.sources {
+            if let Some(known) = layer.known_layer() {
+                view.sources.insert(pointer, known);
+            } else {
+                view.unknown_sources.insert(pointer, layer);
+            }
+        }
+        Ok(view)
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.14
+
+- Allow decoded settings views to retain unknown source names through `ConfigView::source_layers()`. The SDK still refuses to apply a view with an unrecognized source or pass it to a review hook.
+
 ## 0.52.13
 
 - Expose the daemon-reported `ConnectionFacts::dev_build()` as advisory diagnostics. Its presence does not grant trust, and older replies can omit it.

@@ -125,7 +125,8 @@ export interface ConfigView {
   attempt?: number;
   project_id?: string;
   effective: unknown;
-  sources: Record<string, string>;
+  /** Source names are open, just like snapshot layer names. */
+  sources: Record<string, ConfigLayerSnapshot["layer"]>;
   layers: ConfigLayerSnapshot[];
   status: string;
 }
@@ -274,7 +275,7 @@ function snapshots(value: unknown): ConfigLayerSnapshot[] {
   });
 }
 
-function view(value: unknown): ConfigView {
+export function decodeConfigView(value: unknown): ConfigView {
   const body = record(value);
   integer(body.generation);
   if (body.attempt !== undefined) integer(body.attempt);
@@ -380,7 +381,7 @@ export class ModuleConfig {
     if (request.op !== "config.review") throw new Error("invalid config review op");
     integer(request.base_generation);
     const inputs = snapshots(request.layers);
-    const base = request.base === null ? undefined : view(request.base);
+    const base = request.base === null ? undefined : decodeConfigView(request.base);
     const unknown = inputs.find((layer) => !layers.has(layer.layer))?.layer ?? (base && unknownView(base));
     if (unknown !== undefined) {
       const projects = new Set([base?.project_id, ...inputs.map((layer) => layer.project_id)].filter((id) => id !== undefined));
@@ -403,7 +404,7 @@ export class ModuleConfig {
     try {
       const gated = this.transport.capabilities().includes("config.gate");
       if (!gated && projectId === undefined) {
-        const files = view(await this.options.readFiles());
+        const files = decodeConfigView(await this.options.readFiles());
         if (!this.live(epoch)) return;
         const result = await this.options.apply(files);
         if (!this.live(epoch)) return;
@@ -433,8 +434,8 @@ export class ModuleConfig {
         if (raw.plan_digest !== undefined && typeof raw.plan_digest !== "string") throw new Error("invalid declaration plan digest");
         marker = raw.plan_digest === undefined ? {} : { plan_digest: raw.plan_digest };
       }
-      const active = reply.active === null ? undefined : immutable({ ...view(reply.active), declaration_pending: marker });
-      const pending = reply.pending === undefined ? undefined : immutable(view(reply.pending));
+      const active = reply.active === null ? undefined : immutable({ ...decodeConfigView(reply.active), declaration_pending: marker });
+      const pending = reply.pending === undefined ? undefined : immutable(decodeConfigView(reply.pending));
       if ((active && active.project_id !== projectId) || (pending && pending.project_id !== projectId)) {
         throw new Error("config.get returned another project");
       }

@@ -260,6 +260,25 @@ async fn declared(rig: &mut Rig) {
 }
 
 #[tokio::test]
+async fn config_sdk_decodes_but_does_not_apply_an_unknown_source() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    declared(&mut rig).await;
+    let request = rig.request(CONFIG_GET_OP).await;
+    rig.ok(
+        request,
+        json!({"op":"config.get", "active": {
+            "generation":3, "effective":{"limit":10}, "sources":{"/limit":"future_site"},
+            "layers":[], "status":"active"
+        }}),
+    )
+    .await;
+    assert!(matches!(seen(&mut rx).await, Seen::Error(message)
+        if message == "config.get returned an unknown status or layer"));
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn config_sdk_declared_problems_survive_refused_get() {
     let (handler, mut rx) = sample();
     let (mut rig, _) = Rig::new(handler, true).await;

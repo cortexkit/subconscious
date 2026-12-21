@@ -923,8 +923,11 @@ and a `workspace_id` or member `project_id`, or names `layer: "project"` and
 if some projects read the physical file as a project layer. Stamped edits start
 from approved bytes. They neither adopt nor overwrite a separate, unapproved
 disk change. The daemon computes each candidate `(module_id, project_id)` view
-from its ordered layers and checks the module's `config.review` reply against
-it. Project review snapshots carry `project_id`, including during the first
+from its ordered layers, and builds the list of changed fields itself. The
+module's `config.review` reply decides only whether to refuse: any entry in
+`refusals` stops the plan. The daemon ignores the reply's `fields`, so a module
+may send an empty list (from daemon 0.68.24; an older daemon refuses the plan as
+`module_review_invalid` unless `fields` equals its own list). Project review snapshots carry `project_id`, including during the first
 review when `base` is `null`; the workspace snapshot also carries `workspace_id`.
 The plan binds exactly the changed tuples, including ones whose layer bytes or
 cutoffs change without an effective field delta.
@@ -1961,7 +1964,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | --- | --- | --- |
 | `route.bind` | Request | Bind a client route to a module channel. Carries `route_channel`, `epoch`, `target`, `identity`, the daemon-stamped `principal`, `consumer_capabilities`, `role_versions`, `admission_facts`, the scope stamp and the call mode. Success is an empty `route.bind` reply; a refusal is an `ERROR`, whose code and message reach the opener unchanged (test `route_open_module_rejection_uses_daemon_counter_key` (`crates/subc-daemon/src/control/control_tests.rs`)). |
 | `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics` and `summary` (one plain sentence for people; the daemon drops one that breaks the rule in [module-surface.md](module-surface.md#5-health)). Sent only to modules that declared the op in HELLO `control_ops`. |
-| `config.review` | Request | Review a candidate settings tuple against its approved view. The daemon checks the returned fields before including the tuple in a plan. |
+| `config.review` | Request | Review a candidate settings tuple against its approved view. Return `refusals` for values the module can't accept; the daemon ignores the returned `fields`. |
 | `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route (`presence-request/v1`), or, with `any_device: true`, on any eligible paired device (`presence-request-any/v1`). Sent only to the ready `callosum` registration with that catalog capability. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
 | `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |

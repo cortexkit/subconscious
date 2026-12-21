@@ -322,9 +322,11 @@ impl ConfigReviewRefusal {
     }
 }
 
-/// Normalized old/new values, sources and apply kinds for every field, including
-/// unchanged values whose source changed. Any refusal prevents approval; the
-/// daemon validates this reply against the schema and supplied immutable base.
+/// The module's verdict on a settings change. Any refusal prevents approval.
+///
+/// The daemon lists the changed fields itself and, from subc-daemon 0.68.24,
+/// ignores `fields`. An older daemon refuses the plan unless `fields` equals its
+/// own list: one entry per leaf whose value or source layer changed.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigReviewReply {

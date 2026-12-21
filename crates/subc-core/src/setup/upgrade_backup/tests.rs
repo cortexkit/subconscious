@@ -865,7 +865,7 @@ fn macos_menu_upgrade_undo_restores_the_entire_bundle_and_inventory() {
     let execution = plan
         .apply(None, true, || {
             let platform = RuntimePlatform::Macos;
-            let paths = session_runtime_paths(platform, &root.join("bin"), &root);
+            let paths = session_runtime_paths(platform, &root.join("bin"), &root).unwrap();
             let mut recovery = SystemRecovery {
                 module_control: None,
                 lifecycle: Default::default(),

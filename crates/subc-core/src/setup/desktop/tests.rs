@@ -463,7 +463,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             RuntimePlatform::Linux,
             &data.join("bin"),
             &crate::setup::user_home().unwrap(),
-        );
+        )
+        .unwrap();
         fs::create_dir_all(runtime.definition.parent().unwrap()).unwrap();
         fs::write(
             &runtime.definition,

@@ -161,11 +161,11 @@ impl SystemUpgradeBackend {
             .parent()
             .ok_or("installer manifest has no parent")?;
         let platform = super::super::runtime::RuntimePlatform::current();
-        Ok(super::super::runtime::session_runtime_paths(
+        super::super::runtime::session_runtime_paths(
             platform,
             &root.join("bin"),
             &super::super::apply::user_home()?,
-        ))
+        )
     }
 
     pub(super) fn prepare_journal_target(

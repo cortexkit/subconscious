@@ -251,7 +251,7 @@ pub(super) fn authorize_upgrade_under_hold(
         platform,
         &root.join("bin"),
         &super::apply::user_home()?,
-    );
+    )?;
     let decision = super::protected::Decision::before_upgrade(
         &root,
         platform,
@@ -347,7 +347,7 @@ fn recover_upgrade_with_control(
         platform,
         &root.join("bin"),
         &super::apply::user_home()?,
-    );
+    )?;
     let manifest = root.join("installer-manifest.json");
     let (decision, module_control) = authorization.map_or((None, None), |(decision, control)| {
         (Some(decision), Some(control))
@@ -2278,7 +2278,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             platform,
             &root.join("bin"),
             &super::apply::user_home()?,
-        );
+        )?;
         super::runtime::wait_for_service_ready(
             platform,
             &paths,

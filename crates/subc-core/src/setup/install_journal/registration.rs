@@ -655,3 +655,5 @@ fn old_unit_links(unit: &Path) -> Result<Vec<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_paths_tests;

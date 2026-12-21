@@ -120,7 +120,9 @@ removes what it wrote, leaves the old unit running and enabled, and says why.
 Setup moves only its own unit (a regular file whose contents match what it
 recorded), and a move that stops part way is finished by the next `ck setup`.
 
-On Windows the setup-owned XML remains at `%USERPROFILE%\cortexkit-subc-daemon.xml`.
+On Windows, new installations keep the task XML at
+`%LOCALAPPDATA%\cortexkit\cortexkit-subc-daemon.xml`. Older installations keep
+using the file where setup registered it, at `%USERPROFILE%\cortexkit-subc-daemon.xml`.
 Setup verifies that file against its inventory before comparing the registered
 task's behavioral fields: command, arguments, working directory, principal,
 logon type, run level, triggers, restart policy and explicit non-default settings.

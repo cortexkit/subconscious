@@ -139,11 +139,8 @@ impl Host for SystemHost<'_> {
 
     fn daemon_path(&self) -> Result<PathBuf, String> {
         let platform = RuntimePlatform::current();
-        let paths = runtime::session_runtime_paths(
-            platform,
-            &self.0.root.join("bin"),
-            &setup::user_home()?,
-        );
+        let paths =
+            runtime::runtime_paths(platform, &self.0.root.join("bin"), &setup::user_home()?);
         Ok(paths.daemon)
     }
 

@@ -80,6 +80,8 @@ hand-made bus instead of taking it over. See the
 the bus. Setup prints proposed configuration changes and does not overwrite
 user-owned settings; it can repair entries for a bus it already manages.
 
+The license texts of the open-source software inside each program are in `<data>/licenses`, one file per download.
+
 After the vault and local bus are running, interactive `ck setup` asks whether
 this is your first CortexKit computer. The bootstrap installers leave that
 choice to setup. Unattended setup makes this computer its own hub if it has no

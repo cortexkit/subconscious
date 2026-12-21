@@ -770,6 +770,11 @@ impl SetupBackend {
                     .remove(&path)?;
                 #[cfg(feature = "test-support")]
                 crate::setup::install_journal::crash_hook("removal-file-removed");
+                super::super::release_notices::remove_for_program(
+                    &mut self.inventory,
+                    component,
+                    &path,
+                )?;
                 for (kind, owned) in components::OWNED_BINARY_KINDS.into_iter().zip(owned) {
                     if owned {
                         self.inventory.remove_owned_path(kind, &path);

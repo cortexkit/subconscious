@@ -4,6 +4,7 @@
 
 - Add a private staged form of the in-place service upgrade for macOS and Linux, driven by a parent program over stdin and stdout. It asks for approval before any file is replaced, sends at most one commit, and reports an unclear outcome as unknown instead of as a failure. `ck daemon upgrade --in-place` is unchanged.
 - Add `ck config fleet [<module>]` to show settings for all computers, the values and sources this computer uses, and the states of records stored here. This command makes no changes.
+- `ck setup` and `ck upgrade` keep the open-source license notices shipped with each program. Undoing an upgrade restores the notices for the version you return to.
 
 ## 0.25.8
 

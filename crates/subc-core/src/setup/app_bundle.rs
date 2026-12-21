@@ -59,6 +59,27 @@ impl AppBundle {
         extracted.join(self.name()).join(self.executable_path())
     }
 
+    pub(super) fn validate_executable(candidate: &Path) -> Result<(), String> {
+        // Signed bundles arrive ready to run; opening the image checks its
+        // type without changing the executable's archived permissions.
+        subc_os::open_regular_nofollow(candidate)
+            .map(drop)
+            .map_err(|error| format!("invalid app executable {}: {error}", candidate.display()))
+    }
+
+    pub(super) fn read_notices(self, extracted: &Path) -> Result<Option<String>, String> {
+        use super::release_notices;
+
+        let mut path = extracted.to_owned();
+        for directory in [self.name(), "Contents", "Resources"] {
+            path.push(directory);
+            if !release_notices::directory_exists(&path)? {
+                return Ok(None);
+            }
+        }
+        release_notices::read_file(&path.join(release_notices::NAME))
+    }
+
     pub(super) fn destination(self, binary_home: &Path) -> PathBuf {
         match self {
             Self::Daemon => daemon_bundle::executable(binary_home),

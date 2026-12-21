@@ -13,6 +13,10 @@ const STORE_MODULE: &str = "magic-context";
 const STORE_MODULE: &str = "claustrum";
 const COMPANION: &str = "ck-script-runner-python";
 const NOW: u64 = 1_704_067_200_000;
+const NOTICES: &str = "THIRD-PARTY-NOTICES.md";
+const OLD_NOTICE: &str = "License text for the original program.";
+const NEW_NOTICE: &str = "License text for the replacement program.";
+const COMPANION_NOTICE: &str = "License text for the new companion.";
 
 fn install_root(fixture: &UpgradeFixture) -> PathBuf {
     // Join cortexkit to the data home just as setup does. The Windows task
@@ -46,12 +50,13 @@ fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Comm
     command
 }
 
-fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
+fn release(base: &str, upgraded: bool, with_notice: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
     let mut release = current_upgrade_index(base);
     // Setup installed the CortexKit account program, so upgrade needs its release.
     release.0["components"]["account"] =
         account_fixture_release(base, &mut release.1, &host_target());
     let stores = json!({"state.sqlite": if upgraded { 2 } else { 1 }});
+    let notice = if upgraded { NEW_NOTICE } else { OLD_NOTICE };
     #[cfg(unix)]
     {
         let version = if upgraded {
@@ -60,7 +65,11 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
             "ck-mc-alpha.22464bf2"
         };
         let mc = format!("#!/bin/sh\nif [ \"$1\" = open-store ]; then exec 3< \"$2\"; exit $?; fi\necho 'ck-mc {version}'\n");
-        let archive = stored_zip(&[(STORE_PROGRAM, mc.as_bytes())]);
+        let mut files = vec![(STORE_PROGRAM, mc.as_bytes())];
+        if with_notice {
+            files.push((NOTICES, notice.as_bytes()));
+        }
+        let archive = stored_zip(&files);
         release.0["components"]["mc"] = index_component(
             version,
             None,
@@ -84,7 +93,12 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
         // of the installed vault instead so the test still exercises a signed
         // artifact and its owning module's store format change.
         let auth = tagged_vault_fixture("undo-auth-upgrade");
-        let archive = stored_zip(&[(&platform_binary(STORE_PROGRAM), &auth)]);
+        let program = platform_binary(STORE_PROGRAM);
+        let mut files = vec![(program.as_str(), auth.as_slice())];
+        if with_notice {
+            files.push((NOTICES, notice.as_bytes()));
+        }
+        let archive = stored_zip(&files);
         let vault = &mut release.0["components"][STORE_MODULE];
         vault["assets"][host_target()][STORE_PROGRAM] = fixture_asset(
             format!("{base}/auth.zip"),
@@ -103,7 +117,10 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
         let companion = b"#!/bin/sh\necho 'ck-script-runner-python 0.1.0'\n".to_vec();
         #[cfg(windows)]
         let companion = tagged_vault_fixture("python-runner");
-        let archive = stored_zip(&[(&platform_binary(COMPANION), &companion)]);
+        let archive = stored_zip(&[
+            (&platform_binary(COMPANION), &companion),
+            (NOTICES, COMPANION_NOTICE.as_bytes()),
+        ]);
         core.insert(
             COMPANION.into(),
             fixture_asset(
@@ -206,15 +223,20 @@ fn contents(connection: &Connection) -> (Vec<String>, Vec<(i64, String)>) {
 
 #[test]
 fn upgrade_undo_restores_a_signed_update_and_leaves_the_rest_of_the_install_unchanged() {
-    signed_upgrade_round_trip(false);
+    signed_upgrade_round_trip(false, true);
 }
 
 #[test]
 fn upgrade_undo_resumes_a_signed_update_after_ck_exits_mid_restore() {
-    signed_upgrade_round_trip(true);
+    signed_upgrade_round_trip(true, true);
 }
 
-fn signed_upgrade_round_trip(interrupt: bool) {
+#[test]
+fn release_notices_upgrade_to_an_archive_without_notices_removes_stale_text() {
+    signed_upgrade_round_trip(false, false);
+}
+
+fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
     #[cfg(target_os = "macos")]
     let fixture = {
         // Setup sees its executable through /private/var, even when the temp
@@ -231,6 +253,12 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let manifest = root.join("installer-manifest.json");
     let companion = root.join("bin").join(platform_binary(COMPANION));
     let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
+    let store_component = if cfg!(windows) { "claustrum" } else { "mc" };
+    let notice = root
+        .join("licenses")
+        .join(store_component)
+        .join(format!("{STORE_PROGRAM}.md"));
+    let companion_notice = root.join("licenses/core").join(format!("{COMPANION}.md"));
     let ck = root.join("bin").join(platform_binary("ck"));
     common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
     let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
@@ -242,10 +270,19 @@ fn signed_upgrade_round_trip(interrupt: bool) {
 
     #[cfg(unix)]
     {
-        let old = serve_signed_index(|base| release(base, false));
+        let old = serve_signed_index(|base| release(base, false, true));
         let setup = command(&fixture, &old, &["setup", "mc"]).output().unwrap();
         assert_exit(&setup, 0);
+        assert!(!text(&setup.stdout).contains(OLD_NOTICE));
+        assert!(!text(&setup.stderr).contains(OLD_NOTICE));
     }
+    #[cfg(windows)]
+    {
+        fs::create_dir_all(notice.parent().unwrap()).unwrap();
+        fs::write(&notice, OLD_NOTICE).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&notice).unwrap(), OLD_NOTICE);
+    assert!(!companion_notice.exists());
     // Setup needs the current core, but the install we upgrade from predates
     // the optional Python runner.
     fs::remove_file(&companion).unwrap();
@@ -289,7 +326,7 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let expected = contents(&writer);
     let mut expected_after_undo = installation(&fixture, &root, Some(&db));
 
-    let new = serve_signed_index(|base| release(base, true));
+    let new = serve_signed_index(|base| release(base, true, upgrade_has_notice));
     let upgrade = command(&fixture, &new, &["upgrade", "--backup"])
         .output()
         .unwrap();
@@ -302,6 +339,18 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         text(&upgrade.stderr),
     );
     assert!(companion.is_file(), "N+1 must place a new companion");
+    if upgrade_has_notice {
+        assert_eq!(fs::read_to_string(&notice).unwrap(), NEW_NOTICE);
+    } else {
+        assert!(
+            !notice.exists(),
+            "replacing an asset must remove stale notices"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&companion_notice).unwrap(),
+        COMPANION_NOTICE
+    );
     let directories = update_directories(&root);
     assert_eq!(directories.len(), 1);
     let directory = &directories[0];
@@ -367,6 +416,15 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         .output()
         .unwrap();
     assert_exit(&undone, 0);
+    assert_eq!(
+        fs::read_to_string(&notice).unwrap(),
+        OLD_NOTICE,
+        "undo must restore the previous notices"
+    );
+    assert!(
+        !companion_notice.exists(),
+        "undo must remove notices absent before the upgrade"
+    );
     let stderr = text(&undone.stderr);
     assert!(
         stderr.starts_with(

@@ -847,8 +847,10 @@ impl Journal {
                 )?);
             }
         }
+        let mut recording_update = false;
         if let Some(id) = self.state.id.as_deref() {
             crate::window::upgrade_recording::record(|recording| {
+                recording_update = true;
                 recording.complete_transaction(
                     id,
                     outcome == Outcome::Committed,
@@ -856,6 +858,15 @@ impl Journal {
                 )
             })
             .map_err(|error| CleanupRefusal::at(&self.path, error))?;
+        }
+        // Upgrade undo needs the original parent in order to restore a removed file.
+        if !recording_update || outcome == Outcome::Undone {
+            let root = self.path.parent().expect("journal is beside the manifest");
+            for step in &self.state.steps {
+                if matches!(step.action, Action::File(_)) {
+                    super::release_notices::prune_for_path(root, &step.target);
+                }
+            }
         }
         if !busy.is_empty() {
             let path = self.path.clone();

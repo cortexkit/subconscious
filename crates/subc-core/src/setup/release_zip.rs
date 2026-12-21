@@ -1,15 +1,20 @@
 //! Extract regular release ZIPs into an isolated staging workspace.
 
+use super::release_notices;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
-pub(super) fn extract(archive: &Path, staging: &Path, binary: &str) -> Result<(), String> {
+pub(super) fn extract(
+    archive: &Path,
+    staging: &Path,
+    binary: &str,
+) -> Result<Option<String>, String> {
     extract_selected(archive, staging, binary, |_, _| Ok(true))
 }
 
@@ -18,7 +23,7 @@ pub(in crate::setup) fn extract_selected(
     staging: &Path,
     binary: &str,
     select: impl FnMut(&str, bool) -> io::Result<bool>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     super::file_modes::create_private_directory(staging)?;
     extract_entries(archive, staging, binary, select).map_err(|error| error.to_string())
 }
@@ -28,8 +33,9 @@ fn extract_entries(
     staging: &Path,
     binary: &str,
     mut select: impl FnMut(&str, bool) -> io::Result<bool>,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     let mut archive = zip::ZipArchive::new(File::open(archive)?)?;
+    let mut notices = None;
     let mut parents = fs::DirBuilder::new();
     parents.recursive(true);
     #[cfg(unix)]
@@ -55,6 +61,14 @@ fn extract_entries(
         }
 
         let path = staging.join(&relative);
+        if relative == Path::new(release_notices::NAME) {
+            let text = release_notices::read_entry(entry)?;
+            // Reserve the archive path as for other files, so an alias or a
+            // child entry still conflicts with it instead of being accepted.
+            File::create_new(&path)?.write_all(text.as_bytes())?;
+            notices = Some(text);
+            continue;
+        }
         if entry.is_dir() {
             if entry.size() != 0 {
                 return Err(invalid(format!("directory entry {name:?} has contents")));
@@ -103,7 +117,7 @@ fn extract_entries(
     }
     #[cfg(not(unix))]
     let _ = binary;
-    Ok(())
+    Ok(notices)
 }
 
 fn invalid(message: String) -> io::Error {
@@ -114,11 +128,10 @@ fn invalid(message: String) -> io::Error {
 mod tests {
     use super::*;
     use cortexkit_test_support::ScratchDir;
-    use std::io::Write as _;
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     #[test]
-    fn release_zip_extracts_into_paths_with_apostrophes() {
+    fn release_notices_old_zip_with_extra_root_file_extracts_into_paths_with_apostrophes() {
         let temp = ScratchDir::new("release-zip-apostrophe");
         let archive = temp.join("O'Neil archive.zip");
         let staging = temp.join("O'Neil staging");
@@ -126,12 +139,19 @@ mod tests {
         zip.start_file("ck-executable", SimpleFileOptions::default())
             .unwrap();
         zip.write_all(b"release payload").unwrap();
+        zip.start_file("other.txt", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"an ordinary extra root file").unwrap();
         zip.finish().unwrap();
 
-        extract(&archive, &staging, "ck-executable").unwrap();
+        assert_eq!(extract(&archive, &staging, "ck-executable").unwrap(), None);
         assert_eq!(
             fs::read(staging.join("ck-executable")).unwrap(),
             b"release payload"
+        );
+        assert_eq!(
+            fs::read(staging.join("other.txt")).unwrap(),
+            b"an ordinary extra root file"
         );
     }
 }

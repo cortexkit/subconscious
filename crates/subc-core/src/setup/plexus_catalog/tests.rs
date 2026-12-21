@@ -29,7 +29,7 @@ fn install(path: &Path, inventory: &mut Inventory, bytes: &[u8]) -> String {
 }
 
 #[test]
-fn plexus_catalog_replaces_removed_files_and_rolls_back_with_programs() {
+fn release_notices_plexus_catalog_rolls_back_with_programs() {
     let scratch = ScratchDir::new("plexus-catalog");
     let data = fs::canonicalize(scratch.path()).unwrap();
     let path = path(&data);
@@ -50,11 +50,19 @@ fn plexus_catalog_replaces_removed_files_and_rolls_back_with_programs() {
         paths: &runtime::runtime_paths(platform, &data, &data),
         runner: &mut SystemCommandRunner,
     };
-    let old_zip = archive(&[("removed.jsonc", "removed"), ("updated.jsonc", "old")]);
+    let name = crate::setup::release_notices::NAME;
+    let notice = data.join("licenses/plexus/ck-plexus-catalog.md");
+    let old_zip = archive(&[
+        ("removed.jsonc", "removed"),
+        ("updated.jsonc", "old"),
+        (name, "catalog notices"),
+    ]);
     let new_zip = archive(&[("updated.jsonc", "new"), ("added.jsonc", "added")]);
     inventory.start_transaction().unwrap();
     let old_digest = install(&path, &mut inventory, &old_zip);
     inventory.commit_transaction(&mut recovery).unwrap();
+    assert_eq!(fs::read_to_string(&notice).unwrap(), "catalog notices");
+    assert!(!path.join(name).exists(), "notices are not catalog entries");
     ensure_with(&path, &mut inventory, &old_digest, |_| {
         panic!("current catalog should not download")
     })
@@ -71,12 +79,14 @@ fn plexus_catalog_replaces_removed_files_and_rolls_back_with_programs() {
         .replace(&binary, &next)
         .unwrap();
     install(&path, &mut inventory, &new_zip);
+    assert!(!notice.exists());
     assert!(!path.join("removed.jsonc").exists());
     assert_eq!(
         fs::read_to_string(path.join("updated.jsonc")).unwrap(),
         "new"
     );
     inventory.undo_transaction(&mut recovery).unwrap();
+    assert_eq!(fs::read_to_string(&notice).unwrap(), "catalog notices");
     assert_eq!(fs::read_to_string(&binary).unwrap(), "old program");
     assert_eq!(
         fs::read_to_string(path.join("removed.jsonc")).unwrap(),
@@ -92,6 +102,7 @@ fn plexus_catalog_replaces_removed_files_and_rolls_back_with_programs() {
     inventory.start_transaction().unwrap();
     let new_digest = install(&path, &mut inventory, &new_zip);
     inventory.commit_transaction(&mut recovery).unwrap();
+    assert!(!notice.parent().unwrap().exists());
     assert!(!path.join("removed.jsonc").exists());
     assert_eq!(
         fs::read_to_string(path.join("added.jsonc")).unwrap(),

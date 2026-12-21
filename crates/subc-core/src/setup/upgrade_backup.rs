@@ -256,6 +256,11 @@ pub(super) fn plan_backup_at(
         }
         backup.names.insert(target.component.to_string());
         backup.plan_binary(found, platform)?;
+        backup.file(
+            super::release_notices::path(&backup.root, target.component, target.label())?,
+            false,
+            false,
+        );
         #[cfg(target_os = "linux")]
         if target.component == super::model::Component::AlfonsoDesktop {
             for path in super::desktop::helper_paths(&found.destination) {
@@ -308,6 +313,15 @@ pub(super) fn plan_backup_at(
             UpgradeOperation::RefreshPlexusCatalog { .. } => {
                 backup.names.insert("Plexus".into());
                 backup.file(super::plexus_catalog::path(&backup.root), true, false);
+                backup.file(
+                    super::release_notices::path(
+                        &backup.root,
+                        super::model::Component::Plexus,
+                        super::plexus_catalog::ASSET,
+                    )?,
+                    false,
+                    false,
+                );
             }
             UpgradeOperation::RestartDaemonViaServiceManager { .. } => {
                 let platform = super::runtime::RuntimePlatform::current();

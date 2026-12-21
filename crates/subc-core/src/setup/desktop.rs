@@ -90,10 +90,19 @@ pub(super) fn install(
                 return Err(super::text::unowned_binary_refusal(&app));
             }
         } else {
-            inventory
+            let notices_path = super::release_notices::path(
+                inventory
+                    .manifest()
+                    .parent()
+                    .ok_or("installer manifest has no parent")?,
+                component,
+                LINUX_APP_ID,
+            )?;
+            let transaction = inventory
                 .transaction()
-                .ok_or("Alfonso Desktop placement requires an install transaction")?
-                .replace(&app, &fetched.candidate)?;
+                .ok_or("Alfonso Desktop placement requires an install transaction")?;
+            transaction.replace(&app, &fetched.candidate)?;
+            super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
         }
         place_helpers(inventory, &app, &fetched.candidate)?;
         fault("placement")?;

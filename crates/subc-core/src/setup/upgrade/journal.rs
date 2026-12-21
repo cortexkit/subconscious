@@ -280,6 +280,14 @@ impl SystemUpgradeBackend {
         {
             kind.check_destination(&new_destination, &self.inventory)?;
         }
+        let notices_path = super::super::release_notices::path(
+            self.inventory
+                .manifest()
+                .parent()
+                .ok_or("installer manifest has no parent")?,
+            target.component,
+            target.label(),
+        )?;
         let transaction = self
             .inventory
             .transaction()
@@ -306,6 +314,11 @@ impl SystemUpgradeBackend {
             }
             (None, _) => transaction.replace(destination, &prepared.candidate)?,
         }
+        super::super::release_notices::place(
+            transaction,
+            &notices_path,
+            prepared.notices.as_deref(),
+        )?;
         if let Some(bundle) = &prepared.cuda_bundle {
             bundle.place(destination, &prepared.candidate, &mut self.inventory)?;
         }
@@ -507,7 +520,8 @@ impl SystemUpgradeBackend {
         if self.platform != AlphaTarget::DarwinArm64 {
             return Ok(());
         }
-        self.retire_owned_bin_file("ck-subc")
+        // The daemon is still installed, now as an app bundle.
+        self.retire_owned_bin_file("ck-subc", None)
     }
 
     pub(super) fn retire_unlisted_optional_companions(
@@ -524,13 +538,17 @@ impl SystemUpgradeBackend {
                 .and_then(|entry| entry.assets.get(self.platform.label()))
                 .is_some_and(|assets| assets.contains_key(binary));
             if !listed {
-                self.retire_owned_bin_file(binary)?;
+                self.retire_owned_bin_file(binary, Some(component))?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn retire_owned_bin_file(&mut self, binary: &str) -> Result<(), String> {
+    pub(super) fn retire_owned_bin_file(
+        &mut self,
+        binary: &str,
+        component: Option<Component>,
+    ) -> Result<(), String> {
         let root = self
             .inventory
             .manifest()
@@ -554,6 +572,9 @@ impl SystemUpgradeBackend {
                         .transaction()
                         .ok_or("legacy retirement has no install transaction")?
                         .remove(&path)?;
+                }
+                if let Some(component) = component {
+                    super::super::release_notices::remove(&mut self.inventory, component, binary)?;
                 }
                 self.inventory.remove_owned_path(kind, &path);
             }
@@ -596,7 +617,9 @@ mod retirement_tests {
         backend.inventory.save().unwrap();
 
         backend.inventory.start_transaction().unwrap();
-        backend.retire_owned_bin_file("ck-synapse-opctl").unwrap();
+        backend
+            .retire_owned_bin_file("ck-synapse-opctl", Some(Component::Synapse))
+            .unwrap();
         assert!(!managed.exists());
         backend
             .inventory

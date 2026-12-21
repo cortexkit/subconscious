@@ -93,6 +93,9 @@ pub(super) fn place(
     archive_sha256: String,
     version: String,
 ) -> Result<(), String> {
+    let notices = crate::setup::release_notices::read_file(
+        &source.with_file_name(crate::setup::release_notices::NAME),
+    )?;
     let manifest = root.join("installer-manifest.json");
     let _lock = InstallHold::take(
         &manifest,
@@ -192,6 +195,11 @@ pub(super) fn place(
             ));
         }
     }
+    // The bootstrap handover journals just the executable. Publish the notices
+    // first so a notice write failure cannot leave a newly placed executable.
+    let notices_path =
+        crate::setup::release_notices::path(root, crate::setup::model::Component::Core, "ck")?;
+    crate::setup::release_notices::write_unjournaled(&notices_path, notices.as_deref())?;
     let mut journal = Journal::create(&manifest)?;
     files::bootstrap(&mut journal, &target, source, archive_sha256, version)?;
     crate::setup::presentation::notice(format!(
@@ -421,6 +429,35 @@ fn check_file(step: &Step) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notices_bootstrap_refuses_an_unwritable_copy_before_placing_ck() {
+        let scratch = cortexkit_test_support::ScratchDir::new("bootstrap-notices");
+        let root = fs::canonicalize(scratch.path()).unwrap();
+        let source = root.join("archive/ck");
+        fs::create_dir(source.parent().unwrap()).unwrap();
+        fs::write(&source, "downloaded executable").unwrap();
+        let source_notice = source.with_file_name(crate::setup::release_notices::NAME);
+        fs::write(&source_notice, "bootstrap notices").unwrap();
+        let target_notice = root.join("licenses/core/ck.md");
+        fs::create_dir_all(&target_notice).unwrap();
+
+        let install = || place(&root, &source, "c".repeat(64), "1.2.3".into());
+        assert!(install().unwrap_err().contains("could not write"));
+        assert!(!destination(&root).exists());
+        assert!(!Journal::exists(&root.join("installer-manifest.json")).unwrap());
+
+        fs::remove_dir(&target_notice).unwrap();
+        install().unwrap();
+        assert_eq!(
+            fs::read_to_string(&target_notice).unwrap(),
+            "bootstrap notices"
+        );
+        assert_eq!(
+            fs::read_to_string(destination(&root)).unwrap(),
+            "downloaded executable"
+        );
+    }
 
     #[test]
     fn handover_updates_an_already_managed_executable_only_at_commit() {

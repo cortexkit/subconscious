@@ -50,7 +50,10 @@ pub(in crate::setup) struct Bundle {
 }
 
 impl Bundle {
-    pub(in crate::setup) fn extract(archive: &Path, staging: &Path) -> Result<Self, String> {
+    pub(in crate::setup) fn extract(
+        archive: &Path,
+        staging: &Path,
+    ) -> Result<(Self, Option<String>), String> {
         let manifest = read_manifest(archive).map_err(|error| error.to_string())?;
         if manifest.schema != 1 {
             return Err(format!(
@@ -76,7 +79,10 @@ impl Bundle {
 
         let mut selected = BTreeSet::new();
         let mut licenses = Vec::new();
-        release_zip::extract_selected(archive, staging, EXE, |name, directory| {
+        let notices = release_zip::extract_selected(archive, staging, EXE, |name, directory| {
+            if Path::new(name) == Path::new(crate::setup::release_notices::NAME) {
+                return Ok(true);
+            }
             let license = name.starts_with("licenses/");
             if name != EXE && !sidecars.contains_key(name) && !license {
                 return Ok(false);
@@ -107,7 +113,7 @@ impl Bundle {
                 .ok_or_else(|| format!("CUDA archive did not contain {name:?}"))?;
             sidecars.insert(name, digest);
         }
-        Ok(Self { sidecars })
+        Ok((Self { sidecars }, notices))
     }
 
     pub(in crate::setup) fn place(

@@ -34,6 +34,7 @@ mod plexus_catalog;
 pub mod presentation;
 mod prompt;
 pub(crate) mod release_index;
+mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;

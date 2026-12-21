@@ -350,6 +350,7 @@ pub(super) struct FetchedCandidate {
     pub(super) candidate: PathBuf,
     pub(super) archive_sha256: String,
     cuda_bundle: Option<cuda_bundle::Bundle>,
+    pub(super) notices: Option<String>,
 }
 
 impl Drop for FetchedCandidate {
@@ -473,6 +474,7 @@ impl ReleaseArtifactSource {
             candidate: PathBuf::new(),
             archive_sha256: String::new(),
             cuda_bundle: None,
+            notices: None,
         };
         let archive = fetched.temp.join(&archive_name);
         #[cfg(unix)]
@@ -521,15 +523,16 @@ impl ReleaseArtifactSource {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
             super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
+            fetched.notices = bundle.read_notices(&extracted)?;
             bundle.archive_executable(&extracted)
         } else if cuda_bundle::applies(component, self.target, binary) {
-            fetched.cuda_bundle = Some(
-                cuda_bundle::Bundle::extract(&archive, &extracted)
-                    .map_err(|error| format!("could not extract {archive_name}: {error}"))?,
-            );
+            let (cuda, notices) = cuda_bundle::Bundle::extract(&archive, &extracted)
+                .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
+            fetched.cuda_bundle = Some(cuda);
+            fetched.notices = notices;
             extracted.join(cuda_bundle::EXE)
         } else {
-            super::release_zip::extract(&archive, &extracted, &binary_name)
+            fetched.notices = super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
             extracted.join(&binary_name)
         };
@@ -538,8 +541,11 @@ impl ReleaseArtifactSource {
                 "{archive_name} did not contain {binary_name} at its archive root"
             ));
         }
-        // The binary is executed after placement whatever mode the archive gave it.
-        file_modes::set_new_file_mode(&candidate, 0o755)?;
+        if bundle.is_some() {
+            AppBundle::validate_executable(&candidate)?;
+        } else {
+            file_modes::set_new_file_mode(&candidate, 0o755)?;
+        }
         #[cfg(target_os = "linux")]
         if component == Component::AlfonsoDesktop {
             super::desktop::validate_helpers(&candidate)?;
@@ -688,6 +694,14 @@ impl ReleaseArtifactSource {
         inventory: &mut Inventory,
         repair: bool,
     ) -> Result<PlacementDigests, String> {
+        let notices_path = super::release_notices::path(
+            inventory
+                .manifest()
+                .parent()
+                .ok_or("installer manifest has no parent")?,
+            component,
+            binary,
+        )?;
         if let Some(transaction) = inventory.transaction() {
             let fetched = self.take_candidate(component, binary)?;
             #[cfg(unix)]
@@ -704,12 +718,20 @@ impl ReleaseArtifactSource {
                     staged,
                     &mut self.runner,
                 )?;
+                super::release_notices::place(
+                    transaction,
+                    &notices_path,
+                    fetched.notices.as_deref(),
+                )?;
                 return Ok(PlacementDigests {
                     binary_sha256: digest_file(destination)?,
                     archive_sha256: fetched.archive_sha256.clone(),
                 });
             }
             transaction.replace(destination, &fetched.candidate)?;
+            #[cfg(feature = "test-support")]
+            super::install_journal::crash_hook("program-placed-before-notices");
+            super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
             if let Some(bundle) = &fetched.cuda_bundle {
                 if repair {
                     bundle.repair(destination, &fetched.candidate, inventory)?;
@@ -1600,6 +1622,7 @@ fn remove_retired_optional_companions(
                 })?;
             }
         }
+        super::release_notices::remove(inventory, component, binary)?;
         for (kind, owned) in owned {
             if owned {
                 inventory.remove_owned_path(kind, &destination);

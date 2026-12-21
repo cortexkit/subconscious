@@ -435,8 +435,7 @@ fn release_reverse_request_registry(handle: RouteHandle) {
 pub struct RetryBackoff {
     pub base: Duration,
     pub cap: Duration,
-    /// Maximum reconnect attempts, including the first immediate attempt.
-    /// Route opens ignore it: `route_retry_deadline` is their only limit.
+    /// Maximum reconnect attempts, with the first. Only `route_retry_deadline` limits route opens.
     pub max_attempts: usize,
 }
 

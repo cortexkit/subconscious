@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.7
+
+- `ck quota` names the pools a provider doesn't measure, such as an enterprise plan's shared allowance, as "quota unknown (included in plan)" or "pay as you go" instead of "no limits reported" (ck-ui 0.9.40). On Windows, a refused app launch logs a process handle it could not close again (subc-os 0.1.74).
+
 ## 0.25.6
 
 - `ck` calls the computer's approval check "Verify it's you" in help, refusals and progress lines: `ck app trust` help, `ck setup operator-prompt` output, operator refusals, `ck hub join` refusals, `ck doctor --fix` ("this computer can't show the Verify it's you prompt"), `ck upgrade --undo` and the stack refusals. A check that ran but failed or went unanswered reads "<what didn't happen>. Verifying it's you didn't complete." Codes and JSON fields are unchanged. Built with subc-daemon 0.68.17, subc-presence 0.2.5, subc-config 0.2.12, subc-client-rs 0.52.11 and ck-ui 0.9.39.

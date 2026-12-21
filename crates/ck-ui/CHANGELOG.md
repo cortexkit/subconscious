@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.40
+
+- The Usage screen names the pools a provider doesn't measure, such as an enterprise plan's shared allowance: "quota unknown (included in plan)" or "pay as you go".
+
 ## 0.9.39
 
 - The pairing screens call the computer's approval check "Verify it's you", for example "Turning a switch on asks you to verify it's you." and "Waiting for you to verify it's you".

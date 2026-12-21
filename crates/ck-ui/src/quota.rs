@@ -580,6 +580,70 @@ pub fn spend_pools(entry: &Value) -> Vec<SpendPool> {
         .collect()
 }
 
+/// The lines above an account's window rows: its credit, then the pools the
+/// provider names without saying how much of them is used.
+pub fn quota_pool_lines_for_entry(entry: &Value) -> Vec<String> {
+    let mut lines = quota_spend_lines_for_entry(entry);
+    lines.extend(
+        unmetered_pools(entry)
+            .iter()
+            .map(|pool| format!("{}  {}", pool.name, pool.known())),
+    );
+    lines
+}
+
+/// A pool the provider names but doesn't measure. An enterprise plan that
+/// shares one allowance between its members reports such pools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmeteredPool {
+    pub name: String,
+    /// The plan includes an allowance, so its use is unknown rather than zero.
+    /// Every other charge is false. That covers a kind added after this build,
+    /// because a person should expect a cost rather than miss one.
+    pub included: bool,
+}
+
+impl UnmeteredPool {
+    /// What is known about the pool, as `ck quota` and the Usage screen say it.
+    pub fn known(&self) -> &'static str {
+        if self.included {
+            "quota unknown (included in plan)"
+        } else {
+            "pay as you go"
+        }
+    }
+}
+
+/// The pools in an entry's `usage.unmeteredPools`. A pool with neither a title
+/// nor an id is left out.
+pub fn unmetered_pools(entry: &Value) -> Vec<UnmeteredPool> {
+    let Some(pools) = entry
+        .get("usage")
+        .and_then(|usage| usage.get("unmeteredPools"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    pools
+        .iter()
+        .filter_map(|pool| {
+            let text = |key| {
+                pool.get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            };
+            let name = match text("title") {
+                Some(title) => title.to_string(),
+                None => format_provider_display_name(text("id")?),
+            };
+            Some(UnmeteredPool {
+                name,
+                included: text("charge") == Some("included"),
+            })
+        })
+        .collect()
+}
+
 /// A provider id as a display name: "claude-console" is "Claude Console".
 pub fn format_provider_display_name(id: &str) -> String {
     id.split(['-', '_'])
@@ -598,6 +662,33 @@ pub fn format_provider_display_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An allowance the provider doesn't measure is unknown, never 0% used and
+    /// never "no limits reported". A charge this build doesn't know reads as
+    /// one that costs money.
+    #[test]
+    fn unmeasured_pools_say_what_is_known_about_them() {
+        let entry = json!({ "usage": { "unmeteredPools": [
+            { "id": "gemini", "title": "Gemini Models", "charge": "included" },
+            { "id": "3p", "title": "Third-Party Models", "charge": "pay_as_you_go" },
+            { "id": "later-pool", "charge": "future_kind" },
+            { "charge": "included" },
+        ] } });
+        assert_eq!(
+            quota_pool_lines_for_entry(&entry),
+            [
+                "Gemini Models  quota unknown (included in plan)",
+                "Third-Party Models  pay as you go",
+                "Later Pool  pay as you go",
+            ]
+        );
+        for none in [
+            json!({ "usage": {} }),
+            json!({ "usage": { "unmeteredPools": [] } }),
+        ] {
+            assert!(quota_pool_lines_for_entry(&none).is_empty());
+        }
+    }
 
     /// Redaction replaces the email and the account id with a pseudonym taken
     /// from the account id, the same on every call, and different for the two

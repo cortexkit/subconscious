@@ -95,8 +95,8 @@ use ck_ui::quota::{
     account_identifiers, account_name, account_org, account_pseudonym, entry_error_detail,
     format_provider_display_name, mask_identifiers, parse_rfc3339_to_utc_secs, provider_id,
     quota_disconnect_kind, quota_entry_is_balance_only, quota_entry_is_connected,
-    quota_spend_lines_for_entry, quota_window_rows_for_entry, quota_window_used_percent,
-    usage_rows, QuotaDisconnectKind, USAGE_METHOD, USAGE_MODULE,
+    quota_pool_lines_for_entry, quota_window_rows_for_entry, quota_window_used_percent, usage_rows,
+    QuotaDisconnectKind, USAGE_METHOD, USAGE_MODULE,
 };
 // Helpers only the tests below use.
 #[cfg(test)]
@@ -3917,14 +3917,14 @@ fn print_quota_account(
     // period, so it gets its own line under the account header instead of a
     // progress bar. An entry with pools and no windows is HEALTHY (deepseek's
     // balance-only shape) -- "no limits reported" stays only for entries with
-    // neither pools nor windows.
-    let spend_lines = quota_spend_lines_for_entry(entry);
-    for line in &spend_lines {
+    // no pools of either kind and no windows.
+    let pool_lines = quota_pool_lines_for_entry(entry);
+    for line in &pool_lines {
         println!("      {line}");
     }
     let rows = quota_window_rows_for_entry(entry);
     if rows.is_empty() {
-        if spend_lines.is_empty() {
+        if pool_lines.is_empty() {
             println!("      {}", dim_text("no limits reported", color_enabled));
         }
         return;
@@ -6446,6 +6446,7 @@ fn reset_timestamp_display_labels_its_utc_timezone() {
 
 #[cfg(test)]
 mod tests {
+    use ck_ui::quota::quota_spend_lines_for_entry;
     use std::time::Instant;
     #[test]
     fn script_module_status_reports_runner_digest_size_and_review_without_guessing_version() {

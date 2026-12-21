@@ -151,7 +151,7 @@ impl Confinement {
         })
     }
 
-    /// Seatbelt: name each socket, because denying reads of a socket's folder
+    /// macOS: name each socket, because denying reads of a socket's folder
     /// doesn't stop a connection to it.
     #[cfg(target_os = "macos")]
     fn finish(

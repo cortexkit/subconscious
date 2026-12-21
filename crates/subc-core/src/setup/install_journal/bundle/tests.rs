@@ -36,7 +36,7 @@ impl CommandRunner for Runner {
                     stderr: String::new(),
                 })
             }
-            "codesign" | "security" => {}
+            "codesign" | "openssl" => {}
             other => panic!("unexpected command {other}"),
         }
         Ok(CommandResult {

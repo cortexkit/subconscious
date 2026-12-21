@@ -1983,7 +1983,7 @@ mod tests {
                     )
                 }
                 "/usr/libexec/PlistBuddy" => "5R5846NBPW.io.cortexkit.daemon".into(),
-                "/usr/bin/codesign" | "codesign" | "security" => String::new(),
+                "/usr/bin/codesign" | "codesign" | "openssl" => String::new(),
                 _ => return Err(format!("unexpected bundle test command {program}")),
             };
             Ok(CommandResult {

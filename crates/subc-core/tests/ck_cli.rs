@@ -2839,13 +2839,13 @@ fn write_bundle_verifier_tools(tools: &Path) {
         "#!/bin/sh\nset -eu\n[ \"$1\" = --verify ]\n[ \"$2\" = --strict ]\n[ -f \"$3/Contents/MacOS/ck-subc\" ]\n[ -f \"$3/Contents/Info.plist\" ]\n[ -f \"$3/Contents/embedded.provisionprofile\" ]\n",
     );
     write_executable(
-        &tools.join("security"),
+        &tools.join("openssl"),
         r#"#!/bin/sh
 set -eu
-[ "$1" = cms ]
-[ "$2" = -D ]
-[ "$3" = -i ]
-[ -f "$4" ]
+[ "$1" = smime ]
+[ "$2" = -verify ]
+[ "$6" = -in ]
+[ -f "$7" ]
 printf '%s\n' '<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.application-identifier</key><string>5R5846NBPW.io.cortexkit.daemon</string></dict></dict></plist>'
 "#,
     );

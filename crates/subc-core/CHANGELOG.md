@@ -3,6 +3,7 @@
 ## 0.25.8
 
 - `ck quota --redact` and rows without an email give each person on a shared ChatGPT Business plan their own label. Before, everyone on one plan had the same one (ck-ui 0.9.41).
+- On macOS, `ck setup` and `ck upgrade` no longer add certificates to your login keychain when they check the service app. Before, that step failed over SSH, where the login keychain is locked.
 
 ## 0.25.7
 

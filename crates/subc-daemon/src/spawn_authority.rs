@@ -922,7 +922,6 @@ impl SpawnAuthorityRecord {
             marked: state.alive && state.stage == MarkStage::Marked,
             origin_qualifies: origin_qualifies
                 && (state.origin != CallerOrigin::Development || state.development_daemon),
-            admitted_unstamped: state.unstamped_launch.admitted_unstamped,
             unstamped_origin_qualifies: matches!(
                 state.hello,
                 Some(FrozenHello::Channel {
@@ -1064,7 +1063,6 @@ pub(crate) struct MarkFacts {
     pub(crate) marked: bool,
     /// The program's origin qualifies on this daemon.
     pub(crate) origin_qualifies: bool,
-    pub(crate) admitted_unstamped: bool,
     /// The spawn proved its unstamped origin and its own HELLO does not host code.
     pub(crate) unstamped_origin_qualifies: bool,
     /// The spawn reported ready.

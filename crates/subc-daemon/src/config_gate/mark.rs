@@ -346,12 +346,12 @@ pub(super) fn sweep(
         if !facts.marked && !facts.unmarked {
             continue;
         }
-        if facts.admitted_unstamped {
+        let super::delivery::MarkAdmission::Stamped(admitted) = admitted else {
             if store != StoreState::Unstamped {
                 owner.mark_publisher().lower(record);
             }
             continue;
-        }
+        };
         let module = record.module_id();
         // A committed unstamp lowers the mark immediately, regardless of the
         // current launch-admission view.
@@ -370,7 +370,7 @@ pub(super) fn sweep(
                 // record or origin evidence lowers every spawn admitted under
                 // the old one, marked or not; a later spawn admitted under
                 // the new evidence earns its own mark.
-                superseded(admitted.as_ref(), view.admitted_program(module).as_ref())
+                superseded(admitted.as_deref(), view.admitted_program(module).as_ref())
                     || (facts.marked
                         && delivers_config
                         && facts.acknowledged_active != active_generation(body, module))

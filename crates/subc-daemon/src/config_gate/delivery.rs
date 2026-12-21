@@ -248,15 +248,22 @@ pub(super) struct DeliveryState {
     // Transport cleanup may precede the process-exit observation. Retain the
     // last active child's assigned generation, not an unattempted deferred one.
     last_target_attempt: HashMap<String, (u64, u64)>,
-    /// Every spawn admitted under the stamp, which carries or may still earn
+    /// Every tracked spawn that carries or may still earn
     /// the first-party mark. Unlike the rest of this state it survives
     /// `reset_for_authority_exit`, so a committed unstamp still finds the
-    /// spawns whose marks must be lowered. Each is kept with the program it
-    /// was admitted under.
+    /// spawns whose marks must be lowered.
     mark_records: Vec<(
         std::sync::Weak<crate::spawn_authority::SpawnAuthorityRecord>,
-        Option<super::admission::AdmittedProgram>,
+        MarkAdmission,
     )>,
+}
+
+// A resume is tracked under the forwarding lock, before the authority record
+// can receive its image proof. Use the admission decision from delivery itself.
+#[derive(Clone)]
+pub(super) enum MarkAdmission {
+    Unstamped,
+    Stamped(Option<std::sync::Arc<super::admission::AdmittedProgram>>),
 }
 
 impl DeliveryState {
@@ -282,17 +289,21 @@ impl DeliveryState {
             .iter()
             .any(|(known, _)| std::ptr::eq(known.as_ptr(), std::sync::Arc::as_ptr(record)))
         {
+            let admission = if spawn.admitted_unstamped {
+                MarkAdmission::Unstamped
+            } else {
+                MarkAdmission::Stamped(spawn.program.clone().map(std::sync::Arc::new))
+            };
             self.mark_records
-                .push((std::sync::Arc::downgrade(record), spawn.program.clone()));
+                .push((std::sync::Arc::downgrade(record), admission));
         }
     }
-    /// The live spawns remembered for the mark sweep, each with the program
-    /// it was admitted under; forgets dead ones.
+    /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(
         &mut self,
     ) -> Vec<(
         std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>,
-        Option<super::admission::AdmittedProgram>,
+        MarkAdmission,
     )> {
         self.mark_records
             .retain(|(record, _)| record.upgrade().is_some_and(|record| record.alive()));

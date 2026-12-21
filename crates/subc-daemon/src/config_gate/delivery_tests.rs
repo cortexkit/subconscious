@@ -149,6 +149,36 @@ fn config_delivery_unstamped_witness_uses_loaded_store_at_admission() {
     assert!(!prepared.gated());
     assert!(prepared.unstamped_at_prepare());
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let wait = super::delivery::ResumeOwnerWait {
+            until: std::time::Instant::now() + Duration::from_secs(2),
+            retry: Duration::from_millis(1),
+        };
+        let record = SpawnAuthorityRecord::new("admission-witness", 3, &spec.module_id);
+        let snapshot = owner.prepare_resume_delivery(wait).unwrap();
+        let resumed = owner
+            .lock_resume_delivery(snapshot, wait)
+            .unwrap()
+            .commit(
+                &spec.module_id,
+                &prepared,
+                tokio::time::Instant::now(),
+                Duration::ZERO,
+                Duration::ZERO,
+                record.clone(),
+            )
+            .unwrap();
+        // Force a mark sweep between resume admission and the late image proof.
+        owner.prepare_resume_delivery(wait).unwrap();
+        assert!(resumed.admitted_unstamped());
+        assert!(
+            record.mark_facts().unmarked,
+            "sweep permanently lowered a pending resume"
+        );
+        assert!(!record.mark_facts().unstamped_origin_qualifies);
+    }
+
     // Both reservations use the same ungated preparation. Only the first
     // sees an unstamped store at the point where delivery records admission.
     let reserve = |record| {

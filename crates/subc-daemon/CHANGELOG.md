@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.23
+
+- During an in-place upgrade, record how a carried module was admitted before checking its eligibility. A concurrent settings check can no longer permanently disqualify the module while its image verification is pending.
+
 ## 0.68.22
 
 - Module-control prompts, grants, and in-place daemon upgrades can also be answered as operator reviews on a marked Alfonso Desktop or through Connected Devices. The first valid decision closes the other surfaces. Existing grants and shortcuts still skip the prompt. Module names that fold to the reserved daemon name `CortexKit` use a non-reserved display fallback.

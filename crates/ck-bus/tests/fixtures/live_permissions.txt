@@ -32,6 +32,7 @@ allow delivery-authority subscribe ck.box_goldenfixture.live.cerebellum.late_res
 allow delivery-authority subscribe ck.box_goldenfixture.live.cingulate.card_settled.v1.prefrontal
 allow delivery-authority subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.plexus.plugin_access_changed.v1
+allow delivery-authority subscribe ck.box_goldenfixture.live.striatum.preferences_changed.v1
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_CORE_WORK
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_EVENT
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_INBOX
@@ -257,6 +258,7 @@ allow magic-context publish ck.box_goldenfixture.live.magic-context.>
 allow magic-context subscribe ck.box_goldenfixture.live.astrocyte.steps_committed.v1
 allow magic-context subscribe ck.box_goldenfixture.live.broca.compaction.>
 allow magic-context subscribe ck.box_goldenfixture.live.broca.run.ended.v1
+allow magic-context subscribe ck.box_goldenfixture.live.striatum.preferences_changed.v1
 allow magic-context subscribe ck.box_goldenfixture.live.thalamus-harness.compaction.>
 allow magic-context subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
 allow magic-context subscribe ck.box_goldenfixture.live.thalamus.compaction.>

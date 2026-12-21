@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.13.76
+## 0.13.77
 
 - `ck doctor` explains when a damaged account, access record, or sharing queue, or missing server files, prevents the Message Bus from working.
+- Receive saved plugin access changes on the existing coordination consumer.
+  Its live subscription and delivery position stay unchanged.
+
+## 0.13.76
+
+- Agent Coordination and Magic Context can subscribe to live routing preference
+  changes on this computer. The notification contains only a revision ID and
+  grants no access to stored events or settings.
 
 ## 0.13.75
 

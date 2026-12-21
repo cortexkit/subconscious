@@ -63,7 +63,7 @@ static DECLARED_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                     "access": {
                         "type": "string", "enum": ["full", "folders_internet", "folders_offline"],
                         "title": "Access",
-                        "description": "Whether the server runs as you or can write only to selected folders, with or without internet access. On Linux, a limited server can't list a folder that directly contains a private one, such as your home folder.",
+                        "description": "Whether the server runs as you or can write only to selected folders, with or without internet access",
                         "default": "full",
                         "x-ck-bound": "raise_only",
                         "x-ck-ordering": ["full", "folders_internet", "folders_offline"]

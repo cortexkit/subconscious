@@ -1,5 +1,8 @@
 use super::*;
-use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmReplyOutcome, AppConfirmRequest};
+use subc_control::{
+    AppBuildEntry, AppConfirmAction, AppConfirmReply, AppConfirmReplyOutcome, AppConfirmRequest,
+    AppLaunchCheck, AppTrustedReply, AppTrustedRequest,
+};
 
 /// Failure to ask the daemon to open an installed operator app.
 #[non_exhaustive]
@@ -109,6 +112,35 @@ impl RequestSend {
 }
 
 impl SubcConsumer {
+    /// Ask the daemon for an advisory check of its operator app's launch
+    /// readiness. The daemon requires an owner-local connection for this call.
+    /// The check does not launch the app, change trust, or prompt the user. Even
+    /// a ready result does not identify or authorize the current connection,
+    /// and launch still requires its own checks.
+    ///
+    /// Returns only the check, not the trusted-build list. `None` means the
+    /// daemon omitted the check or returned `unknown_control_op`; other errors
+    /// are reported to the caller.
+    pub async fn app_launch_check(&self) -> Result<Option<AppLaunchCheck>, CallError> {
+        let body = serde_json::to_vec(&AppTrustedRequest::new().with_launch_check())
+            .map_err(|err| CallError::not_sent(format!("failed to encode app.trusted: {err}")))?;
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        match self.shared.control_call(body, deadline).await? {
+            TerminalFrame::Response { body, .. } => {
+                let reply: AppTrustedReply<AppBuildEntry> =
+                    serde_json::from_slice(&body).map_err(|err| {
+                        CallError::invalid_response(format!("failed to decode app.trusted: {err}"))
+                    })?;
+                Ok(reply.launch_check)
+            }
+            TerminalFrame::Error { body, .. } if body.code == "unknown_control_op" => Ok(None),
+            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
+                "app.trusted returned StreamEnd",
+            )),
+        }
+    }
+
     /// Ask the daemon to open a known installed app. Starting it grants nothing.
     /// Future success statuses and refusal codes are preserved for the caller.
     pub async fn app_open(&self, app: &str) -> Result<subc_control::AppOpenReply, AppOpenError> {

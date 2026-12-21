@@ -113,6 +113,8 @@ mod catalog;
 use app_ops::ControlRequestKind;
 pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
 mod config_ops;
+mod connection_facts;
+pub use connection_facts::ConnectionFacts;
 mod supervisor_ops;
 mod updates;
 use catalog::decode_route_open_response;
@@ -952,28 +954,6 @@ pub struct SubcConsumer {
     shared: Arc<Shared>,
 }
 
-/// The daemon's view of this connection at the time of the query.
-/// Recognition may change after revalidation or a reconnect.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionFacts {
-    local: bool,
-    operator_app: Option<subc_protocol::peer::OperatorApp>,
-}
-
-impl ConnectionFacts {
-    /// Whether this connection arrived on the Unix socket or Windows named pipe.
-    pub fn local(&self) -> bool {
-        self.local
-    }
-
-    /// The operator app currently recognised for this connection. `route.bind`
-    /// sends it only to targets that advertise `operator-app/v1`.
-    pub fn operator_app(&self) -> Option<&subc_protocol::peer::OperatorApp> {
-        self.operator_app.as_ref()
-    }
-}
-
 /// A unary reply that keeps the reply frame's binary flag.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1612,10 +1592,7 @@ impl SubcConsumer {
                             "failed to decode connection.describe: {err}"
                         ))
                     })?;
-                Ok(Some(ConnectionFacts {
-                    local: reply.local,
-                    operator_app: reply.operator_app,
-                }))
+                Ok(Some(ConnectionFacts::from_reply(reply)))
             }
             // The client-control dispatcher uses this exact code for unknown ops.
             TerminalFrame::Error { body, .. } if body.code == "unknown_control_op" => Ok(None),

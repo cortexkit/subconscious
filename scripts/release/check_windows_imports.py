@@ -43,7 +43,8 @@ def imported_modules(output):
 
 def is_non_inbox_runtime(module):
     name = module.lower()
-    # The retail UCRT and its API sets ship with Windows; the debug UCRT does not.
+    # The release build of the Universal C Runtime (UCRT) and its API sets ships
+    # with Windows; the debug build does not.
     return name == "ucrtbased.dll" or (
         name not in INBOX_VC_NAMES and VC_RUNTIME.fullmatch(name) is not None
     )

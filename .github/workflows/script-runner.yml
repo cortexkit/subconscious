@@ -2,7 +2,7 @@ name: Script runner
 
 on:
   push:
-    branches: [master, "train/**"]
+    branches: [master]
     paths: ["clients/script-runner/**", "clients/subc-client/**", "clients/subc-registration-native/**", "crates/subc-os/**", "Cargo.lock", ".github/workflows/script-runner.yml"]
   pull_request:
     paths: ["clients/script-runner/**", "clients/subc-client/**", "clients/subc-registration-native/**", "crates/subc-os/**", "Cargo.lock", ".github/workflows/script-runner.yml"]

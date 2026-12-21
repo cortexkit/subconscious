@@ -2,7 +2,7 @@ name: Script runner (Python)
 
 on:
   push:
-    branches: [master, "train/**"]
+    branches: [master]
     paths: ["clients/script-runner-python/**", "clients/script-runner/tests/pipe-launcher.py", "clients/script-runner/tests/script-pipe-vector.json", "scripts/release/build-script-runner-python*.sh", "scripts/release/check-glibc.sh", "scripts/release/test-check-glibc.sh", "scripts/release/macos-sign-notarize.sh", ".github/workflows/script-runner-python.yml", ".github/workflows/release.yml"]
   pull_request:
     paths: ["clients/script-runner-python/**", "clients/script-runner/tests/pipe-launcher.py", "clients/script-runner/tests/script-pipe-vector.json", "scripts/release/build-script-runner-python*.sh", "scripts/release/check-glibc.sh", "scripts/release/test-check-glibc.sh", "scripts/release/macos-sign-notarize.sh", ".github/workflows/script-runner-python.yml", ".github/workflows/release.yml"]

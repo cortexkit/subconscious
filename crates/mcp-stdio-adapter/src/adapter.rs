@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     env,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::{self, StartPreparation, StartRefusal},
+    confinement::{self, AccessChoice, Confinement, Refusal, SandboxHost},
     constants::{
         BASE_ENV_KEYS, CHILD_EARLY_EXIT_MS, DEFAULT_MAX_CHILDREN, EVICTION_GRACE_MS,
         SPAWN_ATTEMPT_BUDGET, SPAWN_INITIALIZE_BUDGET_MS, SPAWN_RETRY_COOLDOWN_MS,
@@ -279,6 +280,36 @@ impl AdapterHandler {
             user_settings: None,
             config_state: Mutex::new(None),
         }
+    }
+
+    /// Use another description of this computer for limited Access. Call it
+    /// before the handler serves anything.
+    #[doc(hidden)]
+    pub fn with_sandbox_host(mut self, host: SandboxHost) -> Self {
+        self.lifecycle_mut().confinement = Arc::new(Confinement::new(host));
+        self
+    }
+
+    /// Keep servers with limited Access from reading the daemon's connection
+    /// file, wherever the daemon put it. Call it before the handler serves
+    /// anything.
+    pub fn protecting_connection_file(mut self, path: PathBuf) -> Self {
+        Arc::get_mut(&mut self.lifecycle_mut().confinement)
+            .expect("the handler has not started serving")
+            .protect_connection_file(path);
+        self
+    }
+
+    fn lifecycle_mut(&mut self) -> &mut ChildLifecycle {
+        Arc::get_mut(&mut self.lifecycle).expect("the handler has not started serving")
+    }
+
+    /// The Access choices in the order they are offered, and why each one that
+    /// can't be used on this computer can't be. The first call may run short
+    /// checks; later calls return the remembered result until a real start
+    /// disagrees with it.
+    pub async fn access_choices(&self) -> Vec<AccessChoice> {
+        self.lifecycle.confinement.access_choices().await
     }
 
     pub fn managed(user_settings: UserSettings, resolver: Arc<dyn CredentialResolver>) -> Self {
@@ -545,6 +576,13 @@ impl ModuleHandler for AdapterHandler {
                 "migration_notice": settings.migration_notice(),
             });
         }
+        // Checking can take seconds, so the first report only starts it.
+        let confinement = &self.lifecycle.confinement;
+        let choices = confinement.known_access_choices();
+        if choices.is_none() {
+            confinement.probe_in_background();
+        }
+        metrics["access_choices"] = json!(choices);
         HealthReport {
             status: HealthStatus::Ok,
             detail: Some("stdio MCP child lifecycle metrics".to_string()),
@@ -608,6 +646,7 @@ struct ChildLifecycle {
     resolver: Arc<dyn CredentialResolver>,
     settings: LifecycleSettings,
     data_dir: PathBuf,
+    confinement: Arc<Confinement>,
     slots: Mutex<BTreeMap<String, Arc<ServerSlot>>>,
     cached_tools: Mutex<BTreeMap<(String, Option<String>), CachedTools>>,
     capacity: Arc<Semaphore>,
@@ -626,6 +665,7 @@ impl ChildLifecycle {
             resolver,
             settings,
             data_dir,
+            confinement: Arc::new(Confinement::new(SandboxHost::current())),
             slots: Mutex::new(BTreeMap::new()),
             cached_tools: Mutex::new(BTreeMap::new()),
             capacity: Arc::new(Semaphore::new(DEFAULT_MAX_CHILDREN as usize)),
@@ -873,6 +913,7 @@ impl ChildLifecycle {
             if until > now {
                 return Err(LifecycleError::SpawnFailed {
                     cause: state.last_failure_cause.unwrap_or(SpawnFailureCause::Exec),
+                    code: state.last_failure_code,
                     retry_after_ms: remaining_ms(until),
                     env_var: None,
                 });
@@ -883,41 +924,47 @@ impl ChildLifecycle {
         let preparation = match access::prepare(server, config, &self.data_dir) {
             Ok(preparation) => preparation,
             Err(refusal) => {
-                let cause = match refusal {
-                    StartRefusal::CwdOutsideFolders => SpawnFailureCause::CwdOutsideFolders,
-                    StartRefusal::AccessUnavailable => SpawnFailureCause::AccessUnavailable,
-                    StartRefusal::SandboxFailed => SpawnFailureCause::SandboxFailed,
+                let (cause, code) = match refusal {
+                    StartRefusal::CwdOutsideFolders => (SpawnFailureCause::CwdOutsideFolders, None),
+                    StartRefusal::AccessUnavailable => (
+                        SpawnFailureCause::AccessUnavailable,
+                        Some("windows_runs_as_you"),
+                    ),
+                    StartRefusal::SandboxFailed => (
+                        SpawnFailureCause::SandboxFailed,
+                        Some("temporary_folder_unusable"),
+                    ),
                 };
-                let retry_after_ms = self.record_failed_attempt(state, cause);
-                return Err(LifecycleError::SpawnFailed {
-                    cause,
-                    retry_after_ms,
-                    env_var: None,
-                });
+                return Err(self.refuse_start(server, state, cause, code));
             }
         };
         let StartPreparation {
             working_folder,
-            temporary_folder,
-            requires_launcher,
+            confined,
         } = preparation;
-        if requires_launcher {
-            // This is the single launch integration point for restricted Access.
-            // Until the launcher exists, fail closed instead of using this command.
-            let retry_after_ms =
-                self.record_failed_attempt(state, SpawnFailureCause::LauncherMissing);
-            return Err(LifecycleError::SpawnFailed {
-                cause: SpawnFailureCause::LauncherMissing,
-                retry_after_ms,
-                env_var: None,
-            });
-        }
+        let confined = match confined {
+            None => None,
+            // Limited Access has no other way to start: without the launcher
+            // the program must not run at all.
+            Some(folders) => match self.confinement.launcher() {
+                Some(launcher) => Some((folders, launcher)),
+                None => {
+                    return Err(self.refuse_start(
+                        server,
+                        state,
+                        SpawnFailureCause::LauncherMissing,
+                        None,
+                    ))
+                }
+            },
+        };
 
         let capacity = match reserved {
             Some(permit) => permit,
             None => self.reserve_capacity().await?,
         };
-        let child_env = match tokio::time::timeout_at(
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut child_env = match tokio::time::timeout_at(
             TokioInstant::from_std(deadline),
             self.construct_environment(config),
         )
@@ -930,36 +977,49 @@ impl ChildLifecycle {
                     self.record_failed_attempt(state, SpawnFailureCause::CredentialResolution);
                 return Err(LifecycleError::SpawnFailed {
                     cause: SpawnFailureCause::CredentialResolution,
+                    code: None,
                     retry_after_ms,
                     env_var: variable,
                 });
             }
         };
         let spawn_started = Instant::now();
-        let mut command = Command::new(&config.command);
-        command
-            .args(&config.args)
-            .env_clear()
-            .envs(child_env)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        if let Some(cwd) = &working_folder {
-            command.current_dir(cwd);
-        }
-        if let Some(temporary_folder) = &temporary_folder {
-            command.env("TMPDIR", temporary_folder);
-        }
-        let (mut child, tree) = match spawn_contained(&mut command).await {
+        let started = match &confined {
+            None => {
+                let mut command = Command::new(&config.command);
+                command.args(&config.args);
+                set_child_surroundings(&mut command, child_env, working_folder.as_deref());
+                spawn_contained(&mut command)
+                    .await
+                    .map_err(|_| Refusal::ProgramFailed)
+            }
+            #[cfg(unix)]
+            Some((folders, launcher)) => {
+                let started = self
+                    .start_confined(
+                        config,
+                        folders,
+                        launcher,
+                        &mut child_env,
+                        working_folder.as_deref(),
+                        deadline,
+                    )
+                    .await;
+                self.confinement.note_start(
+                    config.access,
+                    started.as_ref().map(drop).map_err(|why| *why),
+                );
+                started
+            }
+            // Preparation already refused limited Access here.
+            #[cfg(windows)]
+            Some(_) => Err(Refusal::AccessUnavailable("windows_runs_as_you")),
+        };
+        let (mut child, tree) = match started {
             Ok(child) => child,
-            Err(_) => {
-                let retry_after_ms = self.record_failed_attempt(state, SpawnFailureCause::Exec);
-                return Err(LifecycleError::SpawnFailed {
-                    cause: SpawnFailureCause::Exec,
-                    retry_after_ms,
-                    env_var: None,
-                });
+            Err(refusal) => {
+                let (cause, code) = SpawnFailureCause::for_refusal(refusal);
+                return Err(self.refuse_start(server, state, cause, code));
             }
         };
         self.metrics.spawns_total.fetch_add(1, Ordering::Relaxed);
@@ -977,7 +1037,7 @@ impl ChildLifecycle {
             initialized_at: None,
         });
 
-        if let Err(_error) = initialize_child(
+        if let Err(error) = initialize_child(
             state.session.as_mut().expect("spawn installed the child"),
             config.frame_ceiling_bytes,
             self.settings
@@ -986,7 +1046,24 @@ impl ChildLifecycle {
         )
         .await
         {
+            // A launcher that dies without naming a reason looks like a server
+            // that ended at once, except for the exit code it reserves.
+            let launcher_gave_up = confined.is_some()
+                && matches!(error, FrameReadError::Closed | FrameReadError::Io)
+                && ended_with(
+                    &mut state.session.as_mut().expect("child is installed").child,
+                    confinement::LAUNCHER_FAILED_EXIT_CODE,
+                )
+                .await;
             self.remove_session(state).await;
+            if launcher_gave_up {
+                return Err(self.refuse_start(
+                    server,
+                    state,
+                    SpawnFailureCause::SandboxFailed,
+                    Some("launcher_gave_no_reason"),
+                ));
+            }
             let _ = self.record_failed_attempt(state, SpawnFailureCause::InitializeTimeout);
             return Err(LifecycleError::InitializeFailed);
         }
@@ -1000,6 +1077,66 @@ impl ChildLifecycle {
         state.cooldown_until = None;
         state.session.as_mut().unwrap().initialized_at = Some(Instant::now());
         Ok(Some(spawn_started))
+    }
+
+    /// Start a server with limited Access through the launcher. There is no
+    /// other path: every failure here means that nothing runs.
+    #[cfg(unix)]
+    async fn start_confined(
+        &self,
+        config: &ServerConfig,
+        folders: &access::ConfinedFolders,
+        launcher: &Path,
+        environment: &mut BTreeMap<OsString, OsString>,
+        working_folder: Option<&Path>,
+        deadline: Instant,
+    ) -> Result<(Child, ProcessTree), Refusal> {
+        confinement::prepare_environment(environment)?;
+        environment.insert("TMPDIR".into(), folders.temporary.clone().into());
+        let profile = self.confinement.profile(&confinement::ServerPlaces {
+            folders: &folders.selected,
+            temporary: &folders.temporary,
+            adapter_data: &self.data_dir,
+            network_off: config.access == crate::registry::Access::FoldersOffline,
+        })?;
+        let environment = std::mem::take(environment);
+        self.confinement
+            .start(
+                launcher,
+                &config.command,
+                &config.args,
+                profile,
+                deadline.saturating_duration_since(Instant::now()),
+                |command| set_child_surroundings(command, environment, working_folder),
+            )
+            .await
+    }
+
+    /// Record a start that didn't happen. The log names only fixed codes: a
+    /// profile, command line or environment can hold private paths or secrets.
+    fn refuse_start(
+        &self,
+        server: &str,
+        state: &mut SlotState,
+        cause: SpawnFailureCause,
+        code: Option<&'static str>,
+    ) -> LifecycleError {
+        let retry_after_ms = self.record_failed_attempt(state, cause);
+        state.last_failure_code = code;
+        if cause.is_start_refusal() {
+            tracing::warn!(
+                server,
+                cause = cause.as_str(),
+                code,
+                "MCP server was not started"
+            );
+        }
+        LifecycleError::SpawnFailed {
+            cause,
+            code,
+            retry_after_ms,
+            env_var: None,
+        }
     }
 
     async fn construct_environment(
@@ -1051,6 +1188,7 @@ impl ChildLifecycle {
             .fetch_add(1, Ordering::Relaxed);
         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
         state.last_failure_cause = Some(cause);
+        state.last_failure_code = None;
         if state.consecutive_failures >= self.settings.spawn_attempt_budget {
             let until = Instant::now() + self.settings.spawn_retry_cooldown;
             state.cooldown_until = Some(until);
@@ -1247,6 +1385,7 @@ struct SlotState {
     consecutive_failures: u64,
     cooldown_until: Option<Instant>,
     last_failure_cause: Option<SpawnFailureCause>,
+    last_failure_code: Option<&'static str>,
     eviction_ttl: Duration,
     eviction_timer: Option<tokio::task::AbortHandle>,
 }
@@ -1262,7 +1401,7 @@ struct ChildSession {
     initialized_at: Option<Instant>,
 }
 
-struct ProcessTree {
+pub(crate) struct ProcessTree {
     #[cfg(unix)]
     group: rustix::process::Pid,
     #[cfg(windows)]
@@ -1270,7 +1409,16 @@ struct ProcessTree {
 }
 
 impl ProcessTree {
-    fn terminate(&self) {
+    /// The process group a child was started to lead.
+    #[cfg(unix)]
+    pub(crate) fn led_by(child: &Child) -> Self {
+        Self {
+            group: rustix::process::Pid::from_raw(child.id().expect("new child has a pid") as i32)
+                .expect("child pid is positive"),
+        }
+    }
+
+    pub(crate) fn terminate(&self) {
         #[cfg(unix)]
         let _ = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
         #[cfg(windows)]
@@ -1284,41 +1432,58 @@ impl Drop for ProcessTree {
     }
 }
 
-async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.as_std_mut().process_group(0);
+/// What every server gets, however it is started.
+fn set_child_surroundings(
+    command: &mut Command,
+    environment: BTreeMap<OsString, OsString>,
+    working_folder: Option<&Path>,
+) {
+    command
+        .env_clear()
+        .envs(environment)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(folder) = working_folder {
+        command.current_dir(folder);
     }
-    #[cfg(windows)]
-    let job = {
-        let job = subc_jobobject::JobObject::new()?;
-        subc_jobobject::suspend_on_create_async(command);
-        job
-    };
-    let child = command.spawn()?;
-    #[cfg(windows)]
-    let child = {
-        let mut child = child;
-        let contained = job.assign(&child).and_then(|()| {
-            subc_jobobject::resume_main_thread(child.id().expect("new child has a pid"))
-        });
-        if let Err(error) = contained {
-            let _ = job.terminate();
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return Err(error);
-        }
-        child
-    };
-    let tree = ProcessTree {
-        #[cfg(unix)]
-        group: rustix::process::Pid::from_raw(child.id().expect("new child has a pid") as i32)
-            .expect("child pid is positive"),
-        #[cfg(windows)]
-        job,
-    };
+}
+
+#[cfg(unix)]
+async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    command.process_group(0);
+    // Takes the lock that confined starts hold while their descriptors can be
+    // inherited, so this child never receives them.
+    let child = subc_os::child_spawn::tokio_spawn(command)?;
+    let tree = ProcessTree::led_by(&child);
     Ok((child, tree))
+}
+
+#[cfg(windows)]
+async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    let job = subc_jobobject::JobObject::new()?;
+    subc_jobobject::suspend_on_create_async(command);
+    let mut child = command.spawn()?;
+    let contained = job.assign(&child).and_then(|()| {
+        subc_jobobject::resume_main_thread(child.id().expect("new child has a pid"))
+    });
+    if let Err(error) = contained {
+        let _ = job.terminate();
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Err(error);
+    }
+    Ok((child, ProcessTree { job }))
+}
+
+/// Whether a child that closed its output also exited with `code`. The two
+/// happen together, so the wait only covers the gap between them.
+async fn ended_with(child: &mut Child, code: i32) -> bool {
+    matches!(
+        timeout(Duration::from_millis(500), child.wait()).await,
+        Ok(Ok(status)) if status.code() == Some(code)
+    )
 }
 
 /// Which member of the server's JSON-RPC response the forwarded `payload` came from.
@@ -1358,6 +1523,8 @@ struct ForwardedResponse {
 enum LifecycleError {
     SpawnFailed {
         cause: SpawnFailureCause,
+        /// What exactly refused the start, when that is known.
+        code: Option<&'static str>,
         retry_after_ms: u64,
         env_var: Option<String>,
     },
@@ -1376,6 +1543,7 @@ impl LifecycleError {
         match self {
             Self::SpawnFailed {
                 cause,
+                code,
                 retry_after_ms,
                 env_var,
             } => {
@@ -1385,6 +1553,9 @@ impl LifecycleError {
                 });
                 if cause.is_start_refusal() {
                     detail["reason"] = Value::String(cause.as_str().to_string());
+                }
+                if let Some(code) = code {
+                    detail["detail"] = Value::String(code.to_string());
                 }
                 if let Some(variable) = env_var {
                     detail["env_var"] = Value::String(variable);
@@ -1455,6 +1626,14 @@ impl SpawnFailureCause {
             Self::AccessUnavailable => "access_unavailable",
             Self::SandboxFailed => "sandbox_failed",
             Self::LauncherMissing => "launcher_missing",
+        }
+    }
+
+    fn for_refusal(refusal: Refusal) -> (Self, Option<&'static str>) {
+        match refusal {
+            Refusal::AccessUnavailable(code) => (Self::AccessUnavailable, Some(code)),
+            Refusal::SandboxFailed(code) => (Self::SandboxFailed, Some(code)),
+            Refusal::ProgramFailed => (Self::Exec, None),
         }
     }
 

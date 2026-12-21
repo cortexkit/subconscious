@@ -18,8 +18,16 @@ pub(crate) enum StartRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartPreparation {
     pub(crate) working_folder: Option<PathBuf>,
-    pub(crate) temporary_folder: Option<PathBuf>,
-    pub(crate) requires_launcher: bool,
+    /// Set only for limited Access, which must start through the launcher.
+    pub(crate) confined: Option<ConfinedFolders>,
+}
+
+/// The only places a server with limited Access may write, besides the
+/// package caches. Every path is resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfinedFolders {
+    pub(crate) selected: Vec<PathBuf>,
+    pub(crate) temporary: PathBuf,
 }
 
 pub(crate) fn prepare(
@@ -30,8 +38,7 @@ pub(crate) fn prepare(
     if config.access == Access::Full {
         return Ok(StartPreparation {
             working_folder: config.cwd.clone(),
-            temporary_folder: None,
-            requires_launcher: false,
+            confined: None,
         });
     }
 
@@ -65,8 +72,10 @@ pub(crate) fn prepare(
         let working_folder = selected_working_folder.unwrap_or_else(|| temporary_folder.clone());
         Ok(StartPreparation {
             working_folder: Some(working_folder),
-            temporary_folder: Some(temporary_folder),
-            requires_launcher: true,
+            confined: Some(ConfinedFolders {
+                selected: folders,
+                temporary: temporary_folder,
+            }),
         })
     }
 }
@@ -154,8 +163,7 @@ mod tests {
             prepared.working_folder,
             Some(PathBuf::from("relative-working-folder"))
         );
-        assert_eq!(prepared.temporary_folder, None);
-        assert!(!prepared.requires_launcher);
+        assert_eq!(prepared.confined, None);
         assert!(!data.exists());
     }
 
@@ -174,8 +182,13 @@ mod tests {
         for access in [Access::FoldersInternet, Access::FoldersOffline] {
             let prepared = prepare("server", &config(access, None, &folders), &data).unwrap();
             assert_eq!(prepared.working_folder, Some(first.canonicalize().unwrap()));
-            assert!(prepared.temporary_folder.is_some());
-            assert!(prepared.requires_launcher);
+            assert_eq!(
+                prepared.confined.unwrap().selected,
+                folders
+                    .iter()
+                    .map(|folder| folder.canonicalize().unwrap())
+                    .collect::<Vec<_>>()
+            );
 
             for cwd in [first.as_path(), nested.as_path()] {
                 let prepared =
@@ -193,7 +206,7 @@ mod tests {
         let config = config(Access::FoldersOffline, None, &[]);
 
         let first = prepare("server", &config, &data).unwrap();
-        let temporary = first.temporary_folder.clone().unwrap();
+        let temporary = first.confined.clone().unwrap().temporary;
         assert_eq!(first.working_folder, Some(temporary.clone()));
         assert_eq!(
             temporary,

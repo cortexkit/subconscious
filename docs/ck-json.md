@@ -254,7 +254,7 @@ JoinReport = {state:"review"|"applying"|"done", hub_id:string, report_digest:str
                                          renamed_to?:string, merged_into?:string}],
               projects:[{old_id:string, new_id:string, name:string, matched:boolean,
                          placement_changed:boolean}],
-              workspaces:[{workspace_id:string, merged:boolean, document_dropped:boolean}],
+              workspaces:[{workspace_id:string, merged:boolean}],
               profile_differs:boolean}
 ```
 

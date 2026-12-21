@@ -84,6 +84,27 @@ The following outputs are exceptions to the versioned JSON forms:
   `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
   Invalid flag combinations remain usage errors with no stdout.
 
+### Settings for all computers
+
+`ck --json config fleet [<module>]` and `ckni --json config fleet [<module>]`
+print one object without a `schema` field:
+
+```text
+{op:"config.fleet", record_status_available:bool, modules:[{module_id, settings:[
+  {pointer, value?, source, stored_record?, pending_record?}
+]}]}
+```
+
+Each setting is identified by its JSON pointer. `value` is the effective value
+from `config.show` (omitted if not set), and `source` is `all_computers`,
+`this_computer`, or `default`. A reported module with no settings for all
+computers has `settings: []`. The two record fields, when present, are state
+strings for the stored record and a newer pending record. When the service
+does not support reporting record status, the command still exits 0 and prints
+the available settings with `record_status_available: false` and no record
+fields. With `record_status_available: true`, an omitted record field means
+there was no corresponding record reported for that setting.
+
 ### In-place daemon upgrades
 
 `ck --json daemon upgrade --in-place` and `ckni --json daemon upgrade --in-place`

@@ -60,7 +60,11 @@ export type RebuildResult = { ok: true } | { ok: false; error: string };
  * offending tag) is the next slice. This worker records refusals in KV and
  * logs them; it does not notify the owner.
  */
-export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<RebuildResult> {
+export async function rebuild(
+  env: Env,
+  fetchFn: FetchFn = fetch,
+  onPublished?: (generatedAtMs: number) => void,
+): Promise<RebuildResult> {
   const previousDoc = await readIndex(env.RELEASE_INDEX);
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
@@ -102,9 +106,6 @@ export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<Rebui
   // read torn against independent cache/propagation clocks.
   const bundle = canonicalize({ body: canonical, sig: signature });
   await env.RELEASE_INDEX.put(KV_BUNDLE, bundle);
-  await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
-  await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
-  await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
 
   const got = await env.RELEASE_INDEX.get(KV_BUNDLE);
   if (got !== bundle) {
@@ -125,6 +126,11 @@ export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<Rebui
     console.error("signature verify failed after index bundle put");
     return { ok: false, error: "index_sign_verify_failed" };
   }
+  // The index is already served from the bundle even if the remaining KV writes fail.
+  onPublished?.(doc.generated_at_ms);
+  await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
+  await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
+  await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
   return { ok: true };
 }
 

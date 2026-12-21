@@ -936,7 +936,7 @@ async fn first_party_mark_activation_refuses_a_late_ack_for_an_unmarked_declared
     expect_route_goodbye(&mut provider, bind_handle(&bind, "epoch")).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn first_party_mark_config_applied_on_reader_precedes_pending_bind_ack() {
     use crate::server::{config_test_connection_loop, config_test_module_connection_loop};
 
@@ -951,8 +951,11 @@ async fn first_party_mark_config_applied_on_reader_precedes_pending_bind_ack() {
     let (_store, owner, prepare_nack) = RuntimeOwner::marked_apply_fixture_for_test();
     let rig =
         super::super::claims::tests::rig_with(|handler| handler.with_config_runtime(owner)).await;
-    // Duplex streams keep the paused clock independent of socket readiness.
     let (spawn, _module) = super::super::claims::tests::launch_claim_module(&rig, "a").await;
+    // Let both child launches settle on the real clock. Otherwise Tokio can
+    // advance to the exec deadline before the macOS launch helper replies.
+    // The duplex wire exchange below can use paused time.
+    tokio::time::pause();
     let (target_id, mut target, target_task) =
         config_test_module_connection_loop(rig.router.clone());
     spawn.bind(target_id);

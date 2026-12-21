@@ -65,8 +65,9 @@ pub use policy_cache::{
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
 pub use subc_control::{
-    AppConfirmAction, AppConfirmTargets, AppOpenReply, AppOpenStatus, CatalogOrigin,
-    CatalogWatchResponse, SupervisorHealthReport, SupervisorHealthReports,
+    AppConfirmAction, AppConfirmTargets, AppLaunchCheck, AppOpenReply, AppOpenStatus,
+    CatalogOrigin, CatalogWatchResponse, ConnectionDevBuild, SupervisorHealthReport,
+    SupervisorHealthReports,
 };
 pub use subc_control::{
     ChildMemoryKind, SupervisorAuthorizeModuleControlReply, SupervisorLogEvent, SupervisorLogLevel,

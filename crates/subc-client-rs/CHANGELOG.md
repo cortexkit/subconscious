@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.13
+
+- Expose the daemon-reported `ConnectionFacts::dev_build()` as advisory diagnostics. Its presence does not grant trust, and older replies can omit it.
+- Add `SubcConsumer::app_launch_check()` to read the daemon's advisory launch readiness on an owner-local connection, without launching or prompting. Readiness does not identify or authorize the current connection.
+
 ## 0.52.12
 
 - Add operator review confirmation and readiness on module connections, a verified Desktop review watch and answer helper, and a separate cancellable review handler for paired-device presence. Review confirmation never falls back to a summary-only request.

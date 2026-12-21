@@ -1,4 +1,5 @@
 use super::*;
+use crate::{AppLaunchCheck, ConnectionDevBuild};
 use serde_json::json;
 
 fn fake_consumer() -> (Arc<SubcConsumer>, mpsc::Receiver<WriteCommand>) {
@@ -69,6 +70,7 @@ async fn describe_connection_decodes_facts_and_only_unknown_control_op_is_older(
                     facts.operator_app(),
                     Some(&subc_protocol::peer::OperatorApp::new("fixture", 42))
                 );
+                assert_eq!(facts.dev_build(), None);
             }
             None => assert_eq!(
                 result.unwrap_err().not_sent_cause(),
@@ -76,6 +78,131 @@ async fn describe_connection_decodes_facts_and_only_unknown_control_op_is_older(
             ),
         }
     }
+}
+
+#[tokio::test]
+async fn describe_connection_preserves_dev_build_diagnostics_without_a_stamp() {
+    for (dev_build, expected) in [
+        (
+            json!({"status":"untrusted", "cdhash":"0123456789abcdef0123456789abcdef01234567"}),
+            ConnectionDevBuild::Untrusted {
+                cdhash: "0123456789abcdef0123456789abcdef01234567".into(),
+            },
+        ),
+        (
+            json!({"status":"ineligible", "reason":"Hardened runtime is required."}),
+            ConnectionDevBuild::Ineligible {
+                reason: "Hardened runtime is required.".into(),
+            },
+        ),
+        (
+            json!({"status":"unavailable", "reason":"The keychain could not be read."}),
+            ConnectionDevBuild::Unavailable {
+                reason: "The keychain could not be read.".into(),
+            },
+        ),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.describe_connection().await });
+        let request = rx.recv().await.unwrap();
+        answer(
+            &consumer,
+            request,
+            FrameType::Response,
+            json!({"op":"connection.describe", "local":true, "dev_build":dev_build}),
+        )
+        .await;
+        let facts = call.await.unwrap().unwrap().unwrap();
+        assert!(facts.local());
+        assert_eq!(facts.operator_app(), None);
+        assert_eq!(facts.dev_build(), Some(&expected));
+    }
+}
+
+async fn launch_check_reply(
+    ty: FrameType,
+    body: serde_json::Value,
+) -> Result<Option<AppLaunchCheck>, CallError> {
+    let (consumer, mut rx) = fake_consumer();
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move { caller.app_launch_check().await });
+    let request = rx.recv().await.unwrap();
+    assert_eq!(request.frame.header.ty, FrameType::Request);
+    assert_eq!(request.frame.header.epoch, 0);
+    assert_eq!(
+        request.frame.body.as_slice(),
+        br#"{"op":"app.trusted","launch_check":true}"#,
+    );
+    answer(&consumer, request, ty, body).await;
+    call.await.unwrap()
+}
+
+#[tokio::test]
+async fn app_launch_check_preserves_readiness_and_refusal_reasons() {
+    for (reason, message) in [
+        ("ready_test_build", "Test build ready for launch checks."),
+        ("ready_release", "Release ready for launch checks."),
+        ("digest_changed", "The executable changed since approval."),
+    ] {
+        let reply = launch_check_reply(
+            FrameType::Response,
+            json!({
+                "op": "app.trusted",
+                "entries": [{"sha256": "42".repeat(32), "path": "/build/desktop", "trusted_at": 123}],
+                "launch_check": {"reason": reason, "message": message}
+            }),
+        )
+        .await;
+        assert_eq!(reply.unwrap(), Some(AppLaunchCheck::new(reason, message)));
+    }
+}
+
+#[tokio::test]
+async fn app_launch_check_returns_none_when_omitted_or_unknown() {
+    let missing = launch_check_reply(
+        FrameType::Response,
+        json!({
+            "op": "app.trusted",
+            "entries": [{"identifier": "dev.example.desktop", "cdhash": "ac".repeat(20), "version": "1.0", "added_ms": 12}]
+        }),
+    )
+    .await;
+    assert_eq!(missing.unwrap(), None);
+
+    let old = launch_check_reply(
+        FrameType::Error,
+        json!({"code": "unknown_control_op", "message": "unknown client control op"}),
+    )
+    .await;
+    assert_eq!(old.unwrap(), None);
+}
+
+#[tokio::test]
+async fn app_launch_check_preserves_call_and_protocol_errors() {
+    for code in ["caller_not_authorized", "unsupported_control_frame"] {
+        let message = "This connection cannot use app.trusted.";
+        let reply =
+            launch_check_reply(FrameType::Error, json!({"code": code, "message": message})).await;
+        assert!(
+            matches!(reply, Err(CallError::Module(body)) if body.code == code && body.message == message)
+        );
+    }
+
+    for malformed in [
+        json!({"op": "app.trusted", "entries": [], "launch_check": {"reason": "ready_release"}}),
+        json!({"op": "app.trusted", "entries": [{}]}),
+        json!({"op": "app.open", "entries": []}),
+    ] {
+        let error = launch_check_reply(FrameType::Response, malformed)
+            .await
+            .unwrap_err();
+        assert_eq!(error.not_sent_cause(), Some(NotSentCause::InvalidResponse));
+    }
+
+    let (consumer, _rx) = fake_consumer();
+    consumer.close().await;
+    assert!(consumer.app_launch_check().await.is_err());
 }
 
 #[tokio::test]

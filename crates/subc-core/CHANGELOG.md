@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.8
+
+- `ck quota --redact` and rows without an email give each person on a shared ChatGPT Business plan their own label. Before, everyone on one plan had the same one (ck-ui 0.9.41).
+
 ## 0.25.7
 
 - `ck quota` names the pools a provider doesn't measure, such as an enterprise plan's shared allowance, as "quota unknown (included in plan)" or "pay as you go" instead of "no limits reported" (ck-ui 0.9.40). On Windows, a refused app launch logs a process handle it could not close again (subc-os 0.1.74).

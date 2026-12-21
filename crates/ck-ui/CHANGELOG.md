@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.41
+
+- Name each person's seat on a shared plan apart: the hidden name is made from the account and the person together, and a row without an email adds ", person" and four hex digits. Rows without `personId` keep their names.
+
 ## 0.9.40
 
 - The Usage screen names the pools a provider doesn't measure, such as an enterprise plan's shared allowance: "quota unknown (included in plan)" or "pay as you go".

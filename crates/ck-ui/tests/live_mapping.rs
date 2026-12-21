@@ -131,6 +131,48 @@ fn usage_sums_readable_accounts_and_lists_failing_ones_without_a_share() {
     assert_eq!(codex.accounts[0].who, "0f1e2d3c");
 }
 
+/// A pool the provider doesn't measure is a reading, not a failure, and it
+/// never becomes a share of 0. An account that also has a window keeps both.
+#[test]
+fn unmeasured_pools_are_named_and_never_counted_as_used() {
+    let shared = json!([
+        { "id": "3p", "title": "Third-Party Models", "charge": "pay_as_you_go" },
+        { "id": "gemini", "title": "Gemini Models", "charge": "included" }
+    ]);
+    let entry = |usage: Value| {
+        json!({ "provider": "antigravity", "account": "acct-1",
+                "usage": usage, "fetchedAt": "2027-01-15T07:59:00Z" })
+    };
+    let note =
+        "Third-Party Models: pay as you go · Gemini Models: quota unknown (included in plan)";
+
+    let only = json!({ "result": [entry(json!({ "unmeteredPools": shared.clone() }))] });
+    let provider = &map::usage(&only, now()).unwrap()[0];
+    assert_eq!(provider.error, None);
+    assert_eq!(provider.used, None);
+    assert_eq!(
+        provider.balance.as_deref(),
+        Some("quota unknown (included in plan)")
+    );
+    assert_eq!(provider.accounts[0].note, note);
+
+    // An old reading still says what kind of pools they are.
+    let mut old = only.clone();
+    old["result"][0]["stale"] = json!({ "reason": "refresh failed" });
+    let provider = &map::usage(&old, now()).unwrap()[0];
+    assert_eq!(provider.error, None);
+    assert_eq!(provider.accounts[0].note, "last good reading");
+
+    let window = json!({ "usedPercent": 25.0, "windowMinutes": 300 });
+    let both = json!({ "result": [
+        entry(json!({ "primary": window, "unmeteredPools": shared }))
+    ] });
+    let provider = &map::usage(&both, now()).unwrap()[0];
+    assert_eq!((provider.used, provider.of), (Some(0.25), 1));
+    assert_eq!(provider.balance, None);
+    assert_eq!(provider.accounts[0].note, note);
+}
+
 #[test]
 fn a_usage_refusal_is_its_code() {
     let reply = json!({ "error": { "code": "usage_unavailable", "message": "starting" } });

@@ -291,7 +291,7 @@ impl PendingApp {
             Err(error) => {
                 // SAFETY: The unpublished handle value belongs to the pinned
                 // requester and has not been returned to the caller.
-                unsafe {
+                let closed = unsafe {
                     DuplicateHandle(
                         target.as_raw_handle(),
                         process,
@@ -302,6 +302,15 @@ impl PendingApp {
                         DUPLICATE_CLOSE_SOURCE,
                     )
                 };
+                if closed == 0 {
+                    // The caller logs this error. Nothing else records that
+                    // the requester may still hold the handle.
+                    let close = io::Error::last_os_error();
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("{error}; the copied process handle could not be closed: {close}"),
+                    ));
+                }
                 Err(error)
             }
         }

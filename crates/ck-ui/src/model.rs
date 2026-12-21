@@ -517,7 +517,8 @@ pub struct Provider {
     pub error_kind: FaultKind,
     /// What is left of a provider's credit pools, such as "$983.26 of
     /// $1,000.00 left · 5 pools", for a provider whose accounts report credit
-    /// instead of usage windows.
+    /// instead of usage windows. For a provider that only names pools it
+    /// doesn't measure, what is known about them.
     pub balance: Option<String>,
     /// When the soonest of those pools expires.
     pub balance_expires: Option<Timestamp>,

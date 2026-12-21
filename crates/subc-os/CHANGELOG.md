@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.74
+
+- On Windows, the error from `PendingApp::duplicate_to` says when it could not close a process handle it had already copied into the requesting process.
+
 ## 0.1.73
 
 - Add `LaunchNoncePipeHandoff::serve_until(pid, deadline, on_unread)`: it serves the Windows launch nonce pipe until an absolute deadline. When service ends without a complete delivery while the child still runs and the delivery guard is held, it calls `on_unread` once, after closing the pipe. Delivery, child exit and dropping the guard never call it. `serve` is unchanged.

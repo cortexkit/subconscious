@@ -640,6 +640,7 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
         let mut accounts = Vec::new();
         let mut all_windows: Vec<Window> = Vec::new();
         let mut pools: Vec<quota::SpendPool> = Vec::new();
+        let mut unmetered: Vec<quota::UnmeteredPool> = Vec::new();
         let mut first_failure: Option<Fault> = None;
         for entry in &groups[&id] {
             let failure = match account_failure(entry) {
@@ -656,17 +657,34 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
             } else {
                 Vec::new()
             };
+            let own_unmetered = if failure.is_none() {
+                quota::unmetered_pools(entry)
+            } else {
+                Vec::new()
+            };
             if first_failure.is_none() {
                 first_failure = failure.clone();
             }
             let stale = entry.get("stale").is_some_and(|s| !s.is_null());
             let note = if stale {
                 "last good reading".to_string()
-            } else if windows.is_empty() {
-                pools_summary(&own_pools).map(|p| p.0).unwrap_or_default()
             } else {
-                String::new()
+                let credit = if windows.is_empty() {
+                    pools_summary(&own_pools).map(|p| p.0)
+                } else {
+                    None
+                };
+                // Shown beside windows too: no window stands for these pools.
+                let lines = own_unmetered
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name, p.known()));
+                credit
+                    .into_iter()
+                    .chain(lines)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             };
+            unmetered.extend(own_unmetered);
             accounts.push(Account {
                 who: quota::account_name(entry, false),
                 redacted: quota::account_name(entry, true),
@@ -719,7 +737,14 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
                 }
             })
             .map(|(l, _)| l.to_string());
-        let summary = pools_summary(&pools);
+        // A provider that serves only pools it doesn't measure has a known
+        // state to show, not a failure. An unknown allowance is named first,
+        // because it is the part that can run out.
+        let unmetered = unmetered
+            .iter()
+            .max_by_key(|p| p.included)
+            .map(|p| (p.known().to_string(), None));
+        let summary = pools_summary(&pools).or(unmetered);
         let (window, used, of, resets_at, error) = match &chosen {
             Some(label) => {
                 let ws: Vec<&Window> = all_windows.iter().filter(|w| &w.label == label).collect();

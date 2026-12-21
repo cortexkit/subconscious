@@ -2100,7 +2100,10 @@ impl SetupFixture {
     }
 
     fn write_runtime_definition_at(home: &Path, cortexkit: &Path, outdated: bool) {
-        let path = runtime_definition(home);
+        Self::write_runtime_definition_to(&runtime_definition(home), cortexkit, outdated);
+    }
+
+    fn write_runtime_definition_to(path: &Path, cortexkit: &Path, outdated: bool) {
         // Each component needs its own join: a slash embedded in a component
         // survives Windows stringification, unlike the inventory's separators.
         let daemon = fixture_binary_path(&cortexkit.join("bin"), "ck-subc");
@@ -2766,6 +2769,16 @@ fn runtime_definition(home: &Path) -> PathBuf {
         home.join("cortexkit-subc-daemon.xml")
     } else {
         home.join(".config/systemd/user/cortexkit-subc.service")
+    }
+}
+
+/// Where a new installation puts the definition. On Windows that is the data
+/// folder; only an installation whose receipts name the home folder stays there.
+fn new_runtime_definition(home: &Path, cortexkit: &Path) -> PathBuf {
+    if cfg!(windows) {
+        cortexkit.join("cortexkit-subc-daemon.xml")
+    } else {
+        runtime_definition(home)
     }
 }
 
@@ -10200,7 +10213,8 @@ fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
     let runtime = TempDir::new("ck-empty-runtime");
     let home = TempDir::new("ck-empty-home");
     let tmp = TempDir::new("ck-empty-tmp");
-    let definition = runtime_definition(home.path());
+    let data = home.path().join(".local/share");
+    let definition = new_runtime_definition(home.path(), &data.join("cortexkit"));
     fs::create_dir_all(definition.parent().unwrap()).unwrap();
     fs::write(&definition, "Restart=on-failure\n").unwrap();
 
@@ -10220,6 +10234,7 @@ fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
             .args(args)
             .env_remove("SUBC_CONNECTION_FILE")
             .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("XDG_DATA_HOME", &data)
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())

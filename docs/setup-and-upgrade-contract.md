@@ -398,18 +398,21 @@ The command surface is:
   computer if the return transfers arrived after its initial run. The computers
   retain their existing keys and, absent an explicit key ID, Broca chooses the
   lowest-numbered readable key for new sessions. No settings are changed.
-- `ck setup --with plexus` selects Claustrum and Entorhinal as hard dependencies.
-  It writes a reserved `modules.plexus` entry with a registration channel but no
-  arguments, environment, or module settings file. It authorizes `reserved:plexus`
-  to read vault entries in the `github-app-native` and `web-search` categories.
-  After installing the programs, setup publishes the verified catalog as one directory at
-  `<data home>/cortexkit/plexus/catalog/`. Upgrade uses the same journaled
-  replacement and places the catalog before restarting Plexus. Once setup has
-  committed, it waits until `ck-plexus-admin connector-home status` reports
-  Plexus admitted as the connector host. It checks whether signed GitHub Fonso (your long-lived AI partner) policies are
-  already enabled, and otherwise uses
-  `ck-plexus-admin` to ask for operator confirmation. A refusal is not an install
-  failure. Upgrade does not offer to change the policy.
+- `ck setup --with plexus` selects Claustrum and Entorhinal as hard dependencies
+  of Service Connections. Setup places `ck-plexus` and `ck-plexus-admin` and writes
+  a reserved `modules.plexus` entry with a registration channel but no arguments,
+  environment, or module settings file. It authorizes `reserved:plexus` to read
+  vault entries in the `github-app-native` and `web-search` categories. Setup
+  places the verified catalog as one directory at `<data home>/cortexkit/plexus/catalog/`
+  when the release supplies a catalog that matches the programs. Upgrade uses
+  the same journaled replacement and places the catalog before restarting an
+  enabled Plexus. Setup checks the daemon with `ck daemon triage` and the module
+  with `ck health plexus`, retrying module health for 60 seconds if needed. Setup
+  does not check whether Plexus has permission to host connections or ask about
+  GitHub policies. After a successful install, interactive setup can ask the usual
+  safety-level question if it has not already been answered and the settings do not
+  already match a level. Choosing to keep the current settings does not undo the
+  install.
 - `ck setup --with basal` selects CortexKit, Cingulate, Entorhinal and their
   dependencies. It installs `ck-basal` and `ck-basal-worker` in the same managed
   binary directory and writes a reserved `modules.basal` entry with a

@@ -94,7 +94,9 @@ impl ControlHandler {
         )
         .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         tokio::spawn(async move {
+            let _work = work;
             let _ = sink.send(end).await;
         });
         Ok(true)
@@ -250,7 +252,9 @@ impl ControlHandler {
                 "activity subscription correlation id already in use",
             )?]);
         }
+        let work = sink.detached_control_work(frame.header.corr);
         let stream = async move {
+            let _work = work;
             loop {
                 let entry = if let Some(entry) = subscription.replay.pop_front() {
                     Some(entry)

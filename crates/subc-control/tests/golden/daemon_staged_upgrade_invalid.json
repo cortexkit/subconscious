@@ -1,0 +1,36 @@
+{
+  "prepare": [
+    {"executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.prepare_upgrade"},
+    {"op":"daemon.prepare_upgrade","executable_sha256":3},
+    {"op":"daemon.prepare_upgrade","executable_sha256":""},
+    {"op":"daemon.prepare_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"},
+    {"op":"daemon.prepare_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF"},
+    {"op":"daemon.prepare_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"}
+  ],
+  "commit": [
+    {"op":"daemon.commit_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","attempt_id":"","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","attempt_id":12,"executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","attempt_id":"00112233445566778899AABBCCDDEEFF","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","attempt_id":"00112233445566778899aabbccddeeff0","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"op":"daemon.commit_upgrade","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF"},
+    {"op":"daemon.prepare_upgrade","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+  ],
+  "approval": [
+    {"attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":300000000042},
+    {"outcome":"exec_started","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":300000000042},
+    {"outcome":"approved","attempt_id":"","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":300000000042},
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF","expires_at_monotonic_ns":300000000042},
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":-1},
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":18446744073709551616},
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":"300000000042"},
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+  ],
+  "receipt": [
+    {"outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","carried":[],"restarting":[],"refusals_tracked":0,"refusals_unconfirmed":0,"settled_in_time":true,"unacknowledged_connections":0,"unacknowledged_tasks":0,"expected":{"core_version":"0.99.0","build_git_sha":null}},
+    {"outcome":"exec_started","attempt_id":"","carried":[],"restarting":[],"refusals_tracked":0,"refusals_unconfirmed":0,"settled_in_time":true,"unacknowledged_connections":0,"unacknowledged_tasks":0,"expected":{"core_version":"0.99.0","build_git_sha":null}},
+    {"outcome":"exec_started","attempt_id":"00112233445566778899aabbccddeeff","carried":[],"restarting":[],"refusals_tracked":0,"refusals_unconfirmed":0,"settled_in_time":true,"unacknowledged_connections":0,"unacknowledged_tasks":0,"expected":{"core_version":"0.99.0"}}
+  ]
+}

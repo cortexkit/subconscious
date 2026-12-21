@@ -456,10 +456,11 @@ impl ControlHandler {
                         };
                         drop(module_guard.take());
                         let control = self.clone();
-                        let ctx = ctx.clone();
+                        let task_ctx = ctx.clone();
                         let mut log = log.clone();
                         let registration = slot.registration.clone();
-                        slot.send(async move {
+                        slot.send(ctx, frame.header.corr, async move {
+                            let ctx = task_ctx;
                             if !control.config_delivery_target_current(
                                 &module,
                                 connection,
@@ -528,10 +529,11 @@ impl ControlHandler {
                                     (Some(scan), Some(work)) => {
                                         if let Some(slot) = work.try_reserve(self, ctx, &module) {
                                             let control = self.clone();
-                                            let ctx = ctx.clone();
+                                            let task_ctx = ctx.clone();
                                             let mut log = log.clone();
                                             let registration = slot.registration.clone();
-                                            slot.send(async move {
+                                            slot.send(ctx, frame.header.corr, async move {
+                                                let ctx = task_ctx;
                                                 let problems = runtime
                                                     .scan_declared_view_problems(
                                                         &module,

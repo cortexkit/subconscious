@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.7
+
+- Add standalone channel-zero bodies and op names for `daemon.prepare_upgrade` and `daemon.commit_upgrade`. Send them only on a Direct connection to a daemon that advertises both. The prepare reply carries a connection-bound attempt id and a host-monotonic expiry; the commit reply is an `exec_started` receipt, not completion. The exhaustive control enums and `daemon.upgrade_in_place` wire contract are unchanged.
+- Use `invalid_control_body` for malformed staged bodies and `upgrade_not_prepared` when a commit has no matching usable approval. On a well-formed commit rejection, `detail.attempt_id` names the submitted attempt, not any other approval.
+
 ## 0.52.6
 
 - Add wire bodies for `operator.review_watch` and `operator.review_answer`, review operation and capability names, and the `already_watching` refusal code.

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::process;
 
 use super::super::ck_external::dispatch_external;
-use super::super::{ck_setup_cli, doctor_cli, inline_actions, setup};
+use super::super::{ck_setup_cli, ck_upgrade_in_place::staged, doctor_cli, inline_actions, setup};
 use super::schema::{CommandSpec, OptionSpec, COMMANDS, GLOBALS, HELP, ROOT, VERSION};
 use super::{discover_external_domains, is_builtin_domain, topic_help};
 
@@ -378,6 +378,9 @@ fn operator_request(argv: &[OsString]) -> Early {
 }
 
 pub(in super::super) async fn dispatch_early(argv: &[OsString], ckni: bool) {
+    if let Some(invocation) = staged::invocation(argv) {
+        process::exit(staged::run(invocation).await);
+    }
     // Route setup streams before printing help or errors so even bad
     // arguments receive JSON lines.
     if let Some(code) = ck_setup_cli::stream_invocation(argv, ckni).await {

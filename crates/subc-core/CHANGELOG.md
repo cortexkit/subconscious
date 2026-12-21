@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.9
+
+- Add a private staged form of the in-place service upgrade for macOS and Linux, driven by a parent program over stdin and stdout. It asks for approval before any file is replaced, sends at most one commit, and reports an unclear outcome as unknown instead of as a failure. `ck daemon upgrade --in-place` is unchanged.
+
 ## 0.25.8
 
 - `ck quota --redact` and rows without an email give each person on a shared ChatGPT Business plan their own label. Before, everyone on one plan had the same one (ck-ui 0.9.41).

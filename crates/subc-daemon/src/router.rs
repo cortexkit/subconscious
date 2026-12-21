@@ -36,6 +36,8 @@ pub struct OutboundFrame {
     pub frame: Frame,
     pub enqueued_at: std::time::Instant,
     pub(crate) flushed: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) staged_approval: Option<crate::control::staged_upgrade::delivery::QueuedApproval>,
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -54,6 +56,8 @@ impl OutboundFrame {
             frame,
             enqueued_at: charge.enqueued_at,
             flushed: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_approval: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -95,6 +99,7 @@ struct EgressAccounting {
     // spends the one opportunity to present a claim after authentication.
     ingress_seen: AtomicBool,
     ingress_terminal: AtomicBool,
+    control_ownership: crate::control::staged_upgrade::Ownership,
     egress_state: std::sync::atomic::AtomicU8,
     egress_stopped: Notify,
     byte_budget: usize,
@@ -124,6 +129,7 @@ impl EgressAccounting {
         Self {
             ingress_seen: AtomicBool::new(false),
             ingress_terminal: AtomicBool::new(false),
+            control_ownership: Default::default(),
             egress_state: std::sync::atomic::AtomicU8::new(0),
             egress_stopped: Notify::new(),
             byte_budget,
@@ -406,6 +412,18 @@ const EGRESS_TERMINAL: u8 = 1;
 const EGRESS_FORWARD_FENCED: u8 = 2;
 
 impl FrameSink {
+    pub(crate) fn control_ownership(&self) -> &crate::control::staged_upgrade::Ownership {
+        &self.accounting.control_ownership
+    }
+
+    /// Keep a detached reply producer visible after the request handler returns.
+    pub(crate) fn detached_control_work(
+        &self,
+        corr: u64,
+    ) -> crate::control::staged_upgrade::ControlWork {
+        self.control_ownership().detached_work(corr)
+    }
+
     pub(crate) fn try_reserve_registration_ack(
         &self,
         template: &Frame,
@@ -419,6 +437,7 @@ impl FrameSink {
     }
 
     pub(crate) fn terminate_ingress(&self) {
+        self.control_ownership().close();
         self.accounting
             .ingress_terminal
             .store(true, Ordering::Release);
@@ -431,6 +450,7 @@ impl FrameSink {
     // Retirement fences every sink clone and reserved permit synchronously,
     // including senders already waiting for bytes or a queue slot.
     pub(crate) fn terminate_egress(&self) {
+        self.control_ownership().close();
         self.accounting
             .egress_state
             .fetch_or(EGRESS_TERMINAL, Ordering::Release);
@@ -670,6 +690,29 @@ impl FrameSink {
         frame: Frame,
         queued: impl FnOnce(),
     ) -> Result<(), RouterError> {
+        self.send_flushed_outbound(frame, queued, |_| {}).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn send_staged_approval(
+        &self,
+        frame: Frame,
+        approval: crate::control::staged_upgrade::delivery::QueuedApproval,
+    ) -> Result<(), RouterError> {
+        self.send_flushed_outbound(
+            frame,
+            || {},
+            |outbound| outbound.staged_approval = Some(approval),
+        )
+        .await
+    }
+
+    async fn send_flushed_outbound(
+        &self,
+        frame: Frame,
+        queued: impl FnOnce(),
+        configure: impl FnOnce(&mut OutboundFrame),
+    ) -> Result<(), RouterError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let charge = self
             .charge_waiting(queued_frame_bytes(&frame), EGRESS_TERMINAL)
@@ -677,6 +720,7 @@ impl FrameSink {
             .map_err(|_| RouterError::backend(0, 0, "connection writer closed"))?;
         let mut outbound = OutboundFrame::charged(frame, charge);
         outbound.flushed = Some(tx);
+        configure(&mut outbound);
         if self.send_outbound(outbound, EGRESS_TERMINAL, || {}).await? != 0 {
             return Err(RouterError::backend(0, 0, "connection egress retired"));
         }
@@ -1296,6 +1340,24 @@ impl Router {
     ) -> Option<impl Send + 'static> {
         self.control
             .reserve_activity_subscription(ctx.connection_id, frame)
+    }
+
+    pub(crate) async fn prepare_staged_upgrade(
+        &self,
+        ctx: RouteCtx,
+        frame: Frame,
+        task: crate::control::staged_upgrade::PrepareTask,
+    ) -> Result<(), RouterError> {
+        self.control.prepare_staged(&ctx, frame, task).await
+    }
+
+    pub(crate) fn commit_staged_upgrade(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        taken: crate::control::staged_upgrade::TakenCommit,
+    ) -> Result<Option<Frame>, RouterError> {
+        self.control.commit_staged(ctx, frame, taken)
     }
 
     pub(crate) fn record_captured_peer(

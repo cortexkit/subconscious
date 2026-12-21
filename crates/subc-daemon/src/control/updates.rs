@@ -60,7 +60,9 @@ impl ControlHandler {
         let (opening, mut changes) = self.updates.subscribe();
         let updates = Arc::clone(&self.updates);
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         let task = tokio::spawn(async move {
+            let _work = work;
             let result = async {
                 // Wait for the writer before taking another snapshot off the
                 // subscription queue, so backpressure is visible at that queue.

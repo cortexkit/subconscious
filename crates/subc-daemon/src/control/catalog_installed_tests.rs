@@ -234,8 +234,7 @@ fn catalog_installed_v1_vectors() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/catalog-installed-v1");
     let update = std::env::var_os("UPDATE_CATALOG_INSTALLED_VECTORS").is_some();
-    let mut bytes = frame.body.to_vec();
-    bytes.push(b'\n');
+    let bytes = catalog_vector_bytes(&frame.body);
     let sums = format!("{:x}  catalog-list.reply.json\n", Sha256::digest(&bytes));
     for (name, bytes) in [
         ("catalog-list.reply.json", bytes.as_slice()),

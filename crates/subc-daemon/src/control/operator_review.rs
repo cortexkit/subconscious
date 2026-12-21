@@ -83,7 +83,13 @@ impl ControlHandler {
         {
             previous.watch.close();
         }
-        tokio::spawn(delivery.run(ctx.egress.clone(), response_version(&frame), corr));
+        let sink = ctx.egress.clone();
+        let version = response_version(&frame);
+        let work = sink.detached_control_work(corr);
+        tokio::spawn(async move {
+            let _work = work;
+            delivery.run(sink, version, corr).await;
+        });
         Ok(Vec::new())
     }
 
@@ -134,7 +140,9 @@ impl ControlHandler {
         reviews.answers.insert(key, cancel.clone());
         let handler = self.clone();
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         tokio::spawn(async move {
+            let _work = work;
             let checked = pending.check().await;
             if let Some(outcome) = handler
                 .finish_review_answer(key, &watch, &cancel, checked)

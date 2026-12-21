@@ -13,6 +13,7 @@ struct Reply {
     frame: Frame,
     until: tokio::time::Instant,
     _permit: OwnedSemaphorePermit,
+    _correlation: crate::control::staged_upgrade::ControlWork,
 }
 
 impl Refusals {
@@ -58,6 +59,7 @@ impl Refusals {
             if self
                 .sender
                 .try_send(Reply {
+                    _correlation: self.sink.detached_control_work(frame.header.corr),
                     frame,
                     until: tokio::time::Instant::now() + REPLY_WINDOW,
                     _permit: permit,

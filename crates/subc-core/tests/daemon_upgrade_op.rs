@@ -2,6 +2,10 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
+#[path = "daemon_upgrade_op/staged.rs"]
+mod staged;
+#[path = "common/staged_parent.rs"]
+mod staged_parent;
 
 use common::{connect_authed_client, copy_executable, kit::ShortRoot};
 use serde_json::{json, Value};

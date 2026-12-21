@@ -195,6 +195,7 @@ mod agent_commands;
 pub(crate) mod catalog;
 mod policy_root;
 mod rescan_checked;
+pub(crate) mod staged_upgrade;
 mod updates;
 pub(crate) mod upgrade_in_place;
 use rescan_checked::RescanMode;
@@ -235,6 +236,8 @@ pub(crate) enum RouteOpenerConnection {
 /// Real channel-0 control handler for subc itself.
 #[derive(Clone)]
 pub struct ControlHandler {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    staged_prepare_test_hook: Option<staged_upgrade::tests::PrepareHook>,
     #[cfg(test)]
     activity_request_pause: Arc<Mutex<Option<Arc<ActivityRequestPause>>>>,
     /// Holds connection cleanup at a numbered point: 0 is just after the Fonso
@@ -507,6 +510,8 @@ impl ControlHandler {
             catalog_readiness_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             activity_request_pause: Arc::new(Mutex::new(None)),
+            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+            staged_prepare_test_hook: None,
             #[cfg(test)]
             cleanup_pause: Arc::new(Mutex::new(None)),
             #[cfg(test)]

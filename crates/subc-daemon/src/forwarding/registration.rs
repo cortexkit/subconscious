@@ -23,10 +23,14 @@ impl ForwardingTable {
         };
         let inner = self.write_inner()?;
         check(&inner)?;
-        let Some(ack) = ack else { return Ok(inner) };
+        let Some(ack) = ack else {
+            sink.control_ownership().revoke();
+            return Ok(inner);
+        };
         let unavailable = || ForwardingError::ModuleEgressUnavailable { connection_id };
         if !ack.needs_commit() {
             sink.try_send(ack.frame).map_err(|_| unavailable())?;
+            sink.control_ownership().revoke();
             return Ok(inner);
         }
         let permit = sink
@@ -55,6 +59,7 @@ impl ForwardingTable {
             ack.finish(delivery.as_mut())
                 .map_err(ForwardingError::HelloRegistrationRefused)?,
         );
+        sink.control_ownership().revoke();
         Ok(inner)
     }
 }

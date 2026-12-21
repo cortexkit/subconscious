@@ -5,6 +5,10 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "claim.present",
     ops::DAEMON_SHUTDOWN_INTENT,
     ops::DAEMON_UPGRADE_IN_PLACE,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ops::DAEMON_PREPARE_UPGRADE,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ops::DAEMON_COMMIT_UPGRADE,
     ops::ACTIVITY_RECORD,
     ops::ACTIVITY_QUERY,
     ops::ACTIVITY_SUBSCRIBE,
@@ -104,3 +108,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     subc_protocol::policy_root::ROTATE_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
 ];
+
+#[cfg(test)]
+#[path = "advertised_ops_tests.rs"]
+mod tests;

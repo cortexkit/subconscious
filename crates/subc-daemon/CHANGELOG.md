@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.25
+
+- Add staged in-place upgrades on Linux and macOS: `prepare` asks the operator before anything is replaced, and `commit` uses that approval once, on the connection that received it, after checking the placed program. An expired, revoked or undelivered approval can't be used. Both requests are Direct-only. The one-call upgrade is unchanged.
+
 ## 0.68.24
 
 - A settings plan uses the daemon's own list of changed fields. A module's `config.review` reply now decides only whether to refuse. Before, one module that listed its settings in larger groups made `ck config plan` and `ck config stamp` fail for the whole computer with `module_review_invalid`.

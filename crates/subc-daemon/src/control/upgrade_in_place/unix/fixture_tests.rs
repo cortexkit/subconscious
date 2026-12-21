@@ -32,6 +32,20 @@ impl Hooks {
     }
 }
 
+#[cfg(test)]
+impl super::Runtime {
+    pub(in crate::control) fn with_freeze_gate_for_test(mut self, gate: PathBuf) -> Self {
+        self.hooks.freeze_gate = Some(gate);
+        self
+    }
+
+    pub(in crate::control) fn subscribe_to_upgrade_runs_for_test(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<Arc<()>>> {
+        self.running.subscribe()
+    }
+}
+
 /// How long a fixture gate waits for the test to release it. A gate that gives
 /// up fails the upgrade step with an error naming the gate, so a test that
 /// never released it reads that error instead of a generic timeout. No test

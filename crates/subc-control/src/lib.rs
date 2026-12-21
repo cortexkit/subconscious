@@ -116,6 +116,8 @@ mod supervisor_module_control;
 pub use supervisor_module_control::*;
 mod supervisor_reads;
 pub use supervisor_reads::*;
+mod staged_upgrade;
+pub use staged_upgrade::*;
 mod stop_for_update;
 pub use stop_for_update::*;
 mod tree;
@@ -170,6 +172,8 @@ pub mod ops {
     pub const SERVER_DESCRIBE: &str = "server.describe";
     pub const DAEMON_SHUTDOWN_INTENT: &str = "daemon.shutdown_intent";
     pub const DAEMON_UPGRADE_IN_PLACE: &str = "daemon.upgrade_in_place";
+    pub const DAEMON_PREPARE_UPGRADE: &str = "daemon.prepare_upgrade";
+    pub const DAEMON_COMMIT_UPGRADE: &str = "daemon.commit_upgrade";
     pub const CATALOG_LIST: &str = "catalog.list";
     pub const CATALOG_WATCH: &str = "catalog.watch";
     pub const SCOPE_WATCH: &str = "scope.watch";

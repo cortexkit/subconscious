@@ -965,18 +965,23 @@ where
             None => std::future::pending().await,
         }
     };
-    let loop_result = tokio::select! {
-        _ = registration_expired => Ok(ConnectionLoopExit::CloseRequested(CloseReason::new("registration_timeout", "module did not complete HELLO before its spawn deadline"))),
-        _ = &mut channel_closed => Ok(ConnectionLoopExit::CloseRequested(CloseReason::new("registration_channel_closed", "the supervised launch ended"))),
-        result = connection_loop(
-        &mut read_half,
-        Arc::clone(&router),
-        ctx.clone(),
-        close_receiver,
-        &mut tasks,
-        origin,
-        ) => result,
-    };
+    // Keep the large reader future off the worker stack when the outer select
+    // races the connection reader against approval writer failure.
+    let read_connection = Box::pin(async {
+        tokio::select! {
+            _ = registration_expired => Ok(ConnectionLoopExit::CloseRequested(CloseReason::new("registration_timeout", "module did not complete HELLO before its spawn deadline"))),
+            _ = &mut channel_closed => Ok(ConnectionLoopExit::CloseRequested(CloseReason::new("registration_channel_closed", "the supervised launch ended"))),
+            result = connection_loop(
+            &mut read_half,
+            Arc::clone(&router),
+            ctx.clone(),
+            close_receiver,
+            &mut tasks,
+            origin,
+            ) => result,
+        }
+    });
+    let loop_result = until_approval_write_failure(&egress, read_connection).await;
 
     // EOF and errors revoke an accepted or required registration before task
     // withdrawal or writer drain can await. An unused legacy channel does not
@@ -1084,6 +1089,20 @@ where
     result
 }
 
+async fn until_approval_write_failure(
+    egress: &FrameSink,
+    reader: impl std::future::Future<Output = Result<ConnectionLoopExit, ConnectionError>>,
+) -> Result<ConnectionLoopExit, ConnectionError> {
+    let ownership = egress.control_ownership();
+    tokio::select! {
+        biased;
+        () = ownership.approval_write_failed() => Ok(ConnectionLoopExit::CloseRequested(
+            CloseReason::new("upgrade_approval_write_failed", "staged upgrade approval write did not finish"),
+        )),
+        result = reader => result,
+    }
+}
+
 async fn finish_connection_writer(
     mut writer: JoinHandle<Result<(), FrameIoError>>,
     connection_id: u64,
@@ -1105,7 +1124,7 @@ async fn finish_connection_writer(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn config_test_connection_loop(
     router: Arc<Router>,
 ) -> (
@@ -1127,10 +1146,35 @@ pub(crate) fn config_test_module_connection_loop(
     config_test_connection_loop_with_origin(router, LocalOrigin::Tcp)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn config_test_connection_loop_with_origin(
     router: Arc<Router>,
     origin: LocalOrigin,
+) -> (
+    crate::ConnectionId,
+    tokio::io::DuplexStream,
+    JoinHandle<Result<(), ConnectionError>>,
+) {
+    config_test_connection_loop_with_capacity(router, origin, 64 * 1024)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn config_test_staged_connection_loop(
+    router: Arc<Router>,
+    capacity: usize,
+) -> (
+    crate::ConnectionId,
+    tokio::io::DuplexStream,
+    JoinHandle<Result<(), ConnectionError>>,
+) {
+    config_test_connection_loop_with_capacity(router, LocalOrigin::Tcp, capacity)
+}
+
+#[cfg(test)]
+fn config_test_connection_loop_with_capacity(
+    router: Arc<Router>,
+    origin: LocalOrigin,
+    capacity: usize,
 ) -> (
     crate::ConnectionId,
     tokio::io::DuplexStream,
@@ -1140,31 +1184,21 @@ fn config_test_connection_loop_with_origin(
     let id = connection.id();
     let close = connection.take_close_receiver();
     router.record_local_connection(id);
-    let (client, server) = tokio::io::duplex(64 * 1024);
-    let (mut read, mut write) = tokio::io::split(server);
-    let (sender, mut outgoing) = tokio::sync::mpsc::channel::<crate::router::OutboundFrame>(8);
+    let (client, server) = tokio::io::duplex(capacity);
+    let (mut read, write) = tokio::io::split(server);
+    let (sender, outgoing) = tokio::sync::mpsc::channel::<crate::router::OutboundFrame>(8);
     let ctx = RouteCtx {
         connection_id: id,
         egress: crate::FrameSink::new(sender),
     };
-    let writer = tokio::spawn(async move {
-        while let Some(mut outbound) = outgoing.recv().await {
-            if crate::write_frame(&mut write, &outbound.frame)
-                .await
-                .is_err()
-                || tokio::io::AsyncWriteExt::flush(&mut write).await.is_err()
-            {
-                break;
-            }
-            if let Some(flushed) = outbound.flushed.take() {
-                let _ = flushed.send(());
-            }
-        }
-    });
+    let writer = tokio::spawn(drain_writer(write, outgoing));
     let task = tokio::spawn(async move {
         let mut tasks = ConnectionTasks::default();
-        let result =
-            connection_loop(&mut read, router, ctx.clone(), close, &mut tasks, origin).await;
+        let result = until_approval_write_failure(
+            &ctx.egress,
+            connection_loop(&mut read, router, ctx.clone(), close, &mut tasks, origin),
+        )
+        .await;
         tasks.shutdown().await;
         drop(ctx);
         drop(connection);
@@ -1196,6 +1230,8 @@ where
         ..
     } = tasks;
     let forwarding = router.forwarding();
+    let ownership = ctx.egress.control_ownership();
+    let _staged_reader = ownership.reader_lifetime();
     let mut upgrade_admission = forwarding.upgrade_admission.subscribe();
     let (phase, _live_reader) = forwarding.start_upgrade_reader(ctx.connection_id);
     close_receiver.initialize_phase(phase);
@@ -1222,7 +1258,12 @@ where
                 biased;
                 signal = close_receiver.next_signal() => {
                     match signal {
-                        Ok(None) => close_receiver.acknowledge_reader(),
+                        Ok(None) => {
+                            if close_receiver.phase().fenced() {
+                                ownership.revoke();
+                            }
+                            close_receiver.acknowledge_reader();
+                        }
                         Ok(Some(reason)) => return Ok(ConnectionLoopExit::CloseRequested(reason)),
                         Err(error) => return Ok(ConnectionLoopExit::CloseRequested(close_reason(Err(error)))),
                     }
@@ -1253,6 +1294,9 @@ where
             }
         };
 
+        let control_dispatch = ControlDispatch::of(&frame);
+        let commit = (control_dispatch == ControlDispatch::CommitUpgrade)
+            .then(|| ownership.take_commit(frame.header.corr));
         // A close notification can lose an unbiased select to buffered input.
         // Terminal ingress fences both inline handling and every offload below.
         if ctx.egress.ingress_terminal() {
@@ -1268,6 +1312,7 @@ where
             project_work.shutdown().await;
         }
         if frame.header.channel == 0 && frame.header.ty == subc_protocol::FrameType::Goodbye {
+            ownership.revoke();
             project_work.shutdown().await;
             activity_tasks.shutdown().await;
         }
@@ -1297,8 +1342,10 @@ where
             }
         }
 
-        let control_dispatch = ControlDispatch::of(&frame);
         if frame.header.channel == 0 && frame.header.ty == subc_protocol::FrameType::Cancel {
+            if ownership.cancel(frame.header.corr) {
+                continue;
+            }
             if let Some(cancel) = app_confirms
                 .remove(&frame.header.corr)
                 .and_then(|entry| entry.upgrade())
@@ -1307,6 +1354,45 @@ where
                 continue;
             }
         }
+        let staged_refusal = if let Some(commit) = commit {
+            if let Some(reply) = router
+                .commit_staged_upgrade(&ctx, frame, commit)
+                .map_err(ConnectionError::Router)?
+            {
+                if let Some(exit) =
+                    send_control_ingress_reply(&router, &ctx, &mut close_receiver, reply).await?
+                {
+                    return Ok(exit);
+                }
+            }
+            continue;
+        } else if control_dispatch == ControlDispatch::PrepareUpgrade {
+            match ownership.start_prepare(frame.header.corr) {
+                Ok(task) => {
+                    let (router, ctx) = (router.clone(), ctx.clone());
+                    privileged_tasks.spawn(async move {
+                        router.prepare_staged_upgrade(ctx, frame, task).await
+                    });
+                    continue;
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            ownership.start_ordinary(&frame)
+        };
+        let work = match staged_refusal {
+            Ok(work) => work,
+            Err(error) => {
+                let reply = crate::control::control_error_body_frame(&frame, error)
+                    .map_err(ConnectionError::Router)?;
+                if let Some(exit) =
+                    send_control_ingress_reply(&router, &ctx, &mut close_receiver, reply).await?
+                {
+                    return Ok(exit);
+                }
+                continue;
+            }
+        };
         if control_dispatch == ControlDispatch::AppConfirm {
             // Reserve before spawning: CANCEL can arrive before caller lookup
             // finishes or the request enters the presence queue.
@@ -1321,6 +1407,7 @@ where
             let task_ctx = ctx.clone();
             let started = Instant::now();
             privileged_tasks.spawn(async move {
+                let _work = work;
                 let mut cancelled = cancel.subscribe();
                 tokio::select! {
                     biased;
@@ -1354,6 +1441,7 @@ where
                 let task_router = Arc::clone(&router);
                 let task_ctx = ctx.clone();
                 activity_tasks.spawn(async move {
+                    let _work = work;
                     let _reservation = reservation;
                     route_open_tail(&task_router, task_ctx, frame, Instant::now(), first).await
                 });
@@ -1400,6 +1488,7 @@ where
             // full scheduler and handler lifetime, as inline timing did.
             let dispatch_started_at = Instant::now();
             route_open_tasks.spawn(async move {
+                let _work = work;
                 route_open_tail(
                     task_router.owner(),
                     task_ctx,
@@ -1439,6 +1528,7 @@ where
             let task_ctx = ctx.clone();
             let started = Instant::now();
             privileged_tasks.spawn(async move {
+                let _work = work;
                 // The future owns cleanup even if it is dropped before its
                 // first poll or authorization refuses before approval begins.
                 let _reservation = reservation;
@@ -1567,6 +1657,8 @@ async fn send_refusal(sink: &FrameSink, frame: crate::Frame) -> Result<(), Route
 enum ControlDispatch {
     Activity,
     AppConfirm,
+    PrepareUpgrade,
+    CommitUpgrade,
     RouteOpen,
     Other,
 }
@@ -1576,21 +1668,94 @@ impl ControlDispatch {
         if frame.header.channel != 0 || frame.header.ty != subc_protocol::FrameType::Request {
             return Self::Other;
         }
-        #[derive(serde::Deserialize)]
-        struct Op<'a> {
-            #[serde(borrow)]
-            op: std::borrow::Cow<'a, str>,
-        }
-        let Ok(op) = serde_json::from_slice::<Op<'_>>(&frame.body) else {
-            return Self::Other;
-        };
-        match op.op.as_ref() {
+        serde_json::from_slice(&frame.body).unwrap_or(Self::Other)
+    }
+
+    fn for_op(op: &str) -> Self {
+        match op {
             subc_control::ops::ACTIVITY_RECORD
             | subc_control::ops::ACTIVITY_QUERY
             | subc_control::ops::ACTIVITY_SUBSCRIBE => Self::Activity,
             subc_control::ops::APP_CONFIRM => Self::AppConfirm,
+            subc_control::ops::DAEMON_PREPARE_UPGRADE => Self::PrepareUpgrade,
+            subc_control::ops::DAEMON_COMMIT_UPGRADE => Self::CommitUpgrade,
             subc_control::ops::ROUTE_OPEN => Self::RouteOpen,
             _ => Self::Other,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ControlDispatch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(field_identifier, rename_all = "lowercase")]
+        enum Field {
+            Op,
+            #[serde(other)]
+            Other,
+        }
+        struct Probe;
+        impl<'de> serde::de::Visitor<'de> for Probe {
+            type Value = ControlDispatch;
+
+            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str("a control request object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut dispatch = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::Op => {
+                            let raw = map.next_value::<&serde_json::value::RawValue>()?;
+                            let next = serde_json::from_str::<&str>(raw.get())
+                                .map(ControlDispatch::for_op)
+                                .or_else(|_| {
+                                    serde_json::from_str::<String>(raw.get())
+                                        .map(|op| ControlDispatch::for_op(&op))
+                                })
+                                .unwrap_or(ControlDispatch::Other);
+                            // A duplicate op is rejected by typed decoding, but
+                            // cannot conceal an identifiable commit from ingress.
+                            dispatch = Some(match (dispatch, next) {
+                                (Some(ControlDispatch::CommitUpgrade), _)
+                                | (_, ControlDispatch::CommitUpgrade) => {
+                                    ControlDispatch::CommitUpgrade
+                                }
+                                (Some(ControlDispatch::PrepareUpgrade), _)
+                                | (_, ControlDispatch::PrepareUpgrade) => {
+                                    ControlDispatch::PrepareUpgrade
+                                }
+                                (None, next) => next,
+                                (Some(_), _) => ControlDispatch::Other,
+                            });
+                        }
+                        Field::Other => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(dispatch.unwrap_or(ControlDispatch::Other))
+            }
+        }
+        deserializer.deserialize_map(Probe)
+    }
+}
+
+async fn send_control_ingress_reply(
+    router: &Router,
+    ctx: &RouteCtx,
+    close: &mut ConnectionCloseReceiver,
+    reply: crate::Frame,
+) -> Result<Option<ConnectionLoopExit>, ConnectionError> {
+    tokio::select! {
+        biased;
+        close = close => Ok(Some(ConnectionLoopExit::CloseRequested(close_reason(close)))),
+        result = router.observe_connection_wait(ctx, "reply_egress", ctx.egress.send(reply)) => {
+            result.map(|()| None).map_err(ConnectionError::Router)
         }
     }
 }
@@ -1700,6 +1865,15 @@ where
         charge.taken_by_writer();
     }
     let frame = outbound.frame;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(approval) = outbound.staged_approval {
+        if approval.write(writer, &frame).await? {
+            if let Some(flushed) = outbound.flushed {
+                let _ = flushed.send(());
+            }
+        }
+        return Ok(());
+    }
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -2610,6 +2784,8 @@ mod tests {
             frame: reply,
             enqueued_at: std::time::Instant::now() - Duration::from_millis(1500),
             flushed: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_approval: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -2668,6 +2844,8 @@ mod tests {
             frame: control,
             enqueued_at: std::time::Instant::now(),
             flushed: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_approval: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -2696,6 +2874,8 @@ mod tests {
             frame: data,
             enqueued_at: std::time::Instant::now() - Duration::from_millis(5000),
             flushed: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_approval: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")

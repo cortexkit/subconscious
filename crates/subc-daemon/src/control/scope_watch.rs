@@ -73,7 +73,9 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .watch(request.scopes, registration.manifest.capabilities.as_ref());
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         let task = tokio::spawn(async move {
+            let _work = work;
             let build = |ty, body| {
                 Frame::build_with_version(
                     response_version(&frame),

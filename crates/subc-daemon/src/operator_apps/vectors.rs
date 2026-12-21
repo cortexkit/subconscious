@@ -256,6 +256,7 @@ fn app_trust_vectors_match_wire_bytes() {
 
 fn pin_hello_ack_samples(samples: &mut Samples) {
     const LAUNCH_OPS: [&str; 2] = [APP_LAUNCH_SUSPENDED_OP, APP_LAUNCH_SETTLED_OP];
+    const STAGED_UPGRADE_OPS: [&str; 2] = [ops::DAEMON_PREPARE_UPGRADE, ops::DAEMON_COMMIT_UPGRADE];
 
     // Pin the real native reply. Derive the other platforms' lists by changing
     // only the operations those platforms can serve.
@@ -265,7 +266,8 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         native.retain(|op| !LAUNCH_OPS.contains(&op.as_str()));
     }
     let mut alternate = native.clone();
-    let (supported, other) = if cfg!(any(target_os = "macos", windows, target_os = "linux")) {
+    let (mut supported, mut other) = if cfg!(any(target_os = "macos", windows, target_os = "linux"))
+    {
         alternate.retain(|op| !TRUST_OPS.contains(&op.as_str()));
         (native, alternate)
     } else {
@@ -274,8 +276,22 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         alternate.splice(end..end, TRUST_OPS.map(str::to_owned));
         (alternate, native)
     };
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        other.retain(|op| !STAGED_UPGRADE_OPS.contains(&op.as_str()));
+    } else {
+        let after_upgrade = supported
+            .iter()
+            .position(|op| op == ops::DAEMON_UPGRADE_IN_PLACE)
+            .unwrap()
+            + 1;
+        supported.splice(
+            after_upgrade..after_upgrade,
+            STAGED_UPGRADE_OPS.map(str::to_owned),
+        );
+    }
     let windows = windows.unwrap_or_else(|| {
         let mut ops = supported.clone();
+        ops.retain(|op| !STAGED_UPGRADE_OPS.contains(&op.as_str()));
         let after_confirm = ops.iter().rposition(|op| op == "operator.confirm").unwrap() + 1;
         ops.splice(after_confirm..after_confirm, LAUNCH_OPS.map(str::to_owned));
         ops

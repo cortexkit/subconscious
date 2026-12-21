@@ -3,6 +3,8 @@
   "claim.present",
   "daemon.shutdown_intent",
   "daemon.upgrade_in_place",
+  "daemon.prepare_upgrade",
+  "daemon.commit_upgrade",
   "activity.record",
   "activity.query",
   "activity.subscribe",

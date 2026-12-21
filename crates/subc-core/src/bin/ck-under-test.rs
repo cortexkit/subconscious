@@ -18,6 +18,33 @@ fn main() {
     ck::main();
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ck_upgrade_in_place {
+    pub(crate) mod staged_clock {
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        const _: () = assert!(matches!(
+            env!("CARGO_BIN_NAME").as_bytes(),
+            b"ck-under-test"
+        ));
+
+        pub(crate) fn deadline(wait: Duration) -> Instant {
+            // Change only the RPC budget, not the clock that measures grant expiry.
+            let variable = match wait.as_secs() {
+                300 => "CK_FIXTURE_STAGED_PREPARE_WAIT_MS",
+                60 => "CK_FIXTURE_STAGED_POLL_WAIT_MS",
+                _ => return crate::ck::ck_upgrade_in_place::staged_clock::deadline(wait),
+            };
+            let wait = std::env::var(variable)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map_or(wait, |ms| wait.min(Duration::from_millis(ms)));
+            crate::ck::ck_upgrade_in_place::staged_clock::deadline(wait)
+        }
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 use ck::stack_cli;
 

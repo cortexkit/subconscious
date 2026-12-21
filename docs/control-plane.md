@@ -2188,6 +2188,86 @@ These fields do not determine whether a request is safe to retry. If a client
 misses its refusal and sees the connection close during cutover, it treats the
 request's outcome as unknown.
 
+### Private staged in-place upgrade (Linux and macOS)
+
+A local parent can use `ck --subc <connection-file> daemon upgrade --in-place
+--staged-sha256 <hex>` to request review **before** placing a candidate. This is
+an unadvertised parent protocol, not an interactive CLI command or an SDK API.
+It requires exactly one explicit `--subc`; an environment default is not a
+selector. The digest is the candidate's 64 lowercase SHA-256 hex digits. A
+pre-feature serving daemon cannot supply this handshake. Moving that service to
+a version that supports the handshake needs a separate operator decision; this
+protocol does not fall back to `daemon.upgrade_in_place` or start a service.
+
+**Bind and serialize the installation.** The parent must serialize every writer
+to the installation, including legacy placement, from before starting ck through
+reconciliation. The daemon binds each approval to its connection and serializes
+commits, but it does not coordinate writes to the installation. Pin a trusted,
+stable local connection file for the intended service. Before starting ck,
+authenticate to that file's first
+loopback endpoint and check `server.describe`: the PID must match the intended
+daemon and the record, and `counters.daemon_identity` must name the intended
+startup executable and report the digest of the original installed bytes. Pin
+the full validated record (including daemon ID and ordered endpoints), the
+service identity, and the original file. Keep authentication data private. Stop
+if this binding cannot be assured.
+
+**Approval and dispatch.** Use dedicated local Unix stdin/stdout pipes and read
+bounded JSON lines from stdout. On one authenticated connection ck checks both
+advertised operations, `daemon.prepare_upgrade` and `daemon.commit_upgrade`,
+then prepares with the candidate digest. Only a complete matching line
+`{"state":"approved","attempt_id":"A","executable_sha256":"D"}` permits
+placement. Before placing, recheck the same full record, authenticated service
+identity, original file, and ck process and pipes as far as observable. An
+attempt ID and digest do not identify an installation. If anything changes
+unexpectedly, do not place or commit. The parent alone places the candidate;
+after placement it sends the seven bytes `commit\n` once as the first stdin
+line. No shell, command, executable path, key, or token is accepted on stdin.
+
+The prepare request has a 300-second deadline including send. The separate
+grant lifetime starts at the winning decision, **not** at the approved line.
+Placement and dispatch have only the remaining time. Keep reading stdout;
+closing its reader, closing stdin before the full line, or losing the binding
+before dispatch can prevent the commit. Once a send may have begun, loss of a
+pipe or connection cannot cancel it. Describe, prepare and commit each use a
+fresh correlation on the issuing connection; see the
+[control channel reuse rule](wire-contract.md#1-envelope).
+
+**Reconciliation.** ck reads at most one commit receipt (120-second deadline),
+then polls read-only for up to 60 seconds when it needs completion evidence.
+It rereads only the original connection-file path and authenticates to its
+current first loopback endpoint. An `exec_started` receipt is not success.
+Success needs the exact approved attempt ID, original PID and startup path,
+the candidate digest in the live identity, the expected build if a matching
+receipt supplied one, and no blocked modules in the upgrade report. Modules
+that the report says resumed or restarted must also be running and live in
+`supervisor.list`. A cold failure
+needs a different PID, startup at or after the commit call, and a matching
+failed `daemon_restarted_cold` attempt. An unrelated report, even a newer
+success, is not evidence for the approved attempt.
+
+Expect exactly one terminal stdout line:
+`{"state":"final","phase":"…","outcome":"…","attempt_id":…, "reason":…}`.
+The ID is null before approval and is otherwise the exact approved ID. The
+reason is a nonempty diagnostic on failure and null on success.
+
+| Phase / outcome | Exit | Meaning |
+| --- | ---: | --- |
+| `prepare / refused` | 3 | Known preflight or explicit prepare refusal; no placement. |
+| `prepare / unknown` | 5 | No usable approval; no placement. |
+| `placement / not_sent` | 6 | Approved but no commit sent; files may have changed. |
+| `commit / rejected` | 7 | Matching explicit refusal; placement may have occurred. |
+| `handover / failed` | 4 | Matching handover failure, including attributed cold startup. |
+| `health / failed` | 4 | Matching upgraded attempt with confirmed blocked cohort. |
+| `commit / unknown` | 5 | Dispatch possible; no conclusive matching evidence. |
+| `health / upgraded` | 0 | All completion checks passed. |
+
+If the terminal line cannot be delivered, ck exits 5. Missing, truncated,
+inconsistent or unexpected output or exit means stop for reconciliation. No
+approval means no placement; no uncertainty authorizes retry, undo, launch,
+or restart. The isolated test driver in `crates/subc-core/tests/common/staged_parent.rs`
+uses private fixtures, not a deployment script.
+
 ## 5. Module requests to the daemon
 
 A module sends these on the connection it registered with `HELLO`; the same

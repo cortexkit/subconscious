@@ -307,7 +307,9 @@ impl ControlHandler {
             )?]);
         }
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         let task = tokio::spawn(async move {
+            let _work = work;
             let push = |generation| -> Result<Frame, RouterError> {
                 let body = serde_json::to_vec(&CatalogWatchResponse::new(generation))
                     .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?;

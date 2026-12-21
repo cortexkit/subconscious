@@ -1,3 +1,22 @@
+fn catalog_vector_bytes(body: &[u8]) -> Vec<u8> {
+    let mut bytes = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        body.to_vec()
+    } else {
+        // The shared pin records Linux/macOS bytes. Verify the native reply
+        // omits both staged ops, then restore just that platform difference.
+        const BASE: &str = r#""daemon.upgrade_in_place","activity.record""#;
+        const SUPPORTED: &str =
+            r#""daemon.upgrade_in_place","daemon.prepare_upgrade","daemon.commit_upgrade","activity.record""#;
+        let body = std::str::from_utf8(body).unwrap();
+        assert!(!body.contains(r#""daemon.prepare_upgrade""#));
+        assert!(!body.contains(r#""daemon.commit_upgrade""#));
+        assert_eq!(body.matches(BASE).count(), 1);
+        body.replacen(BASE, SUPPORTED, 1).into_bytes()
+    };
+    bytes.push(b'\n');
+    bytes
+}
+
 #[tokio::test]
 async fn catalog_icon_v1_vectors() {
     use sha2::{Digest, Sha256};
@@ -66,8 +85,6 @@ async fn catalog_icon_v1_vectors() {
     assert_eq!(plain["display_name"], "Sample Plain");
     assert!(plain.get("icon").is_none(), "icon must be omitted, not null");
 
-    // macOS, Windows and Linux advertise the same daemon ops, so the recorded
-    // reply holds on all three.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/catalog-icon-v1");
     let update = std::env::var_os("UPDATE_CATALOG_ICON_VECTORS").is_some();
     let check_sample = |name: &str, bytes: &[u8]| {
@@ -79,12 +96,10 @@ async fn catalog_icon_v1_vectors() {
         }
     };
     let mut sums = String::new();
-    for (name, body) in [
-        ("catalog-list-request.json", request.as_slice()),
-        ("catalog-list.reply.json", reply.body.as_slice()),
+    for (name, bytes) in [
+        ("catalog-list-request.json", [request.as_slice(), b"\n"].concat()),
+        ("catalog-list.reply.json", catalog_vector_bytes(&reply.body)),
     ] {
-        let mut bytes = body.to_vec();
-        bytes.push(b'\n');
         check_sample(name, &bytes);
         use std::fmt::Write as _;
         writeln!(sums, "{:x}  {name}", Sha256::digest(&bytes)).unwrap();

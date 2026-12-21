@@ -543,7 +543,9 @@ impl ControlHandler {
     ) -> Result<Vec<Frame>, RouterError> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(runtime) = &self.upgrade {
-            return runtime.start(self, ctx, frame, executable_sha256);
+            return runtime
+                .start(self, ctx, frame, &executable_sha256, None)
+                .map(|reply| reply.into_iter().collect());
         }
         let _ = (ctx, executable_sha256);
         Ok(vec![control_error_frame(
@@ -559,6 +561,8 @@ impl ControlHandler {
     any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) use unix::fixture_tests::wait_at_gate;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use unix::prepare_image;
 #[cfg(all(
     feature = "test-support",
     any(target_os = "linux", target_os = "macos")
@@ -570,7 +574,7 @@ pub(crate) use unix::{witness, BootImage, Runtime, UpgradeStartup};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
-    use crate::control::config_gate::now_ms;
+    use crate::control::{config_gate::now_ms, staged_upgrade::with_attempt_id};
     use crate::{
         bootstrap::StartLock,
         child_roster::RetainedView,
@@ -607,6 +611,9 @@ mod unix {
         net::TcpListener,
         sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     };
+
+    #[path = "prepare_image.rs"]
+    pub(crate) mod prepare_image;
 
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const PROBE_LIMIT: u64 = 64 * 1024;
@@ -669,6 +676,8 @@ mod unix {
         last_failure: std::sync::Mutex<Option<serde_json::Value>>,
         listeners: Vec<Weak<TcpListener>>,
         hooks: Hooks,
+        #[cfg(test)]
+        before_candidate_refusal: std::sync::Mutex<Option<AsyncTestPause>>,
     }
 
     impl Runtime {
@@ -715,6 +724,8 @@ mod unix {
                 last_failure: Default::default(),
                 listeners: Vec::new(),
                 hooks,
+                #[cfg(test)]
+                before_candidate_refusal: Default::default(),
             }
         }
 
@@ -737,6 +748,11 @@ mod unix {
         #[cfg(test)]
         pub(crate) async fn wait_for_idle(&self) {
             let _ = self.running.subscribe().wait_for(Option::is_none).await;
+        }
+
+        #[cfg(test)]
+        pub(in crate::control) fn pause_candidate_refusal_for_test(&self, pause: AsyncTestPause) {
+            *self.before_candidate_refusal.lock().unwrap() = Some(pause);
         }
 
         #[cfg(all(
@@ -805,14 +821,15 @@ mod unix {
             self.boot.wait_for_digest().await.is_some()
         }
 
-        pub(super) fn start(
+        pub(in crate::control) fn start(
             self: &Arc<Self>,
             handler: &ControlHandler,
             ctx: &RouteCtx,
             frame: Frame,
-            expected: String,
-        ) -> Result<Vec<Frame>, RouterError> {
-            let refuse = |body| control_error_body_frame(&frame, body).map(|reply| vec![reply]);
+            expected: &str,
+            prepared_id: Option<HexBytes<16>>,
+        ) -> Result<Option<Frame>, RouterError> {
+            let refuse = |body| upgrade_rejection(&frame, body, prepared_id).map(Some);
             if self.boot.digest().is_none() {
                 return refuse(ErrorBody::new(
                     UPGRADE_IN_PLACE_UNSUPPORTED,
@@ -861,6 +878,12 @@ mod unix {
             let runtime = self.clone();
             let forwarding = handler.forwarding.clone();
             let egress = ctx.egress.clone();
+            let corr = frame.header.corr;
+            let work = if prepared_id.is_some() {
+                egress.control_ownership().detached_commit_work(corr)
+            } else {
+                egress.detached_control_work(corr)
+            };
             let identity = Arc::new(());
             self.running.send_replace(Some(identity.clone()));
             tokio::spawn(async move {
@@ -881,15 +904,35 @@ mod unix {
                     }
                 }
                 let _done = Done(&runtime.running, identity);
+                let _work = work;
                 runtime
                     .run(
-                        attempt, settings, forwarding, egress, frame, locks, checksum,
+                        attempt,
+                        settings,
+                        forwarding,
+                        egress,
+                        frame,
+                        locks,
+                        checksum,
+                        prepared_id,
                     )
                     .await;
             });
             drop(shutdown);
-            Ok(Vec::new())
+            Ok(None)
         }
+    }
+
+    fn upgrade_rejection(
+        request: &Frame,
+        body: ErrorBody,
+        prepared_id: Option<HexBytes<16>>,
+    ) -> Result<Frame, RouterError> {
+        let body = match prepared_id {
+            Some(id) => with_attempt_id(body, &id.to_string()),
+            None => body,
+        };
+        control_error_body_frame(request, body)
     }
 
     pub(crate) fn witness(role: LockRole, file: &File) -> io::Result<LockWitness> {
@@ -952,23 +995,43 @@ mod unix {
             request: Frame,
             locks: Vec<LockWitness>,
             checksum: HexBytes<32>,
+            prepared_id: Option<HexBytes<16>>,
         ) {
             let admitted = std::time::Instant::now();
-            let candidate = match self.boot.verify(checksum, &self.hooks).await {
+            let candidate = match self
+                .boot
+                .verify(checksum, &self.hooks, prepared_id.is_some())
+                .await
+            {
                 Ok(candidate) => candidate,
                 Err(body) => {
                     drop(attempt);
                     drop(_settings);
-                    if let Ok(reply) = control_error_body_frame(&request, body) {
+                    #[cfg(test)]
+                    {
+                        let pause = self.before_candidate_refusal.lock().unwrap().take();
+                        if let Some((entered, release)) = pause {
+                            let _ = entered.send(());
+                            let _ = release.await;
+                        }
+                    }
+                    if let Ok(reply) = upgrade_rejection(&request, body, prepared_id) {
                         let _ = tokio::time::timeout(REPLY_TIMEOUT, egress.send(reply)).await;
                     }
                     return;
                 }
             };
             if *self.shutdown.borrow() {
+                if prepared_id.is_some() {
+                    drop(attempt);
+                    drop(_settings);
+                    if let Ok(reply) = upgrade_rejection(&request, busy("shutdown"), prepared_id) {
+                        let _ = tokio::time::timeout(REPLY_TIMEOUT, egress.send(reply)).await;
+                    }
+                }
                 return;
             }
-            let id = match random().map(HexBytes) {
+            let id = match prepared_id.map_or_else(|| random().map(HexBytes), Ok) {
                 Ok(id) => id,
                 Err(error) => {
                     drop(attempt);
@@ -1568,6 +1631,7 @@ mod unix {
             &self,
             checksum: HexBytes<32>,
             hooks: &Hooks,
+            staged: bool,
         ) -> Result<Candidate, ErrorBody> {
             let mismatch = || {
                 ErrorBody::new(
@@ -1589,9 +1653,10 @@ mod unix {
             }
             let unchanged = || {
                 let file_matches = ImageStamp::read(&file).ok() == Some(stamp);
-                #[cfg(target_os = "macos")]
-                let file_matches = file_matches && stamp.matches_path(&self.path);
+                // A staged placement must still be at the startup pathname.
+                // The legacy Linux flow verifies and execs the open descriptor.
                 file_matches
+                    && (!(staged || cfg!(target_os = "macos")) || stamp.matches_path(&self.path))
             };
             if !unchanged() {
                 return Err(mismatch());
@@ -1707,7 +1772,6 @@ mod unix {
             file.metadata().map(Self::from_metadata)
         }
 
-        #[cfg(target_os = "macos")]
         fn matches_path(self, path: &Path) -> bool {
             fs::metadata(path).ok().map(Self::from_metadata) == Some(self)
         }

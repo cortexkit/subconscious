@@ -695,6 +695,15 @@ impl OperatorConfirms {
         let Some(mut review) = state.reviews.open.remove(id) else {
             return;
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let staged_expires_at = match (&end, &review.requester) {
+            (End::Decision(decision), ReviewRequester::Service { request, .. })
+                if decision.approve =>
+            {
+                request.staged_expiry()
+            }
+            _ => None,
+        };
         if let Some(expiry) = review.expiry.take() {
             expiry.abort();
         }
@@ -807,6 +816,10 @@ impl OperatorConfirms {
                         End::Local(_) => unreachable!(),
                     };
                     result.service_answered_on = answered_on;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        result.staged_expires_at = staged_expires_at;
+                    }
                     self.commit(state, request, result, Some(started), shown);
                 }
                 crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into()
@@ -1023,6 +1036,11 @@ impl OperatorConfirms {
     #[cfg(test)]
     pub(super) fn set_review_wall_ms_for_test(&self, now: u64) {
         self.lock().reviews.wall_now_ms = Some(now);
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn clear_review_wall_ms_for_test(&self) {
+        self.lock().reviews.wall_now_ms = None;
     }
 
     // Keep golden inputs local to one daemon so parallel tests keep their own clocks and IDs.

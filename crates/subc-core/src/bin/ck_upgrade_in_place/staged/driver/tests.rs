@@ -1,0 +1,514 @@
+use std::{cell::Cell, future::Future, io::Read, path::PathBuf, task::Poll};
+
+use serde_json::{json, Value};
+use subc_control::{DaemonPrepareUpgradeReply, DaemonPrepareUpgradeRequest};
+use subc_protocol::{Flags, Frame, FrameType, Priority};
+use subc_transport::{
+    authenticate_server,
+    connection_file::{write_atomic, ConnectionInfo, Endpoint, SCHEMA_VERSION},
+    read_frame, write_frame,
+};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+
+const A: &str = "0123456789abcdef0123456789abcdef";
+const D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const WINDOW: Duration = Duration::from_secs(2);
+const BUDGET: Duration = Duration::from_secs(10);
+const APPROVED: &str = concat!(
+    "{\"state\":\"approved\",\"attempt_id\":\"0123456789abcdef0123456789abcdef\",",
+    "\"executable_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}\n"
+);
+
+struct Fixture {
+    prepared: Prepared,
+    peer: TcpStream,
+    record: ConnectionInfo,
+    path: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let path = root.path().join("connection.json");
+        let record = ConnectionInfo {
+            schema: SCHEMA_VERSION,
+            wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+            endpoints: vec![
+                Endpoint {
+                    host: "127.0.0.1".into(),
+                    port: listener.local_addr().unwrap().port(),
+                },
+                Endpoint {
+                    host: "::1".into(),
+                    port: 4322,
+                },
+            ],
+            pid: 4321,
+            key: vec![42; 32],
+            daemon_id: [17; 16],
+            daemon_ver: "fixture".into(),
+        };
+        write_atomic(&path, &record).unwrap();
+        let executable = root.path().join("private-daemon");
+        std::fs::write(&executable, b"original fixture").unwrap();
+        let serve = async {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            authenticate_server(
+                &mut peer,
+                &record.key,
+                &record.daemon_id,
+                &record.daemon_ver,
+                BUDGET,
+            )
+            .await
+            .unwrap();
+            expect_request(&mut peer, 1, json!({"op":"server.describe"})).await;
+            reply(&mut peer, 1, FrameType::Response, json!({
+                "op":"server.describe", "subc_ops":["daemon.prepare_upgrade","daemon.commit_upgrade"],
+                "counters": {"daemon_identity": {"pid":record.pid, "executable":executable,
+                    "executable_sha256":"a".repeat(64), "core_version":"1.0.0", "build_git_sha":null}}
+            })).await;
+            expect_request(
+                &mut peer,
+                2,
+                json!({"op":"daemon.prepare_upgrade","executable_sha256":D}),
+            )
+            .await;
+            let approval =
+                DaemonPrepareUpgradeReply::new(A, D, monotonic_ns().unwrap() + 300_000_000_000)
+                    .unwrap();
+            reply(&mut peer, 2, FrameType::Response, json!(approval)).await;
+            peer
+        };
+        let (prepared, peer) = time::timeout(BUDGET, async {
+            tokio::join!(
+                prepare::prepare(Options {
+                    path: path.clone(),
+                    request: DaemonPrepareUpgradeRequest::new(D).unwrap(),
+                }),
+                serve
+            )
+        })
+        .await
+        .unwrap();
+        Self {
+            prepared: prepared.unwrap(),
+            peer,
+            record,
+            path,
+            _root: root,
+        }
+    }
+}
+
+async fn expect_request(peer: &mut TcpStream, corr: u64, body: Value) {
+    let frame = read_frame(peer).await.unwrap().unwrap();
+    assert_eq!(frame.header.ty, FrameType::Request);
+    assert_eq!(frame.header.channel, 0);
+    assert_eq!(frame.header.corr, corr);
+    assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap(), body);
+}
+
+async fn reply(peer: &mut TcpStream, corr: u64, ty: FrameType, body: Value) {
+    let frame = Frame::build(
+        ty,
+        Flags::new(false, Priority::Interactive, false),
+        0,
+        0,
+        corr,
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    write_frame(peer, &frame).await.unwrap();
+}
+
+struct Pipes {
+    input: Pipe,
+    parent_in: io::PipeWriter,
+    output: Pipe,
+    parent_out: io::PipeReader,
+}
+
+impl Pipes {
+    fn new() -> Self {
+        let (input, parent_in) = io::pipe().unwrap();
+        let (parent_out, output) = io::pipe().unwrap();
+        Self {
+            input: Pipe::input(input.as_fd()).unwrap(),
+            output: Pipe::new(output.as_fd()).unwrap(),
+            parent_in,
+            parent_out,
+        }
+    }
+}
+
+fn clock(prepared: &Prepared) -> impl Fn() -> Result<u64, &'static str> + use<> {
+    let start = Instant::now();
+    let expires = prepared.approval.expires_at_monotonic_ns();
+    move || Ok(expires - WINDOW.as_nanos() as u64 + start.elapsed().as_nanos() as u64)
+}
+
+fn fill(output: &Pipe) -> usize {
+    let mut filled = 0;
+    loop {
+        match rustix::io::write(output, &[b'x'; 512]) {
+            Ok(n) => filled += n,
+            Err(rustix::io::Errno::AGAIN) => return filled,
+            Err(err) => panic!("could not fill pipe: {err}"),
+        }
+    }
+}
+
+fn drain_filler(reader: &mut io::PipeReader, n: usize) {
+    let mut filler = vec![0; n];
+    reader.read_exact(&mut filler).unwrap();
+    assert_eq!(filler, vec![b'x'; n]);
+}
+
+async fn read_approval(reader: &io::PipeReader) {
+    let pipe = Pipe::input(reader.as_fd()).unwrap();
+    let until = Instant::now() + BUDGET;
+    let mut line = [0; APPROVED.len()];
+    let mut used = 0;
+    while used < line.len() {
+        let n = pipe
+            .read_some(&mut line[used..], until)
+            .await
+            .unwrap()
+            .expect("approval write timed out");
+        assert_ne!(n, 0, "approval pipe closed");
+        used += n;
+    }
+    assert_eq!(&line, APPROVED.as_bytes());
+}
+
+async fn assert_no_commit(peer: &mut TcpStream) {
+    assert!(time::timeout(BUDGET, read_frame(peer))
+        .await
+        .expect("staged connection remained open")
+        .unwrap()
+        .is_none());
+}
+
+fn assert_final(final_line: &Final, phase: &str, outcome: &str, id: Option<&str>, reason: &str) {
+    assert_eq!(
+        serde_json::to_value(final_line).unwrap(),
+        json!({
+            "state":"final", "phase":phase, "outcome":outcome, "attempt_id":id, "reason":reason,
+        })
+    );
+}
+
+async fn verify_pending<F: Future>(mut future: std::pin::Pin<&mut F>) {
+    std::future::poll_fn(|cx| {
+        assert!(future.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn staged_pipe_write_at_expiry_never_signals_and_full_output_exits_unknown() {
+    for drain_at_expiry in [true, false] {
+        let Fixture {
+            prepared,
+            mut peer,
+            _root,
+            ..
+        } = Fixture::new().await;
+        let Pipes {
+            input,
+            output,
+            mut parent_out,
+            parent_in: _parent_in,
+        } = Pipes::new();
+        let filled = fill(&output);
+        let expires = prepared.approval.expires_at_monotonic_ns();
+        let ns = Cell::new(expires - WINDOW.as_nanos() as u64);
+        let now = || Ok(ns.get());
+        let final_line = {
+            let task = drive(prepared, &input, &output, &now);
+            tokio::pin!(task);
+            verify_pending(task.as_mut()).await;
+            if drain_at_expiry {
+                ns.set(expires);
+                drain_filler(&mut parent_out, filled);
+            } else {
+                time::pause();
+                time::advance(WINDOW).await;
+            }
+            time::timeout(BUDGET, task).await.unwrap()
+        };
+        assert_final(&final_line, "prepare", "unknown", None, EXPIRED);
+        assert_no_commit(&mut peer).await;
+        if !drain_at_expiry {
+            let before = Instant::now();
+            assert_eq!(
+                final_line
+                    .emit_with(async |line| {
+                        output.write_line(&line, Instant::now() + WINDOW).await
+                    })
+                    .await,
+                5
+            );
+            assert!(before.elapsed() >= WINDOW);
+            drain_filler(&mut parent_out, filled);
+        }
+        drop(output);
+        let mut tail = Vec::new();
+        parent_out.read_to_end(&mut tail).unwrap();
+        assert!(tail.is_empty(), "wrote approval or a partial line");
+        if !drain_at_expiry {
+            time::resume();
+        }
+    }
+}
+
+#[tokio::test]
+async fn staged_pipe_late_approval_has_only_the_original_remainder() {
+    let Fixture {
+        prepared,
+        mut peer,
+        _root,
+        ..
+    } = Fixture::new().await;
+    let Pipes {
+        input,
+        output,
+        mut parent_out,
+        parent_in,
+    } = Pipes::new();
+    let filled = fill(&output);
+    let expires = prepared.approval.expires_at_monotonic_ns();
+    let ns = Cell::new(expires - WINDOW.as_nanos() as u64);
+    let now = || Ok(ns.get());
+    let task = drive(prepared, &input, &output, &now);
+    tokio::pin!(task);
+    verify_pending(task.as_mut()).await;
+    ns.set(expires - WATCH_INTERVAL.as_nanos() as u64);
+    drain_filler(&mut parent_out, filled);
+    let parent = async {
+        read_approval(&parent_out).await;
+        assert_eq!(rustix::io::write(&parent_in, b"comm").unwrap(), 4);
+        ns.set(expires);
+    };
+    let (result, ()) = tokio::join!(time::timeout(BUDGET, task), parent);
+    assert_final(&result.unwrap(), "placement", "not_sent", Some(A), EXPIRED);
+    assert_no_commit(&mut peer).await;
+}
+
+#[tokio::test]
+async fn staged_pipe_checks_full_record_after_each_writability_or_input_wait() {
+    for (after_signal, daemon_id_only) in
+        [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let Fixture {
+            prepared,
+            mut peer,
+            mut record,
+            path,
+            _root: root,
+        } = Fixture::new().await;
+        let Pipes {
+            input,
+            output,
+            mut parent_out,
+            parent_in,
+        } = Pipes::new();
+        let now = clock(&prepared);
+        let changed = |record: &mut ConnectionInfo| {
+            if daemon_id_only {
+                record.daemon_id[0] ^= 1;
+            } else {
+                record.endpoints[1].port += 1;
+            }
+            write_atomic(&path, record).unwrap();
+        };
+        let result = if after_signal {
+            let parent = async {
+                read_approval(&parent_out).await;
+                changed(&mut record);
+                rustix::io::write(&parent_in, COMMIT_LINE).unwrap();
+            };
+            let (result, ()) = tokio::join!(
+                time::timeout(BUDGET, drive(prepared, &input, &output, &now)),
+                parent
+            );
+            result.unwrap()
+        } else {
+            let filled = fill(&output);
+            let task = drive(prepared, &input, &output, &now);
+            tokio::pin!(task);
+            verify_pending(task.as_mut()).await;
+            changed(&mut record);
+            drain_filler(&mut parent_out, filled);
+            time::timeout(BUDGET, task).await.unwrap()
+        };
+        let (phase, outcome, id) = if after_signal {
+            ("placement", "not_sent", Some(A))
+        } else {
+            ("prepare", "unknown", None)
+        };
+        assert_final(&result, phase, outcome, id, "connection_file_changed");
+        assert_no_commit(&mut peer).await;
+        drop(output);
+        let mut tail = Vec::new();
+        parent_out.read_to_end(&mut tail).unwrap();
+        assert!(tail.is_empty(), "wrote an extra line");
+        assert_eq!(
+            std::fs::read(root.path().join("private-daemon")).unwrap(),
+            b"original fixture"
+        );
+    }
+}
+
+#[tokio::test]
+async fn staged_pipe_bad_input_or_closed_output_disconnects_without_a_send() {
+    for (bytes, close_output, reason) in [
+        (&b""[..], false, "staged_input_eof"),
+        (b"comm", false, "staged_input_eof"),
+        (b"COMMIT\n", false, "invalid_staged_commit_input"),
+        (b"commit\r\n", false, "invalid_staged_commit_input"),
+        (&[b'x'; 4096], false, "invalid_staged_commit_input"),
+        (b"", true, "staged_output_unavailable"),
+        (COMMIT_LINE, true, "staged_output_unavailable"),
+    ] {
+        let Fixture {
+            prepared,
+            mut peer,
+            _root,
+            ..
+        } = Fixture::new().await;
+        let Pipes {
+            input,
+            output,
+            parent_out,
+            parent_in,
+        } = Pipes::new();
+        let mut parent_out = Some(parent_out);
+        let mut parent_in = Some(parent_in);
+        let now = clock(&prepared);
+        let parent = async {
+            read_approval(parent_out.as_ref().unwrap()).await;
+            if close_output {
+                drop(parent_out.take());
+            }
+            if !bytes.is_empty() {
+                assert_eq!(
+                    rustix::io::write(parent_in.as_ref().unwrap(), bytes).unwrap(),
+                    bytes.len()
+                );
+            }
+            if close_output {
+                // Keep stdin open so the output monitor, not EOF or expiry, ends the wait.
+                time::sleep(WATCH_INTERVAL * 2).await;
+            }
+            drop(parent_in.take());
+        };
+        let (result, ()) = tokio::join!(
+            time::timeout(BUDGET, drive(prepared, &input, &output, &now)),
+            parent
+        );
+        let result = result.unwrap();
+        assert_final(&result, "placement", "not_sent", Some(A), reason);
+        assert_no_commit(&mut peer).await;
+        if close_output {
+            assert_eq!(
+                result
+                    .emit_with(async |line| {
+                        output.write_line(&line, Instant::now() + WINDOW).await
+                    })
+                    .await,
+                5
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn staged_pipe_loss_of_issuing_socket_prevents_dispatch() {
+    let Fixture {
+        prepared,
+        peer,
+        _root,
+        ..
+    } = Fixture::new().await;
+    let Pipes {
+        input,
+        output,
+        parent_out,
+        parent_in,
+    } = Pipes::new();
+    let now = clock(&prepared);
+    let parent = async {
+        read_approval(&parent_out).await;
+        drop(peer);
+        rustix::io::write(&parent_in, COMMIT_LINE).unwrap();
+    };
+    let (result, ()) = tokio::join!(
+        time::timeout(BUDGET, drive(prepared, &input, &output, &now)),
+        parent
+    );
+    assert_final(
+        &result.unwrap(),
+        "placement",
+        "not_sent",
+        Some(A),
+        "staged_connection_lost",
+    );
+}
+
+#[tokio::test]
+async fn staged_pipe_output_loss_after_commit_still_reconciles_matching_reply() {
+    let Fixture {
+        prepared,
+        mut peer,
+        _root,
+        ..
+    } = Fixture::new().await;
+    let Pipes {
+        input,
+        output,
+        parent_out,
+        parent_in,
+    } = Pipes::new();
+    let now = clock(&prepared);
+    let parent = async {
+        read_approval(&parent_out).await;
+        rustix::io::write(&parent_in, b"com").unwrap();
+        rustix::io::write(&parent_in, b"mit\n").unwrap();
+        expect_request(
+            &mut peer,
+            3,
+            json!({"op":"daemon.commit_upgrade","attempt_id":A,"executable_sha256":D}),
+        )
+        .await;
+        drop(parent_out);
+        reply(&mut peer, 3, FrameType::Error, json!({
+            "code":"upgrade_executable_mismatch", "message":"fixture refusal", "detail":{"attempt_id":A},
+        })).await;
+        assert_no_commit(&mut peer).await;
+    };
+    let (result, ()) = time::timeout(BUDGET, async {
+        tokio::join!(drive(prepared, &input, &output, &now), parent)
+    })
+    .await
+    .unwrap();
+    assert_final(
+        &result,
+        "commit",
+        "rejected",
+        Some(A),
+        "upgrade_executable_mismatch",
+    );
+    assert_eq!(
+        result
+            .emit_with(async |line| { output.write_line(&line, Instant::now() + WINDOW).await })
+            .await,
+        5
+    );
+}

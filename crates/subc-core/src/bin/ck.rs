@@ -35,7 +35,7 @@ mod ck_startup;
 use ck_startup::{decorate_error, run_app};
 mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
-mod ck_upgrade_in_place;
+pub(crate) mod ck_upgrade_in_place;
 use ck_upgrade_in_place::DAEMON_HELP;
 mod ckni;
 mod config_cli;

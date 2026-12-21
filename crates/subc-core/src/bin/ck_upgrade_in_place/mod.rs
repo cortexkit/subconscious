@@ -15,6 +15,8 @@ use tokio::time;
 
 use super::{parse_daemon_lint, CkClient, CkError, Command, JsonOutput, ResolvedConnection};
 
+pub(super) mod staged;
+
 pub(super) const DAEMON_HELP: &str = "ck daemon — inspect or upgrade the running daemon\n\nusage:\n  ck [--json] [--verbose] daemon\n  ck [--json] daemon upgrade --in-place\n  ck [--json] daemon triage\n  ck daemon lint [<config>] [--verbose]\n\n  upgrade --in-place replaces the daemon with the executable at its startup path (Linux and macOS).\n  triage reads only the local run directory; it never contacts the daemon.\n  lint reads module manifests without connecting to the daemon.";
 
 pub(super) fn parse_daemon(tail: &[OsString]) -> Result<Command, CkError> {
@@ -48,6 +50,12 @@ pub(super) fn parse_daemon(tail: &[OsString]) -> Result<Command, CkError> {
 const BOOT_IDENTITY_WAIT: Duration = Duration::from_secs(2);
 const REPLY_WAIT: Duration = Duration::from_secs(120);
 const POLL_WAIT: Duration = Duration::from_secs(60);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod staged_clock {
+    pub(crate) fn deadline(wait: std::time::Duration) -> tokio::time::Instant {
+        tokio::time::Instant::now() + wait
+    }
+}
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Deserialize, Serialize, PartialEq)]

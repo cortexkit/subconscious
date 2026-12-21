@@ -181,7 +181,9 @@ impl ControlHandler {
         }
         let handler = self.clone();
         let sink = ctx.egress.clone();
+        let work = sink.detached_control_work(frame.header.corr);
         let task = tokio::spawn(async move {
+            let _work = work;
             let _project_watch = project_watch;
             let push = |event| -> Result<Frame, RouterError> {
                 let body =

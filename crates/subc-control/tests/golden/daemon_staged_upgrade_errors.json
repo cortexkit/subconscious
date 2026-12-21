@@ -1,0 +1,12 @@
+[
+  {"code":"invalid_control_body","message":"invalid staged upgrade request"},
+  {"code":"operator_declined","message":"operator confirmation refused","detail":{"reason":"backoff","retry_after_ms":1000}},
+  {"code":"operator_presence_unavailable","message":"operator confirmation refused","detail":{"reason":"no_presence"}},
+  {"code":"upgrade_not_prepared","message":"daemon upgrade was not prepared","detail":{"attempt_id":"ffeeddccbbaa99887766554433221100"}},
+  {"code":"upgrade_in_place_unsupported","message":"running executable identity is unavailable","detail":{"attempt_id":"00112233445566778899aabbccddeeff"}},
+  {"code":"upgrade_busy","message":"daemon upgrade is busy","detail":{"attempt_id":"00112233445566778899aabbccddeeff","reason":"shutdown"}},
+  {"code":"upgrade_executable_mismatch","message":"startup executable path is unreadable or its sha256 does not match","detail":{"attempt_id":"00112233445566778899aabbccddeeff"}},
+  {"code":"upgrade_signature_mismatch","message":"candidate signature does not match the running image's team","detail":{"attempt_id":"00112233445566778899aabbccddeeff"}},
+  {"code":"upgrade_target_incompatible","message":"candidate build-info did not declare support for this handover version","detail":{"attempt_id":"00112233445566778899aabbccddeeff"}},
+  {"code":"upgrade_failed","message":"daemon upgrade failed","detail":{"announced":["worker"],"attempt_id":"00112233445566778899aabbccddeeff","restart_failed":["runner"],"restarted":["worker"],"stage":"planned_stop","stop_failed":["runner"]}}
+]

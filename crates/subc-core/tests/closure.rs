@@ -783,6 +783,10 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
         "config.safety_asked",
         ops::DAEMON_SHUTDOWN_INTENT,
         ops::DAEMON_UPGRADE_IN_PLACE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ops::DAEMON_PREPARE_UPGRADE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ops::DAEMON_COMMIT_UPGRADE,
         ops::SERVER_DESCRIBE,
         ops::CATALOG_LIST,
         ops::CATALOG_WATCH,

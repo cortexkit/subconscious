@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 
+IMAGE_HEADERS = {"File Type: EXECUTABLE IMAGE", "File Type: DLL"}
 DEPENDENCY_HEADERS = {
     "Image has the following dependencies:",
     "Image has the following delay load dependencies:",
@@ -17,12 +18,13 @@ INBOX_VC_NAMES = {"msvcrt.dll", "msvcp_win.dll"}
 def imported_modules(output):
     """Read both dependency lists from MSVC dumpbin /DEPENDENTS."""
     lines = [line.strip() for line in output.splitlines() if line.strip()]
-    if "File Type: EXECUTABLE IMAGE" not in lines:
+    image_header = next((index for index, line in enumerate(lines) if line in IMAGE_HEADERS), None)
+    if image_header is None:
         raise ValueError("dumpbin did not identify a PE image")
 
     modules = []
     section_start = None
-    for line in lines[lines.index("File Type: EXECUTABLE IMAGE") + 1 :]:
+    for line in lines[image_header + 1 :]:
         if line == "Summary" or line in DEPENDENCY_HEADERS:
             if section_start == len(modules):
                 raise ValueError("dumpbin listed an empty dependency section")

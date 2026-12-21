@@ -7,8 +7,8 @@ from unittest.mock import patch
 import check_windows_imports as checker
 
 
-def dumpbin_output(direct, delayed=()):
-    lines = ["Dump of file fixture.exe", "", "File Type: EXECUTABLE IMAGE", ""]
+def dumpbin_output(direct, delayed=(), *, image_type="EXECUTABLE IMAGE"):
+    lines = [f"File Type: {image_type}", ""]
     for header, modules in (
         ("Image has the following dependencies:", direct),
         ("Image has the following delay load dependencies:", delayed),
@@ -41,6 +41,13 @@ class RuntimeImportTests(unittest.TestCase):
         self.assertIn("USER32.dll", stdout)
         self.assertEqual(run.call_args.args[0], ["dumpbin.exe", "/NOLOGO", "/DEPENDENTS", path])
         self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_embedded_addon_is_a_dll_image(self):
+        output = dumpbin_output(["KERNEL32.dll"], ["node.exe"], image_type="DLL")
+        path = "subc-registration-win32-arm64.node"
+        code, stdout, stderr, _ = self.run_checker(path, outputs=[result(output)])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(f"{path}: PE imports: KERNEL32.dll, node.exe", stdout)
 
     def test_vcruntime_is_rejected_after_a_clean_executable(self):
         code, stdout, stderr, run = self.run_checker(

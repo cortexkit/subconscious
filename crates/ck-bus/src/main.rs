@@ -59,17 +59,20 @@ mod roaming;
 use std::{
     env,
     error::Error,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use serde_json::json;
-use subc_client_rs::{HandlerOutcome, ModuleHandler, RequestCtx};
+use subc_client_rs::{
+    HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx, ResumeRefused, ScopeCallError,
+    ScopeSyncReply, UpgradeNotice,
+};
 use subc_protocol::{
     manifest::ModuleManifest,
     session::{HealthReport, HealthStatus},
-    SUBC_MODULE_ID_ENV,
+    MachineId, ModuleHelloAckBody, SUBC_MODULE_ID_ENV,
 };
 
 const MODULE_ID: &str = "ckbus";
@@ -78,6 +81,33 @@ const SENTINEL_TIMEOUT_MS: u64 = 2_000;
 
 struct BusHandler {
     runtime: Arc<runtime::Runtime>,
+    upgrades: Arc<bootstrap::upgrade_window::UpgradeWindow>,
+    /// The machine id in the first HELLO_ACK, which bootstrap built everything on.
+    machine_id: OnceLock<Option<MachineId>>,
+}
+
+impl BusHandler {
+    fn new(
+        runtime: Arc<runtime::Runtime>,
+        upgrades: Arc<bootstrap::upgrade_window::UpgradeWindow>,
+    ) -> Self {
+        Self {
+            runtime,
+            upgrades,
+            machine_id: OnceLock::new(),
+        }
+    }
+
+    /// Bootstrap reads the machine id once, and it names the account this process serves.
+    /// Under a different id ck-bus has to start again and decide from the beginning.
+    fn accepts_machine_id(&self, resumed: Option<&MachineId>) -> Result<(), ResumeRefused> {
+        match self.machine_id.get() {
+            Some(first) if first.as_ref() != resumed => Err(ResumeRefused {
+                reason: "the upgraded daemon names a different machine id".to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[async_trait]
@@ -87,6 +117,31 @@ impl ModuleHandler for BusHandler {
             code: "ckbus_area_not_yet_landed".to_string(),
             message: "ck-bus data routes refuse until their owning runtime area lands".to_string(),
         }
+    }
+
+    async fn on_hello_ack(&self, ack: &ModuleHelloAckBody) {
+        self.machine_id.get_or_init(|| {
+            ack.machine_id
+                .as_deref()
+                .and_then(|id| MachineId::parse(id).ok())
+        });
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.upgrades.announce(notice.deadline);
+        spawn_consumer::log_event("ckbus.upgrade.announced", json!({}));
+    }
+
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        self.accepts_machine_id(handle.machine_id())
+    }
+
+    async fn on_reconnected(
+        &self,
+        _handle: &ModuleHandle,
+        _scope_sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        spawn_consumer::log_event("ckbus.upgrade.resumed", json!({}));
     }
 
     async fn health(&self) -> HealthReport {
@@ -249,12 +304,14 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         })
     );
 
+    let upgrades = Arc::new(bootstrap::upgrade_window::UpgradeWindow::default());
     let wired = issuance::handler::wire(
         manifest,
-        BusHandler { runtime },
+        BusHandler::new(runtime, upgrades.clone()),
         credentials.clone(),
         &store_root,
         bootstrap.ready(),
+        upgrades.clone(),
     )?;
     let issuance = wired.handler.issuance().clone();
     let wired = revocation::handler::wire(
@@ -323,6 +380,7 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         bootstrap.ready(),
         module_id.clone(),
         std::time::Duration::from_millis(sentinel_period_ms),
+        upgrades,
     );
     let _activity_mirror = activity_mirror::wire(
         credentials::vault::subc_arg(env::args_os())
@@ -350,6 +408,29 @@ fn positive_env_ms(name: &str, default: u64) -> Result<u64, Box<dyn Error + Send
         return Err(format!("{name} must be greater than zero").into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+#[test]
+fn a_resume_is_refused_only_when_the_machine_id_changed() {
+    let id = |digit: &str| MachineId::parse(&digit.repeat(32)).unwrap();
+    let handler = |first: Option<MachineId>| {
+        let handler = BusHandler::new(
+            Arc::new(runtime::Runtime::refusing_defaults("unused".into())),
+            Arc::default(),
+        );
+        handler.machine_id.set(first).unwrap();
+        handler
+    };
+    assert!(handler(Some(id("1")))
+        .accepts_machine_id(Some(&id("1")))
+        .is_ok());
+    assert!(handler(None).accepts_machine_id(None).is_ok());
+    assert!(handler(Some(id("1")))
+        .accepts_machine_id(Some(&id("2")))
+        .is_err());
+    // Bootstrap stopped for want of an id, so the first one needs a fresh start too.
+    assert!(handler(None).accepts_machine_id(Some(&id("1"))).is_err());
 }
 
 fn process_incarnation() -> String {

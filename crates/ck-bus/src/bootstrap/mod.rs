@@ -52,6 +52,7 @@ pub(crate) mod grant_changes;
 pub mod module_durables;
 pub mod plane;
 pub mod store;
+pub mod upgrade_window;
 
 use std::{
     collections::BTreeSet,
@@ -66,7 +67,7 @@ use cortexkit_bus_naming::{
 };
 use nkeys::KeyPair;
 use serde_json::{json, Value};
-use subc_client_rs::{ModuleHandler, SubcModuleError};
+use subc_client_rs::{ModuleHandler, ServeOptions, SubcModuleError};
 use subc_protocol::{
     manifest::ModuleManifest,
     session::{HealthReport, HealthStatus},
@@ -919,8 +920,14 @@ impl Bootstrap {
     ) -> Result<(), SubcModuleError> {
         let connection_file = crate::credentials::vault::subc_arg(std::env::args_os())
             .ok_or(SubcModuleError::MissingSubcArg)?;
-        let (handle, serving) =
-            subc_client_rs::serve_with_handle(&connection_file, manifest, handler).await?;
+        // Everything here that lived on a daemon connection is opened again after an
+        // in-place upgrade: each client connection redials on its next call, and each
+        // watch and stream runs in a loop that reopens it when it ends.
+        let (handle, serving) = ServeOptions::default()
+            .with_live_upgrade(true)
+            .serve_with_handle(&connection_file, manifest, handler)
+            .await?
+            .ok_or(SubcModuleError::ConnectionClosedBeforeHelloAck)?;
         let machine_id = handle.machine_id().cloned();
         let running = tokio::spawn(self.run(machine_id));
         let served = serving.await;

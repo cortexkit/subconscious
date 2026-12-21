@@ -34,10 +34,24 @@
 //!
 //! Absence is neutral: a census or snapshot read that fails concludes nothing and is
 //! retried after the consumer's `retry` interval (the sentinel period in production).
+//!
+//! An in-place daemon upgrade replaces the daemon while ck-bus and the modules it carries
+//! keep running, with the same processes and spawn generations. Two rules keep it from
+//! costing a running module its credential (`bootstrap::upgrade_window`):
+//!
+//! - The new daemon answers snapshots before it has taken over every carried module. Until
+//!   the announced deadline has passed, an entry the snapshot does not list is kept and
+//!   judged again after `retry`.
+//! - Generations are numbered per daemon, except that a carried process keeps its own. An
+//!   exit still queued from the replaced daemon's stream could therefore admit the entry
+//!   of a process the new daemon started. It is left to reconciliation, which compares
+//!   the entry with what the new daemon says is running.
 
 pub mod census;
 pub mod cursor;
 pub mod source;
+#[cfg(test)]
+mod upgrade_tests;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -51,7 +65,10 @@ use serde_json::{json, Value};
 use subc_client_rs::consumer::{SpawnCursor, SpawnEvent, SpawnEventKind, SpawnSnapshot};
 use tokio::{sync::watch, time::Instant};
 
-use crate::{bootstrap::Ready, revocation::Revoker};
+use crate::{
+    bootstrap::{upgrade_window::UpgradeWindow, Ready},
+    revocation::Revoker,
+};
 use cursor::{CursorRead, CursorStore};
 
 /// How often reconciliation runs while the stream is healthy.
@@ -167,6 +184,7 @@ pub struct SpawnConsumer {
     reconcile_period: Duration,
     retry: Duration,
     status: Arc<Mutex<Status>>,
+    upgrades: Arc<UpgradeWindow>,
 }
 
 impl SpawnConsumer {
@@ -188,7 +206,15 @@ impl SpawnConsumer {
             reconcile_period,
             retry,
             status: Arc::new(Mutex::new(Status::default())),
+            upgrades: Arc::default(),
         }
+    }
+
+    /// Shares the in-place upgrade notices the module's daemon connection receives.
+    /// Without it, the consumer judges every snapshot as complete.
+    pub fn with_upgrades(mut self, upgrades: Arc<UpgradeWindow>) -> Self {
+        self.upgrades = upgrades;
+        self
     }
 
     pub fn status(&self) -> Arc<Mutex<Status>> {
@@ -223,8 +249,9 @@ impl SpawnConsumer {
         };
         let mut reason = "start";
         loop {
-            let snapshot = match self.reconcile(reason).await {
-                Ok((snapshot, _)) => snapshot,
+            let announced = self.upgrades.announced();
+            let (snapshot, complete) = match self.reconcile(reason).await {
+                Ok(reconciled) => reconciled,
                 Err(error) => {
                     log_event(
                         "ckbus.spawn.reconcile_deferred",
@@ -245,7 +272,7 @@ impl SpawnConsumer {
                 "ckbus.spawn.subscribing",
                 json!({ "since": since, "reason": reason }),
             );
-            match self.follow(since).await {
+            match self.follow(since, announced, complete).await {
                 (Gap::Missed, why) => {
                     reason = why;
                 }
@@ -261,18 +288,26 @@ impl SpawnConsumer {
     }
 
     /// Follows one subscription until it ends; returns what to do next and why.
-    async fn follow(&self, since: SpawnCursor) -> (Gap, &'static str) {
+    /// `announced` counts the daemon upgrades announced before the subscription was
+    /// opened, and `reconciled` says whether the reconciliation before it judged every
+    /// entry.
+    async fn follow(
+        &self,
+        since: SpawnCursor,
+        announced: u64,
+        reconciled: bool,
+    ) -> (Gap, &'static str) {
         let mut feed = match self.source.subscribe(since.clone()).await {
             Ok(feed) => feed,
             Err(end) => return self.gap(end, since),
         };
         let mut last = since;
-        let mut next_reconcile = Instant::now() + self.reconcile_period;
+        let mut next_reconcile = Instant::now() + self.reconcile_delay(reconciled);
         loop {
             tokio::select! {
                 item = feed.next() => match item {
                     Ok(Some(event)) => {
-                        if !self.handle(&event).await {
+                        if !self.handle(&event, announced).await {
                             next_reconcile = next_reconcile.min(Instant::now() + self.retry);
                         }
                         last = event.cursor.clone();
@@ -295,10 +330,17 @@ impl SpawnConsumer {
                             false
                         }
                     };
-                    next_reconcile = Instant::now()
-                        + if complete { self.reconcile_period } else { self.retry };
+                    next_reconcile = Instant::now() + self.reconcile_delay(complete);
                 }
             }
+        }
+    }
+
+    fn reconcile_delay(&self, complete: bool) -> Duration {
+        if complete {
+            self.reconcile_period
+        } else {
+            self.retry
         }
     }
 
@@ -337,9 +379,10 @@ impl SpawnConsumer {
         }
     }
 
-    /// Handles one event. `false` when a census read failed, so reconciliation should
+    /// Handles one event from a stream opened when `announced` daemon upgrades had been
+    /// announced. `false` when the event could not be judged, so reconciliation should
     /// come sooner than its period.
-    async fn handle(&self, event: &SpawnEvent) -> bool {
+    async fn handle(&self, event: &SpawnEvent, announced: u64) -> bool {
         let fields = |action: Value| {
             json!({
                 "kind": event.kind,
@@ -362,6 +405,16 @@ impl SpawnConsumer {
                 fields(json!("none: issued on the first ckbus.credential")),
             );
             return true;
+        }
+        if self.upgrades.announced() != announced {
+            log_event(
+                "ckbus.spawn.event",
+                fields(json!({
+                    "deferred": "the daemon that sent this event is being replaced",
+                    "retry": "reconciliation",
+                })),
+            );
+            return false;
         }
         let hub_key =
             cortexkit_bus_naming::federation::is_hub_module(&event.module_id).then(|| {
@@ -393,14 +446,19 @@ impl SpawnConsumer {
     }
 
     /// Lists the census, then snapshots, then revokes every entry the snapshot does not
-    /// list as live. Returns the snapshot, and whether every entry was judged.
+    /// list as live, unless an in-place daemon upgrade is still settling. Returns the
+    /// snapshot, and whether every entry was judged.
     async fn reconcile(&self, reason: &str) -> Result<(SpawnSnapshot, bool), String> {
         let entries = self
             .census
             .entries()
             .await
             .map_err(|error| format!("census unreadable: {error}"))?;
+        // Read on both sides of the snapshot: an upgrade can be announced, or its window
+        // can close, while the request is on its way.
+        let settling = self.upgrades.is_open();
         let snapshot = self.source.snapshot().await?;
+        let settling = settling || self.upgrades.is_open();
         let mut live: HashMap<&str, BTreeSet<u64>> = HashMap::new();
         for spawn in &snapshot.live {
             live.entry(spawn.module_id.as_str())
@@ -418,6 +476,15 @@ impl SpawnConsumer {
                     .get(module)
                     .is_some_and(|generations| generations.contains(&entry.spawn_generation))
             {
+                continue;
+            }
+            if settling {
+                complete = false;
+                judged.push(json!({
+                    "module_id": entry.module_id,
+                    "spawn_generation": entry.spawn_generation,
+                    "outcome": "kept: the upgraded daemon may still be taking over this module",
+                }));
                 continue;
             }
             let outcome = match self
@@ -502,6 +569,7 @@ pub fn wire(
     ready: watch::Receiver<Option<Arc<Ready>>>,
     own_module_id: String,
     retry: Duration,
+    upgrades: Arc<UpgradeWindow>,
 ) {
     let consumer = SpawnConsumer::new(
         Arc::new(source::DaemonSource::new(connection_file)),
@@ -510,7 +578,8 @@ pub fn wire(
         own_module_id,
         RECONCILE_PERIOD,
         retry,
-    );
+    )
+    .with_upgrades(upgrades);
     tokio::spawn(consumer.run());
 }
 

@@ -21,8 +21,9 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use subc_client_rs::{
-    consumer::{ConsumerOptions, SubcConsumer},
-    BindDecision, HandlerOutcome, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle,
+    consumer::{ConsumerOptions, SpawnSnapshot, SubcConsumer},
+    BindDecision, HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx, ResumeRefused,
+    RouteBindRequest, RouteHandle, ScopeCallError, ScopeSyncReply, UpgradeNotice,
 };
 use subc_protocol::{
     manifest::{
@@ -40,7 +41,7 @@ use super::{
     Issuance, LiveGenerations, Plane, PlaneSource, Refusal,
 };
 use crate::{
-    bootstrap::{config::BrokerConfig, Ready},
+    bootstrap::{config::BrokerConfig, upgrade_window::UpgradeWindow, Ready},
     credentials::Credentials,
     grants,
     membership::{self, Membership},
@@ -52,14 +53,6 @@ pub const HIGH_WATER_DAMAGED_CAUSE: &str = "epoch-high-water-damaged";
 /// Capability ck-bus declares: this module runs the local message bus and issues
 /// bus credentials.
 pub const MESSAGE_BUS_CAPABILITY: &str = "message-bus/v1";
-
-/// Routes are identified by channel and epoch: a module has one connection to the
-/// daemon, and the epoch distinguishes a reused channel.
-type RouteKey = (u16, u32);
-
-fn route_key(handle: &RouteHandle) -> RouteKey {
-    (handle.channel, handle.epoch)
-}
 
 /// Adds the issuance, agent-durable and event probe ops to the module's manifest
 /// as a management surface, which is how a client's `route.open` reaches ck-bus.
@@ -136,7 +129,7 @@ pub struct IssuanceHandler<H> {
     inner: H,
     issuance: Arc<Issuance>,
     membership: Membership,
-    principals: Mutex<HashMap<RouteKey, Option<Principal>>>,
+    principals: Mutex<HashMap<RouteHandle, Option<Principal>>>,
 }
 
 impl<H> IssuanceHandler<H> {
@@ -153,7 +146,7 @@ impl<H> IssuanceHandler<H> {
         }
     }
 
-    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteKey, Option<Principal>>> {
+    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, Option<Principal>>> {
         self.principals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -307,7 +300,7 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let principal = self
             .principals()
-            .get(&route_key(&ctx.route_handle()))
+            .get(&ctx.route_handle())
             .cloned()
             .flatten();
         match self.answer(principal.as_ref(), &body).await {
@@ -320,9 +313,30 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
         self.inner.on_hello_ack(ack).await;
     }
 
+    /// The old connection has ended and nothing has arrived on the new one yet. The SDK
+    /// reports no `on_route_gone` for the routes that ended with it, so their callers
+    /// are dropped here. A `RouteHandle` also names its connection, so a request left
+    /// over from an old route can never be read as a new route's caller.
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        self.principals().clear();
+        self.inner.check_resume(handle).await
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.inner.on_upgrading(notice).await;
+    }
+
+    async fn on_reconnected(
+        &self,
+        handle: &ModuleHandle,
+        scope_sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        self.inner.on_reconnected(handle, scope_sync).await;
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.principals()
-            .insert(route_key(&request.handle), request.principal.clone());
+            .insert(request.handle, request.principal.clone());
         self.inner.on_bind(request).await
     }
 
@@ -360,23 +374,26 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     }
 
     async fn on_route_gone(&self, handle: &RouteHandle) {
-        self.principals().remove(&route_key(handle));
+        self.principals().remove(handle);
         self.inner.on_route_gone(handle).await;
     }
 }
 
 /// The live generation from `supervisor.spawn_snapshot`, over ck-bus's own client
-/// connection to the daemon.
+/// connection to the daemon. While an in-place daemon upgrade settles, a module the
+/// snapshot does not list yet is an unreadable answer, never "not live".
 pub struct SpawnSnapshotGenerations {
     connection_file: std::path::PathBuf,
     consumer: OnceCell<SubcConsumer>,
+    upgrades: Arc<UpgradeWindow>,
 }
 
 impl SpawnSnapshotGenerations {
-    pub fn new(connection_file: std::path::PathBuf) -> Self {
+    pub fn new(connection_file: std::path::PathBuf, upgrades: Arc<UpgradeWindow>) -> Self {
         Self {
             connection_file,
             consumer: OnceCell::new(),
+            upgrades,
         }
     }
 }
@@ -395,15 +412,32 @@ impl LiveGenerations for SpawnSnapshotGenerations {
             .spawn_snapshot()
             .await
             .map_err(|error| error.to_string())?;
-        // The supervisor runs one process per module id; the highest generation is the
-        // live one should the snapshot ever list two.
-        Ok(snapshot
-            .live
-            .iter()
-            .filter(|spawn| spawn.module_id == module_id)
-            .map(|spawn| spawn.spawn_generation)
-            .max())
+        listed_generation(&snapshot, module_id, self.upgrades.is_open())
     }
+}
+
+/// `settling` is whether an in-place daemon upgrade may still be adding carried modules
+/// to the snapshot, so that a missing module is not known to have gone.
+fn listed_generation(
+    snapshot: &SpawnSnapshot,
+    module_id: &str,
+    settling: bool,
+) -> Result<Option<u64>, String> {
+    // The supervisor runs one process per module id; the highest generation is the live
+    // one should the snapshot ever list two.
+    let generation = snapshot
+        .live
+        .iter()
+        .filter(|spawn| spawn.module_id == module_id)
+        .map(|spawn| spawn.spawn_generation)
+        .max();
+    if generation.is_none() && settling {
+        return Err(format!(
+            "{module_id} is not listed yet; the daemon was just upgraded and may still be \
+             taking over running modules"
+        ));
+    }
+    Ok(generation)
 }
 
 /// The plane from bootstrap's published `Ready` and the broker URL in the environment.
@@ -526,19 +560,51 @@ pub fn wire<H: ModuleHandler>(
     credentials: Arc<Credentials>,
     store_root: &Path,
     ready: watch::Receiver<Option<Arc<Ready>>>,
+    upgrades: Arc<UpgradeWindow>,
 ) -> Result<Wired<H>, String> {
     let connection_file = crate::credentials::vault::subc_arg(std::env::args_os())
         .ok_or("ck-bus needs --subc <connection file> to read the spawn snapshot")?;
     let issuance = Arc::new(Issuance::new(
         credentials,
         store_root,
-        Arc::new(SpawnSnapshotGenerations::new(connection_file)),
+        Arc::new(SpawnSnapshotGenerations::new(connection_file, upgrades)),
         Arc::new(ReadyPlane::new(ready)),
     ));
     Ok(Wired {
         manifest: advertise(builder),
         handler: IssuanceHandler::new(inner, issuance),
     })
+}
+
+#[cfg(test)]
+mod listed_generation_tests {
+    use super::*;
+    use subc_client_rs::consumer::{LiveSpawn, SpawnCursor};
+
+    #[test]
+    fn a_missing_module_is_unknown_while_an_upgrade_settles_and_gone_after_it() {
+        let snapshot = SpawnSnapshot {
+            cursor: SpawnCursor {
+                daemon_incarnation: "new".into(),
+                seq: 1,
+            },
+            ring_bound: 16,
+            live: vec![LiveSpawn {
+                module_id: "listed".into(),
+                spawn_generation: 7,
+                pid: 1,
+                spawned_at_ms: 0,
+            }],
+        };
+        for settling in [true, false] {
+            assert_eq!(
+                listed_generation(&snapshot, "listed", settling),
+                Ok(Some(7))
+            );
+        }
+        assert!(listed_generation(&snapshot, "missing", true).is_err());
+        assert_eq!(listed_generation(&snapshot, "missing", false), Ok(None));
+    }
 }
 
 #[cfg(test)]

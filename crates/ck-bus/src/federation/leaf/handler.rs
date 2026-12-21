@@ -11,8 +11,8 @@ use std::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use subc_client_rs::{
-    config::ConfigView, BindDecision, HandlerOutcome, ModuleHandler, RequestCtx, RouteBindRequest,
-    RouteHandle,
+    config::ConfigView, BindDecision, HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx,
+    ResumeRefused, RouteBindRequest, RouteHandle, ScopeCallError, ScopeSyncReply, UpgradeNotice,
 };
 use subc_protocol::{
     config::ConfigDeclareRequest,
@@ -28,13 +28,6 @@ use super::{
     area::{log_event, LeafArea},
     sign_code, ADMITTED_MODULE, LEAF_SIGN_OP, LEAF_WATCH_OP,
 };
-
-/// Routes are identified by channel and epoch, as in the other areas.
-type RouteKey = (u16, u32);
-
-fn route_key(handle: &RouteHandle) -> RouteKey {
-    (handle.channel, handle.epoch)
-}
 
 /// Adds the two leaf ops to ck-bus's management surface, `ckbus.leaf_watch` as a watch.
 pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
@@ -70,7 +63,7 @@ pub struct LeafHandler<H> {
     area: Arc<LeafArea>,
     module_id: String,
     handoff: Option<Arc<crate::federation::handoff::Health>>,
-    principals: Mutex<HashMap<RouteKey, Option<Principal>>>,
+    principals: Mutex<HashMap<RouteHandle, Option<Principal>>>,
 }
 
 impl<H> LeafHandler<H> {
@@ -92,7 +85,7 @@ impl<H> LeafHandler<H> {
         self
     }
 
-    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteKey, Option<Principal>>> {
+    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, Option<Principal>>> {
         self.principals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -212,7 +205,7 @@ impl<H: ModuleHandler> ModuleHandler for LeafHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let principal = self
             .principals()
-            .get(&route_key(&ctx.route_handle()))
+            .get(&ctx.route_handle())
             .cloned()
             .flatten();
         match answer(&self.area, principal.as_ref(), &ctx, &body).await {
@@ -225,9 +218,27 @@ impl<H: ModuleHandler> ModuleHandler for LeafHandler<H> {
         self.inner.on_hello_ack(ack).await;
     }
 
+    /// Drops the callers of routes that ended with the old connection, as issuance does.
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        self.principals().clear();
+        self.inner.check_resume(handle).await
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.inner.on_upgrading(notice).await;
+    }
+
+    async fn on_reconnected(
+        &self,
+        handle: &ModuleHandle,
+        scope_sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        self.inner.on_reconnected(handle, scope_sync).await;
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.principals()
-            .insert(route_key(&request.handle), request.principal.clone());
+            .insert(request.handle, request.principal.clone());
         self.inner.on_bind(request).await
     }
 
@@ -252,7 +263,7 @@ impl<H: ModuleHandler> ModuleHandler for LeafHandler<H> {
     }
 
     async fn on_route_gone(&self, handle: &RouteHandle) {
-        self.principals().remove(&route_key(handle));
+        self.principals().remove(handle);
         self.inner.on_route_gone(handle).await;
     }
 }

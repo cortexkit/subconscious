@@ -441,6 +441,7 @@ async fn a_module_with_no_live_generation_is_refused() {
         store.path(),
         Arc::new(issuance::handler::SpawnSnapshotGenerations::new(
             plane.run.connection_file.clone(),
+            Default::default(),
         )),
         Arc::new(NoPlane),
     ));

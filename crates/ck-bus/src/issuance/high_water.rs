@@ -13,6 +13,11 @@
 //! is added. A file that does not parse at all has no readable entry, so every
 //! generation is refused and the file is never rewritten (nothing could be preserved).
 //!
+//! Entries do not name the daemon that numbered the generation. A module carried across an
+//! in-place daemon upgrade keeps its generation, so its entry stays in use, and a number
+//! the new daemon gives out a second time continues above the epochs already issued
+//! under it.
+//!
 //! Every write replaces a sibling `*.tmp` and flushes both the new file and its directory
 //! before returning, so a completed epoch advance survives a sudden power loss. Entries
 //! for exited generations are not pruned here.
@@ -273,6 +278,22 @@ mod tests {
         assert_eq!(reread.read("participant", 1).unwrap(), Some(1));
         assert_eq!(reread.advance("participant", 2).unwrap(), 0);
         assert!(!tmp_path(high_water.path()).exists());
+    }
+
+    /// An in-place upgrade changes the daemon but not the carried process's generation.
+    #[test]
+    fn epochs_continue_when_a_generation_is_seen_under_another_daemon() {
+        let (_dir, high_water) = store();
+        assert_eq!(high_water.advance("carried", 7).unwrap(), 0);
+        assert_eq!(high_water.advance("restarted", 1).unwrap(), 0);
+        let before = fs::read(high_water.path()).unwrap();
+        // Reading what a carried module holds writes nothing.
+        assert_eq!(high_water.read("carried", 7).unwrap(), Some(0));
+        assert_eq!(fs::read(high_water.path()).unwrap(), before);
+        // The new daemon numbers a restarted module from 1 again.
+        assert_eq!(high_water.advance("restarted", 1).unwrap(), 1);
+        assert_eq!(high_water.read("carried", 7).unwrap(), Some(0));
+        assert_eq!(high_water.advance("carried", 7).unwrap(), 1);
     }
 
     #[test]

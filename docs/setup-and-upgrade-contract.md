@@ -340,6 +340,8 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
 
+The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. `ck upgrade` replaces the app on Linux only.
+
 No installation path or PATH operation requires elevation. The bootstrap script verifies the archive digest and asks the extracted `ck` to journal placement. The installed `ck setup` then records ownership and reconciles PATH.
 
 `installer-manifest.json` in the platform data directory is the installed

@@ -1,8 +1,20 @@
-use std::{ffi::OsString, io};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+};
 
 use subc_core::setup::presentation::{self, SetupEvent, SetupLog, SetupSession, SetupStream};
 
-use super::{interaction::CKNI_CHOOSE, parse_choice_options, parse_setup_options, run_setup};
+use super::{
+    interaction::CKNI_CHOOSE, parse_choice_options, parse_setup_options, run_setup, SetupRunOptions,
+};
+
+mod bootstrap;
+use bootstrap::{DesktopBootstrap, BOOTSTRAP_DESKTOP};
+
+const EXPECT_BOOTSTRAP_ARCHIVE: &str = "--expect-bootstrap-archive";
+const PARENT_WINDOW: &str = "--parent-window";
+const BAD_STREAM_ARGS: &str = "Those arguments aren't supported by the setup stream.";
 
 /// Route before ordinary help, bootstrap and daemon discovery so even bad
 /// arguments get the setup envelope instead of human output.
@@ -28,10 +40,19 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         return None;
     }
     let tail = &args[domain + 1..];
-    let choosing = tail.iter().any(|arg| arg == "--choose");
+    let bootstrap = args.iter().any(|arg| arg == BOOTSTRAP_DESKTOP);
+    let choosing = !bootstrap && tail.iter().any(|arg| arg == "--choose");
     if !args.iter().any(|arg| arg == "--stream") {
         // Check the original arguments before help or dispatcher flags can
         // hide a disallowed argument from the setup parser.
+        if bootstrap {
+            eprintln!("ck setup {BOOTSTRAP_DESKTOP} requires --stream");
+            return Some(2);
+        }
+        if tail.iter().any(|arg| arg == EXPECT_BOOTSTRAP_ARCHIVE) {
+            eprintln!("ck setup {EXPECT_BOOTSTRAP_ARCHIVE} requires --stream");
+            return Some(2);
+        }
         if choosing {
             let refusal = if ckni {
                 Some(CKNI_CHOOSE)
@@ -47,15 +68,9 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         }
         return None;
     }
-    let removing = !choosing && tail.iter().any(|arg| arg == "--uninstall");
-    let dry_run = tail.iter().any(|arg| arg == "--dry-run");
-    let refusal = |code, sentence| {
-        let stream = SetupStream::new(io::stdout(), None, removing, dry_run);
-        stream.start(None);
-        stream.error(code, sentence, false);
-        stream.end(2);
-        Some(2)
-    };
+    let removing = !bootstrap && !choosing && tail.iter().any(|arg| arg == "--uninstall");
+    let dry_run = !bootstrap && tail.iter().any(|arg| arg == "--dry-run");
+    let refusal = |code, sentence| stream_refusal(removing, dry_run, code, sentence);
     if ckni {
         return refusal(
             "ckni",
@@ -66,11 +81,17 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             },
         );
     }
+    if bootstrap {
+        let Some(request) = (domain == 0)
+            .then(|| DesktopBootstrap::parse(tail))
+            .flatten()
+        else {
+            return refusal("bad_args", BAD_STREAM_ARGS);
+        };
+        return Some(request.run());
+    }
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
-        return refusal(
-            "bad_args",
-            "Those arguments aren't supported by the setup stream.",
-        );
+        return refusal("bad_args", BAD_STREAM_ARGS);
     };
     // Setup's interrupt reaches its foreground children. Own the group here
     // so the same interrupt cannot reach the desktop app that launched ck.
@@ -86,16 +107,17 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     #[cfg(not(unix))]
     let stop_allowed = true;
 
-    let (request, level) = match parse_setup_options(&options) {
+    let (mut request, level) = match parse_setup_options(&options.args) {
         Ok(parsed) => parsed,
-        Err(_) => {
-            return refusal(
-                "bad_args",
-                "Those arguments aren't supported by the setup stream.",
-            )
-        }
+        Err(_) => return refusal("bad_args", BAD_STREAM_ARGS),
     };
-    let (program, log) = match (super::super::running_executable(), SetupLog::create()) {
+    request.first_install = options.expected_archive.is_some();
+    let log = if options.expected_archive.is_some() {
+        Ok(None)
+    } else {
+        SetupLog::create().map(Some)
+    };
+    let (program, log) = match (super::super::running_executable(), log) {
         (Ok(program), Ok(log)) => (program, log),
         _ => {
             return refusal(
@@ -104,7 +126,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             )
         }
     };
-    let stream = SetupStream::new(io::stdout(), Some(log), removing, dry_run);
+    let stream = SetupStream::new(io::stdout(), log, removing, dry_run);
     if request.choose {
         stream.defer_stop_for_choice();
         let stream = stream.clone();
@@ -139,7 +161,20 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             });
         });
     }
-    let code = match run_setup(&program, &request, false, false, &session, None, level).await {
+    let code = match run_setup(
+        &program,
+        &request,
+        &session,
+        SetupRunOptions {
+            ckni: false,
+            json: false,
+            connection: None,
+            level,
+            expected_archive: options.expected_archive.as_deref(),
+        },
+    )
+    .await
+    {
         Ok(_) => 0,
         Err(super::CkError::RenderedExit { exit_code }) => exit_code,
         Err(error) => {
@@ -158,22 +193,48 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     Some(stream.finish(code))
 }
 
-fn options(tail: &[OsString], removing: bool) -> Option<Vec<OsString>> {
+fn stream_refusal(
+    removing: bool,
+    dry_run: bool,
+    code: &'static str,
+    sentence: &str,
+) -> Option<i32> {
+    let stream = SetupStream::new(io::stdout(), None, removing, dry_run);
+    stream.start(None);
+    stream.error(code, sentence, false);
+    stream.end(2);
+    Some(2)
+}
+
+struct StreamOptions {
+    args: Vec<OsString>,
+    expected_archive: Option<String>,
+}
+
+fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
     let mut args = Vec::new();
     let mut stream = false;
     let mut parent_window = false;
+    let mut expected_archive = None;
     let mut tail = tail.iter();
     while let Some(arg) = tail.next() {
         match arg.to_str()? {
             "--stream" if !stream => stream = true,
-            "--parent-window" if !parent_window => {
+            EXPECT_BOOTSTRAP_ARCHIVE if expected_archive.is_none() => {
                 let value = tail.next()?.to_str()?;
-                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                if value.len() != 64
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                {
                     return None;
                 }
+                expected_archive = Some(value.to_owned());
+            }
+            PARENT_WINDOW if !parent_window => {
                 // Setup currently delegates its system prompts to the daemon
                 // or child tools. Only in-process Windows prompts may use this handle.
-                value.parse::<u64>().ok()?;
+                parent_window_value(tail.next()?)?;
                 parent_window = true;
             }
             "--choose" | "--dry-run" | "--uninstall" => args.push(arg.clone()),
@@ -194,7 +255,22 @@ fn options(tail: &[OsString], removing: bool) -> Option<Vec<OsString>> {
             _ => return None,
         }
     }
-    stream.then_some(args)
+    if expected_archive.is_some() && (!args.is_empty() || (parent_window && !cfg!(windows))) {
+        return None;
+    }
+    stream.then_some(StreamOptions {
+        args,
+        expected_archive,
+    })
+}
+
+fn parent_window_value(value: &OsStr) -> Option<&str> {
+    let value = value.to_str()?;
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u64>().ok()?;
+    Some(value)
 }
 
 #[cfg(test)]
@@ -205,7 +281,7 @@ mod tests {
     fn setup_choose_stream_allows_only_dry_run_and_a_parent_window() {
         let parse = |tail: &[&str]| {
             let tail = tail.iter().map(OsString::from).collect::<Vec<_>>();
-            options(&tail, false).and_then(|args| parse_setup_options(&args).ok())
+            options(&tail, false).and_then(|options| parse_setup_options(&options.args).ok())
         };
         let (request, level) =
             parse(&["--stream", "--parent-window", "42", "--choose", "--dry-run"]).unwrap();

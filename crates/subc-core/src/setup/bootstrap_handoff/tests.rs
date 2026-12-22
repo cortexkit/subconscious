@@ -1,0 +1,87 @@
+use super::*;
+use cortexkit_test_support::ScratchDir;
+use std::{env, fs, process::Command};
+
+const ENV_HELPER: &str = "setup::bootstrap_handoff::tests::production_environment_helper";
+const PHASE: &str = "CK_HANDOFF_ENV_HELPER_PHASE";
+const VARS: [&str; 5] = [
+    "CK_RELEASE_INDEX_URL",
+    "CK_TEST_RELEASE_INDEX_PUBKEY",
+    "CK_BOOTSTRAP_PROFILE",
+    "CK_BOOTSTRAP_PROFILE_KIND",
+    "CK_BOOTSTRAP_WINDOWS_PATH",
+];
+
+#[test]
+fn production_policy_scrubs_all_five_variables_in_the_launched_process() {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args(["--ignored", "--exact", ENV_HELPER, "--nocapture"]);
+    command.env(PHASE, "bootstrap");
+    for (index, var) in VARS.into_iter().enumerate() {
+        command.env(var, format!("sentinel-{index}"));
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("all five sentinels removed"));
+}
+
+#[test]
+#[ignore = "exec/spawn fixture, invoked by the environment test"]
+fn production_environment_helper() {
+    assert_eq!(env::var(PHASE).unwrap(), "bootstrap");
+    if env::args().any(|arg| arg == "--test-threads=1") {
+        for var in VARS {
+            assert!(env::var_os(var).is_none(), "{var} reached the child");
+        }
+        println!("all five sentinels removed");
+        return;
+    }
+    for (index, var) in VARS.into_iter().enumerate() {
+        assert_eq!(env::var(var).unwrap(), format!("sentinel-{index}"));
+    }
+    let image = env::current_exe().unwrap();
+    let digest = files::digest(&image).unwrap().unwrap();
+    // A harness argument distinguishes the launched copy without changing
+    // the environment that the bootstrap passes to it.
+    let args = [
+        "--ignored",
+        "--exact",
+        ENV_HELPER,
+        "--nocapture",
+        "--test-threads=1",
+    ]
+    .map(OsString::from)
+    .into();
+    assert_eq!(launch(&image, args, &digest, false).unwrap(), 0);
+}
+
+#[test]
+fn changed_or_nonregular_destination_is_left_alone_without_execution_guidance() {
+    let fixture = ScratchDir::new("bootstrap-launch-binding");
+    let path = fixture
+        .path()
+        .join(if cfg!(windows) { "ck.exe" } else { "ck" });
+    fs::write(&path, b"verified bytes").unwrap();
+    let expected = files::digest(&path).unwrap().unwrap();
+    let control = launch(&path, vec![], &expected, false).unwrap_err();
+    assert!(control
+        .to_string()
+        .contains("Run installed `ck setup --stream`."));
+
+    let assert_refused = || {
+        let error = launch(&path, vec![], &expected, false).unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        let sentence = error.to_string();
+        assert!(sentence.contains(&path.display().to_string()), "{sentence}");
+        assert!(sentence.contains("failed verification"), "{sentence}");
+        assert!(!sentence.contains("ck setup"), "{sentence}");
+    };
+    fs::write(&path, b"changed after unlock").unwrap();
+    assert_refused();
+    assert_eq!(fs::read(&path).unwrap(), b"changed after unlock");
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_refused();
+    assert!(path.is_dir());
+}

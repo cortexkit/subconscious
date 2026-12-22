@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 pub(in crate::setup) struct Transaction {
     manifest: PathBuf,
     journal: Journal,
-    #[cfg(target_os = "linux")]
     desktop: bool,
 }
 
@@ -26,7 +25,6 @@ impl Transaction {
         Ok(Self {
             manifest: manifest.to_owned(),
             journal: Journal::create_with_kind(manifest, kind)?,
-            #[cfg(target_os = "linux")]
             desktop: false,
         })
     }
@@ -37,7 +35,6 @@ impl Transaction {
         Ok(Self {
             manifest: manifest.to_owned(),
             journal,
-            #[cfg(target_os = "linux")]
             desktop: false,
         })
     }
@@ -46,12 +43,10 @@ impl Transaction {
         &mut self.journal
     }
 
-    #[cfg(target_os = "linux")]
     pub fn finish_desktop(&mut self) {
         self.desktop = true;
     }
 
-    #[cfg(target_os = "linux")]
     pub fn has_desktop_steps(&self) -> bool {
         self.desktop
     }
@@ -134,7 +129,6 @@ impl Transaction {
         if placed.is_ok() && self.journal.state.kind == JournalKind::Removal {
             super::crash_hook("removal-inventory-published");
         }
-        #[cfg(target_os = "linux")]
         if self.desktop {
             let closed = placed
                 .and_then(|()| super::super::desktop::fault("commit"))

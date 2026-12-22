@@ -181,6 +181,14 @@ impl SetupStream {
         self.0.state.lock().expect("setup stream lock poisoned")
     }
 
+    pub(in crate::setup) fn enable_log(&self) -> Result<(), String> {
+        let mut state = self.state();
+        if !state.started && state.log.is_none() {
+            state.log = Some(SetupLog::create()?);
+        }
+        Ok(())
+    }
+
     pub fn start(&self, version: Option<&str>) {
         self.state().start(version);
     }

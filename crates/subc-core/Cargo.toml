@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.9"
+version = "0.25.10"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -68,6 +68,11 @@ name = "doctor-module-fixture"
 path = "tests/fixtures/doctor-module-fixture.rs"
 required-features = ["test-support"]
 
+[[bin]]
+name = "setup-handoff-probe"
+path = "tests/fixtures/setup-handoff-probe.rs"
+required-features = ["test-support"]
+
 [features]
 bench-harness = ["subc-daemon/bench-harness"]
 loom = ["subc-daemon/loom"]
@@ -91,7 +96,9 @@ cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.0" }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crc32fast = "1"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"
 hex-literal = "0.4"
 plist = { version = "1", default-features = false }
@@ -124,7 +131,7 @@ ureq = { version = "3.4", default-features = false, features = ["rustls-no-provi
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.28", default-features = false, features = ["hostname"] }
+nix = { version = "0.28", default-features = false, features = ["hostname", "process"] }
 # Safe descriptor and readiness operations without unsafe code in ck.
 rustix = { version = "1", default-features = false, features = ["event", "fs", "process"] }
 

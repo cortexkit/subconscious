@@ -6,6 +6,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(in crate::setup) mod desktop;
+pub(in crate::setup) mod freshness;
+
 const VERB: &str = "__install-bootstrap";
 
 /// This entry point runs only in the archive's private extraction directory.
@@ -82,7 +85,7 @@ fn private_directory(path: &Path) -> bool {
     subc_os::windows_acl::verify_private_dir(path).is_ok()
 }
 
-pub(super) fn destination(root: &Path) -> PathBuf {
+pub(in crate::setup) fn destination(root: &Path) -> PathBuf {
     root.join("cmd")
         .join(if cfg!(windows) { "ck.exe" } else { "ck" })
 }
@@ -201,7 +204,7 @@ pub(super) fn place(
         crate::setup::release_notices::path(root, crate::setup::model::Component::Core, "ck")?;
     crate::setup::release_notices::write_unjournaled(&notices_path, notices.as_deref())?;
     let mut journal = Journal::create(&manifest)?;
-    files::bootstrap(&mut journal, &target, source, archive_sha256, version)?;
+    files::bootstrap(&mut journal, &target, source, archive_sha256, version, None)?;
     crate::setup::presentation::notice(format!(
         "Placed ck at {}; ck setup will record ownership.",
         target.display()
@@ -274,11 +277,6 @@ pub(super) fn recover_open(
             .ok_or("refusal: missing placed bootstrap digest")?;
         let mut inventory = read_inventory(manifest)?;
         refuse_legacy(manifest, &inventory)?;
-        let mut fields = Map::new();
-        fields.insert("component".into(), Value::String("core".into()));
-        fields.insert("sha256".into(), Value::String(binary_sha256));
-        fields.insert("archive_sha256".into(), Value::String(archive_sha256));
-        fields.insert("version".into(), Value::String(version));
         for kind in crate::setup::components::OWNED_BINARY_KINDS {
             for old in inventory.paths_for_kind(kind) {
                 if super::legacy::same_sibling(&old, &step.target) {
@@ -286,13 +284,21 @@ pub(super) fn recover_open(
                 }
             }
         }
-        inventory.record("managed-binary", &step.target, fields);
+        record_binary(
+            &mut inventory,
+            &step.target,
+            binary_sha256,
+            archive_sha256,
+            version,
+        );
         files::place(
             &mut journal,
             manifest,
             files::Kind::Inventory,
             files::Content::Bytes(inventory.serialized().as_bytes(), 0o644),
         )?;
+        #[cfg(feature = "test-support")]
+        super::crash_hook("bootstrap-before-commit");
         journal.commit(recovery)?;
         crate::setup::messages::notice(format!(
             "Recorded bootstrap executable {}.",
@@ -311,6 +317,21 @@ pub(super) fn recover_open(
         }
     ));
     Ok(())
+}
+
+fn record_binary(
+    inventory: &mut Inventory,
+    target: &Path,
+    binary_sha256: String,
+    archive_sha256: String,
+    version: String,
+) {
+    let mut fields = Map::new();
+    fields.insert("component".into(), Value::String("core".into()));
+    fields.insert("sha256".into(), Value::String(binary_sha256));
+    fields.insert("archive_sha256".into(), Value::String(archive_sha256));
+    fields.insert("version".into(), Value::String(version));
+    inventory.record("managed-binary", target, fields);
 }
 
 pub(super) fn read_inventory(manifest: &Path) -> Result<Inventory, String> {

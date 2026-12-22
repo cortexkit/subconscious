@@ -433,6 +433,16 @@ pub(super) fn ownership_outcomes(
         let mut left_alone = Vec::new();
         let owned = components::owned_binary_paths(inventory);
         for component in Component::ALL {
+            if component == Component::AlfonsoDesktop && !super::desktop::UPGRADES_APP {
+                if components::is_installed(component, binary_home, inventory) {
+                    outcomes.push(super::PlanOutcome::SetupNote {
+                        message:
+                            "Alfonso Desktop: this version of ck can't update it yet. Left as it is."
+                                .into(),
+                    });
+                }
+                continue;
+            }
             let binaries = components::setup_binaries_for_target(component, target)
                 .iter()
                 .copied()
@@ -724,17 +734,8 @@ fn discover_with_catalog(
                 .find(|path| canonical_or_original(path) == executable)
                 .cloned()
         } else if target.component == Component::AlfonsoDesktop {
-            #[cfg(target_os = "linux")]
-            {
-                let path = cortexkit_release_index::linux::LinuxPaths::from_env()
-                    .map_err(|error| error.to_string())?
-                    .app_install_path();
-                owned.contains(&path).then_some(path)
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                None
-            }
+            let path = super::desktop::Place::from_env()?.app;
+            owned.contains(&path).then_some(path)
         } else {
             owned_program(&owned, target.binary).map(Path::to_path_buf)
         };
@@ -1761,14 +1762,7 @@ impl SystemUpgradeBackend {
         // and the self-reported version for the next dashboard. Version text is
         // not an update decision.
         let version = if target.component == Component::AlfonsoDesktop {
-            #[cfg(target_os = "linux")]
-            {
-                Some(super::desktop::version(self.assets.signed_index())?.to_owned())
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                return Err("Alfonso Desktop is only offered on Linux".into());
-            }
+            Some(super::desktop::version(self.assets.signed_index())?.to_owned())
         } else if components::digest_only_binary(target.binary) {
             None
         } else {
@@ -1944,12 +1938,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.verify_journal_activation(target)?;
         #[cfg(target_os = "linux")]
         if target.component == Component::AlfonsoDesktop {
-            let destination = self.target(target)?.destination.clone();
-            let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
-                .map_err(|error| error.to_string())?;
             super::desktop::finish(
-                &paths,
-                &destination,
+                &super::desktop::Place::from_env()?,
                 self.assets.signed_index(),
                 self.platform,
                 true,
@@ -1972,14 +1962,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 
     #[cfg(target_os = "linux")]
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        let destination = self.target(target)?.destination.clone();
-        let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
-            .map_err(|error| error.to_string())?;
+        self.target(target)?;
+        let place = super::desktop::Place::from_env()?;
         self.inventory.start_transaction()?;
         self.publish_index_once()?;
         super::desktop::finish(
-            &paths,
-            &destination,
+            &place,
             self.assets.signed_index(),
             self.platform,
             false,

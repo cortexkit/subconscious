@@ -176,11 +176,17 @@ impl SetupBackend {
         snapshot: Option<crate::setup::prompt::PromptSnapshot>,
     ) -> Result<(), String> {
         let manifest = self.inventory.manifest().to_owned();
-        let _hold = crate::setup::install_lock::InstallHold::take(
-            &manifest,
-            "ck setup",
-            crate::setup::install_lock::WAIT,
-        )?;
+        let expected = self.artifacts.expected_bootstrap_archive().is_some();
+        let _hold = if expected {
+            bootstrap_expectation::take_lock(&manifest)?
+        } else {
+            crate::setup::install_lock::InstallHold::take(
+                &manifest,
+                "ck setup",
+                crate::setup::install_lock::WAIT,
+            )?
+        };
+        bootstrap_expectation::check(&self.artifacts, &manifest, &self.executable)?;
         if let Some(snapshot) = snapshot {
             snapshot.check()?;
         }
@@ -190,7 +196,9 @@ impl SetupBackend {
             "ck setup",
             crate::setup::install_lock::WAIT,
         )?;
-        self.artifacts = ReleaseArtifactSource::current();
+        if !expected {
+            self.artifacts = ReleaseArtifactSource::current();
+        }
         Ok(())
     }
 
@@ -876,10 +884,10 @@ impl SetupBackend {
     }
 
     fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
         if component == Component::AlfonsoDesktop {
             return super::super::uninstall::remove_desktop(
                 &mut self.inventory,
+                &mut self.runner,
                 &mut Default::default(),
             );
         }

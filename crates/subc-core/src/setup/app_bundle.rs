@@ -4,7 +4,10 @@ use std::{
 };
 
 use super::{
-    components::MENU_BINARY, daemon_bundle, inventory::Inventory, model::AlphaTarget,
+    components::MENU_BINARY,
+    daemon_bundle,
+    inventory::Inventory,
+    model::{AlphaTarget, Component},
     runtime::CommandRunner,
 };
 
@@ -12,6 +15,8 @@ use super::{
 pub(super) enum AppBundle {
     Daemon,
     Menu,
+    /// Alfonso, which lives in the person's own Applications folder.
+    Desktop,
 }
 
 // The regular ZIP extractor does not preserve the symlinks and extended
@@ -44,6 +49,7 @@ impl AppBundle {
         match binary {
             "ck-subc" => Some(Self::Daemon),
             MENU_BINARY => Some(Self::Menu),
+            _ if binary == Component::AlfonsoDesktop.label() => Some(Self::Desktop),
             _ => None,
         }
     }
@@ -52,6 +58,7 @@ impl AppBundle {
         match self {
             Self::Daemon => daemon_bundle::NAME,
             Self::Menu => "CortexKit.app",
+            Self::Desktop => "Alfonso.app",
         }
     }
 
@@ -75,7 +82,7 @@ impl AppBundle {
     pub(super) fn destination(self, binary_home: &Path) -> PathBuf {
         match self {
             Self::Daemon => daemon_bundle::executable(binary_home),
-            Self::Menu => self.archive_executable(binary_home),
+            Self::Menu | Self::Desktop => self.archive_executable(binary_home),
         }
     }
 
@@ -83,6 +90,7 @@ impl AppBundle {
         Path::new(match self {
             Self::Daemon => daemon_bundle::EXECUTABLE,
             Self::Menu => "Contents/MacOS/ck-menu",
+            Self::Desktop => "Contents/MacOS/alfonso-desktop",
         })
     }
 

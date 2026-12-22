@@ -18,10 +18,10 @@ use std::{
 /// How long a second command waits for the first to finish.
 pub(super) const WAIT: Duration = Duration::from_secs(30);
 
-const LOCK_NAME: &str = "installer.lock";
+pub(super) const LOCK_NAME: &str = "installer.lock";
 /// Names the command holding the lock. A separate file, because on Windows
 /// the locked file cannot be read by anyone else while it is held.
-const HOLDER_NAME: &str = "installer.lock.holder";
+pub(super) const HOLDER_NAME: &str = "installer.lock.holder";
 
 /// Held for as long as an installer command may change the install root.
 #[derive(Debug)]
@@ -53,15 +53,47 @@ pub struct InstallHold {
 /// lock share.
 static PROCESS_HOLD: Mutex<Option<Weak<Held>>> = Mutex::new(None);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootAccess {
+    CreateOrTighten,
+    Existing,
+    FirstInstall,
+}
+
 impl InstallHold {
     /// Takes the install lock for the root holding `manifest`, waiting up
     /// to `wait`, and keeps it until the hold is dropped.
     pub(super) fn take(manifest: &Path, command: &str, wait: Duration) -> Result<Self, String> {
-        let lock = InstallLock::acquire_within(manifest, command, wait)?;
+        Ok(Self::register(InstallLock::acquire_within(
+            manifest, command, wait,
+        )?))
+    }
+
+    /// The installed handoff already has a lock file. Refuse rather than
+    /// creating it or changing the root before validating the handoff.
+    pub(super) fn take_existing(manifest: &Path, command: &str) -> Result<Self, String> {
+        Ok(Self::register(InstallLock::acquire(
+            manifest,
+            command,
+            WAIT,
+            RootAccess::Existing,
+        )?))
+    }
+
+    pub(super) fn take_first_install(manifest: &Path) -> Result<Self, String> {
+        Ok(Self::register(InstallLock::acquire(
+            manifest,
+            "ck desktop bootstrap",
+            WAIT,
+            RootAccess::FirstInstall,
+        )?))
+    }
+
+    fn register(lock: InstallLock) -> Self {
         *PROCESS_HOLD
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::downgrade(&lock._held));
-        Ok(Self { _lock: lock })
+        Self { _lock: lock }
     }
 
     /// Whether this process holds the lock for the root holding `manifest`
@@ -88,6 +120,15 @@ impl InstallLock {
         command: &str,
         wait: Duration,
     ) -> Result<InstallLock, String> {
+        Self::acquire(manifest, command, wait, RootAccess::CreateOrTighten)
+    }
+
+    fn acquire(
+        manifest: &Path,
+        command: &str,
+        wait: Duration,
+        access: RootAccess,
+    ) -> Result<InstallLock, String> {
         let root = manifest.parent().ok_or_else(|| {
             format!(
                 "installer manifest {} has no parent directory",
@@ -95,6 +136,11 @@ impl InstallLock {
             )
         })?;
         let path = root.join(LOCK_NAME);
+        let holder = root.join(HOLDER_NAME);
+        if access == RootAccess::FirstInstall {
+            // Lock acquisition would replace this path even if it were a link.
+            check_holder(&holder)?;
+        }
         if let Some(held) = PROCESS_HOLD
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -104,8 +150,35 @@ impl InstallLock {
         {
             return Ok(InstallLock { _held: held });
         }
-        super::file_modes::ensure_owned_directory(root, 0o700)?;
-        let file = open_lock_file(&path)?;
+        let file = match access {
+            RootAccess::CreateOrTighten => {
+                super::file_modes::ensure_owned_directory(root, 0o700)?;
+                open_lock_file(&path)?
+            }
+            RootAccess::Existing => {
+                check_existing_root(root)?;
+                open_lock_file_with_create(&path, false)?
+            }
+            RootAccess::FirstInstall => {
+                // A first-install refusal must not tighten an existing root.
+                if fs::symlink_metadata(root)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    if let Some(parent) = root.parent() {
+                        super::file_modes::ensure_private_parents(parent)?;
+                    }
+                    match subc_os::create_private_directory_exclusive(root) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(error) => {
+                            return Err(format!("could not create {}: {error}", root.display()));
+                        }
+                    }
+                }
+                check_existing_root(root)?;
+                open_lock_file(&path)?
+            }
+        };
         let deadline = Instant::now() + wait;
         loop {
             match file.try_lock() {
@@ -114,7 +187,7 @@ impl InstallLock {
                     thread::sleep(Duration::from_millis(100));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    let holder = read_regular(&root.join(HOLDER_NAME))
+                    let holder = read_regular(&holder)
                         .map(|text| text.trim().to_string())
                         .filter(|text| !text.is_empty())
                         .map_or_else(
@@ -133,7 +206,9 @@ impl InstallLock {
                 }
             }
         }
-        let holder = root.join(HOLDER_NAME);
+        if access != RootAccess::CreateOrTighten {
+            check_holder(&holder)?;
+        }
         // Only a courtesy for the refusal text: a failure here does not
         // weaken the lock itself.
         let _ = write_holder(&holder, &format!("pid {}, {command}\n", process::id()));
@@ -224,6 +299,10 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 /// file this account owns: a link there could point the lock, and with it
 /// the installer, at a file that is not the installer's.
 pub(crate) fn open_lock_file(path: &Path) -> Result<File, String> {
+    open_lock_file_with_create(path, true)
+}
+
+fn open_lock_file_with_create(path: &Path, create: bool) -> Result<File, String> {
     let refuse = |what: &str| {
         format!(
             "refusal: install lock {} is {what}; remove it and run the command again",
@@ -236,7 +315,11 @@ pub(crate) fn open_lock_file(path: &Path) -> Result<File, String> {
         _ => {}
     }
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -271,6 +354,47 @@ pub(crate) fn open_lock_file(path: &Path) -> Result<File, String> {
         }
     }
     Ok(file)
+}
+
+pub(super) fn check_holder(holder: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(holder) {
+        Ok(metadata) if metadata.is_file() && !is_reparse_point(&metadata) => Ok(()),
+        Ok(_) => Err(format!(
+            "install lock holder {} is not a regular file",
+            holder.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not inspect {}: {error}", holder.display())),
+    }
+}
+
+pub(super) fn check_existing_root(root: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("could not inspect install root {}: {error}", root.display()))?;
+    if !metadata.is_dir() || is_reparse_point(&metadata) {
+        return Err(format!(
+            "install root {} is not a regular directory",
+            root.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o7077 != 0 {
+            return Err(format!(
+                "install root {} is not a private owned directory",
+                root.display()
+            ));
+        }
+    }
+    #[cfg(windows)]
+    subc_os::windows_acl::verify_private_dir(root).map_err(|error| {
+        format!(
+            "install root {} is not a private owned directory: {error}",
+            root.display()
+        )
+    })?;
+    Ok(())
 }
 
 /// The text of `path` when it is a regular file, never following a link.

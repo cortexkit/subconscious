@@ -116,6 +116,7 @@ pub struct ReleaseArtifactSource {
     target: AlphaTarget,
     index_url: String,
     index: Option<Result<SignedIndex, IndexRefusal>>,
+    expected_bootstrap_archive: Option<String>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
     verbose: bool,
@@ -134,6 +135,7 @@ impl ReleaseArtifactSource {
             target: host_alpha_target(),
             index_url: release_index::index_url(),
             index: None,
+            expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
@@ -151,10 +153,20 @@ impl ReleaseArtifactSource {
             target,
             index_url: String::new(),
             index: Some(Ok(index)),
+            expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
         }
+    }
+
+    pub(super) fn with_bootstrap_expectation(mut self, archive: &str) -> Self {
+        self.expected_bootstrap_archive = Some(archive.to_owned());
+        self
+    }
+
+    pub(super) fn expected_bootstrap_archive(&self) -> Option<&str> {
+        self.expected_bootstrap_archive.as_deref()
     }
 
     /// Records the command that can retry a setup download before setup fetches
@@ -449,7 +461,11 @@ impl ReleaseArtifactSource {
         show_progress: bool,
     ) -> Result<FetchedCandidate, String> {
         let bundle = AppBundle::for_release(self.target, binary);
-        let binary_name = platform_binary(binary);
+        let binary_name = if component == Component::AlfonsoDesktop {
+            super::desktop::PROGRAM.to_owned()
+        } else {
+            platform_binary(binary)
+        };
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let asset = self.lookup_asset(component, binary)?;
         // Two downloads can read the same clock value, so the counter keeps their
@@ -540,7 +556,7 @@ impl ReleaseArtifactSource {
         // The binary is executed after placement whatever mode the archive gave it.
         // File modes aren't part of an app bundle's signature.
         file_modes::set_new_file_mode(&candidate, 0o755)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         if component == Component::AlfonsoDesktop {
             super::desktop::validate_helpers(&candidate)?;
         }
@@ -854,7 +870,6 @@ pub(super) fn needs_closure(picks: impl IntoIterator<Item = Component>) -> BTree
 
 pub(super) fn has_checklist_build(component: Component, target: AlphaTarget) -> bool {
     !component_binaries_for_target(component, target).is_empty()
-        && component.unavailable_message(target).is_none()
 }
 
 fn predates_synapse_arm_workers(entry: &IndexComponent) -> bool {
@@ -1008,10 +1023,7 @@ pub fn component_binaries_for_target(
         (Component::Occipital, _) => &["ck-occipital"],
         (Component::Colliculus, _) => &["ck-colliculus"],
         (Component::Engram, _) => &["ck-engram"],
-        (Component::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => {
-            DESKTOP_BINARIES
-        }
-        (Component::AlfonsoDesktop, _) => &[],
+        (Component::AlfonsoDesktop, _) => DESKTOP_BINARIES,
     }
 }
 
@@ -1042,10 +1054,9 @@ pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<s
 }
 
 pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
-    #[cfg(target_os = "linux")]
     if binary == Component::AlfonsoDesktop.label() {
-        if let Ok(paths) = cortexkit_release_index::linux::LinuxPaths::from_env() {
-            return paths.app_install_path();
+        if let Ok(place) = super::desktop::Place::from_env() {
+            return place.app;
         }
     }
     if cfg!(target_os = "macos") {
@@ -1215,6 +1226,22 @@ pub(super) fn observe_unowned_binaries(
     target: AlphaTarget,
 ) -> Vec<UnownedBinary> {
     let entry = index.components.get(component.label());
+    if component == Component::AlfonsoDesktop {
+        // The app is more than its main program: look at everything setup
+        // would place, and never run any of it for a version.
+        let occupied = super::desktop::Place::from_env()
+            .and_then(|place| place.occupied(Some(inventory)))
+            .ok()
+            .flatten();
+        return occupied
+            .into_iter()
+            .map(|path| UnownedBinary {
+                path,
+                version: None,
+                release_version: entry.and_then(|entry| entry.version.clone()),
+            })
+            .collect();
+    }
     let binaries = setup_binaries_for_target(component, target)
         .iter()
         .copied()
@@ -1414,7 +1441,9 @@ fn upgrade_roster_for_session(
     }
 
     for component in Component::ALL {
-        if !installed.contains(&component) {
+        if !installed.contains(&component)
+            || (component == Component::AlfonsoDesktop && !super::desktop::UPGRADES_APP)
+        {
             continue;
         }
         for binary in component_binaries(component).iter().copied().chain(

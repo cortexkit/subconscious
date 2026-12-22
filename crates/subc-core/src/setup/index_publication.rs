@@ -101,7 +101,6 @@ fn place(
     replay(journal.step(index))?;
     #[cfg(feature = "test-support")]
     super::install_journal::crash_hook("release-index-swapped");
-    #[cfg(target_os = "linux")]
     super::desktop::fault("swap")?;
     journal.done(index)
 }

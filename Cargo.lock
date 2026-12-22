@@ -4265,7 +4265,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.9"
+version = "0.25.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4277,8 +4277,10 @@ dependencies = [
  "cortexkit-paths",
  "cortexkit-release-index",
  "cortexkit-test-support",
+ "crc32fast",
  "crossterm",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.3",
  "hex-literal",
  "nix",

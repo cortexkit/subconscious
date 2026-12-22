@@ -29,6 +29,7 @@ use super::{
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
 
+mod bootstrap_expectation;
 mod broca;
 pub(in crate::setup) mod extension;
 mod journal;
@@ -167,6 +168,12 @@ struct SetupPaths {
     runtime_paths: runtime::RuntimePaths,
 }
 
+struct BootstrapHandoff<'a> {
+    archive: &'a str,
+    stream: &'a super::presentation::SetupStream,
+    allow_test_source: bool,
+}
+
 fn check_choice_prerequisites(
     paths: &SetupPaths,
     inventory: &Inventory,
@@ -215,6 +222,9 @@ impl SetupBackend {
     #[doc(hidden)]
     pub const CHOICE_NEEDS_REPAIR: &str = "Run ck setup to repair CortexKit, then try again.";
 
+    #[doc(hidden)]
+    pub const BOOTSTRAP_EXPECTATION_REFUSAL: &str = bootstrap_expectation::REFUSAL_PREFIX;
+
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn apply_desktop_fixture(
         &mut self,
@@ -258,6 +268,29 @@ impl SetupBackend {
             request.choose,
             connection,
             request.program_check_component(),
+            None,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn current_for_bootstrap_handoff(
+        executable: &Path,
+        archive: &str,
+        stream: &super::presentation::SetupStream,
+        allow_test_source: bool,
+    ) -> Result<Self, String> {
+        Self::current_with_connection(
+            executable,
+            false,
+            true,
+            false,
+            None,
+            None,
+            Some(BootstrapHandoff {
+                archive,
+                stream,
+                allow_test_source,
+            }),
         )
     }
 
@@ -266,7 +299,7 @@ impl SetupBackend {
         executable: impl Into<PathBuf>,
         preview: bool,
     ) -> Result<Self, String> {
-        Self::current_with_connection(executable, preview, true, false, None, None)
+        Self::current_with_connection(executable, preview, true, false, None, None, None)
     }
 
     fn current_with_connection(
@@ -276,6 +309,7 @@ impl SetupBackend {
         choose: bool,
         connection: Option<&Path>,
         program_check: Option<Component>,
+        handoff: Option<BootstrapHandoff<'_>>,
     ) -> Result<Self, String> {
         let executable = executable.into();
         let platform = RuntimePlatform::current();
@@ -302,6 +336,23 @@ impl SetupBackend {
             claustrum_key_path: default_claustrum_key_path()?,
             runtime_paths,
         };
+        let preflight = handoff
+            .as_ref()
+            .map(|handoff| {
+                bootstrap_expectation::Preflight::new(handoff, &manifest, &executable, &paths)
+            })
+            .transpose()?;
+        let checked_lock = || match &preflight {
+            Some(preflight) => preflight.retake(&manifest, &executable),
+            None => super::install_lock::InstallHold::take(
+                &manifest,
+                "ck setup",
+                super::install_lock::WAIT,
+            ),
+        };
+        if handoff.is_some() && platform == RuntimePlatform::Macos && !stubbed_runtime_preflight() {
+            runtime::preflight_macos(&mut SystemCommandRunner)?;
+        }
         // Check the installed files under the same lock used for observation,
         // before opening module control or probing releases.
         let _choice_hold = if choose {
@@ -327,6 +378,8 @@ impl SetupBackend {
                     &paths,
                     &manifest,
                     &platform_label,
+                    checked_lock,
+                    handoff.is_some(),
                 )?;
             }
             Some(control)
@@ -368,11 +421,10 @@ impl SetupBackend {
                 Inventory::load_snapshot(manifest, &platform_label)?
             }
         } else {
-            let _hold = super::install_lock::InstallHold::take(
-                &manifest,
-                "ck setup",
-                super::install_lock::WAIT,
-            )?;
+            let _hold = checked_lock()?;
+            if let Some(handoff) = handoff {
+                handoff.stream.enable_log()?;
+            }
             let root = manifest
                 .parent()
                 .ok_or("installer manifest has no parent")?;
@@ -423,7 +475,9 @@ impl SetupBackend {
             platform,
             inventory,
             runner: Box::new(SystemCommandRunner),
-            artifacts: ReleaseArtifactSource::current(),
+            artifacts: preflight.map_or_else(ReleaseArtifactSource::current, |preflight| {
+                preflight.artifacts
+            }),
             runtime_status: RuntimeStatus::default(),
             uninstall_report: None,
             component_steps: BTreeMap::new(),
@@ -462,20 +516,8 @@ impl SetupBackend {
         request: &SetupRequest,
         selected: BTreeSet<Component>,
     ) -> Result<SetupObserved, String> {
-        if !request.uninstall {
-            if request
-                .optional_components
-                .contains(&Component::AlfonsoDesktop)
-            {
-                if let PlatformObservation::Supported(target) = PlatformObservation::current() {
-                    if let Some(message) = Component::AlfonsoDesktop.unavailable_message(target) {
-                        return Err(message.into());
-                    }
-                }
-            }
-            if !stubbed_runtime_preflight() {
-                runtime::preflight(self.platform, &mut self.runner)?;
-            }
+        if !request.uninstall && !stubbed_runtime_preflight() {
+            runtime::preflight(self.platform, &mut self.runner)?;
         }
 
         self.runtime_status = observe_runtime_status(self.platform, &mut self.runner)?;
@@ -523,19 +565,6 @@ impl SetupBackend {
                 .legacy_nats_migration()?
                 .is_some_and(|m| m.needs_rewrite());
         for component in Component::ALL {
-            if matches!(
-                PlatformObservation::current(),
-                PlatformObservation::Supported(target) if component.is_declared_unsupported_on(target)
-            ) {
-                components.insert(component, ComponentState::Missing);
-                let availability = if release_index.components.contains_key(component.label()) {
-                    ReleaseAvailability::NotRequired
-                } else {
-                    self.artifacts.release_availability(component)?
-                };
-                releases.insert(component, availability);
-                continue;
-            }
             let config_ok = match config::inspect_component_config(
                 &self.paths.config_path,
                 component,
@@ -1979,7 +2008,6 @@ impl SetupExecutor for SetupBackend {
                 Err("Module program files must use the repair transaction.".into())
             }
             SetupOperation::InstallComponent { component } => {
-                #[cfg(target_os = "linux")]
                 if *component == Component::AlfonsoDesktop {
                     return super::desktop::install(&mut self.artifacts, &mut self.inventory);
                 }
@@ -2271,20 +2299,22 @@ fn setup_authorization_preflight(
     paths: &SetupPaths,
     manifest: &Path,
     platform_label: &str,
+    take_lock: impl FnOnce() -> Result<super::install_lock::InstallHold, String>,
+    bootstrap_handoff: bool,
 ) -> Result<(), String> {
     let runtime_paths = &paths.runtime_paths;
-    let mut enable_error = None;
+    let mut preflight_error = None;
     control.preflight_with(
         &runtime_paths.daemon,
         &runtime_paths.config_store_root,
         &subc_daemon::daemon_config::default_config_home().join("cortexkit/daemon.jsonc"),
         || {
             // Hold the installer lock only for the manager changes, not while asking for approval.
-            let _hold = super::install_lock::InstallHold::take(
-                manifest,
-                "ck setup",
-                super::install_lock::WAIT,
-            )?;
+            let _hold = take_lock().inspect_err(|error| {
+                if bootstrap_handoff {
+                    preflight_error = Some(error.clone());
+                }
+            })?;
             let runner = &mut SystemCommandRunner;
             let decision =
                 super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner);
@@ -2307,16 +2337,25 @@ fn setup_authorization_preflight(
                     "The installed service could not be verified before authorization.".into(),
                 );
             }
+            if bootstrap_handoff
+                && !bootstrap_expectation::owns_daemon(&inventory, &runtime_paths.daemon)
+            {
+                let error = bootstrap_expectation::refusal(
+                    "the installed daemon could not be verified before authorization",
+                );
+                preflight_error = Some(error.clone());
+                return Err(error);
+            }
             if let Err(error) = runtime::enable_for_setup(platform, runtime_paths, runner) {
-                enable_error = Some(error.clone());
+                preflight_error = Some(error.clone());
                 return Err(error);
             }
             runtime::start_installed(platform, runtime_paths, runner)
         },
     )?;
-    // A daemon that cannot answer is allowed during preflight. An unconfirmed
-    // login-start change is different: setup must not try to launch again.
-    enable_error.map_or(Ok(()), Err)
+    // A daemon that cannot answer is allowed during preflight. Failure to
+    // validate the handoff or to update login-start settings must stop setup.
+    preflight_error.map_or(Ok(()), Err)
 }
 
 fn observe_runtime_status(

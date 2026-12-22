@@ -482,6 +482,8 @@ impl Journal {
         file.sync_all()
             .map_err(|error| journal_error(&path, error))?;
         sync_parent(&path)?;
+        #[cfg(feature = "test-support")]
+        crash_hook("journal-before-begin");
         let mut journal = Self {
             path,
             file,
@@ -658,10 +660,21 @@ impl Journal {
         index: usize,
         reported_build: Option<Build>,
     ) -> Result<(), String> {
-        self.append(Record::Done {
+        let done = Record::Done {
             index,
             reported_build,
-        })
+        };
+        #[cfg(test)]
+        if self
+            .state
+            .steps
+            .get(index)
+            .is_some_and(|step| matches!(step.action, Action::Bootstrap { .. }))
+            && bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::BootstrapDone)
+        {
+            return self.inject_bootstrap_append_failure(done);
+        }
+        self.append(done)
     }
 
     pub(super) fn recover(self, backend: &mut impl Recovery) -> Result<Outcome, String> {
@@ -708,6 +721,10 @@ impl Journal {
                     backend.restore_removed_modules(&self.state.steps)?;
                 }
                 self.append(Record::Undo { phase: current })?;
+                #[cfg(feature = "test-support")]
+                if current == Undo::Quiesce {
+                    crash_hook("journal-after-first-undo");
+                }
             }
             let mut indices = (0..self.state.steps.len()).collect::<Vec<_>>();
             if current == Undo::Reactivate {
@@ -810,6 +827,16 @@ impl Journal {
             outcome: Outcome::Committed,
         };
         #[cfg(test)]
+        if self
+            .state
+            .steps
+            .first()
+            .is_some_and(|step| matches!(step.action, Action::Bootstrap { .. }))
+            && bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::Commit)
+        {
+            return self.inject_bootstrap_append_failure(close);
+        }
+        #[cfg(test)]
         if self.state.kind == JournalKind::Removal && FAIL_REMOVAL_CLOSE.replace(false) {
             self.append_with(close, |file, bytes| {
                 file.write_all(&bytes[..3])?;
@@ -818,6 +845,14 @@ impl Journal {
             unreachable!("injected write failure must be returned");
         }
         self.append(close)
+    }
+
+    #[cfg(test)]
+    fn inject_bootstrap_append_failure(&mut self, record: Record) -> Result<(), String> {
+        self.append_with(record, |file, bytes| {
+            file.write_all(&bytes[..3])?;
+            Err(io::Error::other("injected bootstrap journal write failure"))
+        })
     }
 
     fn cleanup_committed(self, backend: &mut impl Recovery) -> Result<Outcome, String> {

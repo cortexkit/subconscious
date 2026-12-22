@@ -275,9 +275,7 @@ impl SetupBackend {
         request: &SetupRequest,
     ) -> Result<Option<SetupObserved>, String> {
         let target = self.artifacts.target();
-        if component.is_declared_unsupported_on(target)
-            || !has_release_receipt(component, &self.paths.binary_home, &self.inventory, target)
-        {
+        if !has_release_receipt(component, &self.paths.binary_home, &self.inventory, target) {
             return Ok(None);
         }
         let installed_core_version = self.observed_core_version();

@@ -1400,7 +1400,8 @@ or the kept index pair.
 
 #### Linux operator app
 
-On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
+`ck setup alfonso-desktop` is opt-in; a first install started by the small
+downloaded Alfonso includes it. On Linux it installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
 `ck upgrade` updates the app. The install path is
 `<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and upgrade place

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A phone's new key always lets it open the relay. Only the side with the lower key may open one, and this library doesn't wait for a relay from the other side, so a phone with a higher key than its computer couldn't connect away from home. `FedKeychainPrivateKeyStore` and `FedIdentityReset` now take a key whose public part starts with a zero byte; computers never take one. A key that exists already stays as it is.
 - Add `SubcClient.catalogSnapshot(moduleId:)`, which returns the module list with its `generation` and `catalogComplete`. For a module that isn't listed, `true` means that it isn't set up on this computer, `false` that the service is still adding or removing modules, so ask again after the next `catalogWatch` event, and `nil` that an older service doesn't say. `catalogList` is unchanged.
 - Add opt-in loopback-only dialing and deadlines for connecting, opening routes, and unary calls in `SubcClient`. A timeout closes the connection; call timeouts distinguish a request that was not sent from one whose outcome is unknown.
 - Add `SecureEnclaveP256Signer.sign(_:keyData:context:)`, which signs with a caller-owned `LAContext` so the app can call `invalidate()` to dismiss an open Face ID or Touch ID prompt when the request it answers expires. The caller sets `localizedReason` to fixed app text (an empty reason is refused); reuse of an earlier authentication stays off, and the context is left for the caller to invalidate. The existing `sign(_:keyData:reason:)` is unchanged.

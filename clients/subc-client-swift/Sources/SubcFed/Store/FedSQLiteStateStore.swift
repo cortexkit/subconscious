@@ -266,7 +266,7 @@ public actor FedSQLiteStateStore: FedDeviceApprovalNoticeStore {
         do {
             oldKey = try await keyStore.existingNoisePublicKey()
             if oldKey != nil {
-                let generated = Curve25519.KeyAgreement.PrivateKey()
+                let generated = FedDialerKey.generate()
                 replacement = generated
                 publicKey = generated.publicKey.rawRepresentation
             } else {

@@ -9,15 +9,18 @@ use ureq::{
     Body,
 };
 
-use super::release_index::{
-    unix_now_ms, verify_fresh_index, SignedIndex, DEFAULT_RELEASE_INDEX_URL,
-    INSTALL_INDEX_DEADLINE, SIGNATURE_HEADER,
+use super::{
+    bootstrap_error::{BootstrapError, BootstrapErrorClass},
+    release_index::{
+        unix_now_ms, verify_fresh_index, SignedIndex, DEFAULT_RELEASE_INDEX_URL,
+        INSTALL_INDEX_DEADLINE, SIGNATURE_HEADER,
+    },
 };
 
 /// `allow_test_source` is selected by the CLI target, not by an argument or
 /// environment variable. The installed and bootstrap executables share the
 /// same source and verifier, without reusing ordinary setup's disk downloads.
-pub(super) fn fetch(allow_test_source: bool) -> Result<SignedIndex, String> {
+pub(super) fn fetch(allow_test_source: bool) -> Result<SignedIndex, BootstrapError> {
     Source::current(allow_test_source)?.fetch_index()
 }
 
@@ -29,7 +32,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn current(allow_test_source: bool) -> Result<Self, String> {
+    pub(super) fn current(allow_test_source: bool) -> Result<Self, BootstrapError> {
         Self::select(allow_test_source, INSTALL_INDEX_DEADLINE, |name| {
             std::env::var_os(name)
         })
@@ -39,7 +42,7 @@ impl Source {
         allow_test_source: bool,
         deadline: Duration,
         env: impl Fn(&str) -> Option<OsString>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, BootstrapError> {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .timeout_global(Some(deadline))
@@ -60,17 +63,24 @@ impl Source {
             let url = env("CK_RELEASE_INDEX_URL");
             let key = env("CK_TEST_RELEASE_INDEX_PUBKEY");
             if url.is_some() || key.is_some() {
-                let url = url
-                    .and_then(|url| url.into_string().ok())
-                    .ok_or("the test release source needs a loopback URL")?;
-                let url = http_uri(url.trim()).map_err(|_| "invalid test release index URL")?;
+                let url = url.and_then(|url| url.into_string().ok()).ok_or_else(|| {
+                    BootstrapError::unavailable("the test release source needs a loopback URL")
+                })?;
+                let url = http_uri(url.trim())
+                    .map_err(|_| BootstrapError::unavailable("invalid test release index URL"))?;
                 if loopback_host(&url).is_none() {
-                    return Err("the test release index URL must be loopback".into());
+                    return Err(BootstrapError::unavailable(
+                        "the test release index URL must be loopback",
+                    ));
                 }
                 let key = key
                     .and_then(|key| STANDARD.decode(key.as_encoded_bytes()).ok())
                     .and_then(|key| key.try_into().ok())
-                    .ok_or("the test release source needs a valid test release key")?;
+                    .ok_or_else(|| {
+                        BootstrapError::unavailable(
+                            "the test release source needs a valid test release key",
+                        )
+                    })?;
                 let agent = ureq::Agent::with_parts(
                     config,
                     ureq::unversioned::transport::DefaultConnector::new(),
@@ -88,7 +98,7 @@ impl Source {
         let _ = (allow_test_source, env);
 
         Ok(Self {
-            url: http_uri(DEFAULT_RELEASE_INDEX_URL)?,
+            url: http_uri(DEFAULT_RELEASE_INDEX_URL).map_err(BootstrapError::unavailable)?,
             key: RELEASE_INDEX_PUBKEY,
             agent: ureq::Agent::new_with_config(config),
             isolated: false,
@@ -99,7 +109,7 @@ impl Source {
         self.isolated
     }
 
-    pub(super) fn fetch_index(&self) -> Result<SignedIndex, String> {
+    pub(super) fn fetch_index(&self) -> Result<SignedIndex, BootstrapError> {
         let now_ms = unix_now_ms();
         let mut response = self.get(&self.url)?;
         let signature = response
@@ -110,12 +120,14 @@ impl Source {
             .and_then(|value| value.to_str().ok())
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or("the release index has no valid signature header")?
+            .ok_or_else(|| {
+                BootstrapError::new(
+                    BootstrapErrorClass::ListUnusable,
+                    "the release index has no valid signature header",
+                )
+            })?
             .to_owned();
-        let bytes = response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|error| error.to_string())?;
+        let bytes = response.body_mut().read_to_vec().map_err(source_error)?;
         let index = verify_fresh_index(
             &bytes,
             &signature,
@@ -124,7 +136,9 @@ impl Source {
             RELEASE_INDEX_KEY_GENERATION,
             now_ms,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            BootstrapError::new(BootstrapErrorClass::ListUnusable, error.to_string())
+        })?;
         Ok(SignedIndex {
             bytes,
             signature,
@@ -132,21 +146,54 @@ impl Source {
         })
     }
 
-    pub(super) fn get(&self, url: &Uri) -> Result<Response<Body>, String> {
+    pub(super) fn get(&self, url: &Uri) -> Result<Response<Body>, BootstrapError> {
         #[cfg(feature = "test-support")]
         if self.isolated && loopback_host(url).is_none() {
-            return Err("the test release URL must be loopback".into());
+            return Err(BootstrapError::new(
+                BootstrapErrorClass::ListUnusable,
+                "the test release URL must be loopback",
+            ));
         }
         let response = self
             .agent
             .get(url.clone())
             .header(header::ACCEPT_ENCODING, "identity")
             .call()
-            .map_err(|error| error.to_string())?;
+            .map_err(source_error)?;
         if !response.status().is_success() {
-            return Err(format!("the release source returned {}", response.status()));
+            let status = response.status();
+            return Err(BootstrapError::new(
+                status_class(status.as_u16()),
+                format!("the release source returned {status}"),
+            ));
         }
         Ok(response)
+    }
+}
+
+fn source_error(error: ureq::Error) -> BootstrapError {
+    use ureq::Error;
+    let class = match &error {
+        Error::StatusCode(status) => status_class(*status),
+        Error::HostNotFound
+        | Error::Timeout(_)
+        | Error::Io(_)
+        | Error::RedirectFailed
+        | Error::ConnectionFailed
+        | Error::TooManyRedirects
+        | Error::Tls(_)
+        | Error::Rustls(_)
+        | Error::BodyExceedsLimit(_)
+        | Error::Other(_) => BootstrapErrorClass::DownloadFailed,
+        _ => BootstrapErrorClass::ListUnusable,
+    };
+    BootstrapError::new(class, error.to_string())
+}
+
+fn status_class(status: u16) -> BootstrapErrorClass {
+    match status {
+        408 | 429 | 500..=599 => BootstrapErrorClass::DownloadFailed,
+        _ => BootstrapErrorClass::ListUnusable,
     }
 }
 

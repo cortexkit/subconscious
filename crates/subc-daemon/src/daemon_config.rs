@@ -108,6 +108,12 @@ pub fn default_scope_authority_owners() -> Vec<String> {
     vec!["prefrontal-core".to_string(), "prefrontal".to_string()]
 }
 
+/// `flow_scope_authority_owners` when the config does not set it: the
+/// automations module. Without it, no automation on a computer can act.
+pub fn default_flow_scope_authority_owners() -> Vec<String> {
+    vec!["basal".to_string()]
+}
+
 pub fn default_federated_scope_owner() -> String {
     "callosum".to_string()
 }
@@ -1169,7 +1175,12 @@ fn parse_doc_with_activity(
     let scope_authority_owners = raw
         .scope_authority_owners
         .unwrap_or_else(default_scope_authority_owners);
-    let flow_scope_authority_owners = raw.flow_scope_authority_owners.unwrap_or_default();
+    let flow_scope_authority_owners = raw.flow_scope_authority_owners.unwrap_or_else(|| {
+        // An operator who gives a default owner the full authority keeps a valid config.
+        let mut owners = default_flow_scope_authority_owners();
+        owners.retain(|owner| !scope_authority_owners.contains(owner));
+        owners
+    });
     subc_protocol::manifest::validate_module_id(&raw.federated_scope_owner).map_err(|error| {
         DaemonConfigError::InvalidValue {
             path: path.to_path_buf(),
@@ -2206,9 +2217,23 @@ mod tests {
     }
 
     #[test]
-    fn flow_scope_authority_owners_default_empty_and_validate_their_entries() {
+    fn flow_scope_authority_owners_default_to_automations_and_validate_their_entries() {
         let path = Path::new("/tmp/subc.jsonc");
         let config = parse_doc(r#"{ "version": 1 }"#, path).unwrap();
+        assert_eq!(config.flow_scope_authority_owners, vec!["basal"]);
+        // An explicit empty list still takes the authority away.
+        let config = parse_doc(
+            r#"{ "version": 1, "flow_scope_authority_owners": [] }"#,
+            path,
+        )
+        .unwrap();
+        assert!(config.flow_scope_authority_owners.is_empty());
+        // The default never collides with an explicit full authority.
+        let config = parse_doc(
+            r#"{ "version": 1, "scope_authority_owners": ["prefrontal", "basal"] }"#,
+            path,
+        )
+        .unwrap();
         assert!(config.flow_scope_authority_owners.is_empty());
 
         let config = parse_doc(

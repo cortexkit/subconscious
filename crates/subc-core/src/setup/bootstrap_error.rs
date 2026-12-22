@@ -1,0 +1,347 @@
+//! Errors from the small bootstrap that downloads and starts the installed `ck`.
+//!
+//! The stream needs a stable, person-facing class while logs and existing callers
+//! retain the technical explanation. Keeping the class beside that explanation
+//! avoids recovering either one by parsing display text.
+
+use std::{error::Error, fmt, io};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootstrapErrorClass {
+    DownloadFailed,
+    ListUnusable,
+    SetupTooNew,
+    DownloadDamaged,
+    NoSpace,
+    CannotWrite,
+    UnsupportedComputer,
+    OtherCk,
+    OtherApp,
+    SetupUnavailable,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct BootstrapError {
+    class: BootstrapErrorClass,
+    detail: String,
+}
+
+impl BootstrapError {
+    pub fn new(class: BootstrapErrorClass, detail: impl Into<String>) -> Self {
+        Self {
+            class,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn local(detail: impl Into<String>) -> Self {
+        Self::new(BootstrapErrorClass::CannotWrite, detail)
+    }
+
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self::new(BootstrapErrorClass::SetupUnavailable, detail)
+    }
+
+    /// Preserve the operating-system cause through the journal's existing text
+    /// boundary so a full disk is not reported as a generic permission failure.
+    pub fn from_io(detail: impl Into<String>, error: &io::Error) -> Self {
+        let class = if is_disk_full(error) {
+            BootstrapErrorClass::NoSpace
+        } else {
+            BootstrapErrorClass::CannotWrite
+        };
+        Self {
+            class,
+            detail: detail.into(),
+        }
+    }
+
+    /// Install errors wrap several platform error types. Inspect their typed
+    /// source chain rather than looking for an OS number in formatted text.
+    pub fn from_cause(detail: impl Into<String>, mut error: &(dyn Error + 'static)) -> Self {
+        loop {
+            if let Some(error) = error.downcast_ref::<io::Error>() {
+                return Self::from_io(detail, error);
+            }
+            match error.source() {
+                Some(source) => error = source,
+                None => return Self::local(detail),
+            }
+        }
+    }
+
+    pub fn with_context(self, context: impl FnOnce(&str) -> String) -> Self {
+        Self {
+            class: self.class,
+            detail: context(&self.detail),
+        }
+    }
+
+    pub fn class(&self) -> BootstrapErrorClass {
+        self.class
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self.class {
+            BootstrapErrorClass::DownloadFailed => "download_failed",
+            BootstrapErrorClass::ListUnusable => "list_unusable",
+            BootstrapErrorClass::SetupTooNew => "setup_too_new",
+            BootstrapErrorClass::DownloadDamaged => "download_damaged",
+            BootstrapErrorClass::NoSpace => "no_space",
+            BootstrapErrorClass::CannotWrite => "cannot_write",
+            BootstrapErrorClass::UnsupportedComputer => "unsupported_computer",
+            BootstrapErrorClass::OtherCk => "other_ck",
+            BootstrapErrorClass::OtherApp => "other_app",
+            BootstrapErrorClass::SetupUnavailable => "setup_unavailable",
+        }
+    }
+
+    pub fn sentence(&self) -> &'static str {
+        match self.class {
+            BootstrapErrorClass::DownloadFailed => {
+                "CortexKit couldn't be downloaded. Check the internet connection and try again."
+            }
+            BootstrapErrorClass::ListUnusable => {
+                "CortexKit's download list can't be used right now. Try again later."
+            }
+            BootstrapErrorClass::SetupTooNew => {
+                "This Alfonso Setup is newer than the CortexKit it can download. Try again later."
+            }
+            BootstrapErrorClass::DownloadDamaged => {
+                "The download arrived damaged, so it was deleted. Try again."
+            }
+            BootstrapErrorClass::NoSpace => {
+                "There isn't enough free space to set up CortexKit. Free some space and try again."
+            }
+            BootstrapErrorClass::CannotWrite => {
+                "Setup couldn't save its files on this computer. Try again."
+            }
+            BootstrapErrorClass::UnsupportedComputer => {
+                "CortexKit doesn't run on this kind of computer yet."
+            }
+            BootstrapErrorClass::OtherCk => {
+                "A program named ck that CortexKit didn't install is in the way. Setup changed nothing."
+            }
+            BootstrapErrorClass::OtherApp => {
+                "An Alfonso app that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing."
+            }
+            // Unclassified failures still have a stable plain sentence; the old
+            // technical explanation is available separately as `detail`.
+            BootstrapErrorClass::SetupUnavailable => "Setup couldn't start on this computer.",
+        }
+    }
+
+    pub fn retry(&self) -> bool {
+        !matches!(
+            self.class,
+            BootstrapErrorClass::UnsupportedComputer
+                | BootstrapErrorClass::OtherCk
+                | BootstrapErrorClass::SetupUnavailable
+        )
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+impl fmt::Display for BootstrapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
+
+impl Error for BootstrapError {}
+
+/// Ordinary setup keeps its public String error border. Only the desktop
+/// bootstrap needs the additional class, so converting it must not alter text.
+impl From<BootstrapError> for String {
+    fn from(error: BootstrapError) -> Self {
+        error.detail
+    }
+}
+
+#[cfg(test)]
+pub(in crate::setup) fn disk_full_error() -> io::Error {
+    io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 })
+}
+
+fn is_disk_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::{presentation::SetupStream, DesktopBootstrapError};
+    use serde_json::Value;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn sample(class: BootstrapErrorClass, detail: &str) {
+        let output = Capture::default();
+        let stream = SetupStream::new(output.clone(), None, false, false);
+        let error = DesktopBootstrapError::NoChange(BootstrapError::new(class, detail));
+        stream.start(None);
+        stream.error_with_detail(
+            error.code(),
+            error.sentence(),
+            error.retry(),
+            error.detail(),
+        );
+        assert_eq!(stream.finish(i32::from(error.exit_code())), 2);
+        let recorded = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = recorded
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["type"], "error");
+        assert_eq!(events[1]["code"], error.code());
+        assert_eq!(events[1]["sentence"], error.sentence());
+        assert_eq!(events[1]["retry"], error.retry());
+        assert_eq!(events[1]["detail"], detail);
+
+        let filename = format!("bootstrap-{}.jsonl", error.code().replace('_', "-"));
+        let vectors =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-setup-stream-v1");
+        if let Some(directory) = std::env::var_os("CK_RECORD_SETUP_STREAM") {
+            fs::write(PathBuf::from(directory).join(filename), recorded).unwrap();
+        } else {
+            assert_eq!(
+                recorded,
+                fs::read_to_string(vectors.join(filename)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_disk_is_found_below_other_errors() {
+        #[derive(Debug)]
+        struct Wrapped(Box<dyn Error + 'static>);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("could not place a file")
+            }
+        }
+        impl Error for Wrapped {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&*self.0)
+            }
+        }
+
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        let error = Wrapped(Box::new(Wrapped(Box::new(full))));
+        assert_eq!(
+            BootstrapError::from_cause("detail", &error).code(),
+            "no_space"
+        );
+    }
+
+    #[test]
+    fn bootstrap_stream_samples_contain_every_new_code() {
+        for (class, detail) in [
+            (
+                BootstrapErrorClass::DownloadFailed,
+                "could not fetch the signed ck archive: the release source returned 503 Service Unavailable",
+            ),
+            (
+                BootstrapErrorClass::ListUnusable,
+                "the release index has no valid signature header",
+            ),
+            (
+                BootstrapErrorClass::SetupTooNew,
+                "the signed core release is older than this bootstrap",
+            ),
+            (
+                BootstrapErrorClass::DownloadDamaged,
+                "the downloaded ck archive does not match its signed SHA-256",
+            ),
+            (
+                BootstrapErrorClass::NoSpace,
+                "could not stage the ck archive: No space left on device (os error 28)",
+            ),
+            (
+                BootstrapErrorClass::CannotWrite,
+                "could not create private bootstrap staging: Permission denied (os error 13)",
+            ),
+            (
+                BootstrapErrorClass::UnsupportedComputer,
+                "this computer has no supported release",
+            ),
+            (
+                BootstrapErrorClass::OtherCk,
+                "refusal: first install at /example/state/cortexkit/cmd/ck: unexpected entry in first-install command directory",
+            ),
+            (
+                BootstrapErrorClass::OtherApp,
+                "Setup did not install ~/Applications/Alfonso.app, so it won't replace it. Move it aside, then try again. Nothing was changed.",
+            ),
+        ] {
+            sample(class, detail);
+        }
+    }
+
+    #[test]
+    fn disk_full_codes_have_their_own_retryable_class() {
+        let code = if cfg!(windows) {
+            112
+        } else if cfg!(any(target_os = "linux", target_os = "android")) {
+            122
+        } else {
+            69
+        };
+        assert_eq!(
+            BootstrapError::from_io("full", &io::Error::from_raw_os_error(code)).class(),
+            BootstrapErrorClass::NoSpace
+        );
+        assert_eq!(
+            BootstrapError::from_io("denied", &io::Error::from_raw_os_error(5)).class(),
+            BootstrapErrorClass::CannotWrite
+        );
+    }
+
+    #[test]
+    fn every_classified_sentence_is_short_plain_and_actionable() {
+        for class in [
+            BootstrapErrorClass::DownloadFailed,
+            BootstrapErrorClass::ListUnusable,
+            BootstrapErrorClass::SetupTooNew,
+            BootstrapErrorClass::DownloadDamaged,
+            BootstrapErrorClass::NoSpace,
+            BootstrapErrorClass::CannotWrite,
+            BootstrapErrorClass::UnsupportedComputer,
+            BootstrapErrorClass::OtherCk,
+            BootstrapErrorClass::OtherApp,
+            BootstrapErrorClass::SetupUnavailable,
+        ] {
+            let sentence = BootstrapError::new(class, "technical detail").sentence();
+            assert!(sentence.chars().count() <= 300, "{class:?}: {sentence}");
+            assert!(
+                !sentence.contains(['\n', '\r', '/', '\\', '`']),
+                "{class:?}: {sentence}"
+            );
+            assert!(!sentence.contains("ck setup"), "{class:?}: {sentence}");
+        }
+    }
+}

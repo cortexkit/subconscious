@@ -51,7 +51,12 @@ impl DesktopBootstrap {
             Err(error) => {
                 let stream = SetupStream::new(io::stdout(), None, false, false);
                 stream.start(None);
-                stream.error("setup_unavailable", &error.to_string(), false);
+                stream.error_with_detail(
+                    error.code(),
+                    error.sentence(),
+                    error.retry(),
+                    error.detail(),
+                );
                 stream.finish(i32::from(error.exit_code()))
             }
         }

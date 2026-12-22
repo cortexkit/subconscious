@@ -203,6 +203,13 @@ impl SetupStream {
         self.state().event("error", error(code, sentence, retry));
     }
 
+    /// Bootstrap errors retain diagnostics separately from the sentence shown to a person.
+    pub fn error_with_detail(&self, code: &'static str, sentence: &str, retry: bool, detail: &str) {
+        let mut fields = error(code, sentence, retry);
+        fields["detail"] = json!(technical_detail(detail));
+        self.state().event("error", fields);
+    }
+
     pub fn end(&self, exit_code: i32) {
         self.finish(exit_code);
     }
@@ -765,6 +772,55 @@ fn error(code: &'static str, sentence: &str, retry: bool) -> Value {
     json!({"code": code, "sentence": plain(sentence, 500), "retry": retry})
 }
 
+fn technical_detail(detail: &str) -> String {
+    plain(&redact_urls(detail), 1000)
+}
+
+/// Release diagnostics may contain a URL from a fixture or redirect. Keep its
+/// scheme, host, port and path, but never expose credentials or a query string.
+fn redact_urls(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = next_url(rest) {
+        output.push_str(&rest[..start]);
+        let url = &rest[start..];
+        let end = url
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace() || c.is_control() || matches!(c, '\'' | '"' | '<' | '>' | '`')
+            })
+            .map_or(url.len(), |(index, _)| index);
+        let (url, tail) = url.split_at(end);
+        if let Ok(uri) = url.parse::<ureq::http::Uri>() {
+            if let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) {
+                output.push_str(scheme);
+                output.push_str("://");
+                output.push_str(host);
+                if let Some(port) = uri.port_u16() {
+                    output.push(':');
+                    output.push_str(&port.to_string());
+                }
+                output.push_str(uri.path());
+            } else {
+                output.push_str("[redacted URL]");
+            }
+        } else {
+            output.push_str("[redacted URL]");
+        }
+        rest = tail;
+    }
+    output.push_str(rest);
+    output
+}
+
+fn next_url(text: &str) -> Option<usize> {
+    match (text.find("http://"), text.find("https://")) {
+        (Some(http), Some(https)) => Some(http.min(https)),
+        (Some(url), None) | (None, Some(url)) => Some(url),
+        (None, None) => None,
+    }
+}
+
 // Drain an overlong line without ever allocating more than the protocol cap.
 fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<bool>> {
     let mut oversized = false;
@@ -1256,5 +1312,24 @@ mod tests {
             .is_err());
         assert!(stream.recovery_words("Supply recovery words.").is_none());
         stream.end(0);
+    }
+
+    #[test]
+    fn bootstrap_detail_is_bounded_single_line_and_hides_url_secrets() {
+        let detail = technical_detail(
+            "failed\nhttps://person:secret@example.com/core.zip?token=also-secret\u{7} after",
+        );
+        assert_eq!(
+            detail, "failed https://example.com/core.zip after",
+            "{detail}"
+        );
+        assert!(!detail.contains("secret"));
+        assert!(!detail.contains('@'));
+        assert!(!detail.contains('?'));
+
+        let detail = technical_detail(&format!("prefix\n{}", "é".repeat(1100)));
+        assert_eq!(detail.chars().count(), 1000);
+        assert!(!detail.contains(['\n', '\r', '\0']));
+        assert!(detail.ends_with('…'));
     }
 }

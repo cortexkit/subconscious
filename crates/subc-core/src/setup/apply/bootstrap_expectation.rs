@@ -77,7 +77,8 @@ fn release_source(archive: &str, allow_test_source: bool) -> Result<ReleaseArtif
     let PlatformObservation::Supported(target) = PlatformObservation::current() else {
         return Err(refusal("this computer has no supported release"));
     };
-    let index = bootstrap_index::fetch(allow_test_source).map_err(|detail| refusal(&detail))?;
+    let index =
+        bootstrap_index::fetch(allow_test_source).map_err(|detail| refusal(&detail.to_string()))?;
     Ok(ReleaseArtifactSource::from_signed_index(index, target).with_bootstrap_expectation(archive))
 }
 

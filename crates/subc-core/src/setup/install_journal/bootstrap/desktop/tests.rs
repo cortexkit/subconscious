@@ -6,6 +6,8 @@ use std::{cell::Cell, io::Write as _};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::setup::install_journal) enum Fault {
     BootstrapAct,
+    JournalDiskFull,
+    ProgramDiskFull,
     BootstrapDone,
     InventoryAct,
     Commit,
@@ -21,12 +23,23 @@ pub(in crate::setup::install_journal) fn failing(point: Fault) -> bool {
     FAULT.get() == Some(point)
 }
 
-pub(in crate::setup::install_journal) fn fail_publication(target: &Path) -> Result<(), String> {
+pub(in crate::setup::install_journal) fn fail_publication(
+    target: &Path,
+) -> Result<(), BootstrapError> {
     let filename = target.file_name().and_then(std::ffi::OsStr::to_str);
+    if failing(Fault::ProgramDiskFull) && matches!(filename, Some("ck" | "ck.exe")) {
+        let error = crate::setup::bootstrap_error::disk_full_error();
+        return Err(BootstrapError::from_io(
+            format!("injected install error; rerun the installer: {error}"),
+            &error,
+        ));
+    }
     if failing(Fault::BootstrapAct) && matches!(filename, Some("ck" | "ck.exe"))
         || failing(Fault::InventoryAct) && filename == Some("installer-manifest.json")
     {
-        return Err("injected install error; rerun the installer".into());
+        return Err(BootstrapError::local(
+            "injected install error; rerun the installer",
+        ));
     }
     Ok(())
 }
@@ -271,4 +284,35 @@ fn a_torn_done_or_commit_only_guides_installed_recovery_for_matching_state() {
         assert_eq!(fs::read(fixture.journal()).unwrap(), before);
         assert!(!fixture.target().exists());
     }
+}
+
+#[test]
+fn disk_full_during_journal_write_and_program_placement_is_no_space() {
+    let journal = Fixture::new();
+    let error = journal.fail(Fault::JournalDiskFull);
+    assert_eq!(error.code(), "no_space");
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(
+        fs::read(journal.target()).unwrap(),
+        fs::read(&journal.source).unwrap()
+    );
+    assert!(!journal.manifest().exists());
+    let (state, torn) = freshness::journal_prefix(&journal.journal()).unwrap();
+    assert_eq!(state.end, End::Handover);
+    assert_eq!(state.done, [false]);
+    assert!(
+        torn.is_none(),
+        "the failed append must be truncated as before"
+    );
+
+    let program = Fixture::new();
+    let error = program.fail(Fault::ProgramDiskFull);
+    assert_eq!(error.code(), "no_space");
+    assert_eq!(error.exit_code(), 1);
+    assert!(!program.target().exists());
+    assert!(!program.manifest().exists());
+    let (state, torn) = freshness::journal_prefix(&program.journal()).unwrap();
+    assert_eq!(state.end, End::Handover);
+    assert_eq!(state.done, [false]);
+    assert!(torn.is_none());
 }

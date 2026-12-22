@@ -5,6 +5,7 @@ use super::{
 };
 use crate::setup::{
     bootstrap_archive::{ArchiveMetadata, PreparedBootstrap},
+    bootstrap_error::{BootstrapError, BootstrapErrorClass},
     install_journal::{Action, End, Journal, JournalKind, Outcome, State, Step},
     install_lock,
     inventory::Inventory,
@@ -19,8 +20,8 @@ use std::{
 
 #[derive(Debug)]
 pub enum DesktopBootstrapError {
-    NoChange(String),
-    Partial(String),
+    NoChange(BootstrapError),
+    Partial(BootstrapError),
 }
 
 impl DesktopBootstrapError {
@@ -31,12 +32,34 @@ impl DesktopBootstrapError {
             Self::Partial(_) => 1,
         }
     }
+
+    pub fn code(&self) -> &'static str {
+        self.error().code()
+    }
+
+    pub fn sentence(&self) -> &str {
+        self.error().sentence()
+    }
+
+    pub fn retry(&self) -> bool {
+        self.error().retry()
+    }
+
+    pub fn detail(&self) -> &str {
+        self.error().detail()
+    }
+
+    fn error(&self) -> &BootstrapError {
+        match self {
+            Self::NoChange(error) | Self::Partial(error) => error,
+        }
+    }
 }
 
 impl fmt::Display for DesktopBootstrapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoChange(message) | Self::Partial(message) => f.write_str(message),
+            Self::NoChange(message) | Self::Partial(message) => fmt::Display::fmt(message, f),
         }
     }
 }
@@ -58,8 +81,10 @@ fn place_prepared(
     match FreshInstall::acquire(root) {
         Ok(hold) => place_locked(hold, source, metadata),
         Err(FreshInstallError::Refused(error)) => Err(DesktopBootstrapError::NoChange(error)),
-        Err(FreshInstallError::Recovery { hold, .. }) => {
-            let outcome = classify_failure(&root.join("installer-manifest.json"), metadata);
+        Err(FreshInstallError::Recovery { hold, error }) => {
+            let class = error.class();
+            let outcome =
+                classify_failure_with_class(&root.join("installer-manifest.json"), metadata, class);
             drop(hold);
             Err(outcome)
         }
@@ -74,7 +99,7 @@ pub(super) fn place_locked(
     let manifest = hold.manifest();
     let target = destination(root_of(manifest));
     let (result, _) = messages::keep(|| {
-        let mut journal = Journal::create(manifest)?;
+        let mut journal = Journal::create_bootstrap(manifest)?;
         #[cfg(feature = "test-support")]
         super::super::crash_hook("desktop-after-journal-create");
         files::bootstrap(
@@ -88,16 +113,16 @@ pub(super) fn place_locked(
         #[cfg(feature = "test-support")]
         super::super::crash_hook("desktop-after-bootstrap-done");
         #[cfg(test)]
-        tests::alter_published_file(&target)?;
+        tests::alter_published_file(&target).map_err(BootstrapError::local)?;
 
-        recover_open(manifest, journal, &mut FileRecovery, false)?;
-        verify_adopted(manifest, &target, metadata)
+        recover_open(manifest, journal, &mut FileRecovery, false).map_err(BootstrapError::local)?;
+        verify_adopted(manifest, &target, metadata).map_err(BootstrapError::local)
     });
     // The durable state, not the failed operation or its retry advice, determines
     // which command is safe to suggest. Keep the lock through this inspection.
     let outcome = result
         .map(|()| target)
-        .map_err(|_| classify_failure(manifest, metadata));
+        .map_err(|error| classify_failure_with_class(manifest, metadata, error.class()));
     drop(hold);
     outcome
 }
@@ -128,31 +153,41 @@ fn verify_adopted(
     Ok(())
 }
 
+#[cfg(test)]
 fn classify_failure(manifest: &Path, metadata: &ArchiveMetadata) -> DesktopBootstrapError {
+    classify_failure_with_class(manifest, metadata, BootstrapErrorClass::CannotWrite)
+}
+
+fn classify_failure_with_class(
+    manifest: &Path,
+    metadata: &ArchiveMetadata,
+    class: BootstrapErrorClass,
+) -> DesktopBootstrapError {
+    let error = |detail| BootstrapError::new(class, detail);
     let root = root_of(manifest);
     let target = destination(root);
     let journal = Journal::path(manifest);
     match freshness::inspect(root, false) {
-        Ok(Inspection::Clean) => DesktopBootstrapError::NoChange(format!(
+        Ok(Inspection::Clean) => DesktopBootstrapError::NoChange(error(format!(
             "Could not install ck at {}; no executable or transaction remains.",
             target.display()
-        )),
+        ))),
         Ok(Inspection::Rollbackable) if matches!(files::digest(&target), Ok(None)) => {
-            DesktopBootstrapError::Partial(format!(
+            DesktopBootstrapError::Partial(error(format!(
                 "First install stopped with a rollbackable journal at {}. Retry `ck setup --stream --bootstrap-desktop` using the bootstrap executable.",
                 journal.display()
-            ))
+            )))
         }
         _ if matches!(published_recoverable(manifest, &target, metadata), Ok(true)) => {
-            DesktopBootstrapError::Partial(format!(
+            DesktopBootstrapError::Partial(error(format!(
                 "Verified ck at {} is awaiting recovery of {}. Run installed `ck setup --stream`.",
                 target.display(), journal.display()
-            ))
+            )))
         }
-        _ => DesktopBootstrapError::Partial(format!(
+        _ => DesktopBootstrapError::Partial(error(format!(
             "Could not verify the install state. Check the journal at {} and destination at {}.",
             journal.display(), target.display()
-        )),
+        ))),
     }
 }
 

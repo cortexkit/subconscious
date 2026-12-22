@@ -1,16 +1,28 @@
 # Setup stream v1 samples
 
-These are stdout recordings of `ck setup --stream` and `ck setup --stream --choose`. See the
+These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`, and the
+`--bootstrap-desktop` downloader's error stream. See the
 [wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
-the setup engine against a signed fixture index, scripted daemon responses,
+ordinary setup against a signed fixture index, scripted daemon responses,
 and a fake recovery import command. Only fixture paths and the time-based
-log filename are replaced. Recovery words appear on stdin only.
+log filename are replaced. Recovery words appear on stdin only. The
+`bootstrap-*` recordings use fixed diagnostics with the same stream serializer
+as the small downloader.
 
 | Recording | What happens |
 |---|---|
 | `full-install.jsonl` | Confirm a fresh install, choose the first computer, download search models, and choose a safety level. |
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
 | `first-install-app.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |
+| `bootstrap-download-failed.jsonl` | The small first-install downloader cannot fetch CortexKit; trying again may succeed. |
+| `bootstrap-list-unusable.jsonl` | The signed download list cannot be used. |
+| `bootstrap-setup-too-new.jsonl` | Alfonso Setup is newer than the listed CortexKit. |
+| `bootstrap-download-damaged.jsonl` | The downloaded archive fails verification and is removed. |
+| `bootstrap-no-space.jsonl` | The disk is full during the first-install download. |
+| `bootstrap-cannot-write.jsonl` | The small downloader cannot save its staging files. |
+| `bootstrap-unsupported-computer.jsonl` | CortexKit has no target for this computer. |
+| `bootstrap-other-ck.jsonl` | An unowned `ck` blocks first install without being changed. |
+| `bootstrap-other-app.jsonl` | An Alfonso app that CortexKit did not install blocks first install without being changed. |
 | `declined.jsonl` | Cancel the proposed install. |
 | `leave-question.jsonl` | Dismiss confirmation with a null choice. |
 | `could-not-continue.jsonl` | The release index is unreachable; setup tells the reader to see the log and try again. |
@@ -45,7 +57,14 @@ cargo test -p subc-core --test ck_cli setup_stream::choose::
 
 To record those samples again, run the same filter with
 `CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1"`, then regenerate `SHA256SUMS`
-as shown below. To record all samples again on x86-64 Linux:
+as shown below. To record the bootstrap error samples again, run the real stream serializer with:
+
+```sh
+CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
+  cargo test -p subc-core --lib --features test-support bootstrap_stream_samples_contain_every_new_code
+```
+
+To record all ordinary setup samples again on x86-64 Linux:
 
 ```sh
 CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \

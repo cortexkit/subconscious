@@ -13,6 +13,14 @@ const VARS: [&str; 5] = [
 ];
 
 #[test]
+fn an_app_in_the_way_has_its_own_error() {
+    let code = |found| refuse_other_app(found).map_err(|error| error.code());
+    assert_eq!(code(Ok(None)), Ok(()));
+    assert_eq!(code(Ok(Some("Alfonso.app".into()))), Err("other_app"));
+    assert_eq!(code(Err("no home folder".into())), Err("setup_unavailable"));
+}
+
+#[test]
 fn production_policy_scrubs_all_five_variables_in_the_launched_process() {
     let mut command = Command::new(env::current_exe().unwrap());
     command.args(["--ignored", "--exact", ENV_HELPER, "--nocapture"]);

@@ -333,7 +333,7 @@ public struct FedKeychainPrivateKeyStore: FedPrivateKeyStore, Sendable {
         // returned key always equals the durable key and the static Noise
         // identity never flaps across launches (which would silently break peer
         // pubkey-pinning and the pubkey-ordered dial tiebreak).
-        let generated = Curve25519.KeyAgreement.PrivateKey()
+        let generated = FedDialerKey.generate()
         let added = try await backing.addItemIfAbsent(
             generated.rawRepresentation,
             service: service,

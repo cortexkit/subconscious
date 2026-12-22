@@ -158,8 +158,9 @@ only when the daemon restarts, and rescan reports them as `restart_required`:
 (`RestartRequiredSection` in `crates/subc-daemon/src/daemon_config.rs`). An
 edit to a running module's `restart` block also waits for the next daemon start.
 
-`flow_scope_authority_owners` is an empty-by-default list of module ids with the
-narrow flow-scope authority defined in `docs/scopes.md`. A module may not appear
+`flow_scope_authority_owners` lists the module ids with the narrow flow-scope
+authority defined in `docs/scopes.md`. Its default is `["basal"]`, the automations
+module; an explicit list replaces the default. A module may not appear
 in both authority lists; config load refuses an overlap and names the module.
 
 ### Safety levels and live daemon settings

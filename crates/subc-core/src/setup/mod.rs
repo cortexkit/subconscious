@@ -2,6 +2,7 @@ mod app_bundle;
 mod apply;
 #[doc(hidden)]
 pub mod bootstrap_archive;
+mod bootstrap_error;
 mod bootstrap_handoff;
 mod bootstrap_index;
 pub mod bus;
@@ -94,6 +95,8 @@ pub use apply::SetupApplyError;
 pub use apply::{
     default_claustrum_key_path, installed_service_facts, start_installed_service, SetupBackend,
 };
+#[doc(hidden)]
+pub use bootstrap_error::{BootstrapError, BootstrapErrorClass};
 #[doc(hidden)]
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};

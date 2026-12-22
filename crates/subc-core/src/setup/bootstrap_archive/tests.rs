@@ -90,7 +90,11 @@ impl Fixture {
         .unwrap()
     }
 
-    fn fetch(&self, target: AlphaTarget, deadline: Duration) -> Result<VerifiedArchive, String> {
+    fn fetch(
+        &self,
+        target: AlphaTarget,
+        deadline: Duration,
+    ) -> Result<VerifiedArchive, BootstrapError> {
         fetch_for_target(
             staging(&self.stage),
             &self.source(deadline),
@@ -137,7 +141,7 @@ fn fixture_source(
     url: Option<&str>,
     key: Option<&str>,
     deadline: Duration,
-) -> Result<Source, String> {
+) -> Result<Source, BootstrapError> {
     Source::select(true, deadline, |name| match name {
         "CK_RELEASE_INDEX_URL" => url.map(Into::into),
         "CK_TEST_RELEASE_INDEX_PUBKEY" => key.map(Into::into),
@@ -222,7 +226,7 @@ pub(super) fn signed_zip_fetch(
     archive: Vec<u8>,
     executable_sha256: &str,
     target: AlphaTarget,
-) -> impl FnOnce(File) -> Result<VerifiedArchive, String> {
+) -> impl FnOnce(File) -> Result<VerifiedArchive, BootstrapError> {
     let fixture = Fixture::serve(|base| {
         let mut doc = index(base);
         let mut ck = asset(format!("{base}{ARCHIVE_PATH}"), &archive);
@@ -240,6 +244,132 @@ pub(super) fn signed_zip_fetch(
         fixture.assert_requests(&["/index", ARCHIVE_PATH]);
         verified
     }
+}
+
+fn assert_class(error: &BootstrapError, class: BootstrapErrorClass) {
+    assert_eq!(error.class(), class, "{error}");
+    assert!(!error.detail().is_empty());
+}
+
+#[test]
+fn download_failure_class_comes_from_a_real_fixture_response() {
+    let fixture = Fixture::serve(|_| {
+        |path, mut socket| {
+            assert_eq!(path, "/index");
+            socket
+                .write_all(
+                    b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .unwrap();
+        }
+    });
+    let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
+    assert_class(&error, BootstrapErrorClass::DownloadFailed);
+    fixture.assert_requests(&["/index"]);
+}
+
+#[test]
+fn list_unusable_class_comes_from_a_real_signed_index() {
+    let fixture = serve_index(
+        |base| {
+            let bytes = serde_json::to_vec(&index(base)).unwrap();
+            let signature = SigningKey::from_bytes(&[7; 32]).sign(&bytes).to_bytes();
+            (bytes, Some(STANDARD.encode(signature)))
+        },
+        small_archive,
+    );
+    let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
+    assert_class(&error, BootstrapErrorClass::ListUnusable);
+    fixture.assert_requests(&["/index"]);
+}
+
+#[test]
+fn setup_too_new_class_comes_from_a_real_signed_index() {
+    let fixture = serve_index(
+        |base| {
+            let mut doc = index(base);
+            doc["components"]["core"]["version"] = json!("1.2.2");
+            doc["components"]["core"]["release"] = json!("subc-core-v1.2.2");
+            signed(doc)
+        },
+        small_archive,
+    );
+    let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
+    assert_class(&error, BootstrapErrorClass::SetupTooNew);
+    fixture.assert_requests(&["/index"]);
+}
+
+#[test]
+fn download_damaged_class_comes_from_real_archive_verification() {
+    let fixture = serve_index(
+        |base| {
+            let mut doc = index(base);
+            row(&mut doc)["sha256"] = json!("0".repeat(64));
+            signed(doc)
+        },
+        small_archive,
+    );
+    let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
+    assert_class(&error, BootstrapErrorClass::DownloadDamaged);
+    fixture.assert_requests(&["/index", ARCHIVE_PATH]);
+}
+
+struct FailingWriter(Option<i32>);
+
+impl io::Write for FailingWriter {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(self.0.map_or_else(
+            || io::Error::new(io::ErrorKind::PermissionDenied, "read-only fixture"),
+            io::Error::from_raw_os_error,
+        ))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn selected_archive() -> SelectedArchive {
+    SelectedArchive {
+        url: http_uri("http://localhost/unused").unwrap(),
+        version: VERSION.into(),
+        root_name: "ck",
+        bytes: ARCHIVE.len() as u64,
+        archive_sha256: digest(ARCHIVE),
+        executable_sha256: EXECUTABLE_SHA256.into(),
+    }
+}
+
+#[test]
+fn no_space_class_comes_from_the_real_archive_writer() {
+    let error = read_archive(
+        io::Cursor::new(ARCHIVE),
+        FailingWriter(Some(if cfg!(windows) { 112 } else { 28 })),
+        None,
+        &selected_archive(),
+    )
+    .unwrap_err();
+    assert_class(&error, BootstrapErrorClass::NoSpace);
+}
+
+#[test]
+fn cannot_write_class_comes_from_the_real_archive_writer() {
+    let error = read_archive(
+        io::Cursor::new(ARCHIVE),
+        FailingWriter(None),
+        None,
+        &selected_archive(),
+    )
+    .unwrap_err();
+    assert_class(&error, BootstrapErrorClass::CannotWrite);
+}
+
+#[test]
+fn unsupported_computer_class_comes_from_the_real_fetch_entry() {
+    let scratch = ScratchDir::new("bootstrap-unsupported");
+    let error = fetch_for_platform(staging(&scratch), false, None).unwrap_err();
+    assert_class(&error, BootstrapErrorClass::UnsupportedComputer);
+    assert!(!error.retry());
 }
 
 #[test]
@@ -376,7 +506,7 @@ fn refuses_untrusted_or_unusable_index_before_any_archive_fetch() {
             small_archive,
         );
         let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-        assert!(error.contains(expected), "{case}: {error}");
+        assert!(error.detail().contains(expected), "{case}: {error}");
         fixture.assert_requests(&["/index"]);
     }
 }
@@ -465,7 +595,7 @@ fn allows_loopback_redirects_but_refuses_off_loopback_sources_and_redirects() {
         small_archive,
     );
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("must be loopback"), "{error}");
+    assert!(error.detail().contains("must be loopback"), "{error}");
     fixture.assert_requests(&["/index"]);
 
     let fixture = Fixture::serve(|_| {
@@ -475,7 +605,7 @@ fn allows_loopback_redirects_but_refuses_off_loopback_sources_and_redirects() {
         }
     });
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("redirect left loopback"), "{error}");
+    assert!(error.detail().contains("redirect left loopback"), "{error}");
     fixture.assert_requests(&["/index"]);
 
     let fixture = serve_index(
@@ -483,7 +613,7 @@ fn allows_loopback_redirects_but_refuses_off_loopback_sources_and_redirects() {
         move |socket| redirect(socket, off_loopback),
     );
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("redirect left loopback"), "{error}");
+    assert!(error.detail().contains("redirect left loopback"), "{error}");
     fixture.assert_requests(&["/index", ARCHIVE_PATH]);
 }
 
@@ -496,7 +626,7 @@ fn redirect_limit_and_index_failure_refuse_without_fallback() {
         }
     });
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("too many redirects"), "{error}");
+    assert!(error.detail().contains("too many redirects"), "{error}");
     fixture.assert_requests(&["/index"; 11]);
 
     let fixture = Fixture::serve(|_| {
@@ -510,7 +640,7 @@ fn redirect_limit_and_index_failure_refuse_without_fallback() {
         }
     });
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("503"), "{error}");
+    assert!(error.detail().contains("503"), "{error}");
     fixture.assert_requests(&["/index"]);
 }
 
@@ -552,7 +682,7 @@ fn checks_actual_length_and_hash_after_one_fetch_and_accepts_chunked() {
             small_archive,
         );
         let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-        assert!(error.contains(expected), "{field}: {error}");
+        assert!(error.detail().contains(expected), "{field}: {error}");
         fixture.assert_requests(&["/index", ARCHIVE_PATH]);
     }
 
@@ -569,7 +699,10 @@ fn checks_actual_length_and_hash_after_one_fetch_and_accepts_chunked() {
         },
     );
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("could not read the ck archive"), "{error}");
+    assert!(
+        error.detail().contains("could not read the ck archive"),
+        "{error}"
+    );
     fixture.assert_requests(&["/index", ARCHIVE_PATH]);
 
     let fixture = serve_index(
@@ -581,7 +714,10 @@ fn checks_actual_length_and_hash_after_one_fetch_and_accepts_chunked() {
         },
     );
     let error = fixture.fetch(AlphaTarget::LinuxX64, DEADLINE).unwrap_err();
-    assert!(error.contains("does not match Content-Length"), "{error}");
+    assert!(
+        error.detail().contains("does not match Content-Length"),
+        "{error}"
+    );
     fixture.assert_requests(&["/index", ARCHIVE_PATH]);
 }
 
@@ -599,7 +735,7 @@ fn global_deadline_covers_archive_body_reads() {
         .fetch(AlphaTarget::LinuxX64, Duration::from_millis(300))
         .unwrap_err();
     assert!(
-        error.contains("could not read the ck archive") && error.contains("time"),
+        error.detail().contains("could not read the ck archive") && error.detail().contains("time"),
         "{error}"
     );
     fixture.assert_requests(&["/index", ARCHIVE_PATH]);
@@ -640,7 +776,10 @@ fn accepts_exactly_128_mib_and_stops_chunked_oversend_at_the_actual_byte_cap() {
         // A debug build on a loaded machine can need more than DEADLINE to hash this much.
         let result = fixture.fetch(AlphaTarget::LinuxX64, 6 * DEADLINE);
         if oversend {
-            assert!(result.unwrap_err().contains("exceeds the download limit"));
+            assert!(result
+                .unwrap_err()
+                .detail()
+                .contains("exceeds the download limit"));
         } else {
             let (mut file, metadata) = result.unwrap().into_parts();
             assert_eq!(file.metadata().unwrap().len(), LIMIT);
@@ -660,7 +799,10 @@ fn accepts_exactly_128_mib_and_stops_chunked_oversend_at_the_actual_byte_cap() {
     };
     let mut source = io::repeat(0).take(LIMIT + 2);
     let error = read_archive(&mut source, io::sink(), None, &selected).unwrap_err();
-    assert!(error.contains("exceeds the download limit"), "{error}");
+    assert!(
+        error.detail().contains("exceeds the download limit"),
+        "{error}"
+    );
     assert_eq!(source.limit(), 1, "the (cap + 2)th byte must remain unread");
 }
 

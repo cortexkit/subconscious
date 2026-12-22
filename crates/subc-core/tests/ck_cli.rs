@@ -1783,6 +1783,61 @@ fn bare_ck_hanging_release_source_uses_stale_cache_within_the_refresh_budget() {
     );
 }
 
+/// The downloader inherits `ck`'s output handles, so one that outlives `ck` makes
+/// everybody who reads that output wait. The stand-in never looks at its deadline,
+/// like a `powershell.exe` that is still starting.
+#[cfg(windows)]
+#[test]
+fn bare_ck_takes_a_downloader_that_is_still_starting_with_it() {
+    let temp = TempDir::new("ck-slow-downloader");
+    let cache_path = temp.path().join("update-metadata.json");
+    fs::write(
+        &cache_path,
+        r#"{"format_version":3,"checked_at_unix_secs":0,"targets":{}}"#,
+    )
+    .unwrap();
+    // Windows looks for a program beside the one that starts it first.
+    let ck = temp.path().join("ck.exe");
+    fs::copy(env!("CARGO_BIN_EXE_ck-under-test"), &ck).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_parked-app-fixture"),
+        temp.path().join("powershell.exe"),
+    )
+    .unwrap();
+    // The stand-in notes its start in the home folder, so the test knows it ran.
+    let home = temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("count-app-starts"), "").unwrap();
+
+    let mut command = Command::new(&ck);
+    isolate_ck_command(&mut command);
+    let started = std::time::Instant::now();
+    let output = command
+        .args(["--subc"])
+        .arg(temp.path().join("subc-connection.json"))
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("CK_UPDATE_CACHE_PATH", &cache_path)
+        .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:9/index.json")
+        // Long enough for the stand-in to start on a busy runner.
+        .env("CK_TEST_BARE_REFRESH_BUDGET_MS", "15000")
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert_exit(&output, 0);
+    assert_eq!(
+        fs::read_to_string(home.join("count-app-starts")).unwrap(),
+        "started\n",
+        "the stand-in for powershell.exe must have run"
+    );
+    // The stand-in sleeps for 60 seconds.
+    assert!(
+        elapsed < Duration::from_secs(45),
+        "the reader of ck's output waited for its downloader: {elapsed:?}"
+    );
+}
+
 fn serve_index(body: &[u8], signature_header: Option<&str>) -> String {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();

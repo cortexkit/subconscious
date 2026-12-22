@@ -329,7 +329,7 @@ impl BootstrapConfig {
             storage_config: None,
             admission_facts: AdmissionFactsConfig::default(),
             scope_authority_owners: daemon_config::default_scope_authority_owners(),
-            flow_scope_authority_owners: Vec::new(),
+            flow_scope_authority_owners: daemon_config::default_flow_scope_authority_owners(),
             federated_scope_owner: daemon_config::default_federated_scope_owner(),
             privileged_operator_prompt: daemon_config::PrivilegedOperatorPrompt::default(),
             activity_config: daemon_config::ActivityConfig::default(),
@@ -531,7 +531,7 @@ impl BootstrapConfig {
         let flow_scope_authority_owners = daemon_config
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -637,7 +637,7 @@ impl BootstrapConfig {
         let flow_scope_authority_owners = daemon_config
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -3390,6 +3390,20 @@ mod tests {
         );
     }
 
+    /// A new computer has no settings file until setup writes one.
+    #[test]
+    fn a_missing_settings_file_keeps_the_default_authority_owners() {
+        let scratch = unique_temp_dir("bootstrap-no-settings-file");
+        let connection = scratch.join("connection.json");
+        let config = BootstrapConfig::new(&connection, 0)
+            .with_flow_scope_authority_owners(Vec::new())
+            .with_parsed_daemon_config(None, Default::default());
+        assert_eq!(
+            config.flow_scope_authority_owners,
+            daemon_config::default_flow_scope_authority_owners()
+        );
+    }
+
     #[test]
     fn config_recovery_bootstrap_ignores_invalid_live_file_and_poisoned_settings() {
         let scratch = unique_temp_dir("recovery-bootstrap");
@@ -3423,7 +3437,10 @@ mod tests {
             config.scope_authority_owners,
             daemon_config::default_scope_authority_owners()
         );
-        assert!(config.flow_scope_authority_owners.is_empty());
+        assert_eq!(
+            config.flow_scope_authority_owners,
+            daemon_config::default_flow_scope_authority_owners()
+        );
         assert!(config.reserved_capabilities.is_empty());
         assert_eq!(
             config.privileged_operator_prompt,

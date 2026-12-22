@@ -592,13 +592,17 @@ impl ControlHandler {
             machine_id: None,
             admission_facts_carrier_module_id: None,
             admission_facts_targets: None,
-            scopes: Arc::new(RwLock::new(ScopeTable::new(
-                crate::daemon_config::default_scope_authority_owners(),
-            ))),
+            scopes: Arc::new(RwLock::new(
+                ScopeTable::new(crate::daemon_config::default_scope_authority_owners())
+                    .with_flow_scope_authority_owners(
+                        crate::daemon_config::default_flow_scope_authority_owners(),
+                    ),
+            )),
             scope_deadline_added: Arc::new(tokio::sync::Notify::new()),
             scope_expiry_requested: Arc::default(),
             scope_authority_owners: crate::daemon_config::default_scope_authority_owners(),
-            flow_scope_authority_owners: Vec::new(),
+            flow_scope_authority_owners: crate::daemon_config::default_flow_scope_authority_owners(
+            ),
             federated_scope_owner: crate::daemon_config::default_federated_scope_owner(),
             privileged_operator_prompt: PrivilegedOperatorPrompt::default(),
             caller_endpoints: Arc::new(Mutex::new(HashMap::new())),

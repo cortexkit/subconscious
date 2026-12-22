@@ -841,7 +841,7 @@ older `ck` without the stream.
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. |
-| `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). |
+| `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful first install that the small downloaded Alfonso started (`--bootstrap-desktop`) and that placed the regular app, also `installed_app`: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
@@ -887,6 +887,25 @@ an interrupted recovery-word import). Show unknown codes using
 their `sentence` and `retry` fields. Setup keeps the same install lock behavior
 as terminal setup, including releasing it while waiting for a checklist answer
 or confirmation and checking for changes when it takes the lock again.
+
+Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
+uses these error codes. The technical cause is in `detail`; the person-facing
+sentence is exactly the text below.
+
+| Code | Retry | When | Sentence |
+|---|---|---|---|
+| `download_failed` | true | The connection, name resolution, timeout or TLS fails; HTTP 408, 429 or 5xx; or a transfer ends early. | CortexKit couldn't be downloaded. Check the internet connection and try again. |
+| `list_unusable` | true | Another HTTP answer, an absent or bad signature, a stale or malformed list, a tag/version mismatch, or a missing or malformed system entry, digest or size. | CortexKit's download list can't be used right now. Try again later. |
+| `setup_too_new` | true | The listed core is older than this bootstrap. | This Alfonso Setup is newer than the CortexKit it can download. Try again later. |
+| `download_damaged` | true | The downloaded size or SHA-256 differs from the signed list, the ZIP is invalid, or the extracted program differs from its digest. | The download arrived damaged, so it was deleted. Try again. |
+| `no_space` | true | The disk is full or the person's quota is exhausted during this step. | There isn't enough free space to set up CortexKit. Free some space and try again. |
+| `cannot_write` | true | Another local file error prevents this step from saving its files. | Setup couldn't save its files on this computer. Try again. |
+| `unsupported_computer` | false | CortexKit has no supported target for this computer. | CortexKit doesn't run on this kind of computer yet. |
+| `other_ck` | false | An existing `ck` is not owned by CortexKit; nothing is changed. | A program named ck that CortexKit didn't install is in the way. Setup changed nothing. |
+| `other_app` | true | An Alfonso app that CortexKit didn't install stands where setup places its own; nothing is changed. `detail` names it. | An Alfonso app that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing. |
+| `setup_unavailable` | false | An uncommon refusal fits none of the classes above. | Setup couldn't start on this computer. |
+
+Failures after the installed `ck` takes over use that program's own events.
 
 Send one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
 unknown and out-of-state lines produce `bad_command` without changing the open

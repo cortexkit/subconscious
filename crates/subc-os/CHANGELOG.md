@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.79
+
+- Add `code_signature::file_signature_and_sha256` for macOS: one read of a program gives its signature and its whole-file SHA-256, computed with CommonCrypto, and the caller can stop it between blocks.
+
 ## 0.1.78
 
 - Refusing a path because of a symlink no longer says that its last part is the symlink; it can be any folder in the path.

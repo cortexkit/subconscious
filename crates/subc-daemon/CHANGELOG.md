@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.30
+
+- `ck module rescan --dry-run` answers in time on a computer with many large modules, and names the real reason when it can't. It read and checked every module's whole program inside a five-second limit meant for the settings file. Now it reads no programs before settings approval is switched on. After that it remembers the programs that haven't changed, doesn't hold up modules that read their settings, and has its own refusal `rescan_program_observation_timeout`, which you can simply retry. Approvals and starts still read every program again.
+
 ## 0.68.29
 
 - When an approval question went to the person's other devices and none of them can show the full list, the service's own record says so (`review_unsupported`) instead of `unknown`.

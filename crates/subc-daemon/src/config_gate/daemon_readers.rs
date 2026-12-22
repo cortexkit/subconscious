@@ -1,5 +1,20 @@
+use super::super::{capture::SettingsWitness, program::ProgramObservation};
 use super::*;
 use crate::daemon_config::{ActivityConfig, DaemonConfig};
+
+// `ck module rescan --dry-run` waits 10s (the Rust client defaults to 30s).
+// Leave room for the separate 5s config read and for planning and sending the reply.
+// The connection reader waits for the preview inline, so a closed connection
+// can be noticed only after the budget expires.
+const PROGRAM_OBSERVATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
+static PROGRAM_OBSERVATION_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+fn observation_timeout() -> GateError {
+    GateError::new(
+        "rescan_program_observation_timeout",
+        "timed out observing module programs for the rescan preview; retry the preview",
+    )
+}
 
 #[derive(Clone)]
 pub(crate) enum ApprovedDaemonView {
@@ -78,11 +93,126 @@ impl RuntimeOwner {
         Ok(())
     }
 
+    /// Preview only: no admission or approval decisions use this observation.
+    pub(crate) async fn preview_file_proposal(
+        self: &std::sync::Arc<Self>,
+    ) -> Result<Option<DaemonConfig>> {
+        use tokio::{
+            sync::oneshot,
+            time::{timeout_at, Instant},
+        };
+
+        let deadline = Instant::now() + PROGRAM_OBSERVATION_BUDGET;
+        let permit = timeout_at(deadline, PROGRAM_OBSERVATION_SLOT.acquire())
+            .await
+            .map_err(|_| observation_timeout())?
+            .expect("program observation slot never closes");
+        let (send, receive) = oneshot::channel();
+        let owner = self.clone();
+        std::thread::Builder::new()
+            .name("rescan-program-observation".into())
+            .spawn(move || {
+                subc_os::protect_current_thread()
+                    .expect("protect rescan program observation thread");
+                let _permit = permit;
+                let result = owner.preview_file_proposal_checked(
+                    &|| {
+                        if send.is_closed() || Instant::now() >= deadline {
+                            Err(observation_timeout())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    || {},
+                );
+                let _ = send.send(result);
+            })
+            .map_err(|error| {
+                GateError::new(
+                    "rescan_failed",
+                    format!("could not start module program observation: {error}"),
+                )
+            })?;
+        let result = timeout_at(deadline, receive)
+            .await
+            .map_err(|_| observation_timeout())?;
+        if Instant::now() >= deadline {
+            return Err(observation_timeout());
+        }
+        result.map_err(|_| {
+            GateError::new("rescan_failed", "module program observation worker stopped")
+        })?
+    }
+
+    pub(super) fn preview_file_proposal_checked(
+        &self,
+        check: &dyn Fn() -> Result<()>,
+        mut before_record: impl FnMut(),
+    ) -> Result<Option<DaemonConfig>> {
+        for _ in 0..2 {
+            check()?;
+            let (store, declarations) = {
+                let mut state = self.lock()?;
+                Self::check_authority(&mut state, false)?;
+                if state.store.loaded_admission_state().0 != StoreState::Stamped
+                    || state.recovery_exit_hold
+                    || state.store.loaded_anchor_pending()
+                {
+                    // Unstamped previews use the live daemon config without
+                    // recording a proposal or opening module programs.
+                    return Self::approved_daemon_configuration_locked(&mut state);
+                }
+                let declarations = Self::declarations(&mut state)?;
+                (store_witness(&state.store), declarations)
+            };
+
+            let mut programs = ProgramObservation::new(check);
+            let mut settings = SettingsWitness::default();
+            let captured = match self.capturer.capture_file_proposal(
+                &declarations,
+                &mut programs,
+                &mut settings,
+            ) {
+                Ok(captured) => captured,
+                Err(error) if error.is_capture_race() => continue,
+                Err(error) => return Err(error),
+            };
+            before_record();
+            check()?;
+            let mut state = self.lock()?;
+            Self::check_authority(&mut state, false)?;
+            if store_witness(&state.store) != store
+                || state.recovery_exit_hold
+                || Self::loaded_declarations(&state) != declarations
+                || !settings.unchanged()
+                || !programs.unchanged()
+            {
+                continue;
+            }
+            check()?;
+            Self::record_proposal(&mut state, &captured)?;
+            return Self::approved_daemon_configuration_locked(&mut state);
+        }
+        check()?;
+        Err(GateError::new(
+            "rescan_proposal_changed",
+            "configuration or a module program changed during the rescan preview; retry the preview",
+        ))
+    }
+
     pub(super) fn observe_proposal(
         &self,
         state: &mut OwnerState,
     ) -> Result<super::super::capture::SettingsCapture> {
         let captured = self.capturer.capture_status(&Self::declarations(state)?)?;
+        Self::record_proposal(state, &captured)?;
+        Ok(captured)
+    }
+
+    fn record_proposal(
+        state: &mut OwnerState,
+        captured: &super::super::capture::SettingsCapture,
+    ) -> Result<()> {
         let body = state.store.body()?;
         let approved = super::super::GateSnapshot::from_store(&body.approved)?;
         let mut proposal = captured.proposal_snapshot(&approved);
@@ -91,7 +221,7 @@ impl RuntimeOwner {
         )?);
         state.store.observe(proposal.to_store()?)?;
         state.observed_snapshot = Some(proposal);
-        Ok(captured)
+        Ok(())
     }
 
     /// A daemon that booted from a restart intent is serving. Recording that
@@ -116,6 +246,12 @@ impl RuntimeOwner {
     pub(crate) fn approved_daemon_configuration(&self) -> Result<Option<DaemonConfig>> {
         let mut state = self.lock()?;
         Self::check_authority(&mut state, false)?;
+        Self::approved_daemon_configuration_locked(&mut state)
+    }
+
+    fn approved_daemon_configuration_locked(
+        state: &mut OwnerState,
+    ) -> Result<Option<DaemonConfig>> {
         if state.store.status().state != StoreState::Stamped {
             return Ok(None);
         }

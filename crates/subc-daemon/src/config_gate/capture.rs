@@ -18,7 +18,10 @@ use subc_protocol::config::{
     ConfigDeclareRequest, ConfigLayer, ConfigLayerSnapshot, ConfigStatus, ConfigView,
 };
 
-use super::{daemon_settings, CapturedInput, GateError, GateSnapshot, InputKey, Result};
+use super::{
+    daemon_settings, program::ProgramObservation, settings_fingerprint::FileVersion, CapturedInput,
+    GateError, GateSnapshot, InputKey, Result,
+};
 use daemon_settings::DAEMON_SETTINGS_MODULE;
 
 // A configuration document is small control-plane input, not an unbounded stream.
@@ -26,6 +29,49 @@ use daemon_settings::DAEMON_SETTINGS_MODULE;
 pub(super) const CONFIG_FILE_LIMIT: u64 = 1024 * 1024;
 /// Bound streamed executable hashing so a proposal cannot demand an endless scan.
 const PROGRAM_FILE_LIMIT: u64 = 512 * 1024 * 1024;
+
+enum Programs<'a, 'b> {
+    Skip,
+    Fresh,
+    Observe(&'a mut ProgramObservation<'b>),
+}
+
+impl From<bool> for Programs<'_, '_> {
+    fn from(programs: bool) -> Self {
+        if programs {
+            Self::Fresh
+        } else {
+            Self::Skip
+        }
+    }
+}
+
+type SettingsFileVersion = std::result::Result<Option<FileVersion>, io::ErrorKind>;
+
+#[derive(Default)]
+pub(super) struct SettingsWitness(Vec<(PathBuf, SettingsFileVersion)>);
+
+impl SettingsWitness {
+    fn version(path: &Path) -> SettingsFileVersion {
+        FileVersion::at_path(path).map_err(|error| error.kind())
+    }
+
+    fn capture(&mut self, path: &Path) -> Result<CapturedFile> {
+        let version = Self::version(path);
+        let captured = CapturedFile::open(path);
+        if version != Self::version(path) {
+            return Err(GateError::capture_race());
+        }
+        self.0.push((path.to_owned(), version));
+        captured
+    }
+
+    pub(super) fn unchanged(&self) -> bool {
+        self.0
+            .iter()
+            .all(|(path, version)| Self::version(path) == *version)
+    }
+}
 
 /// A file-object id is distinct from its bytes and from its pathname.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,7 +520,7 @@ impl ConfigCapturer {
         layer_file: impl FnMut(&Path) -> Result<CapturedFile>,
     ) -> Result<SettingsCapture> {
         let daemon = CapturedFile::open(&self.daemon_path)?;
-        self.capture_layers_observed::<true>(daemon, declarations, None, false, layer_file)
+        self.capture_layers_observed::<true>(daemon, declarations, None, Programs::Skip, layer_file)
     }
 
     pub(super) fn capture_settings_files(
@@ -483,7 +529,7 @@ impl ConfigCapturer {
         mut layer_file: impl FnMut(&Path) -> Result<CapturedFile>,
     ) -> Result<SettingsCapture> {
         let daemon = layer_file(&self.daemon_path)?;
-        self.capture_layers_observed::<true>(daemon, declarations, None, false, layer_file)
+        self.capture_layers_observed::<true>(daemon, declarations, None, Programs::Skip, layer_file)
     }
 
     pub(super) fn capture_status(
@@ -491,7 +537,30 @@ impl ConfigCapturer {
         declarations: &BTreeMap<String, ConfigDeclareRequest>,
     ) -> Result<SettingsCapture> {
         let daemon = CapturedFile::open(&self.daemon_path)?;
-        self.capture_layers_observed::<true>(daemon, declarations, None, true, CapturedFile::open)
+        self.capture_layers_observed::<true>(
+            daemon,
+            declarations,
+            None,
+            Programs::Fresh,
+            CapturedFile::open,
+        )
+    }
+
+    pub(super) fn capture_file_proposal(
+        &self,
+        declarations: &BTreeMap<String, ConfigDeclareRequest>,
+        programs: &mut ProgramObservation<'_>,
+        settings: &mut SettingsWitness,
+    ) -> Result<SettingsCapture> {
+        programs.check()?;
+        let daemon = settings.capture(&self.daemon_path)?;
+        self.capture_layers_observed::<true>(
+            daemon,
+            declarations,
+            None,
+            Programs::Observe(programs),
+            |path| settings.capture(path),
+        )
     }
 
     pub fn capture(
@@ -739,8 +808,14 @@ impl ConfigCapturer {
         programs: bool,
         layer_file: impl FnMut(&Path) -> Result<CapturedFile>,
     ) -> Result<CapturedConfiguration> {
-        self.capture_layers_observed::<false>(daemon, declarations, selected, programs, layer_file)
-            .map(|captured| captured.configuration)
+        self.capture_layers_observed::<false>(
+            daemon,
+            declarations,
+            selected,
+            programs.into(),
+            layer_file,
+        )
+        .map(|captured| captured.configuration)
     }
 
     fn capture_layers_observed<const REPORT_MODULE_ERRORS: bool>(
@@ -748,7 +823,7 @@ impl ConfigCapturer {
         daemon: CapturedFile,
         declarations: &BTreeMap<String, ConfigDeclareRequest>,
         selected: Option<&BTreeSet<String>>,
-        programs: bool,
+        mut programs: Programs<'_, '_>,
         mut layer_file: impl FnMut(&Path) -> Result<CapturedFile>,
     ) -> Result<SettingsCapture> {
         let invalid_daemon =
@@ -802,7 +877,7 @@ impl ConfigCapturer {
         if let Some(entries) = doc
             .get("modules")
             .and_then(Value::as_object)
-            .filter(|_| programs)
+            .filter(|_| !matches!(programs, Programs::Skip))
         {
             for (module, entry) in entries {
                 if module == DAEMON_SETTINGS_MODULE
@@ -812,8 +887,14 @@ impl ConfigCapturer {
                 }
                 if let Some(spec) = launch_specs.get(module) {
                     let covered = super::program::program_files(entry)?;
-                    let launch = super::program::capture(spec, &covered).map_err(|error| {
-                        GateError::new(&error.code, format!("{module}: {}", error.detail))
+                    let launch = match &mut programs {
+                        Programs::Fresh => super::program::capture(spec, &covered),
+                        Programs::Observe(observer) => observer.capture(spec, &covered),
+                        Programs::Skip => unreachable!(),
+                    }
+                    .map_err(|mut error| {
+                        error.detail = format!("{module}: {}", error.detail);
+                        error
                     })?;
                     diagnostic.inputs.extend(launch.inputs);
                     program_handles.extend(launch.files);
@@ -827,6 +908,9 @@ impl ConfigCapturer {
         let mut view_problems = BTreeMap::new();
         let mut daemon_file_error = None;
         for (module, declaration) in declarations {
+            if let Programs::Observe(observer) = &programs {
+                observer.check()?;
+            }
             if selected.is_some_and(|modules| !modules.contains(module)) {
                 continue;
             }
@@ -1088,7 +1172,72 @@ pub(crate) fn capture_program(path: &Path) -> Result<(File, CapturedInput)> {
 }
 
 pub(crate) fn capture_program_classified(path: &Path) -> Result<(File, CapturedInput, bool)> {
-    use sha2::{Digest as _, Sha256};
+    let (file, input, script, _) = capture_program_inner(path, None)?;
+    Ok((file, input, script))
+}
+
+#[derive(Clone)]
+struct ProgramBytes {
+    length: u64,
+    raw: [u8; 32],
+    script: bool,
+    #[cfg(target_os = "macos")]
+    signature: subc_os::code_signature::FileSignature,
+}
+
+// The bounded cache is shared by file proposals, not by launch admission,
+// stamping, review plans, or approval revalidation. Those call the fresh
+// capture functions above and always read the bytes on a retained handle.
+type ProgramCache = std::collections::VecDeque<(FileVersion, ProgramBytes)>;
+
+fn program_cache() -> &'static std::sync::Mutex<ProgramCache> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<ProgramCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+#[cfg(test)]
+type ProgramReadProbe = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROGRAM_READ_PROBE: std::cell::RefCell<Option<ProgramReadProbe>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) struct ProgramWitness {
+    supplied: PathBuf,
+    resolved: PathBuf,
+    version: FileVersion,
+}
+
+impl ProgramWitness {
+    pub(super) fn unchanged(&self) -> bool {
+        std::fs::canonicalize(&self.supplied).is_ok_and(|current| current == self.resolved)
+            && subc_os::open_regular_nofollow(&self.resolved).is_ok_and(|file| {
+                FileVersion::from_handle(&file).is_ok_and(|version| version == self.version)
+            })
+    }
+}
+
+pub(super) fn capture_program_observed(
+    path: &Path,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<(File, CapturedInput, bool, ProgramWitness)> {
+    let (file, input, script, witness) = capture_program_inner(path, Some(check))?;
+    Ok((
+        file,
+        input,
+        script,
+        witness.expect("observed capture has a witness"),
+    ))
+}
+
+fn capture_program_inner(
+    path: &Path,
+    observation: Option<&dyn Fn() -> Result<()>>,
+) -> Result<(File, CapturedInput, bool, Option<ProgramWitness>)> {
+    let check = || observation.map_or(Ok(()), |check| check());
+    check()?;
     if !path.is_absolute() {
         return Err(GateError::new(
             "path_invalid",
@@ -1117,64 +1266,65 @@ pub(crate) fn capture_program_classified(path: &Path) -> Result<(File, CapturedI
         ));
     }
     let id = file_object_id(&file)?;
-    let mut hasher = Sha256::new();
-    let mut length = 0;
-    // Classify the same byte stream that supplies the approved hash, not an
-    // earlier path open that could have seen different content on this inode.
-    let mut prefix = Vec::with_capacity(2);
-    #[cfg(target_os = "macos")]
-    let signatures = subc_os::code_signature::file_signature(&file, |chunk| {
-        prefix.extend_from_slice(&chunk[..chunk.len().min(2 - prefix.len())]);
-        length += chunk.len() as u64;
-        hasher.update(chunk);
+    let version = FileVersion::from_handle(&file).map_err(capture_error)?;
+    let remembered = observation.and_then(|_| {
+        program_cache()
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(key, _)| *key == version)
+            .map(|(_, bytes)| bytes.clone())
     });
-    #[cfg(not(target_os = "macos"))]
+    let cache_miss = remembered.is_none();
+    let bytes = remembered.map_or_else(
+        || {
+            #[cfg(test)]
+            PROGRAM_READ_PROBE.with(|probe| {
+                if let Some(probe) = probe.borrow_mut().as_mut() {
+                    probe(path);
+                }
+            });
+            read_program_bytes(&file, &check)
+        },
+        Ok,
+    );
+    check()?;
+    let witness = ProgramWitness {
+        supplied: path.into(),
+        resolved,
+        version,
+    };
+    if FileVersion::from_handle(&file).map_err(capture_error)? != witness.version
+        || !witness.unchanged()
+        || bytes
+            .as_ref()
+            .is_ok_and(|bytes| bytes.length != before.len())
     {
-        let mut reader = &file;
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let count = reader.read(&mut buffer).map_err(capture_error)?;
-            if count == 0 {
-                break;
+        return Err(if observation.is_some() {
+            GateError::capture_race()
+        } else {
+            GateError::stale()
+        });
+    }
+    let bytes = bytes?;
+    if observation.is_some() && cache_miss {
+        if let Ok(mut cache) = program_cache().lock() {
+            if cache.len() >= 256 {
+                cache.pop_front();
             }
-            prefix.extend_from_slice(&buffer[..count.min(2 - prefix.len())]);
-            length += count as u64;
-            if length > PROGRAM_FILE_LIMIT {
-                return Err(GateError::new(
-                    "input_too_large",
-                    "covered program exceeds the 512 MiB streamed-hash limit",
-                ));
-            }
-            hasher.update(&buffer[..count]);
+            cache.push_back((witness.version.clone(), bytes.clone()));
         }
     }
-    let after = file.metadata().map_err(capture_error)?;
-    let reopened = subc_os::open_regular_nofollow(&resolved).map_err(capture_error)?;
-    #[cfg(target_os = "macos")]
-    let completed = signatures.is_ok();
-    #[cfg(not(target_os = "macos"))]
-    let completed = true;
-    if (completed && length != before.len())
-        || std::fs::canonicalize(path).map_err(capture_error)? != resolved
-        || before.len() != after.len()
-        || before.modified().ok() != after.modified().ok()
-        || file_object_id(&reopened)? != id
-    {
-        return Err(GateError::stale());
-    }
-    #[cfg(target_os = "macos")]
-    let signatures = signatures.map_err(|error| match error {
-        subc_os::code_signature::SignatureError::Parse => GateError::new(
-            "program_invalid",
-            "covered program has an invalid or unsupported Mach-O structure",
-        ),
-        other => capture_error(other),
-    })?;
-    let identity = json!({ "path": resolved, "file": id, "length": length, "raw": format!("sha256:{:x}", hasher.finalize()) });
+    let raw = bytes
+        .raw
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let identity = json!({ "path": witness.resolved, "file": id, "length": bytes.length, "raw": format!("sha256:{raw}") });
     #[cfg(target_os = "macos")]
     let identity = {
         let mut identity = identity;
-        match signatures {
+        match bytes.signature {
             subc_os::code_signature::FileSignature::Signed(hashes) => {
                 identity["cdhashes"] = json!(hashes
                     .into_iter()
@@ -1205,8 +1355,65 @@ pub(crate) fn capture_program_classified(path: &Path) -> Result<(File, CapturedI
             state,
             value: RecordedValue::new(identity),
         },
-        prefix == b"#!",
+        bytes.script,
+        observation.map(|_| witness),
     ))
+}
+
+fn read_program_bytes(file: &File, check: &dyn Fn() -> Result<()>) -> Result<ProgramBytes> {
+    let mut length = 0;
+    // Classify the same byte stream that supplies the approved hash, not an
+    // earlier path open that could have seen different content on this inode.
+    let mut prefix = Vec::with_capacity(2);
+    let mut feed = |chunk: &[u8]| {
+        prefix.extend_from_slice(&chunk[..chunk.len().min(2 - prefix.len())]);
+        length += chunk.len() as u64;
+    };
+    #[cfg(target_os = "macos")]
+    let (signature, raw) = subc_os::code_signature::file_signature_and_sha256(
+        file,
+        || check().map_err(|error| io::Error::other(error.detail)),
+        &mut feed,
+    )
+    .map_err(|error| match error {
+        subc_os::code_signature::SignatureError::Parse => GateError::new(
+            "program_invalid",
+            "covered program has an invalid or unsupported Mach-O structure",
+        ),
+        other => capture_error(other),
+    })?;
+    #[cfg(not(target_os = "macos"))]
+    let raw = {
+        use sha2::{Digest as _, Sha256};
+        let mut hasher = Sha256::new();
+        let mut reader = file;
+        let mut streamed = 0;
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            check()?;
+            let count = reader.read(&mut buffer).map_err(capture_error)?;
+            if count == 0 {
+                break;
+            }
+            streamed += count as u64;
+            if streamed > PROGRAM_FILE_LIMIT {
+                return Err(GateError::new(
+                    "input_too_large",
+                    "covered program exceeds the 512 MiB streamed-hash limit",
+                ));
+            }
+            feed(&buffer[..count]);
+            hasher.update(&buffer[..count]);
+        }
+        hasher.finalize().into()
+    };
+    Ok(ProgramBytes {
+        length,
+        raw,
+        script: prefix == b"#!",
+        #[cfg(target_os = "macos")]
+        signature,
+    })
 }
 
 pub(super) fn refusal_code(code: subc_config::RefusalCode) -> &'static str {
@@ -1250,6 +1457,37 @@ pub(super) fn refuse_expansions(value: &Value, module: &str, path: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_readers_rescan_cache_is_not_used_for_admission() {
+        let rig = Rig::new();
+        let program = rig.root.join("fixture-program");
+        std::fs::write(&program, b"program bytes from disk").unwrap();
+        let (file, approved, _, _) = capture_program_observed(&program, &|| Ok(())).unwrap();
+        let version = FileVersion::from_handle(&file).unwrap();
+        {
+            let mut cache = program_cache().lock().unwrap();
+            let (_, bytes) = cache.iter_mut().find(|(key, _)| *key == version).unwrap();
+            // Model a metadata match with a stale program digest, as on a file
+            // system that reports two writes in the same timestamp granule.
+            bytes.raw = [0; 32];
+        }
+        let (_, diagnostic, _, _) = capture_program_observed(&program, &|| Ok(())).unwrap();
+        assert_ne!(
+            diagnostic, approved,
+            "the observation must exercise a cache hit"
+        );
+
+        let (config, _) = crate::daemon_config::parse_with_activity(
+            &json!({"version":1,"modules":{"sample":{"program":program}}}).to_string(),
+            &rig.capturer.daemon_path,
+        )
+        .unwrap();
+        let spec = config.modules[0].module_spec();
+        let launch = super::super::program::capture(&spec, &[]).unwrap();
+        assert_eq!(launch.inputs.values().next(), Some(&approved));
+        launch.check_files(false).unwrap();
+    }
 
     struct Rig {
         root: PathBuf,

@@ -138,6 +138,221 @@ async fn config_readers_registration_channel_pending_depends_on_stamp() {
 }
 
 #[tokio::test]
+async fn config_readers_unstamped_rescan_preview_does_not_open_program() {
+    let rig = Rig::new();
+    let owner = Arc::new(rig.owner("reader-unstamped-preview"));
+    let (handler, module, _) = handler(&rig, owner.clone()).await;
+    std::fs::remove_file(rig.path.join("program")).unwrap();
+
+    let reply = request(&handler, json!({"op":"supervisor.rescan","preview":true})).await;
+    assert_eq!(reply["preview"], true, "{reply}");
+    {
+        let state = owner.lock().unwrap();
+        assert!(state.store.loaded_admission_state().1.observed.is_none());
+        assert!(state.observed_snapshot.is_none());
+    }
+    module.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn config_readers_rescan_preview_does_not_block_module_get() {
+    use std::{sync::mpsc, time::Duration};
+
+    let rig = Rig::new();
+    let owner = Arc::new(rig.owner("reader-slow-preview"));
+    std::fs::write(
+        rig.path.join("cortexkit/a.jsonc"),
+        br#"{"limit":2,"credential":{"vault_ref":"approved"}}"#,
+    )
+    .unwrap();
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    owner
+        .lock()
+        .unwrap()
+        .store
+        .record_delivery(
+            &crate::config_store::Tuple {
+                module: "a".into(),
+                project: None,
+            },
+            1,
+            true,
+        )
+        .unwrap();
+
+    let (entered, hashing) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let worker = std::thread::spawn({
+        let owner = owner.clone();
+        move || {
+            crate::config_gate::program::before_capture_for_test(move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+            });
+            owner.preview_file_proposal_checked(&|| Ok(()), || {})
+        }
+    });
+    hashing.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (send, receive) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _ = send.send(owner.module_get(ConnectionId::new(10), "a", ConfigGetRequest::new()));
+    });
+    let reply = receive.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    worker.join().unwrap().unwrap();
+    reader.join().unwrap();
+    assert_eq!(
+        reply
+            .expect("config.get waited for the preview's program read")
+            .unwrap()
+            .active
+            .unwrap()
+            .effective["limit"],
+        2
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn config_readers_rescan_preview_sees_change_with_size_and_mtime_restored() {
+    let rig = Rig::new();
+    let owner = Arc::new(rig.owner("reader-preview-ctime"));
+    let program = rig.path.join("program");
+    let handle = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&program)
+        .unwrap();
+    let original_time =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    handle
+        .set_times(std::fs::FileTimes::new().set_modified(original_time))
+        .unwrap();
+    drop(handle);
+    rig.stamp(&owner);
+    let (handler, module, _) = handler(&rig, owner.clone()).await;
+    let args = json!({"op":"supervisor.rescan","preview":true});
+    assert_eq!(request(&handler, args.clone()).await["preview"], true);
+    assert_eq!(owner.polled_status().unwrap().pending_proposals, 0);
+
+    let before = std::fs::metadata(&program).unwrap();
+    std::fs::write(&program, b"different program bytes!!").unwrap();
+    let handle = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&program)
+        .unwrap();
+    handle
+        .set_times(std::fs::FileTimes::new().set_modified(original_time))
+        .unwrap();
+    let after = handle.metadata().unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    drop(handle);
+
+    let reply = request(&handler, args).await;
+    assert_eq!(reply["preview"], true, "{reply}");
+    assert_eq!(owner.polled_status().unwrap().pending_proposals, 1);
+    module.stop().await.unwrap();
+}
+
+#[test]
+fn config_readers_rescan_preview_reuses_files_completed_before_timeout() {
+    use crate::config_gate::capture::PROGRAM_READ_PROBE;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    let rig = Rig::new();
+    let owner = rig.owner("reader-preview-continues");
+    let program = rig.path.join("program");
+    let second = rig.path.join("second");
+    std::fs::copy(&program, &second).unwrap();
+    let path = rig.path.join("subc.jsonc");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["modules"]["a"]["program_files"] = json!([second]);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    rig.stamp(&owner);
+
+    let timed_out = Rc::new(Cell::new(false));
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    PROGRAM_READ_PROBE.with(|probe| {
+        *probe.borrow_mut() = Some(Box::new({
+            let timed_out = timed_out.clone();
+            let reads = reads.clone();
+            let second = second.clone();
+            move |path| {
+                reads.borrow_mut().push(path.to_owned());
+                if path == second {
+                    timed_out.set(true);
+                }
+            }
+        }))
+    });
+    let error = owner
+        .preview_file_proposal_checked(
+            &|| {
+                if timed_out.get() {
+                    Err(GateError::new(
+                        "rescan_program_observation_timeout",
+                        "program observation timed out",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+            || {},
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "rescan_program_observation_timeout");
+    assert_eq!(*reads.borrow(), [program, second.clone()]);
+    reads.borrow_mut().clear();
+
+    let result = owner.preview_file_proposal_checked(&|| Ok(()), || {});
+    PROGRAM_READ_PROBE.with(|probe| probe.borrow_mut().take());
+    assert!(result.unwrap().is_some());
+    assert_eq!(*reads.borrow(), [second]);
+}
+
+#[test]
+fn config_readers_rescan_preview_refuses_file_changed_before_recording() {
+    let rig = Rig::new();
+    let owner = rig.owner("reader-changing-preview");
+    rig.stamp(&owner);
+    let path = rig.path.join("program");
+    let mut changes = 0;
+    let error = owner
+        .preview_file_proposal_checked(&|| Ok(()), || {
+            changes += 1;
+            std::fs::write(&path, format!("program changed {changes} times")).unwrap();
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "rescan_proposal_changed");
+    assert_eq!(changes, 2);
+    assert!(owner
+        .lock()
+        .unwrap()
+        .store
+        .loaded_admission_state()
+        .1
+        .proposal
+        .is_none());
+    owner
+        .preview_file_proposal_checked(&|| Ok(()), || {})
+        .unwrap();
+    assert!(owner
+        .lock()
+        .unwrap()
+        .store
+        .loaded_admission_state()
+        .1
+        .proposal
+        .is_some());
+}
+
+#[tokio::test]
 async fn config_readers_preview_records_files_candidate_records_nothing() {
     let rig = Rig::new();
     let owner = Arc::new(rig.owner("reader-preview"));

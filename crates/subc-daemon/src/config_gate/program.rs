@@ -1,11 +1,18 @@
 //! Resolve once for both program approval and execution. Arguments are never code inputs.
 
 use super::{
-    capture::{capture_program, capture_program_classified},
+    capture::{
+        capture_program, capture_program_classified, capture_program_observed, ProgramWitness,
+    },
+    settings_fingerprint::FileVersion,
     CapturedInput, GateError, InputKey, Result,
 };
 use crate::supervise::{ModuleSpec, SpawnProgramBinding};
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 pub(crate) fn approved_base(snapshot: &super::GateSnapshot, module: &str) -> subc_config::Digest {
     subc_config::raw_digest(
@@ -233,6 +240,91 @@ pub(crate) fn native_fixture_for_test() -> std::path::PathBuf {
 }
 
 pub(crate) fn capture(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLaunch> {
+    capture_with(
+        spec,
+        covered,
+        capture_program_classified,
+        crate::supervise::script::ScriptBytes::read,
+    )
+}
+
+pub(super) struct ProgramObservation<'a> {
+    check: &'a dyn Fn() -> Result<()>,
+    programs: Vec<ProgramWitness>,
+    scripts: Vec<(PathBuf, Option<FileVersion>)>,
+}
+
+impl<'a> ProgramObservation<'a> {
+    pub(super) fn new(check: &'a dyn Fn() -> Result<()>) -> Self {
+        Self {
+            check,
+            programs: Vec::new(),
+            scripts: Vec::new(),
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        (self.check)()
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        spec: &ModuleSpec,
+        covered: &[String],
+    ) -> Result<ProgramLaunch> {
+        self.check()?;
+        let script = spec
+            .script
+            .as_ref()
+            .map(|script| {
+                let version =
+                    FileVersion::at_path(&script.path).map_err(|_| GateError::capture_race())?;
+                Ok::<_, GateError>((script.path.clone(), version))
+            })
+            .transpose()?;
+        let check = self.check;
+        let launch = capture_with(
+            spec,
+            covered,
+            |path| {
+                let (file, input, script, witness) = capture_program_observed(path, self.check)?;
+                self.programs.push(witness);
+                Ok((file, input, script))
+            },
+            |path| crate::supervise::script::ScriptBytes::read_for_observation(path, check),
+        )
+        .map_err(|error| {
+            // A retained runner or covered path stopped identifying the file
+            // it resolved to. Retry the observation, not an approval.
+            if error.code == "plan_stale" {
+                GateError::capture_race()
+            } else {
+                error
+            }
+        })?;
+        if let Some((path, version)) = script {
+            if !FileVersion::at_path(&path).is_ok_and(|current| current == version) {
+                return Err(GateError::capture_race());
+            }
+            self.scripts.push((path, version));
+        }
+        Ok(launch)
+    }
+
+    pub(super) fn unchanged(&self) -> bool {
+        self.programs.iter().all(ProgramWitness::unchanged)
+            && self.scripts.iter().all(|(path, version)| {
+                FileVersion::at_path(path).is_ok_and(|current| current == *version)
+            })
+    }
+}
+
+fn capture_with(
+    spec: &ModuleSpec,
+    covered: &[String],
+    mut capture_file: impl FnMut(&Path) -> Result<(File, CapturedInput, bool)>,
+    read_script: impl FnOnce(&Path) -> Result<crate::supervise::script::ScriptBytes>,
+) -> Result<ProgramLaunch> {
     let mut command = spec.clone();
     if let Some(script) = &spec.script {
         command.program = crate::supervise::script::runner_path(script.runtime)
@@ -242,7 +334,7 @@ pub(crate) fn capture(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLa
     let script = spec
         .script
         .as_ref()
-        .map(|entry| crate::supervise::script::ScriptBytes::read(&entry.path))
+        .map(|entry| read_script(&entry.path))
         .transpose()?;
     let binding = resolve(spec)?;
     let mut launch = spec.clone();
@@ -278,7 +370,7 @@ pub(crate) fn capture(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLa
                 )
                 .map_err(|error| GateError::new("program_refused", error))?
         };
-        let (file, captured, script) = capture_program_classified(&path)?;
+        let (file, captured, script) = capture_file(&path)?;
         if path == launch.program && (script || known_interpreter(&path)) {
             return Err(GateError::new(
                 "program_refused",

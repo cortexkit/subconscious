@@ -495,7 +495,7 @@ impl ControlHandler {
         self.handle_supervisor_rescan(frame, mode, requester).await
     }
 
-    // The caller holds the rescan lock through both read and apply. Take the
+    // Applying callers hold the rescan lock through both read and apply. Take the
     // supervisor operation lock only after the read so other operations can
     // proceed during file I/O. Check the staged generation for changes made
     // outside the rescan lock, then build the plan from current module state.
@@ -512,8 +512,8 @@ impl ControlHandler {
         }
 
         let staged = self.staged_generation(context);
-        let (config, approved_preview) = if matches!(mode, RescanMode::Candidate(_)) {
-            (Self::read_rescan_config(mode, &context.config_path)?, None)
+        let config = if matches!(mode, RescanMode::Candidate(_)) {
+            Self::read_rescan_config(mode, &context.config_path)?
         } else {
             let deadline = Instant::now() + CONFIG_READ_DEADLINE;
             let timed_out = || {
@@ -533,11 +533,6 @@ impl ControlHandler {
                 return Err(timed_out());
             }
             let path = context.config_path.clone();
-            let owner = if matches!(mode, RescanMode::Preview) {
-                self.config_runtime.clone()
-            } else {
-                None
-            };
             let mode = mode.clone();
             let (send, recv) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
@@ -545,24 +540,7 @@ impl ControlHandler {
                 .spawn(move || {
                     subc_os::protect_current_thread().expect("protect rescan config reader thread");
                     let _permit = permit;
-                    let result = (|| {
-                        let config = Self::read_rescan_config(&mode, &path)?;
-                        // Preview can record a file proposal, but only the caller
-                        // (after the deadline and generation checks) can apply a
-                        // rescan. The worker has no supervisor handle.
-                        let approved = if let Some(owner) = owner.filter(|_| !send.is_closed()) {
-                            owner
-                                .observe_file_proposal()
-                                .map_err(RescanInputError::Gate)?;
-                            owner
-                                .approved_daemon_configuration()
-                                .map_err(RescanInputError::Gate)?
-                        } else {
-                            None
-                        };
-                        Ok((config, approved))
-                    })();
-                    let _ = send.send(result);
+                    let _ = send.send(Self::read_rescan_config(&mode, &path));
                 })
                 .map_err(|error| {
                     Config(
@@ -584,6 +562,15 @@ impl ControlHandler {
             })??
         };
 
+        let approved_preview =
+            if let (RescanMode::Preview, Some(owner)) = (mode, &self.config_runtime) {
+                owner
+                    .preview_file_proposal()
+                    .await
+                    .map_err(RescanInputError::Gate)?
+            } else {
+                None
+            };
         let guard = self
             .supervisor
             .lifecycle_operation(None)
@@ -1001,7 +988,13 @@ impl ControlHandler {
             )?]);
         };
 
-        let _rescan_guard = context.rescan_lock.lock().await;
+        // A file preview has its own bounded program-observation queue. Taking
+        // the apply lock first would hide that queue behind an unbounded wait.
+        let _rescan_guard = if matches!(mode, RescanMode::Preview) {
+            None
+        } else {
+            Some(context.rescan_lock.lock().await)
+        };
         let rescan_checked::RescanInput {
             config: loaded,
             approved_preview,

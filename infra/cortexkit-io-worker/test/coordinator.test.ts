@@ -269,6 +269,22 @@ describe("RebuildCoordinator", () => {
     expect(outcome.alarm).toBeNull();
     expect(outcome.last).toMatchObject({ outcome: "failed", error: "test_failure" });
   });
+  it("keeps the retry's earlier time when a webhook arrives meanwhile", async () => {
+    const [retry, afterWebhook] = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      coordinator.rebuildExecutor = async () => ({ ok: false, error: "test_failure" });
+      await coordinator.request("failure", true);
+      await coordinator.alarm();
+      // Shorter than the debounce that the webhook would start.
+      const soon = Date.now() + 10_000;
+      await state.storage.setAlarm(soon);
+      await coordinator.request("release");
+      return [soon, await state.storage.getAlarm()];
+    });
+
+    expect(afterWebhook).toBe(retry);
+  });
+
   it("grows the pause between failed attempts", async () => {
     const delays = await runInDurableObject(coordinatorStub(), async (instance, state) => {
       const coordinator = instance as unknown as TestableCoordinator;

@@ -131,6 +131,10 @@ class MemoryStorage implements RebuildStorage {
   async put(key: string, value: unknown): Promise<void> {
     this.values.set(key, value);
   }
+
+  keys(): string[] {
+    return [...this.values.keys()];
+  }
 }
 
 describe("rebuild", () => {
@@ -822,6 +826,66 @@ describe("rebuild", () => {
     expect(doc.components.aft.assets["linux-x64"]["ck-aft"].sha256).toBe(originalSha256);
     expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
       .toHaveLength(1);
+  });
+
+  it("downloads an archive again when its remembered checksum is another one", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const fixture = {
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", deflated: true }]) },
+    };
+    const { body } = await rebuildFixtures([fixture], { storage });
+    let altered = 0;
+    for (const key of storage.keys()) {
+      const value = await storage.get(key) as { sha256?: unknown };
+      if (typeof value?.sha256 !== "string") continue;
+      await storage.put(key, { ...value, sha256: "0".repeat(64), executableSha256: "0".repeat(64) });
+      altered += 1;
+    }
+    expect(altered).toBe(1);
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const second = await rebuildFixtures([fixture], { storage, capture });
+
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
+      .toHaveLength(1);
+    expect(second.doc.components.aft.assets).toEqual(JSON.parse(body).components.aft.assets);
+  });
+
+  it("names and remembers no program digest from a range whose archive has another total size", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const fixture = {
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", deflated: true }]) },
+    };
+    let ranges = 0;
+    const { doc } = await rebuildFixtures([fixture], {
+      storage,
+      wrapFetch: (fetchFn) => async (input, init) => {
+        const response = await fetchFn(input, init);
+        const range = response.headers.get("Content-Range");
+        if (!range) return response;
+        ranges += 1;
+        const headers = new Headers(response.headers);
+        headers.set("Content-Range", range.replace(/\d+$/, (total) => String(Number(total) + 1)));
+        return new Response(response.body, { status: response.status, headers });
+      },
+    });
+
+    expect(ranges).toBeGreaterThan(0);
+    expect(doc.components.aft.assets["linux-x64"]["ck-aft"]).not.toHaveProperty("executable_sha256");
+    const next = await rebuildFixtures([fixture], { storage });
+    expect(next.doc.components.aft.assets["linux-x64"]["ck-aft"].executable_sha256).toBe(ABC_SHA256);
   });
 
   it("still applies manifest refusals when every archive is remembered", async () => {

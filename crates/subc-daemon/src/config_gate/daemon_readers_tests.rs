@@ -352,6 +352,47 @@ fn config_readers_rescan_preview_refuses_file_changed_before_recording() {
         .is_some());
 }
 
+#[test]
+fn config_readers_rescan_preview_refuses_settings_changed_before_recording() {
+    let rig = Rig::new();
+    let owner = rig.owner("reader-changing-settings");
+    rig.stamp(&owner);
+    let path = rig.path.join("subc.jsonc");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let mut changes = 0;
+    let error = owner
+        .preview_file_proposal_checked(&|| Ok(()), || {
+            changes += 1;
+            // Same settings, other bytes: only the file's version tells.
+            std::fs::write(&path, format!("{original}{}", "\n".repeat(changes))).unwrap();
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "rescan_proposal_changed");
+    assert_eq!(changes, 2);
+}
+
+#[test]
+fn config_readers_rescan_preview_starts_over_when_the_store_changed_meanwhile() {
+    let rig = Rig::new();
+    let owner = rig.owner("reader-changing-store");
+    rig.stamp(&owner);
+    std::fs::write(rig.path.join("program"), b"another program").unwrap();
+    let mut passes = 0;
+    owner
+        .preview_file_proposal_checked(&|| Ok(()), || {
+            passes += 1;
+            if passes == 1 {
+                // Another reader records the same proposal first. No file changes.
+                let mut state = owner.lock().unwrap();
+                let before = store_witness(&state.store);
+                owner.observe_proposal(&mut state).unwrap();
+                assert_ne!(before, store_witness(&state.store));
+            }
+        })
+        .unwrap();
+    assert_eq!(passes, 2);
+}
+
 #[tokio::test]
 async fn config_readers_preview_records_files_candidate_records_nothing() {
     let rig = Rig::new();

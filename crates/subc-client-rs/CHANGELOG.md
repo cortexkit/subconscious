@@ -3,6 +3,8 @@
 ## 0.52.14
 
 - Allow decoded settings views to retain unknown source names through `ConfigView::source_layers()`. The SDK still refuses to apply a view with an unrecognized source or pass it to a review hook.
+- Add `SubcConsumer::reconnect()`, which closes the current connection and opens a new one under the same consumer, for example so that a desktop app trusted after it connected gets its `operator_app` mark without replacing the consumer its feeds share. Observers see an ordinary `Dropped`, then `Restored` with a new epoch. Calls made together share one reconnect. Failures are the new `ReconnectError` (`GaveUp` or `Closed`).
+- After `Restored`, whatever its cause, feeds do what they already did after a lost connection: subscribe again, get new route handles, and check a call that ended as `OutcomeUnknown` before repeating it.
 
 ## 0.52.13
 

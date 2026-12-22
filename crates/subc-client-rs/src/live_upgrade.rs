@@ -105,6 +105,10 @@ impl ModuleHandle {
         )
     }
 
+    pub(super) fn upgrade_deadline(&self) -> Option<Instant> {
+        self.shared().lock_inner().upgrade.deadline
+    }
+
     pub(super) fn announce_upgrade(&self, reconnect_by_ms: u64) -> Option<UpgradeNotice> {
         let shared = self.shared();
         let mut state = shared.lock_inner();
@@ -1170,4 +1174,4 @@ pub(super) fn abort_tasks(tasks: &Mutex<Vec<tokio::task::AbortHandle>>) {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod tests;
+pub(super) mod tests;

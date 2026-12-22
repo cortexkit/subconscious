@@ -4224,6 +4224,7 @@ dependencies = [
  "async-trait",
  "cortexkit-paths",
  "cortexkit-test-support",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -20,8 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 subc-config = { path = "../subc-config", version = "0.2.12" }
-subc-control = { path = "../subc-control", version = "0.52.6" }
-subc-os = { path = "../subc-os", version = "0.1.69", features = ["tokio"] }
+subc-control = { path = "../subc-control", version = "0.52.7" }
+subc-os = { path = "../subc-os", version = "0.1.75", features = ["tokio"] }
 subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -34,6 +34,11 @@ socket2 = "0.6"
 syn = { version = "2", features = ["full", "visit"] }
 cortexkit-test-support = "0.1.3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The daemon marks only an app process that others can't inspect, and a test
+# plays that app.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

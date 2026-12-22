@@ -1342,7 +1342,8 @@ identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
 
 The field is absent for other connections and for stamped builds. It is not
 proof of operator identity and never appears on `route.bind`. Recognition
-never prompts; reconnect after trusting a build.
+never prompts; reconnect after trusting a build. A Rust client does that with
+`SubcConsumer::reconnect`, keeping the consumer its feeds share.
 
 These are facts at the call, not a lifetime promise. Revalidation can withdraw
 recognition, and a reconnect establishes a different connection. No request

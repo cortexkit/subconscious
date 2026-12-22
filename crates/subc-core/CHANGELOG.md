@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.13
+
+- On a clean macOS install, background-activity notices and System Settings > Login Items identify both CortexKit start entries as "CortexKit" instead of the signing certificate holder's personal name. Existing entries keep working and are not restarted just to add that association.
+
 ## 0.25.12
 
 - Setup says what to do when the Linux keyring isn't open: log out, log in with your password and run `ck setup` again.

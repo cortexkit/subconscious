@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- On macOS, the Open at login entry identifies itself as part of CortexKit, so background-activity notices and Login Items show "CortexKit" instead of the signing certificate holder's personal name. An existing entry is left unchanged until the menu enables it again.
+
 ## 0.1.1
 
 - Use subc-os 0.1.69.

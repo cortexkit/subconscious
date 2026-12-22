@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.12"
+version = "0.25.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

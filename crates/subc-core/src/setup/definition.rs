@@ -28,6 +28,36 @@ pub(super) fn same_semantics(platform: RuntimePlatform, recorded: &str, current:
     recorded == current
 }
 
+/// Compare an owned definition with this release's desired definition. The
+/// macOS app association is presentation metadata, so an older definition that
+/// omits it is current: setup must not restart a working service just to add it.
+pub(super) fn same_desired_semantics(
+    platform: RuntimePlatform,
+    current: &str,
+    desired: &str,
+) -> bool {
+    let (Ok(current), Ok(mut desired)) = (
+        serde_json::from_str::<Value>(current),
+        serde_json::from_str::<Value>(desired),
+    ) else {
+        return false;
+    };
+    if current == desired {
+        return true;
+    }
+    if platform != RuntimePlatform::Macos
+        || current.get("AssociatedBundleIdentifiers").is_some()
+        || desired.get("AssociatedBundleIdentifiers") != Some(&json!(["io.cortexkit.menu"]))
+    {
+        return false;
+    }
+    desired
+        .as_object_mut()
+        .expect("a definition with an app association is a dictionary")
+        .remove("AssociatedBundleIdentifiers");
+    current == desired
+}
+
 /// Compare registered behavior, not registration metadata. Identity aliases must
 /// be resolved by Windows before being supplied here; arbitrary SIDs are not aliases.
 pub(super) fn windows_task_difference(
@@ -341,6 +371,34 @@ mod tests {
             ("<StopIfGoingOnBatteries>true", "<StopIfGoingOnBatteries>false", "StopIfGoingOnBatteries"),
         ] {
             assert!(windows_task_difference(source, &exported.replace(from, to), &aliases).unwrap().unwrap().contains(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn same_desired_semantics_allows_only_an_omitted_macos_app_association() {
+        let old = canonical(
+            RuntimePlatform::Macos,
+            "<plist><dict><key>Label</key><string>cortexkit.subc</string></dict></plist>",
+        )
+        .unwrap();
+        let new = canonical(
+            RuntimePlatform::Macos,
+            "<plist><dict><key>Label</key><string>cortexkit.subc</string><key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array></dict></plist>",
+        )
+        .unwrap();
+        assert!(same_desired_semantics(RuntimePlatform::Macos, &old, &new));
+        assert!(same_desired_semantics(RuntimePlatform::Macos, &new, &new));
+        for foreign in [
+            "<plist><dict><key>Label</key><string>cortexkit.subc</string><key>AssociatedBundleIdentifiers</key><array><string>com.example.other</string></array></dict></plist>",
+            "<plist><dict><key>Label</key><string>cortexkit.subc</string><key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string><string>com.example.other</string></array></dict></plist>",
+            "<plist><dict><key>Label</key><string>other.label</string></dict></plist>",
+        ] {
+            let foreign = canonical(RuntimePlatform::Macos, foreign).unwrap();
+            assert!(!same_desired_semantics(
+                RuntimePlatform::Macos,
+                &foreign,
+                &new
+            ));
         }
     }
 

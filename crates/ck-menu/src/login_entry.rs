@@ -50,6 +50,14 @@ impl LoginEntry {
 
             let agent = Value::Dictionary(Dictionary::from_iter([
                 ("Label", Value::String("io.cortexkit.menu".into())),
+                // Without this association, macOS attributes background activity
+                // to the signing certificate holder's personal name. Naming the
+                // containing CortexKit.app makes the notice and Login Items say
+                // "CortexKit"; both bundles are signed by the same team.
+                (
+                    "AssociatedBundleIdentifiers",
+                    Value::Array(vec![Value::String("io.cortexkit.menu".into())]),
+                ),
                 (
                     "ProgramArguments",
                     Value::Array(vec![Value::String(path_text(executable)?.into())]),
@@ -163,6 +171,9 @@ pub(crate) fn write_atomic(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use std::fs;
+
     #[cfg(not(target_os = "macos"))]
     use super::*;
 
@@ -184,13 +195,44 @@ mod tests {
             .join("Library/LaunchAgents/io.cortexkit.menu.plist");
         let plist = plist::Value::from_file(&file).unwrap();
         let fields = plist.as_dictionary().unwrap();
+        assert_eq!(fields.len(), 4);
         assert_eq!(fields["Label"].as_string(), Some("io.cortexkit.menu"));
+        assert_eq!(
+            fields["AssociatedBundleIdentifiers"].as_array().unwrap(),
+            &[plist::Value::String("io.cortexkit.menu".into())]
+        );
         assert_eq!(
             fields["ProgramArguments"].as_array().unwrap().as_slice(),
             [plist::Value::String(executable.to_str().unwrap().into())]
         );
         assert_eq!(fields["RunAtLoad"].as_boolean(), Some(true));
         assert!(!fields.contains_key("KeepAlive"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!(
+                concat!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+                    "<plist version=\"1.0\">\n",
+                    "<dict>\n",
+                    "\t<key>Label</key>\n",
+                    "\t<string>io.cortexkit.menu</string>\n",
+                    "\t<key>AssociatedBundleIdentifiers</key>\n",
+                    "\t<array>\n",
+                    "\t\t<string>io.cortexkit.menu</string>\n",
+                    "\t</array>\n",
+                    "\t<key>ProgramArguments</key>\n",
+                    "\t<array>\n",
+                    "\t\t<string>{}</string>\n",
+                    "\t</array>\n",
+                    "\t<key>RunAtLoad</key>\n",
+                    "\t<true/>\n",
+                    "</dict>\n",
+                    "</plist>"
+                ),
+                executable.to_str().unwrap()
+            )
+        );
         login.disable().unwrap();
         assert!(!file.exists());
     }

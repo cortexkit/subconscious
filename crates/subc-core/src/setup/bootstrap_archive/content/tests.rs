@@ -39,7 +39,7 @@ fn prepare_signed(
     zip: Vec<u8>,
     executable_sha256: &str,
     target: AlphaTarget,
-) -> Result<PreparedBootstrap, String> {
+) -> Result<PreparedBootstrap, BootstrapError> {
     let stage = Stage::create(parent.path()).unwrap();
     prepare_in(stage, signed_zip_fetch(zip, executable_sha256, target))
 }
@@ -84,7 +84,10 @@ fn accept(zip: Vec<u8>, target: AlphaTarget, name: &str) {
 fn refuse(zip: Vec<u8>, target: AlphaTarget, digest: &str, reason: &str) {
     let parent = ScratchDir::new("bootstrap-content-refusal");
     let error = prepare_signed(&parent, zip, digest, target).unwrap_err();
-    assert!(error.contains(reason), "expected {reason:?}, got {error:?}");
+    assert!(
+        error.detail().contains(reason),
+        "expected {reason:?}, got {error:?}"
+    );
     assert_eq!(
         fs::read_dir(parent.path()).unwrap().count(),
         0,

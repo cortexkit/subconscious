@@ -2,6 +2,7 @@
 
 ## 0.25.14
 
+- When Alfonso Setup can't download or place CortexKit, it says in plain words what happened and whether trying again can help. Each case has its own code in the setup stream, and the technical explanation stands apart in `detail`, without URL query strings or user names.
 - On Windows, a program that reads the output of `ck` no longer waits for a slow check of the release list. The check ran on in the background after `ck` had finished, for up to two minutes on a busy computer. Now it ends with `ck`.
 
 ## 0.25.13

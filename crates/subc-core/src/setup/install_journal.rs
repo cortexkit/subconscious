@@ -1,6 +1,7 @@
 //! Write-ahead log held under the install lock. A completed step is only a
 //! hint: recovery also checks steps that may have acted before their done mark.
 
+use crate::setup::bootstrap_error::BootstrapError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -473,15 +474,20 @@ impl Journal {
     }
 
     pub fn create(manifest: &Path) -> Result<Self, String> {
+        Self::create_bootstrap(manifest).map_err(String::from)
+    }
+
+    /// The desktop bootstrap retains I/O causes until it classifies its stream error.
+    pub(super) fn create_bootstrap(manifest: &Path) -> Result<Self, BootstrapError> {
         Self::create_with_kind(manifest, JournalKind::Install)
     }
 
-    fn create_with_kind(manifest: &Path, kind: JournalKind) -> Result<Self, String> {
+    fn create_with_kind(manifest: &Path, kind: JournalKind) -> Result<Self, BootstrapError> {
         let path = Self::path(manifest);
-        let file = open_journal(&path, true).map_err(|error| journal_error(&path, error))?;
+        let file = open_journal(&path, true).map_err(|error| journal_io_error(&path, &error))?;
         file.sync_all()
-            .map_err(|error| journal_error(&path, error))?;
-        sync_parent(&path)?;
+            .map_err(|error| journal_io_error(&path, &error))?;
+        sync_parent_bootstrap(&path)?;
         #[cfg(feature = "test-support")]
         crash_hook("journal-before-begin");
         let mut journal = Self {
@@ -492,16 +498,17 @@ impl Journal {
         };
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| journal_error(&journal.path, error))?
+            .map_err(|error| BootstrapError::local(journal_error(&journal.path, error)))?
             .as_nanos();
-        journal.append(Record::Begin {
+        journal.append_bootstrap(Record::Begin {
             version: VERSION,
             id: format!("{:x}-{timestamp:x}", std::process::id()),
             kind,
         })?;
         crate::window::upgrade_recording::record(|recording| {
             recording.begin_transaction(journal.id())
-        })?;
+        })
+        .map_err(BootstrapError::local)?;
         Ok(journal)
     }
 
@@ -595,6 +602,10 @@ impl Journal {
     }
 
     pub(super) fn prepare(&mut self, step: Step) -> Result<usize, String> {
+        self.prepare_bootstrap(step).map_err(String::from)
+    }
+
+    pub(super) fn prepare_bootstrap(&mut self, step: Step) -> Result<usize, BootstrapError> {
         crate::window::upgrade_recording::record(|recording| match &step.action {
             Action::File(file) | Action::Bundle(file) => recording.prepare_file(
                 self.id(),
@@ -610,25 +621,30 @@ impl Journal {
                 },
             ),
             _ => Ok(()),
-        })?;
-        self.prepare_local(step)
+        })
+        .map_err(BootstrapError::local)?;
+        self.prepare_local_bootstrap(step)
     }
 
     /// Record a step for transaction recovery, not for a later upgrade undo.
     pub(super) fn prepare_local(&mut self, step: Step) -> Result<usize, String> {
+        self.prepare_local_bootstrap(step).map_err(String::from)
+    }
+
+    fn prepare_local_bootstrap(&mut self, step: Step) -> Result<usize, BootstrapError> {
         let index = self.state.steps.len();
         let record = match step.action {
             Action::Bootstrap { .. } => Record::Handover {
-                seal: make_seal(&self.state.steps, Some(&step))?,
+                seal: make_seal(&self.state.steps, Some(&step)).map_err(BootstrapError::local)?,
                 step,
             },
             Action::Inventory { .. } => Record::Seal {
-                seal: make_seal(&self.state.steps, Some(&step))?,
+                seal: make_seal(&self.state.steps, Some(&step)).map_err(BootstrapError::local)?,
                 step,
             },
             _ => Record::Step { step },
         };
-        self.append(record)?;
+        self.append_bootstrap(record)?;
         Ok(index)
     }
 
@@ -652,7 +668,11 @@ impl Journal {
     }
 
     pub fn done(&mut self, index: usize) -> Result<(), String> {
-        self.done_with_build(index, None)
+        self.done_bootstrap(index).map_err(String::from)
+    }
+
+    pub(super) fn done_bootstrap(&mut self, index: usize) -> Result<(), BootstrapError> {
+        self.done_with_build_bootstrap(index, None)
     }
 
     pub(super) fn done_with_build(
@@ -660,6 +680,15 @@ impl Journal {
         index: usize,
         reported_build: Option<Build>,
     ) -> Result<(), String> {
+        self.done_with_build_bootstrap(index, reported_build)
+            .map_err(String::from)
+    }
+
+    fn done_with_build_bootstrap(
+        &mut self,
+        index: usize,
+        reported_build: Option<Build>,
+    ) -> Result<(), BootstrapError> {
         let done = Record::Done {
             index,
             reported_build,
@@ -670,11 +699,14 @@ impl Journal {
             .steps
             .get(index)
             .is_some_and(|step| matches!(step.action, Action::Bootstrap { .. }))
-            && bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::BootstrapDone)
+            && (bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::BootstrapDone)
+                || bootstrap::desktop::tests::failing(
+                    bootstrap::desktop::tests::Fault::JournalDiskFull,
+                ))
         {
             return self.inject_bootstrap_append_failure(done);
         }
-        self.append(done)
+        self.append_bootstrap(done)
     }
 
     pub(super) fn recover(self, backend: &mut impl Recovery) -> Result<Outcome, String> {
@@ -834,7 +866,7 @@ impl Journal {
             .is_some_and(|step| matches!(step.action, Action::Bootstrap { .. }))
             && bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::Commit)
         {
-            return self.inject_bootstrap_append_failure(close);
+            return Ok(self.inject_bootstrap_append_failure(close)?);
         }
         #[cfg(test)]
         if self.state.kind == JournalKind::Removal && FAIL_REMOVAL_CLOSE.replace(false) {
@@ -848,10 +880,16 @@ impl Journal {
     }
 
     #[cfg(test)]
-    fn inject_bootstrap_append_failure(&mut self, record: Record) -> Result<(), String> {
-        self.append_with(record, |file, bytes| {
+    #[cfg(test)]
+    fn inject_bootstrap_append_failure(&mut self, record: Record) -> Result<(), BootstrapError> {
+        self.append_with_bootstrap(record, |file, bytes| {
             file.write_all(&bytes[..3])?;
-            Err(io::Error::other("injected bootstrap journal write failure"))
+            if bootstrap::desktop::tests::failing(bootstrap::desktop::tests::Fault::JournalDiskFull)
+            {
+                Err(crate::setup::bootstrap_error::disk_full_error())
+            } else {
+                Err(io::Error::other("injected bootstrap journal write failure"))
+            }
         })
     }
 
@@ -939,27 +977,41 @@ impl Journal {
     }
 
     fn append(&mut self, record: Record) -> Result<(), String> {
-        self.append_with(record, |file, bytes| {
+        self.append_bootstrap(record).map_err(String::from)
+    }
+
+    fn append_bootstrap(&mut self, record: Record) -> Result<(), BootstrapError> {
+        self.append_with_bootstrap(record, |file, bytes| {
             file.write_all(bytes).and_then(|()| file.sync_all())
         })
     }
 
+    #[cfg(test)]
     fn append_with(
         &mut self,
         record: Record,
         persist: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
     ) -> Result<(), String> {
-        self.require_usable()?;
-        let mut bytes =
-            serde_json::to_vec(&record).map_err(|error| journal_error(&self.path, error))?;
+        self.append_with_bootstrap(record, persist)
+            .map_err(String::from)
+    }
+
+    fn append_with_bootstrap(
+        &mut self,
+        record: Record,
+        persist: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    ) -> Result<(), BootstrapError> {
+        self.require_usable().map_err(BootstrapError::local)?;
+        let mut bytes = serde_json::to_vec(&record)
+            .map_err(|error| BootstrapError::local(journal_error(&self.path, error)))?;
         let mut next = self.state.clone();
         next.add(record)
-            .map_err(|error| journal_error(&self.path, error))?;
+            .map_err(|error| BootstrapError::local(journal_error(&self.path, error)))?;
         bytes.push(b'\n');
         let previous = self
             .file
             .seek(SeekFrom::End(0))
-            .map_err(|error| journal_error(&self.path, error))?;
+            .map_err(|error| journal_io_error(&self.path, &error))?;
         if let Err(error) = persist(&mut self.file, &bytes) {
             self.poisoned = true;
             if let Err(reset) = self
@@ -967,12 +1019,15 @@ impl Journal {
                 .set_len(previous)
                 .and_then(|()| self.file.sync_all())
             {
-                return Err(journal_error(
-                    &self.path,
-                    format!("{error}; could not restore the previous journal length: {reset}"),
+                return Err(BootstrapError::from_io(
+                    journal_error(
+                        &self.path,
+                        format!("{error}; could not restore the previous journal length: {reset}"),
+                    ),
+                    &error,
                 ));
             }
-            return Err(journal_error(&self.path, error));
+            return Err(journal_io_error(&self.path, &error));
         }
         self.state = next;
         Ok(())
@@ -1055,6 +1110,10 @@ impl From<CleanupRefusal> for String {
 
 fn journal_error(path: &Path, error: impl std::fmt::Display) -> String {
     format!("refusal: install journal {}: {error}", path.display())
+}
+
+fn journal_io_error(path: &Path, error: &io::Error) -> BootstrapError {
+    BootstrapError::from_io(journal_error(path, error), error)
 }
 
 fn read_state(file: &mut File, path: &Path) -> Result<(State, Option<usize>), String> {
@@ -1155,11 +1214,15 @@ pub(super) mod user_path;
 pub use bootstrap::entry as bootstrap_entry;
 
 pub(crate) fn sync_parent(path: &Path) -> Result<(), String> {
+    sync_parent_bootstrap(path).map_err(String::from)
+}
+
+fn sync_parent_bootstrap(path: &Path) -> Result<(), BootstrapError> {
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         File::open(parent)
             .and_then(|directory| directory.sync_all())
-            .map_err(|error| journal_error(path, error))?;
+            .map_err(|error| journal_io_error(path, &error))?;
     }
     #[cfg(not(unix))]
     let _ = path;

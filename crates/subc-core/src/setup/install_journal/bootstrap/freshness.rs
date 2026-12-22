@@ -2,6 +2,7 @@
 
 use super::{recover_open, FileRecovery};
 use crate::setup::{
+    bootstrap_error::{BootstrapError, BootstrapErrorClass},
     install_journal::{
         files, is_reparse_point, journal_error, read_state, verify_journal_owner, Action, End,
         Journal, JournalKind, Outcome, State, Step, Undo,
@@ -23,16 +24,16 @@ pub struct FreshInstall {
 
 #[derive(Debug)]
 pub enum FreshInstallError {
-    Refused(String),
+    Refused(BootstrapError),
     /// Recovery was attempted. Keep the lock for inspection of what remains.
     Recovery {
-        error: String,
+        error: BootstrapError,
         hold: InstallHold,
     },
 }
 
 /// Inspect without creating the root, taking the lock, or opening a journal for writing.
-pub fn preflight(root: &Path) -> Result<(), String> {
+pub fn preflight(root: &Path) -> Result<(), BootstrapError> {
     inspect(root, true).map(|_| ())
 }
 
@@ -46,16 +47,20 @@ impl FreshInstall {
         use FreshInstallError::{Recovery, Refused};
 
         let manifest = root.join("installer-manifest.json");
-        let hold = InstallHold::take_first_install(&manifest).map_err(Refused)?;
+        let hold = InstallHold::take_first_install(&manifest)
+            .map_err(|error| Refused(BootstrapError::local(error)))?;
         if inspect(root, false).map_err(Refused)? == Inspection::Rollbackable {
-            let result = messages::keep(|| {
-                let journal = Journal::open(&manifest)?.ok_or_else(|| {
-                    refusal(
-                        &Journal::path(&manifest),
-                        "journal disappeared before recovery",
-                    )
-                })?;
-                recover_open(&manifest, journal, &mut FileRecovery, true)?;
+            let result = messages::keep(|| -> Result<(), BootstrapError> {
+                let journal = Journal::open(&manifest)
+                    .map_err(BootstrapError::local)?
+                    .ok_or_else(|| {
+                        refusal(
+                            &Journal::path(&manifest),
+                            "journal disappeared before recovery",
+                        )
+                    })?;
+                recover_open(&manifest, journal, &mut FileRecovery, true)
+                    .map_err(BootstrapError::local)?;
                 if inspect(root, false)? != Inspection::Clean {
                     return Err(refusal(
                         &Journal::path(&manifest),
@@ -85,15 +90,16 @@ pub(super) enum Inspection {
     Rollbackable,
 }
 
-pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, String> {
+pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, BootstrapError> {
     if !root.is_absolute() {
         return Err(refusal(root, "expected an absolute install root"));
     }
     if allow_missing && metadata(root)?.is_none() {
         return Ok(Inspection::Clean);
     }
-    install_lock::check_existing_root(root)?;
-    install_lock::check_holder(&root.join(install_lock::HOLDER_NAME))?;
+    install_lock::check_existing_root(root).map_err(BootstrapError::local)?;
+    install_lock::check_holder(&root.join(install_lock::HOLDER_NAME))
+        .map_err(BootstrapError::local)?;
 
     let target = super::destination(root);
     let cmd = target.parent().expect("bootstrap destination has a parent");
@@ -101,7 +107,7 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, St
     let mut has_cmd = false;
     let mut has_journal = false;
     for entry in entries(root)? {
-        let path = entry.map_err(|error| refusal(root, error))?.path();
+        let path = entry.map_err(|error| io_refusal(root, error))?.path();
         if path == cmd {
             has_cmd = true;
         } else if path == journal {
@@ -118,7 +124,7 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, St
         }
     }
     if has_cmd {
-        install_lock::check_existing_root(cmd)?;
+        install_lock::check_existing_root(cmd).map_err(BootstrapError::local)?;
     }
 
     let state = has_journal.then(|| inspect_journal(&journal)).transpose()?;
@@ -130,19 +136,27 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, St
     let mut present = false;
     if has_cmd {
         for entry in entries(cmd)? {
-            let path = entry.map_err(|error| refusal(cmd, error))?.path();
+            let path = entry.map_err(|error| io_refusal(cmd, error))?.path();
             match handover {
                 Some((state, step)) if path == target && rollback_can_remove_target(state) => {
                     let file = step.action.file().expect("bootstrap file step");
-                    if files::digest(&path)? != file.after {
-                        return Err(refusal(
-                            &path,
-                            "executable does not match the rollback journal",
+                    if files::digest(&path).map_err(BootstrapError::local)? != file.after {
+                        return Err(BootstrapError::new(
+                            BootstrapErrorClass::OtherCk,
+                            refusal(&path, "executable does not match the rollback journal")
+                                .to_string(),
                         ));
                     }
                     present = true;
                 }
                 Some((_, step)) if path == step.action.file().unwrap().staging_directory => {}
+                _ if path == target => {
+                    return Err(BootstrapError::new(
+                        BootstrapErrorClass::OtherCk,
+                        refusal(&path, "unexpected entry in first-install command directory")
+                            .to_string(),
+                    ))
+                }
                 _ => {
                     return Err(refusal(
                         &path,
@@ -159,7 +173,8 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, St
             state.cleanup.get(&0).map(|(_, identity)| identity.as_str()),
             present,
             matches!(state.undo, Some(Undo::Restore | Undo::Reactivate)),
-        )?;
+        )
+        .map_err(BootstrapError::local)?;
     }
     Ok(if has_journal {
         Inspection::Rollbackable
@@ -168,7 +183,7 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, St
     })
 }
 
-fn inspect_journal(path: &Path) -> Result<State, String> {
+fn inspect_journal(path: &Path) -> Result<State, BootstrapError> {
     // Journal::open trims a torn final record. In a refused root every byte
     // must survive, so inspect with the read-only parser before calling it.
     let (state, torn) = journal_prefix(path)?;
@@ -178,18 +193,19 @@ fn inspect_journal(path: &Path) -> Result<State, String> {
     Ok(state)
 }
 
-pub(super) fn journal_prefix(path: &Path) -> Result<(State, Option<usize>), String> {
-    let mut file =
-        subc_os::open_regular_nofollow(path).map_err(|error| journal_error(path, error))?;
-    verify_journal_owner(&file).map_err(|error| journal_error(path, error))?;
-    read_state(&mut file, path)
+pub(super) fn journal_prefix(path: &Path) -> Result<(State, Option<usize>), BootstrapError> {
+    let mut file = subc_os::open_regular_nofollow(path)
+        .map_err(|error| BootstrapError::from_cause(journal_error(path, &error), &error))?;
+    verify_journal_owner(&file)
+        .map_err(|error| BootstrapError::from_cause(journal_error(path, &error), &error))?;
+    read_state(&mut file, path).map_err(BootstrapError::local)
 }
 
 fn first_install_handover<'a>(
     journal: &Path,
     state: &'a State,
     target: &Path,
-) -> Result<Option<(&'a State, &'a Step)>, String> {
+) -> Result<Option<(&'a State, &'a Step)>, BootstrapError> {
     let unexpected = || refusal(journal, "not a rollbackable first-install transaction");
     let Some(id) = &state.id else { return Ok(None) };
     if state.kind != JournalKind::Install
@@ -251,11 +267,11 @@ fn rollback_can_remove_target(state: &State) -> bool {
     }
 }
 
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, BootstrapError> {
     match fs::symlink_metadata(path) {
         Ok(info) => Ok(Some(info)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(refusal(path, error)),
+        Err(error) => Err(io_refusal(path, error)),
     }
 }
 
@@ -263,12 +279,19 @@ fn plain_file(info: &fs::Metadata) -> bool {
     info.is_file() && !is_reparse_point(info)
 }
 
-fn entries(path: &Path) -> Result<fs::ReadDir, String> {
-    fs::read_dir(path).map_err(|error| refusal(path, error))
+fn entries(path: &Path) -> Result<fs::ReadDir, BootstrapError> {
+    fs::read_dir(path).map_err(|error| io_refusal(path, error))
 }
 
-fn refusal(path: &Path, detail: impl std::fmt::Display) -> String {
-    format!("refusal: first install at {}: {detail}", path.display())
+fn refusal(path: &Path, detail: impl std::fmt::Display) -> BootstrapError {
+    BootstrapError::unavailable(format!(
+        "refusal: first install at {}: {detail}",
+        path.display()
+    ))
+}
+
+fn io_refusal<E: std::error::Error + 'static>(path: &Path, error: E) -> BootstrapError {
+    BootstrapError::from_cause(refusal(path, &error).to_string(), &error)
 }
 
 #[cfg(test)]

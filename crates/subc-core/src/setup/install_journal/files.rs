@@ -3,6 +3,7 @@
 //! synced copy of the previous file.
 
 use super::{is_reparse_point, sync_parent, Action, CleanupRefusal, FileStep, Journal, Step};
+use crate::setup::bootstrap_error::BootstrapError;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -57,6 +58,16 @@ fn finish_place(journal: &mut Journal, index: usize, content: Content<'_>) -> Re
     #[cfg(feature = "test-support")]
     super::crash_hook("file-act");
     journal.done(index)
+}
+
+fn act_bootstrap(
+    journal: &Journal,
+    index: usize,
+    content: Content<'_>,
+) -> Result<(), BootstrapError> {
+    let step = journal.step(index);
+    let file = step.action.file().expect("placement prepared a file step");
+    perform(journal.id(), &step.target, file, content)
 }
 
 pub(super) fn create_only(
@@ -159,7 +170,7 @@ fn publish_create_only(
             Ok(true)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(refusal(target, error)),
+        Err(error) => Err(refusal(target, error).to_string()),
     }
 }
 
@@ -206,7 +217,7 @@ fn restore_create_only(id: &str, step: &Step, file: &FileStep) -> Result<(), Str
                 if owns_target()? {
                     Ok(())
                 } else {
-                    Err(refusal(target, "file identity changed before undo"))
+                    Err(refusal(target, "file identity changed before undo").to_string())
                 }
             },
         )?;
@@ -228,10 +239,10 @@ pub(super) fn prepare(
             Kind::File => Action::File(file),
             Kind::Inventory => {
                 let Content::Bytes(bytes, mode) = content else {
-                    return Err(refusal(
-                        target,
-                        "final inventory step requires replayable bytes",
-                    ));
+                    return Err(
+                        refusal(target, "final inventory step requires replayable bytes")
+                            .to_string(),
+                    );
                 };
                 let contents = std::str::from_utf8(bytes)
                     .map_err(|error| refusal(target, error))?
@@ -246,13 +257,19 @@ pub(super) fn prepare(
     })
 }
 
-fn describe(journal: &Journal, target: &Path, content: &Content<'_>) -> Result<FileStep, String> {
-    let before = digest(target)?;
+fn describe(
+    journal: &Journal,
+    target: &Path,
+    content: &Content<'_>,
+) -> Result<FileStep, BootstrapError> {
+    let before = digest(target).map_err(BootstrapError::local)?;
     let after = match content {
         Content::Bytes(bytes, _) => Some(format!("{:x}", Sha256::digest(bytes))),
-        Content::File(path) => {
-            Some(digest(path)?.ok_or_else(|| refusal(path, "candidate is missing"))?)
-        }
+        Content::File(path) => Some(
+            digest(path)
+                .map_err(BootstrapError::local)?
+                .ok_or_else(|| refusal(path, "candidate is missing"))?,
+        ),
         Content::Absent => None,
     };
     let parent = target
@@ -275,7 +292,7 @@ fn describe(journal: &Journal, target: &Path, content: &Content<'_>) -> Result<F
 pub(super) fn act(journal: &Journal, index: usize, content: Content<'_>) -> Result<(), String> {
     let step = journal.step(index);
     let file = step.action.file().expect("placement prepared a file step");
-    perform(journal.id(), &step.target, file, content)
+    perform(journal.id(), &step.target, file, content).map_err(String::from)
 }
 
 pub(super) fn retain_previous(journal: &Journal, index: usize) -> Result<(), String> {
@@ -285,7 +302,7 @@ pub(super) fn retain_previous(journal: &Journal, index: usize) -> Result<(), Str
     if !owned_stage(journal.id(), &file.staging_directory)? {
         create_stage(journal.id(), &file.staging_directory)?;
     }
-    retain_previous_file(&step.target, file)
+    retain_previous_file(&step.target, file).map_err(String::from)
 }
 
 pub(in crate::setup) fn bootstrap(
@@ -295,24 +312,28 @@ pub(in crate::setup) fn bootstrap(
     archive_sha256: String,
     version: String,
     first_install_sha256: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), BootstrapError> {
     let content = Content::File(source);
     let file = describe(journal, target, &content)?;
     if let Some(expected) = first_install_sha256 {
         if file.before.is_some() {
-            return Err(refusal(
-                target,
-                "first install cannot replace an executable",
+            return Err(BootstrapError::new(
+                crate::setup::BootstrapErrorClass::OtherCk,
+                refusal(target, "first install cannot replace an executable").to_string(),
             ));
         }
         if file.after.as_deref() != Some(expected) {
-            return Err(refusal(
-                source,
-                "candidate no longer matches the verified executable",
+            return Err(BootstrapError::new(
+                crate::setup::BootstrapErrorClass::DownloadDamaged,
+                refusal(
+                    source,
+                    "candidate no longer matches the verified executable",
+                )
+                .to_string(),
             ));
         }
     }
-    let index = journal.prepare(Step {
+    let index = journal.prepare_bootstrap(Step {
         target: target.to_owned(),
         action: Action::Bootstrap {
             file,
@@ -322,25 +343,31 @@ pub(in crate::setup) fn bootstrap(
     })?;
     #[cfg(feature = "test-support")]
     super::crash_hook("bootstrap-write-ahead");
-    act(journal, index, content)?;
+    act_bootstrap(journal, index, content)?;
     #[cfg(feature = "test-support")]
     super::crash_hook("bootstrap-act");
-    journal.done(index)
+    journal.done_bootstrap(index)
 }
 
-fn perform(id: &str, target: &Path, file: &FileStep, content: Content<'_>) -> Result<(), String> {
-    let actual = digest(target)?;
-    let gap = replacement_gap(id, target, file, &actual)?;
+fn perform(
+    id: &str,
+    target: &Path,
+    file: &FileStep,
+    content: Content<'_>,
+) -> Result<(), BootstrapError> {
+    let actual = digest(target).map_err(BootstrapError::local)?;
+    let gap = replacement_gap(id, target, file, &actual).map_err(BootstrapError::local)?;
     if actual != file.before && !gap {
         return Err(refusal(target, "file changed after write-ahead"));
     }
-    super::super::file_modes::ensure_private_parents(target.parent().expect("file parent"))?;
-    if !owned_stage(id, &file.staging_directory)? {
-        create_stage(id, &file.staging_directory)?;
+    super::super::file_modes::ensure_private_parents(target.parent().expect("file parent"))
+        .map_err(BootstrapError::local)?;
+    if !owned_stage(id, &file.staging_directory).map_err(BootstrapError::local)? {
+        create_stage(id, &file.staging_directory).map_err(BootstrapError::local)?;
     }
     retain_previous_file(target, file)?;
     if let Some(staged) = &file.staged {
-        if digest(staged)? != file.after {
+        if digest(staged).map_err(BootstrapError::local)? != file.after {
             remove_partial(staged)?;
             match content {
                 Content::Bytes(bytes, mode) => create_bytes(staged, bytes, mode, true)?,
@@ -361,9 +388,11 @@ fn perform(id: &str, target: &Path, file: &FileStep, content: Content<'_>) -> Re
             #[cfg(feature = "test-support")]
             super::crash_hook("windows-replacement-gap");
             if let Err(error) = move_out(staged, target, None) {
-                if digest(target)?.is_none() {
+                if digest(target).map_err(BootstrapError::local)?.is_none() {
                     move_out(previous, target, None).map_err(|restore| {
-                        format!("{error}; could not restore the previous image: {restore}")
+                        BootstrapError::local(format!(
+                            "{error}; could not restore the previous image: {restore}"
+                        ))
                     })?;
                 }
                 return Err(error);
@@ -381,18 +410,18 @@ fn perform(id: &str, target: &Path, file: &FileStep, content: Content<'_>) -> Re
     Ok(())
 }
 
-fn retain_previous_file(target: &Path, file: &FileStep) -> Result<(), String> {
+fn retain_previous_file(target: &Path, file: &FileStep) -> Result<(), BootstrapError> {
     if let Some(previous) = &file.previous {
         if file.after.is_some() && !moves_mapped_image(target) {
             // A hard link retains the exact previous inode and its metadata.
-            if digest(previous)? != file.before {
+            if digest(previous).map_err(BootstrapError::local)? != file.before {
                 remove_partial(previous)?;
                 if fs::hard_link(target, previous).is_err() {
                     copy(target, previous)?;
                 }
             }
             verify_digest(previous, &file.before)?;
-            sync_parent(previous)?;
+            sync_parent(previous).map_err(BootstrapError::local)?;
         }
     }
     Ok(())
@@ -433,7 +462,7 @@ fn move_out(
     source: &Path,
     target: &Path,
     public_source: Option<&Option<String>>,
-) -> Result<(), String> {
+) -> Result<(), BootstrapError> {
     #[cfg(windows)]
     return guarded_file_op(
         source,
@@ -453,11 +482,11 @@ pub(crate) fn move_install_image(
     target: &Path,
     digest: &Option<String>,
 ) -> Result<(), String> {
-    move_out(source, target, Some(digest))
+    move_out(source, target, Some(digest)).map_err(String::from)
 }
 
-fn remove_partial(path: &Path) -> Result<(), String> {
-    if metadata(path)?.is_some() {
+fn remove_partial(path: &Path) -> Result<(), BootstrapError> {
+    if metadata(path).map_err(BootstrapError::local)?.is_some() {
         file_op(path, "delete partial file", || fs::remove_file(path))?;
     }
     Ok(())
@@ -502,7 +531,7 @@ pub(in crate::setup) fn replay(id: &str, step: &Step) -> Result<(), String> {
         Action::Inventory { contents, mode, .. } => Content::Bytes(contents.as_bytes(), *mode),
         _ => Content::Absent,
     };
-    perform(id, &step.target, file, content)
+    perform(id, &step.target, file, content).map_err(String::from)
 }
 
 pub(in crate::setup) fn restore(id: &str, step: &Step) -> Result<(), String> {
@@ -525,13 +554,13 @@ pub(in crate::setup) fn restore(id: &str, step: &Step) -> Result<(), String> {
         return Err(refusal(
             target,
             format!("unexpected file state (SHA-256 or absent): current {current}, recorded before {before}, recorded after {after}{backup}. Save your edited file elsewhere, restore either recorded state, then rerun the installer command"),
-        ));
+        )
+        .to_string());
     }
     if !owned_stage(id, &file.staging_directory)? {
-        return Err(refusal(
-            &file.staging_directory,
-            "journal recovery data are missing",
-        ));
+        return Err(
+            refusal(&file.staging_directory, "journal recovery data are missing").to_string(),
+        );
     }
     if let Some(previous) = &file.previous {
         verify_digest(previous, &file.before)?;
@@ -544,7 +573,7 @@ pub(in crate::setup) fn restore(id: &str, step: &Step) -> Result<(), String> {
                         format!("{error}; could not restore the replacement image: {restore}")
                     })?;
                 }
-                return Err(error);
+                return Err(error.to_string());
             }
         } else if actual.is_none() {
             move_out(previous, target, None)?;
@@ -556,7 +585,7 @@ pub(in crate::setup) fn restore(id: &str, step: &Step) -> Result<(), String> {
         // The staging directory already proves where they may go.
         let removed = file.staging_directory.join("undone");
         if metadata(&removed)?.is_some() {
-            return Err(refusal(&removed, "undo destination already exists"));
+            return Err(refusal(&removed, "undo destination already exists").to_string());
         }
         move_out(target, &removed, Some(&file.after))?;
     }
@@ -704,7 +733,7 @@ fn directory_identity(dir: &Path) -> Result<String, String> {
     let descriptor = open_staging_directory(dir).map_err(|error| refusal(dir, error))?;
     let info = descriptor.metadata().map_err(|error| refusal(dir, error))?;
     if !info.is_dir() || is_reparse_point(&info) {
-        return Err(refusal(dir, "staging path is not a plain directory"));
+        return Err(refusal(dir, "staging path is not a plain directory").to_string());
     }
     let identity =
         subc_os::retained_file_identity(&descriptor).map_err(|error| refusal(dir, error))?;
@@ -756,10 +785,7 @@ pub(super) fn owned_stage(id: &str, dir: &Path) -> Result<bool, String> {
         || is_reparse_point(&info)
         || !metadata(&marker)?.is_some_and(|marker| marker.is_file() && !is_reparse_point(&marker))
     {
-        return Err(refusal(
-            dir,
-            "staging directory has no valid transaction marker",
-        ));
+        return Err(refusal(dir, "staging directory has no valid transaction marker").to_string());
     }
     let mut recorded = Vec::new();
     subc_os::open_regular_nofollow(&marker)
@@ -768,10 +794,9 @@ pub(super) fn owned_stage(id: &str, dir: &Path) -> Result<bool, String> {
         .read_to_end(&mut recorded)
         .map_err(|error| refusal(&marker, error))?;
     if recorded != id.as_bytes() {
-        return Err(refusal(
-            &marker,
-            "staging directory belongs to another transaction",
-        ));
+        return Err(
+            refusal(&marker, "staging directory belongs to another transaction").to_string(),
+        );
     }
     Ok(true)
 }
@@ -790,7 +815,7 @@ pub(super) fn inspect_first_install_stage(
     let dir = &file.staging_directory;
     if metadata(dir)?.is_none() {
         return if target_present {
-            Err(refusal(dir, "missing stage for the published executable"))
+            Err(refusal(dir, "missing stage for the published executable").to_string())
         } else {
             Ok(())
         };
@@ -798,10 +823,9 @@ pub(super) fn inspect_first_install_stage(
     super::super::install_lock::check_existing_root(dir)?;
     if let Some(identity) = cleanup_identity {
         if directory_identity(dir)? != identity {
-            return Err(refusal(
-                dir,
-                "staging identity differs from the cleanup record",
-            ));
+            return Err(
+                refusal(dir, "staging identity differs from the cleanup record").to_string(),
+            );
         }
         // Cleanup removes the marker last. With no marker, only an empty
         // directory can be left by interrupted cleanup.
@@ -813,7 +837,7 @@ pub(super) fn inspect_first_install_stage(
             {
                 Ok(())
             } else {
-                Err(refusal(dir, "unmarked staging directory is not empty"))
+                Err(refusal(dir, "unmarked staging directory is not empty").to_string())
             };
         }
     }
@@ -835,20 +859,17 @@ pub(super) fn inspect_first_install_stage(
         if target_present
             || !metadata(&path)?.is_some_and(|info| info.is_file() && !is_reparse_point(&info))
         {
-            return Err(refusal(&path, "unexpected bootstrap staging entry"));
+            return Err(refusal(&path, "unexpected bootstrap staging entry").to_string());
         }
         match entry.file_name().to_str() {
             // Staging may have been interrupted while copying the candidate.
             Some("next") => has_next = true,
             Some("undone") if restoring && digest(&path)? == file.after => has_undone = true,
-            _ => return Err(refusal(&path, "unexpected bootstrap staging entry")),
+            _ => return Err(refusal(&path, "unexpected bootstrap staging entry").to_string()),
         }
     }
     if has_next && has_undone {
-        return Err(refusal(
-            dir,
-            "candidate and undone images cannot both be staged",
-        ));
+        return Err(refusal(dir, "candidate and undone images cannot both be staged").to_string());
     }
     Ok(())
 }
@@ -884,7 +905,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(info) => Ok(Some(info)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(refusal(path, error)),
+        Err(error) => Err(refusal(path, error).to_string()),
     }
 }
 
@@ -910,8 +931,8 @@ pub(in crate::setup) fn digest(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(format!("{:x}", hash.finalize())))
 }
 
-fn verify_digest(path: &Path, expected: &Option<String>) -> Result<(), String> {
-    if digest(path)? != *expected {
+fn verify_digest(path: &Path, expected: &Option<String>) -> Result<(), BootstrapError> {
+    if digest(path).map_err(BootstrapError::local)? != *expected {
         return Err(refusal(
             path,
             "file does not have the digest recorded in the journal",
@@ -927,7 +948,12 @@ fn recheck_digest(path: &Path, expected: Option<&Option<String>>) -> Result<(), 
     Ok(())
 }
 
-fn create_bytes(path: &Path, bytes: &[u8], mode: u32, retry_open: bool) -> Result<(), String> {
+fn create_bytes(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    retry_open: bool,
+) -> Result<(), BootstrapError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -940,21 +966,23 @@ fn create_bytes(path: &Path, bytes: &[u8], mode: u32, retry_open: bool) -> Resul
     let mut file = if retry_open {
         file_op(path, "open new file", || options.open(path))?
     } else {
-        options.open(path).map_err(|error| refusal(path, error))?
+        options
+            .open(path)
+            .map_err(|error| refusal_error(path, error))?
     };
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|error| refusal(path, error))
+        .map_err(|error| refusal_error(path, error))
 }
 
-fn copy(source: &Path, target: &Path) -> Result<(), String> {
+fn copy(source: &Path, target: &Path) -> Result<(), BootstrapError> {
     let mut input = file_op(target, "open copy source", || {
         subc_os::open_regular_nofollow(source)
     })?;
     let mut output = file_op(target, "open copy destination", || {
         OpenOptions::new().write(true).create_new(true).open(target)
     })?;
-    let refuse = |error| refusal(target, error);
+    let refuse = |error| refusal_error(target, error);
     io::copy(&mut input, &mut output).map_err(refuse)?;
     // Preserve Unix execute bits. On Windows the staged file must remain
     // writable so the rename can open it and flush the publication to disk.
@@ -969,21 +997,21 @@ fn replace(
     source: &Path,
     target: &Path,
     public_target: Option<&Option<String>>,
-) -> Result<(), String> {
+) -> Result<(), BootstrapError> {
     guarded_file_op(
         target,
         "durable replace",
         || subc_os::durable_replace(source, target),
         || recheck_digest(target, public_target),
     )?;
-    sync_parent(source)
+    sync_parent(source).map_err(BootstrapError::local)
 }
 
 fn file_op<T, E: std::error::Error + 'static>(
     path: &Path,
     operation: &str,
     run: impl FnMut() -> Result<T, E>,
-) -> Result<T, String> {
+) -> Result<T, BootstrapError> {
     guarded_file_op(path, operation, run, || Ok(()))
 }
 
@@ -992,11 +1020,11 @@ fn guarded_file_op<T, E: std::error::Error + 'static>(
     operation: &str,
     mut run: impl FnMut() -> Result<T, E>,
     recheck: impl FnMut() -> Result<(), String>,
-) -> Result<T, String> {
+) -> Result<T, BootstrapError> {
     if cfg!(windows) {
         retry_file_op(path, operation, run, recheck, std::thread::sleep)
     } else {
-        run().map_err(|error| refusal(path, error))
+        run().map_err(|error| refusal_error(path, error))
     }
 }
 
@@ -1006,7 +1034,7 @@ fn retry_file_op<T, E: std::error::Error + 'static>(
     mut run: impl FnMut() -> Result<T, E>,
     mut recheck: impl FnMut() -> Result<(), String>,
     mut sleep: impl FnMut(Duration),
-) -> Result<T, String> {
+) -> Result<T, BootstrapError> {
     // A scanner or the image loader can briefly deny sharing on a new or
     // recently run executable. Leave permanent errors and other failures alone.
     let mut delays = [20, 40, 80, 160, 200, 200, 200, 200, 200, 200, 200, 200].into_iter();
@@ -1018,13 +1046,13 @@ fn retry_file_op<T, E: std::error::Error + 'static>(
             Err(error) => error,
         };
         if !is_retryable_file_error(&error) {
-            return Err(refusal(path, error));
+            return Err(refusal_error(path, error));
         }
         if let Some(delay) = delays.next().map(Duration::from_millis) {
             if Instant::now() + delay < deadline {
                 sleep(delay);
                 if Instant::now() < deadline {
-                    recheck()?;
+                    recheck().map_err(BootstrapError::local)?;
                     if Instant::now() < deadline {
                         attempts += 1;
                         continue;
@@ -1032,9 +1060,13 @@ fn retry_file_op<T, E: std::error::Error + 'static>(
                 }
             }
         }
-        return Err(refusal(
-            path,
-            format!("{operation} failed after {attempts} attempt(s): {error}"),
+        return Err(BootstrapError::from_cause(
+            refusal(
+                path,
+                format!("{operation} failed after {attempts} attempt(s): {error}"),
+            )
+            .to_string(),
+            &error,
         ));
     }
 }
@@ -1059,8 +1091,18 @@ fn is_retryable_file_error(error: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-fn refusal(path: &Path, detail: impl std::fmt::Display) -> String {
-    format!("refusal: install journal file {}: {detail}", path.display())
+fn refusal(path: &Path, detail: impl std::fmt::Display) -> BootstrapError {
+    BootstrapError::local(format!(
+        "refusal: install journal file {}: {detail}",
+        path.display()
+    ))
+}
+
+fn refusal_error<E: std::error::Error + 'static>(path: &Path, error: E) -> BootstrapError {
+    BootstrapError::from_cause(
+        format!("refusal: install journal file {}: {error}", path.display()),
+        &error,
+    )
 }
 
 #[cfg(test)]

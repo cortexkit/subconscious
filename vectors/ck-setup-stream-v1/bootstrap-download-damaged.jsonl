@@ -1,0 +1,3 @@
+{"dry_run":false,"log_path":null,"mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":null}
+{"code":"download_damaged","detail":"the downloaded ck archive does not match its signed SHA-256","retry":true,"schema":"ck.setup.event/v1","sentence":"The download arrived damaged, so it was deleted. Try again.","seq":2,"type":"error"}
+{"exit_code":2,"schema":"ck.setup.event/v1","seq":3,"type":"end"}

@@ -3,7 +3,9 @@
 use std::{ffi::OsString, path::Path};
 
 use super::{
-    bootstrap_archive, data_directory, desktop, desktop_bootstrap_preflight,
+    bootstrap_archive,
+    bootstrap_error::{BootstrapError, BootstrapErrorClass},
+    data_directory, desktop, desktop_bootstrap_preflight,
     first_app::{self, Refusal},
     install_journal::{bootstrap::destination, files},
     place_desktop_bootstrap, DesktopBootstrapError as Failure, PlatformObservation,
@@ -13,12 +15,18 @@ pub fn run(
     allow_test_source: bool,
     child_argv: impl FnOnce(&str) -> Vec<OsString>,
 ) -> Result<i32, Failure> {
-    let root = data_directory().map_err(Failure::NoChange)?;
+    let root =
+        data_directory().map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?;
     desktop_bootstrap_preflight(&root).map_err(Failure::NoChange)?;
     let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
-        if let Some(refusal) = desktop::first_install_refusal().map_err(Failure::NoChange)? {
-            return Err(Failure::NoChange(refusal));
+        if let Some(refusal) = desktop::first_install_refusal()
+            .map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?
+        {
+            return Err(Failure::NoChange(BootstrapError::new(
+                BootstrapErrorClass::OtherApp,
+                refusal,
+            )));
         }
     }
     let installed = place_desktop_bootstrap(&root, &prepared)?;
@@ -55,7 +63,7 @@ pub fn continue_after_setup(
         return Err(other(format!("{} is another ck", installed.display())));
     }
     launch(&installed, args, &expected, preserve_test_source)
-        .map_err(|error| first_app::refuse(Refusal::OpenFailed, error))
+        .map_err(|error| first_app::refuse(Refusal::OpenFailed, error.to_string()))
 }
 
 fn excluded_environment(preserve_test_source: bool) -> impl Iterator<Item = &'static str> {
@@ -81,23 +89,32 @@ fn launch(
 ) -> Result<i32, Failure> {
     let command =
         platform::InstalledCommand::new(path, &args, preserve_test_source).map_err(|error| {
-            Failure::Partial(format!(
-                "Could not prepare the launch of ck at {}: {error}",
-                path.display()
+            Failure::Partial(BootstrapError::from_io(
+                format!(
+                    "Could not prepare the launch of ck at {}: {error}",
+                    path.display()
+                ),
+                &error,
             ))
         })?;
     if !path.is_absolute()
         || !matches!(files::digest(path), Ok(Some(digest)) if digest == executable_sha256)
     {
-        return Err(Failure::Partial(format!(
-            "Installed ck at {} failed verification before launch.",
-            path.display()
+        return Err(Failure::Partial(BootstrapError::new(
+            BootstrapErrorClass::DownloadDamaged,
+            format!(
+                "Installed ck at {} failed verification before launch.",
+                path.display()
+            ),
         )));
     }
     command.launch().map_err(|error| {
-        Failure::Partial(format!(
-            "Could not launch verified ck at {}: {error}. Run installed `ck setup --stream`.",
-            path.display()
+        Failure::Partial(BootstrapError::from_io(
+            format!(
+                "Could not launch verified ck at {}: {error}. Run installed `ck setup --stream`.",
+                path.display()
+            ),
+            &error,
         ))
     })
 }

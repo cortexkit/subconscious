@@ -46,7 +46,7 @@ impl Fixture {
         };
         assert_eq!(error, expected);
         assert!(!self.root.join(install_lock::LOCK_NAME).exists());
-        error
+        error.to_string()
     }
 
     fn refuse_journal(&self) {
@@ -248,6 +248,7 @@ fn refuses_torn_journal_records_without_trimming_any_bytes() {
             .unwrap();
         assert!(preflight(&fixture.root)
             .unwrap_err()
+            .detail()
             .contains("incomplete final journal record"));
         fixture.refuse_journal();
         assert!(!fixture.target().exists());
@@ -373,3 +374,18 @@ fn discards_closed_undone_journal_and_its_verified_staging_data() {
 
 #[cfg(feature = "test-support")]
 mod process;
+
+#[test]
+fn foreign_ck_class_comes_from_the_real_preflight_without_changes() {
+    let fixture = Fixture::new();
+    fixture.make_cmd();
+    fs::write(fixture.target(), b"someone else's ck").unwrap();
+    let before = fs::read(fixture.target()).unwrap();
+
+    let error = preflight(&fixture.root).unwrap_err();
+    assert_eq!(error.class(), BootstrapErrorClass::OtherCk);
+    assert_eq!(error.code(), "other_ck");
+    assert!(!error.retry());
+    assert_eq!(fs::read(fixture.target()).unwrap(), before);
+    assert!(!fixture.root.join(install_lock::LOCK_NAME).exists());
+}

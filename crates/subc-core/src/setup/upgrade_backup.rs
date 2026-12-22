@@ -249,7 +249,11 @@ pub(super) fn plan_backup_at(
     let platform = super::components::host_alpha_target();
     for found in discovered {
         let target = found.target;
-        let replaced = plan.operations.iter().any(|operation| matches!(operation, UpgradeOperation::ReplaceDestination { target: candidate } if *candidate == target));
+        let replaced = plan.operations.iter().any(|operation| match operation {
+            UpgradeOperation::ReplaceDestination { target: candidate } => *candidate == target,
+            UpgradeOperation::InstallLocalMcp { .. } => target.is_local_mcp(),
+            _ => false,
+        });
         let available = check && plan.outcomes.iter().any(|outcome| matches!(outcome, PlanOutcome::UpgradeAvailable { target: candidate, .. } if *candidate == target));
         if !replaced && !available {
             continue;
@@ -266,6 +270,11 @@ pub(super) fn plan_backup_at(
             for path in super::desktop::helper_paths(&found.destination) {
                 backup.file(path, false, true);
             }
+        }
+        if target.is_local_mcp() {
+            // The adapter keeps no stores, and its settings entry may be added.
+            backup.file(config.clone(), false, false);
+            continue;
         }
         if target.is_self_replacing() {
             backup.file(super::ckni::link_path(&found.destination), false, false);
@@ -380,7 +389,12 @@ impl UpgradeBackupPlan {
         self.files
             .get_mut(&found.destination)
             .expect("planned binary")
-            .module = found.target.component.module_id().map(str::to_owned);
+            .module = if found.target.is_local_mcp() {
+            found.target.module_id()
+        } else {
+            found.target.component.module_id()
+        }
+        .map(str::to_owned);
         Ok(())
     }
 

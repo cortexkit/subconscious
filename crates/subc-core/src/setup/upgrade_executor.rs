@@ -15,6 +15,7 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// succeeded thirty seconds later and stopped the ladder before the daemon.
 pub const RESTART_COMPLETION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MESSAGE_BUS_STAGE: &str = "message bus";
+pub(super) const LOCAL_MCP_STAGE: &str = "local MCP servers";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpgradeEvidence {
@@ -82,6 +83,9 @@ pub trait UpgradeExecutionBackend {
     }
     fn configure_message_bus(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
         Err("message bus configuration is not implemented by this backend".into())
+    }
+    fn install_local_mcp(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
+        Err("local MCP servers are not implemented by this backend".into())
     }
     fn download_and_verify(&mut self, target: UpgradeTarget) -> Result<String, String>;
     /// A menu that did not quit is left in place without stopping other targets.
@@ -177,7 +181,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
         });
     }
     let mut replaced = BTreeSet::new();
-    let mut deferred_bus = None;
+    let mut deferred = Vec::new();
     let mut skipped_menu = None;
     for operation in &plan.operations {
         match operation {
@@ -244,6 +248,14 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                         report.changed |= changed;
                         detail
                     }),
+            ),
+            UpgradeOperation::InstallLocalMcp { target } => (
+                *target,
+                LOCAL_MCP_STAGE,
+                backend.install_local_mcp(*target).map(|(changed, detail)| {
+                    report.changed |= changed;
+                    detail
+                }),
             ),
             UpgradeOperation::DownloadAndVerify { target } => (
                 *target,
@@ -325,7 +337,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     return Err(UpgradeExecutionFailure {
                         target: *target,
                         stage: "post-verification",
-                        reason: include_deferred_bus_failure(reason, deferred_bus),
+                        reason: include_deferred_failures(reason, &deferred),
                         report,
                     });
                 }
@@ -350,19 +362,24 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 return Err(UpgradeExecutionFailure {
                     target,
                     stage,
-                    reason: include_deferred_bus_failure(reason, deferred_bus),
+                    reason: include_deferred_failures(reason, &deferred),
                     report,
                 });
             }
-            Err(reason) if stage == MESSAGE_BUS_STAGE => {
-                // The bus step handles recovery for its own config writes.
-                // Keep completed placements and run the remaining stages.
+            Err(reason) if matches!(stage, MESSAGE_BUS_STAGE | LOCAL_MCP_STAGE) => {
+                // These steps undo their own changes. Keep completed
+                // placements and run the remaining stages.
                 report.evidence.push(UpgradeEvidence {
                     target,
                     stage,
                     detail: format!("failed: {reason}"),
                 });
-                deferred_bus = Some((target, format!("{reason}; run ck setup to retry")));
+                let retry = if stage == LOCAL_MCP_STAGE {
+                    "ck setup plexus"
+                } else {
+                    "ck setup"
+                };
+                deferred.push((target, stage, format!("{reason}; run {retry} to retry")));
             }
             Err(reason) => {
                 let (reason, aborted) = if matches!(
@@ -389,34 +406,33 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 return Err(UpgradeExecutionFailure {
                     target,
                     stage,
-                    reason: include_deferred_bus_failure(reason, deferred_bus),
+                    reason: include_deferred_failures(reason, &deferred),
                     report,
                 });
             }
         }
     }
-    if let Some((target, reason)) = deferred_bus {
-        Err(UpgradeExecutionFailure {
-            target,
-            stage: MESSAGE_BUS_STAGE,
-            reason,
-            report,
-        })
-    } else {
-        Ok(report)
+    if deferred.is_empty() {
+        return Ok(report);
     }
+    let (target, stage, reason) = deferred.remove(0);
+    Err(UpgradeExecutionFailure {
+        target,
+        stage,
+        reason: include_deferred_failures(reason, &deferred),
+        report,
+    })
 }
 
-fn include_deferred_bus_failure(
+fn include_deferred_failures(
     reason: String,
-    deferred: Option<(UpgradeTarget, String)>,
+    deferred: &[(UpgradeTarget, &'static str, String)],
 ) -> String {
-    match deferred {
-        Some((target, bus_reason)) => {
-            format!("{reason}; {target} {MESSAGE_BUS_STAGE} failed: {bus_reason}")
-        }
-        None => reason,
-    }
+    deferred
+        .iter()
+        .fold(reason, |reason, (target, stage, failure)| {
+            format!("{reason}; {target} {stage} failed: {failure}")
+        })
 }
 
 fn abort_before_activation(
@@ -593,6 +609,41 @@ mod tests {
                 assert!(placement < restart && restart < verified);
             }
         }
+    }
+
+    #[test]
+    fn upgrade_reports_a_failed_local_mcp_step_after_finishing_the_rest() {
+        let adapter = upgrade_target("ck-mcp-stdio-adapter");
+        let bus = upgrade_target("ck-bus");
+        let ck = upgrade_target("ck");
+        let plan = UpgradePlan {
+            operations: vec![
+                UpgradeOperation::InstallLocalMcp { target: adapter },
+                UpgradeOperation::ConfigureMessageBus { target: bus },
+                UpgradeOperation::ReplaceDestination { target: ck },
+                UpgradeOperation::PostVerify { target: ck },
+            ],
+            outcomes: vec![],
+        };
+        // The recording backend has no local MCP step, so that step fails.
+        let mut backend = RecordingBackend {
+            fail_bus: true,
+            ..Default::default()
+        };
+        let failure = execute_upgrade(&plan, &mut backend).unwrap_err();
+        assert_eq!((failure.target, failure.stage), (adapter, LOCAL_MCP_STAGE));
+        assert!(
+            failure
+                .reason
+                .contains("run ck setup plexus to retry; ck-bus message bus failed"),
+            "{failure}"
+        );
+        assert!(failure
+            .report
+            .evidence
+            .iter()
+            .any(|evidence| { evidence.target == ck && evidence.stage == "post-verification" }));
+        assert!(backend.rollback_offers.is_empty());
     }
 
     #[test]

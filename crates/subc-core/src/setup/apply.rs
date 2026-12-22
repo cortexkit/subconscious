@@ -779,6 +779,9 @@ impl SetupBackend {
         if !selected.is_empty() {
             self.observe_module_steps(request, &release_index, &mut observed);
         }
+        if !request.uninstall && selected.contains(&Component::Plexus) {
+            self.observe_local_mcp(&release_index, &mut observed);
+        }
         Ok(observed)
     }
 
@@ -814,6 +817,13 @@ impl SetupBackend {
                     ..
                 } => {
                     *downloads.entry(*component).or_default() += download_bytes;
+                }
+                SetupOperation::InstallLocalMcp => {
+                    let target = self.artifacts.target();
+                    if let Ok(index) = self.artifacts.loaded_index() {
+                        *downloads.entry(Component::Plexus).or_default() +=
+                            super::local_mcp::download_bytes(index, target);
+                    }
                 }
                 _ => {}
             }
@@ -1062,6 +1072,22 @@ impl SetupBackend {
                     ));
                     steps.push(format!(
                         "would then add the nats-server health check to {}, unless one is already set",
+                        components::display_home_path(&self.paths.config_path)
+                    ));
+                }
+                operation @ SetupOperation::InstallLocalMcp => {
+                    steps.push(format!("would {operation}"));
+                    for path in
+                        super::local_mcp::paths(&self.paths.binary_home, self.artifacts.target())
+                    {
+                        steps.push(format!(
+                            "would place {}",
+                            components::display_home_path(&path)
+                        ));
+                    }
+                    steps.push(format!(
+                        "would add {} to {}, unless it is already there, and check its health",
+                        super::local_mcp::MODULE,
                         components::display_home_path(&self.paths.config_path)
                     ));
                 }
@@ -2110,6 +2136,8 @@ impl SetupExecutor for SetupBackend {
             // requirement is visible before execution.
             SetupOperation::StartRuntime => Ok(()),
             SetupOperation::MonitorNatsServer { .. } => Ok(()),
+            // Runs in its own transaction after every other step.
+            SetupOperation::InstallLocalMcp => Ok(()),
             SetupOperation::DeregisterRuntime => Ok(()),
             SetupOperation::RemoveComponent { .. } => {
                 Err(COMPONENT_REMOVAL_REQUIRES_TRANSACTION.into())

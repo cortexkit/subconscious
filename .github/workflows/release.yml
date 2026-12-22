@@ -105,7 +105,7 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --draft \
               --title "$TAG" \
-              --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, and ck-menu. If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck."
+              --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, ck-menu, ck-mcp-stdio-adapter, and ck-sandbox-launch (macOS and Linux). If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck."
           fi
 
   # The platform jobs require a draft for tag pushes, but a rehearsal has none.
@@ -153,7 +153,7 @@ jobs:
           sudo apt-get install -y binutils zstd
 
       - name: Build release binaries for glibc 2.28
-        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
 
       - name: Build and smoke-probe the GTK menu on glibc 2.28
         run: bash scripts/release/build-menu-linux.sh ${{ matrix.target }}
@@ -183,7 +183,7 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/target/${{ matrix.target }}/release:/binaries:ro" \
             debian:10 sh -ec '
-              for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus; do
+              for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-mcp-stdio-adapter ck-sandbox-launch; do
                 timeout 15s "/binaries/$binary" --version
               done
             '
@@ -268,7 +268,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binaries
-        run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu
+        run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter
 
       - name: Build test-support ck in a separate target directory
         if: github.event_name == 'workflow_dispatch'
@@ -392,7 +392,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binaries
-        run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu
+        run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
 
       - name: Build NATS engine with checksum-verified Go
         env:
@@ -421,7 +421,7 @@ jobs:
           DEVELOPER_ID_APPLICATION_IDENTITY=- bash scripts/release/build-script-runner-python.sh aarch64-apple-darwin --sign
           cp target/aarch64-apple-darwin/release/ck-script-runner-bun target/release/
           cp target/aarch64-apple-darwin/release/ck-script-runner-python target/release/
-          for bin in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu; do
+          for bin in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
             if [ "$bin" = ck-script-runner-bun ]; then
               codesign --force --options runtime --sign - --identifier "$bin" --entitlements clients/script-runner/entitlements.plist "target/release/$bin"
               codesign -d --entitlements :- "target/release/$bin" 2>/dev/null | python3 scripts/release/check-runner-entitlements.py
@@ -442,7 +442,7 @@ jobs:
           ls -la dist/
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, and ck-menu. If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck. darwin-arm64 assets are adhoc-signed via the explicit alpha fallback, are not notarized, and the daemon bundle is unentitled."
+            --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, ck-menu, ck-mcp-stdio-adapter, and ck-sandbox-launch (macOS and Linux). If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck. darwin-arm64 assets are adhoc-signed via the explicit alpha fallback, are not notarized, and the daemon bundle is unentitled."
 
       - name: Import Developer ID Application certificate
         if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
@@ -587,13 +587,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # Every tuple the lanes above build, times the nine programs, plus
-          # a sidecar each. A missing name refuses the publish by name; the
+          # Every tuple the lanes above build, times its programs, plus a
+          # sidecar each. The sandbox launcher has no Windows build. A missing name refuses the publish by name; the
           # draft stays for inspection and nothing reaches an installer.
           expected=0; missing=""
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           for tuple in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
-            for bin in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu; do
+            bins="ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter"
+            case "$tuple" in windows-*) ;; *) bins="$bins ck-sandbox-launch" ;; esac
+            for bin in $bins; do
               for name in "$bin-$tuple.zip" "$bin-$tuple.zip.sha256"; do
                 expected=$((expected+1))
                 if ! printf '%s\n' "$assets" | grep -qxF "$name"; then missing="$missing $name"; fi

@@ -19,6 +19,7 @@ use super::{
     file_modes,
     install_lock::InstallHold,
     inventory::Inventory,
+    local_mcp,
     model::{
         AlphaTarget, Component, ReleaseAvailability, UpgradeObserved, UpgradeState, UpgradeTarget,
     },
@@ -139,7 +140,17 @@ pub(super) fn discover_snapshot_with_catalog(
 ) -> Result<Vec<ManagedUpgradeTarget>, String> {
     let mut targets = discover_with_catalog(inventory, executable, catalog, diagnostics)?;
     if targets.iter().any(|item| item.target.module_id().is_some()) {
-        observe_registration_channels(&mut targets, &upgrade_config_path(inventory));
+        let config_path = upgrade_config_path(inventory);
+        observe_registration_channels(&mut targets, &config_path);
+        let adapter = targets
+            .iter()
+            .find(|item| item.target.is_local_mcp() && item.target.module_id().is_some());
+        // The person runs an adapter of their own, so leave the pair out.
+        if let Some(home) = adapter.and_then(|item| item.destination.parent()) {
+            if local_mcp::has_own_entry(&config_path, home).unwrap_or(false) {
+                targets.retain(|item| !item.target.is_local_mcp());
+            }
+        }
     }
     Ok(targets)
 }
@@ -432,7 +443,14 @@ pub(super) fn ownership_outcomes(
             let any_owned = binaries
                 .iter()
                 .any(|binary| owned_program(&owned, binary).is_some());
-            let paths = components::unowned_binary_paths(&binaries, binary_home, inventory);
+            let mut paths = components::unowned_binary_paths(&binaries, binary_home, inventory);
+            if component == Component::Plexus {
+                paths.extend(components::unowned_binary_paths(
+                    local_mcp::programs(target),
+                    binary_home,
+                    inventory,
+                ));
+            }
             if is_new && !any_owned {
                 left_alone.extend(paths.into_iter().map(|(_, path)| path));
             } else {
@@ -932,7 +950,7 @@ pub fn observed_upgrade_targets(
         .roster
         .iter()
         .copied()
-        .filter(|target| target.component == Component::Plexus)
+        .filter(|target| target.component == Component::Plexus && !target.is_local_mcp())
         .collect::<Vec<_>>();
     if plexus.len() == 3
         && plexus.iter().any(|target| {
@@ -1036,6 +1054,7 @@ pub fn observed_upgrade_targets(
         let unknown = item.target;
         for &target in &observed.roster {
             let atomic_sibling = target.component == unknown.component
+                && target.is_local_mcp() == unknown.is_local_mcp()
                 && (target.component.stops_before_upgrade_on(platform)
                     || target.component == Component::Plexus);
             // Message hub companions need the matching daemon to activate them.
@@ -2036,6 +2055,59 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.module_control.clone(),
         );
         self.configure_bus_with_control(target, &connection, &mut *control)
+    }
+
+    fn install_local_mcp(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        let binary_home = self
+            .target(target)?
+            .destination
+            .parent()
+            .ok_or("installed program has no parent folder")?
+            .to_owned();
+        self.publish_index_once()?;
+        let paths = self.runtime_paths()?;
+        let mut recovery = super::install_journal::system::SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle: self
+                .decision
+                .map(super::protected::Decision::lifecycle)
+                .unwrap_or_default(),
+            executable: &self.executable,
+            connection: self.subc.as_deref(),
+            platform: super::runtime::RuntimePlatform::current(),
+            paths: &paths,
+            runner: &mut self.runner,
+        };
+        let installed = local_mcp::apply(
+            &local_mcp::Install {
+                index: self.assets.signed_index(),
+                target: self.platform,
+                binary_home: &binary_home,
+                config_path: &self.config_path,
+                health_deadline: local_mcp::HEALTH_DEADLINE,
+            },
+            &mut self.inventory,
+            &mut recovery,
+        )?;
+        if !installed {
+            return Ok((false, local_mcp::OWN_ENTRY_NOTE.into()));
+        }
+        let pending = self
+            .targets
+            .values()
+            .map(|item| item.target)
+            .filter(|target| {
+                target.is_local_mcp() && self.planned_from.contains_key(target.label())
+            })
+            .collect::<Vec<_>>();
+        for target in pending {
+            let line = self.completion_line(target);
+            self.lines.completed(line);
+        }
+        Ok((
+            true,
+            "installed, and the adapter is healthy if it is enabled".into(),
+        ))
     }
 
     fn failure_rollback_target(&self) -> Option<UpgradeTarget> {

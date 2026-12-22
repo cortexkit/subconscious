@@ -447,6 +447,9 @@ pub struct SetupObserved {
     pub module_notes: BTreeMap<Component, Vec<String>>,
     pub partial_installs: BTreeMap<Component, PartialInstall>,
     pub(super) program_files: Option<(Component, ProgramFiles)>,
+    /// The adapter and launcher that run local MCP servers, observed when
+    /// Service Connections is selected.
+    pub(super) local_mcp: super::local_mcp::Status,
     pub(super) daemon_running: bool,
     /// The bootstrap installer owns the running `ck` placement but setup has
     /// not yet recorded its managed-binary identity.
@@ -504,6 +507,7 @@ impl SetupObserved {
             module_notes: BTreeMap::new(),
             partial_installs: BTreeMap::new(),
             program_files: None,
+            local_mcp: Default::default(),
             daemon_running: false,
             running_ck_adoption: None,
             ckni: None,
@@ -825,6 +829,9 @@ pub enum SetupOperation {
     MonitorNatsServer {
         target: BusTarget,
     },
+    /// Install or replace the programs that run local MCP servers. Runs after
+    /// Service Connections is healthy, and a failure rolls back only this step.
+    InstallLocalMcp,
 }
 
 impl SetupOperation {
@@ -863,6 +870,7 @@ impl SetupOperation {
                     | Self::RemoveComponent { .. }
                     | Self::RemoveManagedComponent { .. }
                     | Self::MonitorNatsServer { .. }
+                    | Self::InstallLocalMcp
             )
     }
 
@@ -883,7 +891,7 @@ impl SetupOperation {
             Self::RegisterCerebellumNativeHost | Self::EnsureCerebellumExtension { .. } => {
                 Some(Component::Cerebellum)
             }
-            Self::EnsurePlexusCatalog { .. } => Some(Component::Plexus),
+            Self::EnsurePlexusCatalog { .. } | Self::InstallLocalMcp => Some(Component::Plexus),
             Self::BootstrapClaustrum { .. } => Some(Component::Claustrum),
             Self::ConfigureMessageHub => Some(Component::Core),
             Self::ObservePlatform
@@ -997,6 +1005,7 @@ impl fmt::Display for SetupOperation {
             Self::RetainUserData => {
                 formatter.write_str("retain user configuration and component stores")
             }
+            Self::InstallLocalMcp => formatter.write_str(super::local_mcp::STEP),
             Self::MonitorNatsServer { target } => write!(
                 formatter,
                 "add nats-server's monitoring listener to {}, then its health check",
@@ -1035,6 +1044,12 @@ impl UpgradeTarget {
 
     pub(super) fn is_plexus_admin(self) -> bool {
         self.component == Component::Plexus && self.binary == "ck-plexus-admin"
+    }
+
+    /// One of the programs that run local MCP servers. They are upgraded as a
+    /// pair of their own, apart from the other programs of Service Connections.
+    pub(super) fn is_local_mcp(self) -> bool {
+        super::local_mcp::is_program(self.component, self.binary)
     }
 
     pub(crate) fn is_plexus_catalog(self) -> bool {
@@ -1157,23 +1172,62 @@ impl UpgradeObserved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UpgradeOperation {
     ObservePlatform,
-    ConfigureMessageHub { target: UpgradeTarget },
-    AddRegistrationChannel { target: UpgradeTarget },
-    RepairDesktop { target: UpgradeTarget },
-    GrantMessageKeys { target: UpgradeTarget },
-    ConfigureMessageBus { target: UpgradeTarget },
-    DownloadAndVerify { target: UpgradeTarget },
-    CreateRollbackCopy { target: UpgradeTarget },
-    StopModule { target: UpgradeTarget },
-    ReplaceDestination { target: UpgradeTarget },
-    WarmExecute { target: UpgradeTarget },
-    RefreshPlexusCatalog { target: UpgradeTarget },
-    InitiateModuleRestart { target: UpgradeTarget },
-    StartModule { target: UpgradeTarget },
-    PollModuleRestartCompletion { target: UpgradeTarget },
-    RestartDaemonViaServiceManager { target: UpgradeTarget },
-    PollDaemonServiceReady { target: UpgradeTarget },
-    PostVerify { target: UpgradeTarget },
+    ConfigureMessageHub {
+        target: UpgradeTarget,
+    },
+    AddRegistrationChannel {
+        target: UpgradeTarget,
+    },
+    RepairDesktop {
+        target: UpgradeTarget,
+    },
+    GrantMessageKeys {
+        target: UpgradeTarget,
+    },
+    ConfigureMessageBus {
+        target: UpgradeTarget,
+    },
+    DownloadAndVerify {
+        target: UpgradeTarget,
+    },
+    CreateRollbackCopy {
+        target: UpgradeTarget,
+    },
+    StopModule {
+        target: UpgradeTarget,
+    },
+    ReplaceDestination {
+        target: UpgradeTarget,
+    },
+    WarmExecute {
+        target: UpgradeTarget,
+    },
+    RefreshPlexusCatalog {
+        target: UpgradeTarget,
+    },
+    InitiateModuleRestart {
+        target: UpgradeTarget,
+    },
+    StartModule {
+        target: UpgradeTarget,
+    },
+    PollModuleRestartCompletion {
+        target: UpgradeTarget,
+    },
+    RestartDaemonViaServiceManager {
+        target: UpgradeTarget,
+    },
+    PollDaemonServiceReady {
+        target: UpgradeTarget,
+    },
+    PostVerify {
+        target: UpgradeTarget,
+    },
+    /// Replace the adapter and launcher for local MCP servers together. The
+    /// target is the adapter.
+    InstallLocalMcp {
+        target: UpgradeTarget,
+    },
 }
 
 impl UpgradeOperation {
@@ -1239,6 +1293,7 @@ impl fmt::Display for UpgradeOperation {
                 write!(formatter, "poll {target} service-manager completion")
             }
             Self::PostVerify { target } => write!(formatter, "post-verify {target}"),
+            Self::InstallLocalMcp { .. } => formatter.write_str(super::local_mcp::STEP),
         }
     }
 }

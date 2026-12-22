@@ -281,6 +281,7 @@ impl SetupBackend {
         let mut removals = BTreeSet::new();
         let mut message_plane = Vec::new();
         let mut monitor = None;
+        let mut local_mcp = false;
         for operation in plan
             .operations
             .iter()
@@ -299,6 +300,10 @@ impl SetupBackend {
             }
             if let SetupOperation::MonitorNatsServer { target } = operation {
                 monitor = Some(target);
+                continue;
+            }
+            if matches!(operation, SetupOperation::InstallLocalMcp) {
+                local_mcp = true;
                 continue;
             }
             let component = if uninstall {
@@ -324,7 +329,7 @@ impl SetupBackend {
                     .retain(|component| !removals.contains(component));
             }
             check_stop(stopping)?;
-            if !groups.is_empty() || !message_plane.is_empty() || monitor.is_some() {
+            if !groups.is_empty() || !message_plane.is_empty() || monitor.is_some() || local_mcp {
                 self.prepare_install_apply(plan)?;
             }
         }
@@ -332,7 +337,8 @@ impl SetupBackend {
             && (removals.is_empty()
                 || !groups.is_empty()
                 || !message_plane.is_empty()
-                || monitor.is_some())
+                || monitor.is_some()
+                || local_mcp)
             && self.artifacts.observed_index().is_some();
         let mut pending_index = publication;
         let mut unchanged = Vec::new();
@@ -576,6 +582,10 @@ impl SetupBackend {
                 self.complete_unchanged_part(component);
             }
         }
+        if local_mcp {
+            check_stop(stopping)?;
+            self.install_local_mcp();
+        }
         if publication
             && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
         {
@@ -666,6 +676,9 @@ impl SetupBackend {
                 self.active_part = Some(component);
                 super::super::presentation::working(component, "stopping");
                 self.stop_removed_module(component, stop_timeout)?;
+                if component == Component::Plexus {
+                    self.stop_removed_local_mcp(stop_timeout)?;
+                }
                 check_stop(stopping)?;
                 super::super::presentation::working(component, "removing program files");
                 let change = config::plan_component_removal(
@@ -718,6 +731,81 @@ impl SetupBackend {
         Ok(())
     }
 
+    pub(super) fn observe_local_mcp(
+        &self,
+        index: &super::super::release_index::ReleaseIndex,
+        observed: &mut SetupObserved,
+    ) {
+        use super::super::local_mcp;
+
+        let PlatformObservation::Supported(target) = observed.platform else {
+            return;
+        };
+        let home = &self.paths.binary_home;
+        for path in local_mcp::unowned(home, target, &self.inventory) {
+            // Without versions the plan always refuses. A file setup didn't
+            // install is never run or taken over here.
+            observed
+                .unowned_binaries
+                .entry(Component::Plexus)
+                .or_default()
+                .push(crate::setup::model::UnownedBinary {
+                    path,
+                    version: None,
+                    release_version: None,
+                });
+        }
+        // Settings or files that can't be read are refused by the checks of
+        // Service Connections itself, so there is nothing to add here.
+        observed.local_mcp = local_mcp::status(
+            index,
+            target,
+            home,
+            &self.paths.config_path,
+            &self.inventory,
+        )
+        .unwrap_or_default();
+    }
+
+    /// Service Connections is installed and healthy by now. If this step fails,
+    /// only its own changes are undone and setup still succeeds.
+    pub(super) fn install_local_mcp(&mut self) {
+        use super::super::{local_mcp, presentation};
+
+        let mut install = || {
+            self.publish_observed_index()?;
+            let target = self.artifacts.target();
+            let index = self.artifacts.loaded_index()?.clone();
+            let mut recovery = SystemRecovery {
+                module_control: self.module_control.clone(),
+                lifecycle: Default::default(),
+                executable: &self.executable,
+                connection: None,
+                platform: self.platform,
+                paths: &self.paths.runtime_paths,
+                runner: &mut self.runner,
+            };
+            local_mcp::apply(
+                &local_mcp::Install {
+                    index: &index,
+                    target,
+                    binary_home: &self.paths.binary_home,
+                    config_path: &self.paths.config_path,
+                    health_deadline: local_mcp::HEALTH_DEADLINE,
+                },
+                &mut self.inventory,
+                &mut recovery,
+            )
+        };
+        match install() {
+            Ok(true) => {
+                crate::cli_output::println!("  installed the programs for local MCP servers")
+            }
+            Ok(false) => presentation::important(local_mcp::OWN_ENTRY_NOTE),
+            Err(reason) => presentation::important(local_mcp::failure_note(&reason)),
+        }
+    }
+
     fn stop_removed_module(
         &mut self,
         component: Component,
@@ -729,6 +817,20 @@ impl SetupBackend {
         let binary =
             components::module_program(component).ok_or("removal target has no module program")?;
         let image = components::desired_binary_path(&self.paths.binary_home, binary);
+        self.stop_for_removal(module, &image, timeout)
+    }
+
+    /// Stop the adapter for local MCP servers before its files go away. An
+    /// adapter of the person's own keeps running.
+    fn stop_removed_local_mcp(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+        use super::super::local_mcp;
+
+        let image = components::desired_binary_path(&self.paths.binary_home, local_mcp::ADAPTER);
+        if !owns_binary(&self.inventory, &image)
+            || !local_mcp::runs_our_adapter(&self.paths.config_path, &self.paths.binary_home)?
+        {
+            return Ok(());
+        }
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
             lifecycle: Default::default(),
@@ -738,13 +840,37 @@ impl SetupBackend {
             paths: &self.paths.runtime_paths,
             runner: &mut self.runner,
         };
-        let mut control = recovery.control(&image, None);
+        if !activation::Control::module_supervised(
+            &mut recovery.control(&image, None),
+            local_mcp::MODULE,
+        )? {
+            return Ok(());
+        }
+        self.stop_for_removal(local_mcp::MODULE, &image, timeout)
+    }
+
+    fn stop_for_removal(
+        &mut self,
+        module: &str,
+        image: &Path,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
+            executable: &self.executable,
+            connection: None,
+            platform: self.platform,
+            paths: &self.paths.runtime_paths,
+            runner: &mut self.runner,
+        };
+        let mut control = recovery.control(image, None);
         let journal = self
             .inventory
             .transaction()
             .expect("open removal transaction")
             .journal();
-        let step = activation::prepare(journal, &image, Some(module), None, &mut control)?;
+        let step = activation::prepare(journal, image, Some(module), None, &mut control)?;
         super::super::upgrade::stop_module_and_wait(&mut control, module, timeout)?;
         journal.done(step)
     }
@@ -1866,6 +1992,94 @@ mod removal_tests {
                 .display()
                 .to_string()
         )));
+    }
+
+    /// Service Connections with the programs for local MCP servers, supervised
+    /// by the same simulated daemon.
+    fn local_mcp_removal_fixture(
+        root: &ScratchDir,
+        program: Option<&str>,
+    ) -> (SetupBackend, Rc<RefCell<Vec<String>>>) {
+        use super::super::super::local_mcp;
+
+        let (mut backend, commands) = removal_fixture(root, &[Component::Plexus], 0);
+        let adapter = backend.paths.binary_home.join(local_mcp::ADAPTER);
+        let launcher = backend.paths.binary_home.join(local_mcp::LAUNCHER);
+        for path in [&adapter, &launcher] {
+            seed_binary(&mut backend, path, "managed-binary", b"local mcp");
+        }
+        let notices = crate::setup::release_notices::path(
+            backend.inventory.manifest().parent().unwrap(),
+            Component::Plexus,
+            local_mcp::ADAPTER,
+        )
+        .unwrap();
+        fs::create_dir_all(notices.parent().unwrap()).unwrap();
+        fs::write(notices, "licenses").unwrap();
+        let mut roster = read_roster(root.path());
+        roster.insert(
+            local_mcp::MODULE.into(),
+            SimulatedModule {
+                enabled: true,
+                running_image: Some(b"local mcp".to_vec()),
+                polls_before_exit: 0,
+            },
+        );
+        write_roster(root.path(), &roster);
+        let program = program.map_or_else(|| adapter.to_string_lossy().into_owned(), str::to_owned);
+        fs::write(
+            &backend.paths.config_path,
+            json!({"version": 1, "modules": {
+                "plexus": {"program": "ck-plexus"},
+                (local_mcp::MODULE): {"program": program},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        backend.inventory.save().unwrap();
+        (backend, commands)
+    }
+
+    #[test]
+    fn setup_removal_of_service_connections_removes_the_programs_for_local_mcp_servers() {
+        let root = ScratchDir::new("remove-local-mcp");
+        let (mut backend, commands) = local_mcp_removal_fixture(&root, None);
+        let plan = removal_plan(&[Component::Plexus]);
+        assert_eq!(backend.removal_preflight(&plan), None);
+        commands.borrow_mut().clear();
+        backend.execute_transactions(&plan, false).unwrap();
+        assert_eq!(
+            *commands.borrow(),
+            [
+                "stop plexus",
+                "stopped plexus",
+                "stop mcp-stdio-adapter",
+                "stopped mcp-stdio-adapter"
+            ]
+        );
+        let left = |folder: PathBuf| fs::read_dir(folder).map_or(0, |entries| entries.count());
+        assert_eq!(left(backend.paths.binary_home.clone()), 1, "only ck itself");
+        assert!(!root
+            .join("licenses/plexus/ck-mcp-stdio-adapter.md")
+            .exists());
+        let (_, config) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        assert_eq!(config["modules"], json!({}));
+    }
+
+    #[test]
+    fn setup_removal_of_service_connections_keeps_the_persons_own_adapter_running() {
+        let root = ScratchDir::new("remove-own-local-mcp");
+        let (mut backend, commands) = local_mcp_removal_fixture(&root, Some("/mine/adapter"));
+        backend
+            .execute_transactions(&removal_plan(&[Component::Plexus]), false)
+            .unwrap();
+        assert_eq!(*commands.borrow(), ["stop plexus", "stopped plexus"]);
+        let (_, config) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        assert_eq!(
+            config["modules"],
+            json!({"mcp-stdio-adapter": {"program": "/mine/adapter"}})
+        );
+        assert!(read_roster(root.path())["mcp-stdio-adapter"].enabled);
     }
 
     #[test]

@@ -14,7 +14,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$binaries = @("ck", "ck-subc", "ck-subc-mcp", "ck-script-runner-bun", "ck-script-runner-python", "ck-nats-server", "ck-nats-engine", "ck-bus", "ck-menu")
+# Limited access for local MCP servers isn't available on Windows, so its
+# launcher, ck-sandbox-launch, has no Windows archive.
+$binaries = @("ck", "ck-subc", "ck-subc-mcp", "ck-script-runner-bun", "ck-script-runner-python", "ck-nats-server", "ck-nats-engine", "ck-bus", "ck-menu", "ck-mcp-stdio-adapter")
 $sourcePaths = @(foreach ($binary in $binaries) {
     $sourcePath = Join-Path $SourceDirectory "$binary.exe"
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {

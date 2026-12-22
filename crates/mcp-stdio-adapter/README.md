@@ -2,11 +2,13 @@
 
 Runs the MCP servers a person has configured, as child processes of a CortexKit
 module. The full contract is in [docs/mcp-stdio-adapter.md](../../docs/mcp-stdio-adapter.md).
+`ck setup` installs it with Service Connections.
 
 ## Servers with limited Access
 
 A server whose `access` is `folders_internet` or `folders_offline` starts through
-`ck-sandbox-launch`, which must be in the same folder as the adapter. If the
+`ck-sandbox-launch`, which must be in the same folder as the adapter. This crate
+builds it, and `ck setup` installs both on macOS and Linux. If the
 sandbox can't be set up, the server doesn't start and the refusal's `detail`
 says why.
 

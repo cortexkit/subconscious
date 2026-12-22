@@ -362,7 +362,7 @@ fn package_roster_setup_refuses_a_missing_menu_asset_only_on_desktop() {
 }
 
 #[cfg(target_os = "linux")]
-fn add_upgrade_inventory_rows(data: &Path, rows: impl IntoIterator<Item = Value>) {
+pub(super) fn add_upgrade_inventory_rows(data: &Path, rows: impl IntoIterator<Item = Value>) {
     let manifest = data.join("installer-manifest.json");
     let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     inventory["mutations"].as_array_mut().unwrap().extend(rows);

@@ -18,6 +18,7 @@ pub(crate) mod file_modes;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;
 pub(crate) mod install_lock;
+mod local_mcp;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
@@ -84,6 +85,8 @@ pub use apply::{
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
 pub use install_journal::bootstrap_entry;
+#[doc(hidden)]
+pub use local_mcp::{damaged_programs, DamagedProgram};
 pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
     SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
@@ -327,6 +330,9 @@ fn check_removal_rescan_preview(
             !removals
                 .iter()
                 .any(|component| component.module_id() == Some(id))
+                // Removing Service Connections also removes the module that
+                // runs local MCP servers.
+                && !(id == local_mcp::MODULE && removals.contains(&Component::Plexus))
         })
     {
         return Err(text::PENDING_MODULE_CHANGES.into());

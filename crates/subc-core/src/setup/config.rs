@@ -583,6 +583,9 @@ pub(super) fn plan_component_removal(
             format!("could not remove '{key}' from {}: {error}", path.display())
         })?;
     }
+    if component == Component::Plexus {
+        super::local_mcp::remove_entry(&mut after, path, binary_home)?;
+    }
     Ok(ConfigChange {
         path: path.to_owned(),
         before,

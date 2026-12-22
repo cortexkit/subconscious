@@ -17,6 +17,7 @@ use super::{
     desktop_session::{self, DesktopSession},
     file_modes,
     inventory::Inventory,
+    local_mcp,
     model::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
         UnownedBinary,
@@ -330,7 +331,7 @@ impl ReleaseArtifactSource {
         let index = self.loaded_index()?;
         index
             .components
-            .get(component.label())
+            .get(local_mcp::release_component(component, binary).label())
             .and_then(|entry| entry.assets.get(target.label()))
             .and_then(|assets| assets.get(binary))
             .cloned()
@@ -790,6 +791,7 @@ pub fn module_program(component: Component) -> Option<&'static str> {
 const SUPERVISED_MODULE_IDS: &[(&str, &str)] = &[
     // Core has supervised companions, but the daemon itself is not a module.
     ("ck-subc-mcp", "subc-mcp"),
+    (local_mcp::ADAPTER, local_mcp::MODULE),
     ("ck-bus", "ckbus"),
     ("ck-aft", "aft"),
     ("ck-mc", "magic-context"),
@@ -1140,6 +1142,9 @@ pub(super) fn removal_binary_paths(
     if component == Component::Synapse {
         paths.extend(cuda_bundle::owned_paths(binary_home, inventory)?);
     }
+    if component == Component::Plexus {
+        paths.extend(local_mcp::paths(binary_home, host_alpha_target()));
+    }
     Ok(paths)
 }
 
@@ -1322,6 +1327,7 @@ pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
                 | MENU_BINARY
         ))
         || is_optional_companion(component, binary)
+        || local_mcp::is_program(component, binary)
 }
 
 /// Whether the original binaries of `component` are on disk and inventory-owned.
@@ -1440,6 +1446,13 @@ fn upgrade_roster_for_session(
                 binary: super::plexus_catalog::ASSET,
                 module_id: None,
             });
+            for &binary in local_mcp::programs(host_alpha_target()) {
+                roster.push(UpgradeTarget {
+                    component,
+                    binary,
+                    module_id: supervised_module_id(binary),
+                });
+            }
         }
     }
 
@@ -2459,6 +2472,7 @@ mod tests {
                 Component::ALL.into_iter().any(|component| {
                     AlphaTarget::ALL.into_iter().any(|target| {
                         component_binaries_for_target(component, target).contains(binary)
+                            || local_mcp::is_program(component, binary)
                     })
                 }),
                 "supervisor row {binary} -> {module_id} has no managed binary"

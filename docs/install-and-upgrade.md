@@ -172,6 +172,10 @@ the connector host. Declining does not stop setup; setup prints the
 command to enable policies later. `ck upgrade` refreshes the programs and
 catalog together without asking to enable policies.
 
+It also installs the module that runs local MCP servers, with no servers
+configured. If that module can't start, Service Connections stays installed and
+`ck setup plexus` tries again.
+
 `ck setup --with basal` installs Automations, which runs scheduled and
 event-driven automations. It selects Cingulate and Entorhinal along with their
 dependencies, and installs `ck-basal` and `ck-basal-worker` side by side. `ck upgrade`

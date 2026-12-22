@@ -132,6 +132,8 @@ The daemon does not guarantee:
 ### Modules and third-party code
 
 Modules run as your user with your permissions. A third-party stdio MCP server
-run through `ck-mcp-stdio-adapter` is a child process of that adapter and has
-no sandbox of its own; see [`docs/mcp-stdio-adapter.md`](docs/mcp-stdio-adapter.md).
+run through `ck-mcp-stdio-adapter` is a child process of that adapter. By default
+it has full access and no sandbox. On macOS and Linux you can limit a server to
+folders you choose, with or without internet; see
+[`docs/mcp-stdio-adapter.md`](docs/mcp-stdio-adapter.md) for what that covers.
 Only install modules and MCP servers you would run directly.

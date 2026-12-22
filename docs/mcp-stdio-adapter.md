@@ -31,6 +31,10 @@ down.
   `SUBC_MODULE_ID` and `SUBC_LAUNCH_NONCE` in its own environment and exits nonzero with a one-line
   stderr reason when absent (same behavior as subc-mcp's `require_spawn_attestation`). A
   hand-launched adapter refuses to serve rather than binding as a `direct` principal.
+- `ck setup` installs the adapter with Service Connections and writes the entry with
+  `reserved: true` and `registration_channel: true`. It has no servers until a person adds one.
+  An entry that already exists is left as it is. See
+  [local MCP servers](setup-and-upgrade-contract.md#local-mcp-servers) in the setup contract.
 
 ## Route surface (field-level)
 
@@ -234,7 +238,8 @@ Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `
   not set a server's Access; each server's Access is chosen per server. Changes to `access`,
   `folders` or `cwd` restart that server.
 - **Restricted starts go through the launcher:** a server with limited Access starts through
-  `ck-sandbox-launch`, which must be in the adapter's own folder and confines the server before its
+  `ck-sandbox-launch`, which must be in the adapter's own folder (setup installs it there on macOS
+  and Linux) and confines the server before its
   program runs. It can write only to its folders, its private temporary folder and the package
   caches, and `folders_offline` also turns the network off. If the launcher is not there, the start
   refuses with `launcher_missing`; if this computer can't enforce the choice, with

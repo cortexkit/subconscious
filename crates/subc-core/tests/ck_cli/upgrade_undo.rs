@@ -236,7 +236,8 @@ fn release_notices_upgrade_to_an_archive_without_notices_removes_stale_text() {
     signed_upgrade_round_trip(false, false);
 }
 
-fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
+/// An installation whose own `ck` and service definition the undo can restore.
+fn undoable_installation() -> (UpgradeFixture, PathBuf) {
     #[cfg(target_os = "macos")]
     let fixture = {
         // Setup sees its executable through /private/var, even when the temp
@@ -251,14 +252,6 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
     let root = install_root(&fixture);
     SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
     let manifest = root.join("installer-manifest.json");
-    let companion = root.join("bin").join(platform_binary(COMPANION));
-    let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
-    let store_component = if cfg!(windows) { "claustrum" } else { "mc" };
-    let notice = root
-        .join("licenses")
-        .join(store_component)
-        .join(format!("{STORE_PROGRAM}.md"));
-    let companion_notice = root.join("licenses/core").join(format!("{COMPANION}.md"));
     let ck = root.join("bin").join(platform_binary("ck"));
     common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
     let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
@@ -267,6 +260,133 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
         "kind": "runtime-definition", "path": runtime_definition(&fixture.home),
     }));
     fs::write(&manifest, subc_jsonc::to_string_pretty_sorted(&inventory)).unwrap();
+    (fixture, root)
+}
+
+/// Service Connections is installed and current. The release adds the programs
+/// for local MCP servers, and undoing the update takes them away again.
+#[cfg(unix)]
+#[test]
+fn upgrade_adds_the_programs_for_local_mcp_servers_and_undo_removes_them() {
+    let (fixture, root) = undoable_installation();
+    let config = fixture.home.join(".config/cortexkit/subc.jsonc");
+    let catalog = root.join("plexus/catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    let mut rows = vec![json!({
+        "kind": "plexus-catalog", "path": catalog, "archive_sha256": "aa".repeat(32),
+        "tree_sha256": sha256_hex(b""),
+    })];
+    for binary in ["ck-plexus", "ck-plexus-admin"] {
+        let path = root.join("bin").join(binary);
+        write_executable(&path, &format!("#!/bin/sh\necho '{binary} 1.2.3'\n"));
+        rows.push(
+            json!({"kind": "managed-binary", "path": path, "archive_sha256": "bb".repeat(32)}),
+        );
+    }
+    upgrade_contract::add_upgrade_inventory_rows(&root, rows);
+    let programs = ["ck-mcp-stdio-adapter", "ck-sandbox-launch"];
+    let index = serve_signed_index(|base| {
+        let (mut index, mut blobs) = current_upgrade_index(base);
+        let asset =
+            |digest: &str| fixture_asset(format!("{base}/unused.zip"), digest.repeat(32), 1, None);
+        index["components"]["plexus"] = index_component(
+            "v1.2.3",
+            Some("1.2.3"),
+            &host_target(),
+            [
+                ("ck-plexus", asset("bb")),
+                ("ck-plexus-admin", asset("bb")),
+                ("ck-plexus-catalog", asset("aa")),
+            ],
+        );
+        for binary in programs {
+            let body = format!("#!/bin/sh\necho '{binary} 0.10.1'\n");
+            let archive = stored_zip(&[
+                (binary, body.as_bytes()),
+                (NOTICES, COMPANION_NOTICE.as_bytes()),
+            ]);
+            index["components"]["core"]["assets"][host_target()][binary] = fixture_asset(
+                format!("{base}/{binary}.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                None,
+            );
+            blobs.insert(format!("/{binary}.zip"), archive);
+        }
+        (index, blobs)
+    });
+
+    let check = command(&fixture, &index, &["upgrade", "--check"])
+        .output()
+        .unwrap();
+    assert_exit(&check, 0);
+    for binary in programs {
+        assert!(
+            text(&check.stdout).contains(&format!("{binary} → release ")),
+            "{}",
+            text(&check.stdout)
+        );
+    }
+    assert!(!text(&check.stdout).contains("ck-plexus →"));
+
+    // A program at one of these places that setup didn't install stops the
+    // whole upgrade before anything changes.
+    let adapter = root.join("bin").join(programs[0]);
+    fs::write(&adapter, "mine").unwrap();
+    let refused = command(&fixture, &index, &["upgrade", "--backup"])
+        .output()
+        .unwrap();
+    assert_exit(&refused, 1);
+    assert!(text(&refused.stdout).contains(programs[0]));
+    assert_eq!(fs::read_to_string(&adapter).unwrap(), "mine");
+    fs::remove_file(&adapter).unwrap();
+
+    let before = fs::read(&config).unwrap();
+    let upgrade = command(&fixture, &index, &["upgrade", "--backup"])
+        .output()
+        .unwrap();
+    let output = format!("{}\n{}", text(&upgrade.stdout), text(&upgrade.stderr));
+    assert_exit(&upgrade, 0);
+    let notice = |binary: &str| root.join("licenses/plexus").join(format!("{binary}.md"));
+    for binary in programs {
+        assert!(root.join("bin").join(binary).is_file(), "{output}");
+        assert_eq!(
+            fs::read_to_string(notice(binary)).unwrap(),
+            COMPANION_NOTICE
+        );
+    }
+    let (_, settings) = subc_jsonc::read_document(&config).unwrap();
+    assert_eq!(
+        settings["modules"]["mcp-stdio-adapter"],
+        json!({"program": adapter, "reserved": true, "registration_channel": true}),
+        "{output}"
+    );
+
+    let undone = command(&fixture, &index, &["upgrade", "--undo"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_exit(&undone, 0);
+    for binary in programs {
+        assert!(!root.join("bin").join(binary).exists());
+        assert!(!notice(binary).exists());
+    }
+    assert_eq!(fs::read(&config).unwrap(), before);
+    let manifest = fs::read_to_string(root.join("installer-manifest.json")).unwrap();
+    assert!(!manifest.contains(programs[0]), "{manifest}");
+}
+
+fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
+    let (fixture, root) = undoable_installation();
+    let manifest = root.join("installer-manifest.json");
+    let companion = root.join("bin").join(platform_binary(COMPANION));
+    let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
+    let store_component = if cfg!(windows) { "claustrum" } else { "mc" };
+    let notice = root
+        .join("licenses")
+        .join(store_component)
+        .join(format!("{STORE_PROGRAM}.md"));
+    let companion_notice = root.join("licenses/core").join(format!("{COMPANION}.md"));
 
     #[cfg(unix)]
     {

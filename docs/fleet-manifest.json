@@ -82,6 +82,12 @@
       "acquisition": "source",
       "lock_refresh": "manual"
     },
+    "mcp-stdio-adapter": {
+      "repo": "cortexkit/subconscious",
+      "binary": "ck-mcp-stdio-adapter",
+      "acquisition": "source",
+      "lock_refresh": "manual"
+    },
     "plexus": {
       "repo": "cortexkit/plexus",
       "binary": "ck-plexus",

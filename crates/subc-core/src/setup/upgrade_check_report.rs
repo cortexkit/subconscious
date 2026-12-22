@@ -17,6 +17,7 @@ use subc_control::{
 use super::{
     components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
     inventory::Inventory,
+    local_mcp,
     model::UpgradeObserved,
     release_index::{IndexRefusal, SignedIndex},
     update_cache::UpdateMetadata,
@@ -269,6 +270,57 @@ fn planned_updates(
     }
     let mut updates = Vec::new();
     let mut digest_targets = Vec::new();
+    let row_targets = |labels: BTreeSet<&'static str>| {
+        labels
+            .into_iter()
+            .map(|label| {
+                let sha256 = metadata
+                    .targets
+                    .get(label)
+                    .and_then(|release| release.sha256.as_ref())
+                    .ok_or_else(|| format!("{label}: planned without a signed archive digest"))?;
+                Ok(DigestTarget {
+                    label,
+                    sha256: sha256.to_ascii_lowercase(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    // The programs for local MCP servers carry CortexKit's release version, not
+    // the one of Service Connections, so they get a row of their own.
+    if plan
+        .operations
+        .iter()
+        .any(|operation| matches!(operation, UpgradeOperation::InstallLocalMcp { .. }))
+    {
+        let targets = observed
+            .roster
+            .iter()
+            .filter(|target| target.is_local_mcp())
+            .collect::<Vec<_>>();
+        let to = targets
+            .iter()
+            .find_map(|target| match observed.target_state(**target) {
+                UpgradeState::UpdateAvailable { to, .. } => Some(to),
+                _ => None,
+            })
+            .ok_or("local MCP servers: planned for replacement without a pending release")?;
+        updates.push(UpgradeCheckRow {
+            id: local_mcp::MODULE.into(),
+            name: local_mcp::DISPLAY_NAME.into(),
+            from: None,
+            to,
+            finish: "module_restart".into(),
+            notes_url: index
+                .components
+                .get(Component::Core.label())
+                .and_then(|entry| release_notes_url(entry.repository.as_deref()?, &entry.release)),
+            extra: BTreeMap::new(),
+        });
+        digest_targets.push(row_targets(
+            targets.iter().map(|target| target.label()).collect(),
+        )?);
+    }
     for (id, (component, targets)) in groups {
         // A grouped replacement can keep a current catalog or program in
         // the transaction. The member that triggered it supplies the version.
@@ -314,19 +366,7 @@ fn planned_updates(
             notes_url,
             extra: BTreeMap::new(),
         });
-        let mut row_targets = Vec::new();
-        for label in targets {
-            let sha256 = metadata
-                .targets
-                .get(label)
-                .and_then(|release| release.sha256.as_ref())
-                .ok_or_else(|| format!("{label}: planned without a signed archive digest"))?;
-            row_targets.push(DigestTarget {
-                label,
-                sha256: sha256.to_ascii_lowercase(),
-            });
-        }
-        digest_targets.push(row_targets);
+        digest_targets.push(row_targets(targets)?);
     }
 
     Ok((updates, digest_targets))

@@ -539,7 +539,9 @@ uses the following fields (`?` here denotes an optional key):
 
 | Finding id | Evidence fields |
 | --- | --- |
-| `install.binary_missing`, `install.signature_invalid` | `binary:string`, `path:string` |
+| `install.binary_missing` | `binary:string`, `path:string`, `component?:string` (the `ck setup` name that puts the program back) |
+| `install.binary_changed` | `binary:string`, `path:string`, `component:string` |
+| `install.signature_invalid` | `binary:string`, `path:string` |
 | `install.old_layout` | `path:string` (the legacy `ck` binary) |
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |

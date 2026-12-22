@@ -131,6 +131,9 @@ pub fn upgrade_current_summary(discovered: &[ManagedUpgradeTarget]) -> String {
             continue;
         }
         let target = item.target;
+        if target.is_local_mcp() && item.installed_version.is_empty() {
+            continue;
+        }
         if target.label() == "ck-subc-mcp" || target.is_plexus_catalog() {
             components.push(target.to_string());
         } else {

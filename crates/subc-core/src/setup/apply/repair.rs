@@ -320,6 +320,9 @@ impl SetupBackend {
             ));
             return Ok(Some(observed));
         }
+        if component == Component::Plexus {
+            self.observe_local_mcp(&current, &mut observed);
+        }
         match inspect(
             &current,
             target,
@@ -379,6 +382,9 @@ impl SetupBackend {
         let result = self.apply_program_repair(component, plan);
         match result {
             Ok(detail) => {
+                if plan.operations.contains(&SetupOperation::InstallLocalMcp) {
+                    self.install_local_mcp();
+                }
                 presentation::done(component, detail);
                 Ok(())
             }

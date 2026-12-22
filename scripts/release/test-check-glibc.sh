@@ -26,7 +26,7 @@ for version in 2.28 2.29; do
   cc -shared -nostdlib "$fixture/provider.c" -Wl,--version-script="$fixture/versions.map" -o "$fixture/libfixture.so"
   cc -shared -nostdlib "$fixture/consumer.c" -L"$fixture" -lfixture -o "$fixture/import-$version"
 done
-for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-bus ck-menu; do
+for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
   cp "$fixture/import-2.28" "$fixture/bin/$binary"
 done
 cc -static -nostdlib "$fixture/provider.c" -Wl,-e,fixture -o "$fixture/bin/ck-nats-engine"
@@ -68,10 +68,21 @@ grep -Fq 'ck-menu: requires GLIBC_2.29, newer than allowed GLIBC_2.28' "$fixture
 printf 'glibc_menu_newer_import: rejected GLIBC_2.29\n'
 cp "$fixture/import-2.28" "$fixture/bin/ck-menu"
 
+for binary in ck-mcp-stdio-adapter ck-sandbox-launch; do
+  cp "$fixture/import-2.29" "$fixture/bin/$binary"
+  if bash "$SCRIPT_DIR/check-glibc.sh" "$fixture/bin" > "$fixture/output" 2>&1; then
+    echo "glibc_local_mcp_newer_import: newer $binary import unexpectedly passed" >&2
+    exit 1
+  fi
+  grep -Fq "$binary: requires GLIBC_2.29, newer than allowed GLIBC_2.28" "$fixture/output"
+  printf 'glibc_local_mcp_newer_import: rejected GLIBC_2.29 in %s\n' "$binary"
+  cp "$fixture/import-2.28" "$fixture/bin/$binary"
+done
+
 cp "$fixture/import-2.28" "$fixture/bin/ck-nats-engine"
 if bash "$SCRIPT_DIR/check-glibc.sh" "$fixture/bin" > "$fixture/output" 2>&1; then
   echo 'dynamic NATS engine unexpectedly passed' >&2; exit 1
 fi
 grep -Fq 'ck-nats-engine: expected a static ELF' "$fixture/output"
-printf 'check-glibc: passed (6 checks)\n'
+printf 'check-glibc: passed (8 checks)\n'
 finished=1

@@ -61,6 +61,7 @@ struct Fixture {
     disk_gate: Option<Arc<Gate>>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
+    damaged_programs: Vec<crate::setup::DamagedProgram>,
     binary_checks: Mutex<Vec<PathBuf>>,
     versions: BTreeMap<String, String>,
     data: PathBuf,
@@ -105,6 +106,7 @@ impl Fixture {
             disk_gate: None,
             binaries: Ok([true, true]),
             legacy_ck: false,
+            damaged_programs: Vec::new(),
             binary_checks: Mutex::new(Vec::new()),
             versions: BTreeMap::new(),
             data,
@@ -205,6 +207,10 @@ impl DoctorHost for Fixture {
             },
             Binary::ck(&self.data, false),
         ])
+    }
+
+    fn damaged_programs(&self) -> Result<Vec<crate::setup::DamagedProgram>, String> {
+        Ok(self.damaged_programs.clone())
     }
 
     fn binary_present(&self, path: &Path) -> Result<bool, String> {
@@ -834,6 +840,36 @@ fn assert_layout_reads(host: &Fixture, directories: &[&str]) {
         .map(|directory| host.data.join(directory).join(&name))
         .collect::<Vec<_>>();
     assert_eq!(checked_ck, expected);
+}
+
+#[test]
+fn install_reports_missing_and_changed_programs_for_local_mcp_servers() {
+    use crate::setup::DamagedProgram;
+
+    let mut host = Fixture::new("doctor-local-mcp");
+    let path = |name| host.data.join("bin").join(name);
+    host.damaged_programs = vec![
+        DamagedProgram {
+            binary: "ck-sandbox-launch",
+            path: path("ck-sandbox-launch"),
+            missing: true,
+        },
+        DamagedProgram {
+            binary: "ck-mcp-stdio-adapter",
+            path: path("ck-mcp-stdio-adapter"),
+            missing: false,
+        },
+    ];
+    let result = execute(host);
+    assert_eq!(result.exit_code, 1);
+    for (id, binary) in [
+        ("install.binary_missing", "ck-sandbox-launch"),
+        ("install.binary_changed", "ck-mcp-stdio-adapter"),
+    ] {
+        let evidence = &finding(&result, id).evidence;
+        assert_eq!(evidence["binary"], binary);
+        assert_eq!(evidence["component"], "plexus");
+    }
 }
 
 #[test]

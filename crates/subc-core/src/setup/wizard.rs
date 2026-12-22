@@ -473,6 +473,9 @@ pub fn operation_stage(operation: &UpgradeOperation) -> Option<(UpgradeTarget, &
             (*target, "service-manager-completion")
         }
         UpgradeOperation::PostVerify { target } => (*target, "post-verification"),
+        UpgradeOperation::InstallLocalMcp { target } => {
+            (*target, super::upgrade_executor::LOCAL_MCP_STAGE)
+        }
     })
 }
 
@@ -495,6 +498,10 @@ pub fn plan_rows(
     observed: &UpgradeObserved,
     plan: &UpgradePlan,
 ) -> Vec<PlanRow> {
+    let installs_local_mcp = plan
+        .operations
+        .iter()
+        .any(|operation| matches!(operation, UpgradeOperation::InstallLocalMcp { .. }));
     let ordered = discovered
         .iter()
         .filter(|item| item.target.is_self_replacing())
@@ -502,19 +509,27 @@ pub fn plan_rows(
             discovered
                 .iter()
                 .filter(|item| !item.target.is_self_replacing()),
-        );
+        )
+        // Programs that aren't installed and that this release can't add have
+        // nothing to show.
+        .filter(|item| {
+            installs_local_mcp || !item.target.is_local_mcp() || !item.installed_version.is_empty()
+        });
     ordered
         .map(|item| {
             let target = item.target;
-            let replaced = plan
-                .operations
-                .contains(&UpgradeOperation::ReplaceDestination { target })
+            let local_mcp = installs_local_mcp && target.is_local_mcp();
+            let replaced = local_mcp
+                || plan
+                    .operations
+                    .contains(&UpgradeOperation::ReplaceDestination { target })
                 || plan
                     .operations
                     .contains(&UpgradeOperation::RefreshPlexusCatalog { target });
-            let restarted = plan
-                .operations
-                .contains(&UpgradeOperation::InitiateModuleRestart { target })
+            let restarted = local_mcp
+                || plan
+                    .operations
+                    .contains(&UpgradeOperation::InitiateModuleRestart { target })
                 || plan
                     .operations
                     .contains(&UpgradeOperation::StartModule { target });
@@ -711,6 +726,19 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
             super::upgrade_executor::MESSAGE_BUS_STAGE,
             |b| {
                 let result = b.configure_message_bus(target)?;
+                changed = result.0;
+                Ok(result.1)
+            },
+        )?;
+        Ok((changed, detail))
+    }
+    fn install_local_mcp(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        let mut changed = false;
+        let detail = self.stage(
+            Some(target),
+            super::upgrade_executor::LOCAL_MCP_STAGE,
+            |b| {
+                let result = b.install_local_mcp(target)?;
                 changed = result.0;
                 Ok(result.1)
             },

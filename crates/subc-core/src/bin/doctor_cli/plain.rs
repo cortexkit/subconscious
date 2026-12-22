@@ -321,8 +321,20 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
     presentation
 }
 
+/// Puts back a program: the component's own files when the finding names one.
+fn setup_command(component: Option<&str>) -> String {
+    component.map_or_else(
+        || "ck setup".into(),
+        |component| format!("ck setup {component}"),
+    )
+}
+
 /// The `ck setup` name of the component that installs `module`, when setup installs it.
 fn setup_name(module: &str) -> Option<&'static str> {
+    // Service Connections installs the module that runs local MCP servers.
+    if module == "mcp-stdio-adapter" {
+        return Some("plexus");
+    }
     super::setup::Component::ALL
         .into_iter()
         .find(|component| component.module_id() == Some(module))
@@ -384,7 +396,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     }
 
     match (finding.layer, finding.id.as_str()) {
-        (Layer::Install, "install.binary_missing") => P::say(format!("This installation is missing {}", text("binary").unwrap_or("a required program"))).run("ck setup"),
+        (Layer::Install, "install.binary_missing") => P::say(format!("This installation is missing {}", text("binary").unwrap_or("a required program"))).run(setup_command(text("component"))),
+        (Layer::Install, "install.binary_changed") => P::say(format!("{} was changed after it was installed", text("binary").unwrap_or("An installed program"))).run(setup_command(text("component"))),
         (Layer::Install, "install.old_layout") => P::say("Your copy of ck is installed in the old location. The next upgrade can move it").run("ck upgrade"),
         (Layer::Install, "install.signature_invalid") => P::say(format!("The system couldn't verify the signature on {}", text("binary").unwrap_or("an installed program"))).run("ck setup"),
         (Layer::Install, "install.versions") => {

@@ -8,7 +8,7 @@ finished=
 readonly DEFAULT_SUBCONSCIOUS_RELEASE_URL="https://github.com/cortexkit/subconscious/releases/latest/download"
 readonly DEFAULT_AFT_RELEASE_URL="https://github.com/cortexkit/aft/releases/latest/download"
 readonly SUPPORTED_TUPLES=("darwin-arm64" "linux-x64" "linux-arm64" "windows-x64" "windows-arm64")
-readonly SUBCONSCIOUS_BINARIES=("ck" "ck-subc" "ck-subc-mcp" "ck-script-runner-bun" "ck-script-runner-python" "ck-nats-server" "ck-nats-engine" "ck-bus" "ck-menu")
+readonly SUBCONSCIOUS_BINARIES=("ck" "ck-subc" "ck-subc-mcp" "ck-script-runner-bun" "ck-script-runner-python" "ck-nats-server" "ck-nats-engine" "ck-bus" "ck-menu" "ck-mcp-stdio-adapter" "ck-sandbox-launch")
 readonly AFT_BINARIES=("ck-aft")
 
 subconscious_release_url="${CK_SUBCONSCIOUS_RELEASE_URL:-$DEFAULT_SUBCONSCIOUS_RELEASE_URL}"
@@ -192,6 +192,11 @@ check_lane() {
     for tuple in "${SUPPORTED_TUPLES[@]}"; do # nonempty-array: readonly literal tuple list
       os="${tuple%-*}"
       arch="${tuple#*-}"
+      # Limited access for local MCP servers isn't available on Windows, so
+      # its launcher is published only for macOS and Linux.
+      if [[ "$component" == ck-sandbox-launch && "$os" == windows ]]; then
+        continue
+      fi
       check_asset "$component" "$lane" "$release_url" "$os" "$arch"
     done
   done

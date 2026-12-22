@@ -1,9 +1,8 @@
 //! Servers with limited Access, confined by the real sandbox launcher.
 //!
-//! The launcher is this crate's `ckdev-sandbox-launch`, which has the same
-//! entry point as the sandbox crate's own program. Where the kernel can't
-//! confine a process the tests print why and pass; set
-//! `CORTEXKIT_REQUIRE_SANDBOX=1` to make that a failure.
+//! The launcher is this crate's `ck-sandbox-launch`, the program setup installs
+//! beside the adapter. Where the kernel can't confine a process the tests print
+//! why and pass; set `CORTEXKIT_REQUIRE_SANDBOX=1` to make that a failure.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::{
@@ -30,7 +29,7 @@ use subc_client_rs::{
     HandlerOutcome, ModuleHandler,
 };
 
-const LAUNCHER: &str = env!("CARGO_BIN_EXE_ckdev-sandbox-launch");
+const LAUNCHER: &str = env!("CARGO_BIN_EXE_ck-sandbox-launch");
 const LIMITED: [&str; 2] = ["folders_internet", "folders_offline"];
 
 /// Whether this computer can confine a server. Both limited choices need the

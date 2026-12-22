@@ -5,6 +5,7 @@
 - On macOS, "Background items added" and Login Items show CortexKit for both of our entries, not the name of the certificate's holder. Entries that exist already stay as they are.
 - The Linux app menu lists **Alfonso**. On Linux and Windows, setup uses Alfonso's icon when the download includes one and keeps the icon you choose in the app on later installs and updates.
 - The service tells programs whether its module list is complete, so they can tell a module that isn't set up on this computer from one that isn't listed yet.
+- Setup in Alfonso explains each safety level in plain words, with one closing summary instead of a warning box for every sentence. Recovery-key next steps point to Sign-ins & keys, and setup's messages no longer send an app user to a terminal or name raw commands and settings.
 
 ## 0.25.12
 

@@ -465,9 +465,47 @@ fn restart_guard_runs_when_execution_unwinds() {
 #[test]
 fn summary_is_one_plain_line_per_outcome() {
     assert_eq!(
-        [Summary::Created, Summary::Imported, Summary::Kept, Summary::NotNow, Summary::NotSetUp].map(Summary::line).join("\n"),
-        "Recovery key: created\nRecovery key: imported\nRecovery key: kept already\nRecovery key: not now\nRecovery key: not set up",
+        [
+            Summary::Created,
+            Summary::Imported,
+            Summary::Kept,
+            Summary::NotNow,
+            Summary::NotSetUp,
+            Summary::Pending { kept: true },
+            Summary::Pending { kept: false },
+            Summary::Conflict,
+        ]
+        .map(Summary::line)
+        .join("\n"),
+        "Recovery key: created\nRecovery key: imported\nRecovery key: kept already\nRecovery key: not now\nRecovery key: not set up\nRecovery key: kept already\nRecovery key: not set up\nRecovery key: not set up",
     );
+}
+
+#[test]
+fn stream_summary_is_one_actionable_recovery_note() {
+    for (summary, kind, text) in [
+        (Summary::Created, "text", "Recovery key: created"),
+        (Summary::Imported, "text", "Recovery key: imported"),
+        (Summary::Kept, "text", "Recovery key: kept already"),
+        (Summary::NotNow, "recovery_key", APP_NOT_SET_UP),
+        (Summary::NotSetUp, "recovery_key", APP_NOT_SET_UP),
+        (Summary::Pending { kept: true }, "recovery_key", APP_PENDING),
+        (
+            Summary::Pending { kept: false },
+            "recovery_key",
+            APP_PENDING,
+        ),
+        (Summary::Conflict, "recovery_key", APP_CONFLICT),
+    ] {
+        assert_eq!(
+            summary.stream_note(),
+            SetupEvent::StreamNote {
+                kind,
+                line: text.into(),
+                lines: Vec::new(),
+            }
+        );
+    }
 }
 
 #[test]

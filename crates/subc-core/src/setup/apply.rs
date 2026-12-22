@@ -934,7 +934,12 @@ impl SetupBackend {
         }
         emit_with_stream(event, app);
         if let Some(notice) = self.kept_vault_key_notice.take() {
-            super::presentation::important(notice);
+            super::presentation::emit_with_stream(
+                super::presentation::SetupEvent::Notice { line: notice },
+                super::presentation::SetupEvent::Notice {
+                    line: "The vault kept its existing key file. If the vault doesn't start, see the log.".into(),
+                },
+            );
         }
     }
 

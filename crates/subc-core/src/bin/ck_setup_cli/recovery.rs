@@ -19,6 +19,12 @@ const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
 const CONFLICT: &str =
     "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
+const APP_NOT_SET_UP: &str = "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.";
+const APP_CONFLICT: &str =
+    "Your computers keep different recovery keys. Open Sign-ins & keys in Alfonso to see which.";
+const APP_PENDING: &str =
+    "A recovery key change isn't finished yet. Open Sign-ins & keys in Alfonso to see it.";
+const NEEDS_TERMINAL: &str = "Run the recovery key command in a terminal.";
 const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
 const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
 
@@ -155,6 +161,8 @@ enum Summary {
     Kept,
     NotNow,
     NotSetUp,
+    Pending { kept: bool },
+    Conflict,
 }
 
 impl Summary {
@@ -164,7 +172,23 @@ impl Summary {
             Self::Imported => "Recovery key: imported",
             Self::Kept => "Recovery key: kept already",
             Self::NotNow => "Recovery key: not now",
-            Self::NotSetUp => "Recovery key: not set up",
+            Self::NotSetUp | Self::Conflict => "Recovery key: not set up",
+            Self::Pending { kept: true } => "Recovery key: kept already",
+            Self::Pending { kept: false } => "Recovery key: not set up",
+        }
+    }
+
+    fn stream_note(self) -> SetupEvent {
+        let (kind, line) = match self {
+            Self::Created | Self::Imported | Self::Kept => ("text", self.line()),
+            Self::NotNow | Self::NotSetUp => ("recovery_key", APP_NOT_SET_UP),
+            Self::Pending { .. } => ("recovery_key", APP_PENDING),
+            Self::Conflict => ("recovery_key", APP_CONFLICT),
+        };
+        SetupEvent::StreamNote {
+            kind,
+            line: line.into(),
+            lines: Vec::new(),
         }
     }
 }
@@ -350,7 +374,7 @@ fn report<R: Runner>(runner: &mut R, run: impl FnOnce(&mut R) -> io::Result<Exit
 
 fn refusal_message(code: i32) -> Option<&'static str> {
     match code {
-        10 => Some("Run the recovery key command in a terminal."),
+        10 => Some(NEEDS_TERMINAL),
         11 => Some("This computer already keeps a recovery key."),
         15 => Some("That recovery key does not match the key your other computer keeps. Nothing was imported."),
         26 => Some(PENDING),
@@ -390,11 +414,17 @@ impl<'a> Offer<'a> {
     }
 
     pub(super) fn note_only(&self, installed: bool) {
-        Self::summarize(self.status_note(installed));
+        self.summarize(self.status_note(installed));
     }
 
     pub(super) fn note_on_no_changes(&self, installed: bool) {
-        self.session.important(self.status_note(installed).line());
+        let summary = self.status_note(installed);
+        presentation::emit_with_stream(
+            SetupEvent::Notice {
+                line: summary.line().into(),
+            },
+            summary.stream_note(),
+        );
     }
 
     fn status_note(&self, installed: bool) -> Summary {
@@ -446,18 +476,12 @@ impl<'a> Offer<'a> {
             });
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
-            Decision::Create | Decision::CreateLater if self.session.stream().is_some() => {
-                presentation::emit(SetupEvent::StreamNote {
-                    kind: "recovery_key",
-                    line: "Create your recovery key in the app.".into(),
-                });
-                return Ok(());
-            }
+            Decision::Create if self.session.stream().is_some() => Summary::NotSetUp,
             Decision::Create => self.ask_if_healthy(None)?,
             Decision::Import(id) => self.ask_if_healthy(Some(id))?,
             decision => self.report_decision(decision, membership),
         };
-        Self::summarize(summary);
+        self.summarize(summary);
         Ok(())
     }
 
@@ -465,40 +489,45 @@ impl<'a> Offer<'a> {
         match decision {
             Decision::Kept => Summary::Kept,
             Decision::Pending { kept } => {
-                self.session.important(PENDING);
-                if kept {
-                    Summary::Kept
-                } else {
-                    if !self.may_ask {
-                        self.session.important(later_line(membership));
-                    }
-                    Summary::NotSetUp
+                self.important(PENDING);
+                if !kept && !self.may_ask {
+                    self.important(later_line(membership));
                 }
+                Summary::Pending { kept }
             }
             Decision::Conflict => {
-                self.session.important(CONFLICT);
+                self.important(CONFLICT);
                 if !self.may_ask {
-                    self.session.important(IMPORT_LATER);
+                    self.important(IMPORT_LATER);
                 }
-                Summary::NotSetUp
+                Summary::Conflict
             }
             Decision::CreateLater | Decision::ImportLater => {
-                self.session
-                    .important(if decision == Decision::CreateLater {
-                        LATER
-                    } else {
-                        IMPORT_LATER
-                    });
+                self.important(if decision == Decision::CreateLater {
+                    LATER
+                } else {
+                    IMPORT_LATER
+                });
                 Summary::NotSetUp
             }
             Decision::Create | Decision::Import(_) => unreachable!("interactive recovery decision"),
         }
     }
 
-    fn summarize(summary: Summary) {
-        presentation::emit(SetupEvent::SummaryNote {
-            line: summary.line().into(),
-        });
+    fn important(&self, line: &str) {
+        presentation::emit_with_stream(
+            SetupEvent::Notice { line: line.into() },
+            SetupEvent::Log { line: line.into() },
+        );
+    }
+
+    fn summarize(&self, summary: Summary) {
+        presentation::emit_with_stream(
+            SetupEvent::SummaryNote {
+                line: summary.line().into(),
+            },
+            summary.stream_note(),
+        );
     }
 
     fn status(&self) -> Option<Status> {
@@ -564,7 +593,7 @@ impl<'a> Offer<'a> {
         if !self.healthy(STATUS_TIMEOUT) {
             self.session
                 .important("The Credential Vault is not healthy yet.");
-            self.session.important(later_line(if id.is_some() {
+            self.important(later_line(if id.is_some() {
                 Membership::Fleet
             } else {
                 Membership::First
@@ -635,12 +664,12 @@ impl<'a> Offer<'a> {
         };
         self.interrupted = attempt.interrupted;
         if let Some(error) = attempt.restart_error {
-            Self::summarize(attempt.summary);
+            self.summarize(attempt.summary);
             self.session.important(&error);
             return Err(error);
         }
         if attempt.interrupted {
-            Self::summarize(attempt.summary);
+            self.summarize(attempt.summary);
             self.session.important(
                 "Recovery key setup was interrupted. The Credential Vault is running again.",
             );
@@ -693,7 +722,7 @@ impl<'a> Offer<'a> {
         let mut body = "Enter the 24 recovery words from your other computer.";
         loop {
             let Some(words) = stream.recovery_words(body) else {
-                self.session.important(IMPORT_LATER);
+                self.important(IMPORT_LATER);
                 return Ok(Summary::NotNow);
             };
             if words.as_ref().len() > 4096
@@ -723,7 +752,11 @@ impl<'a> Offer<'a> {
             if let Some(error) = attempt.restart_error {
                 if self.interrupted {
                     presentation::log(&error);
-                    stream.error("vault_restart_failed", "Could not start the Credential Vault again. Run \"ck module start claustrum\" to try again.", true);
+                    stream.error(
+                        "vault_restart_failed",
+                        "Could not start the Credential Vault again. See the log, then try again.",
+                        true,
+                    );
                 }
                 return Err(error);
             }
@@ -731,7 +764,8 @@ impl<'a> Offer<'a> {
                 return Err("Recovery key setup was interrupted.".into());
             }
             match refused {
-                Some(10 | 11 | 26) | None => return Ok(attempt.summary),
+                Some(26) => return Ok(Summary::Pending { kept: false }),
+                Some(10 | 11) | None => return Ok(attempt.summary),
                 Some(_) => body = "The recovery words couldn't be imported. Check them and try again, or skip this step.",
             }
         }
@@ -859,7 +893,11 @@ impl Runner for StreamRunner<'_, '_> {
     }
 
     fn notice(&mut self, line: &str) {
-        self.offer.session.important(line);
+        if [NEEDS_TERMINAL, PENDING, CONFLICT].contains(&line) {
+            presentation::log(line);
+        } else {
+            self.offer.session.important(line);
+        }
     }
 }
 

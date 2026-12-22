@@ -1744,7 +1744,12 @@ pub fn configure_component(
     if let Some(change) = &plan.change {
         config::apply_recorded(change, inventory)?;
         if let Some(notice) = plan.removed_key_notice {
-            super::presentation::important(notice);
+            super::presentation::emit_with_stream(
+                super::presentation::SetupEvent::Notice { line: notice },
+                super::presentation::SetupEvent::Notice {
+                    line: "Removed a saved vault key location that pointed to a missing file inside the vault's data folder.".into(),
+                },
+            );
         }
         let configured = component.module_id().unwrap_or(component.label());
         println!(

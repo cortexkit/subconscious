@@ -113,7 +113,12 @@ pub enum SetupEvent {
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
     /// A follow-up that the stream reader can offer as an action.
-    StreamNote { kind: &'static str, line: String },
+    StreamNote {
+        kind: &'static str,
+        line: String,
+        /// Further sentences under the note. The terminal and the log don't show them.
+        lines: Vec<String>,
+    },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
     Log { line: String },
     /// The person declined an existing setup question.

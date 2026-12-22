@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
-use ck_ui::setup::Question;
+use ck_ui::setup::{Question, SafetyChoice, SafetyStatus, SAFETY_QUESTION};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
@@ -20,20 +20,18 @@ const BAD_COMMAND: &str = "That command is not valid for the current setup step.
 const CANNOT_STOP: &str = "This run can't be stopped from the stream.";
 
 /// Copy and actions shared with the terminal question, plus its stream metadata.
-pub struct StreamQuestion<'a> {
+pub struct StreamQuestion {
     pub kind: &'static str,
     pub leave: &'static str,
     pub danger: Option<usize>,
-    pub details: &'a [Vec<String>],
 }
 
-impl StreamQuestion<'_> {
+impl StreamQuestion {
     pub fn new(kind: &'static str, leave: &'static str) -> Self {
         Self {
             kind,
             leave,
             danger: None,
-            details: &[],
         }
     }
 }
@@ -244,22 +242,23 @@ impl SetupStream {
             .handle(SetupEvent::Notice { line: line.into() }, None);
     }
 
-    pub fn ask(&self, question: Question, meta: StreamQuestion<'_>) -> Option<usize> {
+    pub fn ask(&self, question: Question, meta: StreamQuestion) -> Option<usize> {
         self.try_ask(question, meta).ok().flatten()
     }
 
     /// Asks over the stream, reporting a closed stream separately from an explicit leave answer.
-    pub fn try_ask(
-        &self,
-        question: Question,
-        meta: StreamQuestion<'_>,
-    ) -> io::Result<Option<usize>> {
-        let choices = question.choices.iter().enumerate().map(|(index, label)| {
-            json!({
-                "label": plain(label, 80), "detail": meta.details.get(index).map_or_else(Vec::new, |detail| sentences(detail)),
-                "tone": (meta.danger == Some(index)).then_some("danger"),
+    pub fn try_ask(&self, question: Question, meta: StreamQuestion) -> io::Result<Option<usize>> {
+        let choices = question
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                json!({
+                    "label": plain(label, 80), "detail": [],
+                    "tone": (meta.danger == Some(index)).then_some("danger"),
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         match self.wait("question", Expected::Choice(choices.len()), json!({
             "kind": meta.kind, "title": plain(&question.title, 80), "body": sentences(&question.body),
             "choices": choices, "selected": question.selected, "leave": meta.leave,
@@ -267,6 +266,65 @@ impl SetupStream {
             Some(Reply::Choice(index)) => Ok(Some(index)),
             Some(Reply::Leave) => Ok(None),
             _ => Err(io::Error::other("the setup stream closed before receiving an answer")),
+        }
+    }
+
+    /// Ask for the safety level with the content of the terminal's page. `detail` stays short,
+    /// because a reader without the other members shows all of it to the person at once.
+    /// Reports a closed stream like [`try_ask`](Self::try_ask).
+    pub fn try_ask_safety(
+        &self,
+        choices: &[SafetyChoice],
+        selected: usize,
+        status: SafetyStatus,
+    ) -> io::Result<Option<usize>> {
+        let rows = choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                let now = match status {
+                    SafetyStatus::Current(current) if current == index => Some("current"),
+                    SafetyStatus::Custom { nearest } if nearest == Some(index) => Some("closest"),
+                    _ => None,
+                };
+                let points = choice
+                    .highlight_groups(usize::MAX)
+                    .map(|(name, lines)| {
+                        json!({
+                            "name": plain(name, 80),
+                            "lines": lines.iter().map(|line| plain(line, 500)).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "label": plain(&choice.label, 80), "tone": null,
+                    "detail": sentences(&[choice.sentence.clone(), choice.summary()]),
+                    "recommended": choice.recommended, "now": now,
+                    "points": points, "every_setting": sentences(&choice.details),
+                })
+            })
+            .collect::<Vec<_>>();
+        let body = [
+            SAFETY_QUESTION.to_string(),
+            format!(
+                "Now: {}. You can change this later in Settings.",
+                status.now(choices)
+            ),
+        ];
+        match self.wait(
+            "question",
+            Expected::Choice(rows.len()),
+            json!({
+                "kind": "safety_level", "title": "Safety level", "body": sentences(&body),
+                "choices": rows, "selected": selected.min(choices.len().saturating_sub(1)),
+                "leave": "Keep current settings",
+            }),
+        ) {
+            Some(Reply::Choice(index)) => Ok(Some(index)),
+            Some(Reply::Leave) => Ok(None),
+            _ => Err(io::Error::other(
+                "the setup stream closed before receiving an answer",
+            )),
         }
     }
 
@@ -623,8 +681,8 @@ impl State {
             SetupEvent::Prompt { sentence } => self.event("prompt", json!({"sentence": plain(&sentence, 500)})),
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
             SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
-            SetupEvent::SummaryNote { line } => self.note("text", &line),
-            SetupEvent::StreamNote { kind, line } => self.note(kind, &line),
+            SetupEvent::SummaryNote { line } => self.note("text", &line, &[]),
+            SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines),
             SetupEvent::Log { .. } => {},
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::Summary { settings_path } => self.event("summary", json!({
@@ -633,11 +691,12 @@ impl State {
         }
     }
 
-    fn note(&mut self, kind: &'static str, line: &str) {
-        self.event(
-            "summary_note",
-            json!({"kind": kind, "text": plain(line, 500)}),
-        );
+    fn note(&mut self, kind: &'static str, line: &str, lines: &[String]) {
+        let mut note = json!({"kind": kind, "text": plain(line, 500)});
+        if !lines.is_empty() {
+            note["lines"] = json!(sentences(lines));
+        }
+        self.event("summary_note", note);
     }
 
     fn part(
@@ -775,6 +834,119 @@ mod tests {
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
             .collect();
         (pending.reply, events)
+    }
+
+    fn safety_choices() -> Vec<SafetyChoice> {
+        let highlight =
+            |module_id: &str, heading: &str, line: &str| ck_ui::setup::SafetyHighlight {
+                module_id: module_id.into(),
+                heading: heading.into(),
+                line: line.into(),
+            };
+        vec![
+            SafetyChoice {
+                label: "Open".into(),
+                sentence: "Almost nothing asks you.".into(),
+                recommended: false,
+                highlights: vec![highlight(
+                    "daemon",
+                    "Daemon",
+                    "Settings changes apply without asking",
+                )],
+                changed_settings: 1,
+                details: vec![
+                    "Daemon /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking".into(),
+                ],
+            },
+            SafetyChoice {
+                label: "Balanced".into(),
+                sentence: "Widening what Fonsos can do asks you.".into(),
+                recommended: true,
+                highlights: vec![
+                    highlight(
+                        "daemon",
+                        "Daemon",
+                        "A settings change that loosens a rule asks you",
+                    ),
+                    highlight("aft", "Agent Foundational Toolkit", "GitHub access stays read-only"),
+                ],
+                changed_settings: 2,
+                details: vec![
+                    "Daemon /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you".into(),
+                    "Agent Foundational Toolkit /github/shim: false → true — GitHub access stays read-only".into(),
+                ],
+            },
+        ]
+    }
+
+    fn captured_safety_question(status: SafetyStatus) -> Value {
+        let out = Capture::default();
+        let stream = SetupStream::new(out.clone(), None, false, false);
+        stream.start(None);
+        stream.read_commands(io::empty(), false, |_| unreachable!());
+        assert!(stream.try_ask_safety(&safety_choices(), 1, status).is_err());
+        let out = out.0.lock().unwrap();
+        let lines = out.as_slice().lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        serde_json::from_str(lines[1].as_ref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn setup_stream_safety_question_has_plain_copy_and_all_setting_details_separately() {
+        for (status, body_now, open_now, balanced_now) in [
+            (SafetyStatus::Current(0), "Open", Some("current"), None),
+            (
+                SafetyStatus::Custom { nearest: Some(1) },
+                "Custom, closest to Balanced",
+                None,
+                Some("closest"),
+            ),
+            (SafetyStatus::Custom { nearest: None }, "Custom", None, None),
+        ] {
+            assert_eq!(
+                captured_safety_question(status),
+                json!({
+                    "schema": "ck.setup.event/v1", "seq": 2, "type": "question", "id": 1,
+                    "kind": "safety_level", "title": "Safety level",
+                    "body": [
+                        "How careful should CortexKit be on this computer?",
+                        format!("Now: {body_now}. You can change this later in Settings."),
+                    ],
+                    "selected": 1, "leave": "Keep current settings",
+                    "choices": [
+                        {
+                            "label": "Open", "tone": null,
+                            "detail": ["Almost nothing asks you.", "Applying Open changes 1 setting here."],
+                            "recommended": false, "now": open_now,
+                            "points": [{"name":"Daemon", "lines":["Settings changes apply without asking"]}],
+                            "every_setting": ["Daemon /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking"],
+                        },
+                        {
+                            "label": "Balanced", "tone": null,
+                            "detail": ["Widening what Fonsos can do asks you.", "Applying Balanced changes 2 settings here."],
+                            "recommended": true, "now": balanced_now,
+                            "points": [
+                                {"name":"Daemon", "lines":["A settings change that loosens a rule asks you"]},
+                                {"name":"Agent Foundational Toolkit", "lines":["GitHub access stays read-only"]},
+                            ],
+                            "every_setting": [
+                                "Daemon /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you",
+                                "Agent Foundational Toolkit /github/shim: false → true — GitHub access stays read-only",
+                            ],
+                        },
+                    ],
+                })
+            );
+        }
+        let question = captured_safety_question(SafetyStatus::Custom { nearest: None });
+        for choice in question["choices"].as_array().unwrap() {
+            for detail in choice["detail"].as_array().unwrap() {
+                let detail = detail.as_str().unwrap();
+                assert!(!detail.contains('/'));
+                assert!(!detail.contains('→'));
+                assert!(!detail.contains("prompt_loosening"));
+            }
+        }
     }
 
     #[test]

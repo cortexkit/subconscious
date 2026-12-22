@@ -13,8 +13,10 @@ mod safety;
 
 pub use checklist::{Checklist, ChecklistRow};
 pub use run::{Input, SetupScreen, TerminalInput};
-pub use safety::{ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus};
-pub(crate) use safety::{SafetyQuestion, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN};
+pub use safety::{
+    ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus, SAFETY_QUESTION,
+};
+pub(crate) use safety::{SafetyQuestion, PREVIEW_LIMIT, SENTENCE_COLUMN};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 

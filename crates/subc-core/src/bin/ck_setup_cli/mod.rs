@@ -272,7 +272,11 @@ async fn run_setup(
     if checks_program_files {
         for outcome in &plan.outcomes {
             if let setup::PlanOutcome::SetupNote { message } = outcome {
-                session.important(message);
+                if stream.is_some() {
+                    presentation::log(message);
+                } else {
+                    session.important(message);
+                }
             }
         }
         if plan.mutation_count() == 0 {
@@ -676,15 +680,28 @@ fn choice_preflight_error(
     error: String,
 ) -> CkError {
     use setup::SetupBackend;
-    if let Some((code, retry)) = match error.as_str() {
-        SetupBackend::CHOICE_NOT_INSTALLED => Some(("not_installed", false)),
-        SetupBackend::CHOICE_DAEMON_DOWN => Some(("daemon_not_running", true)),
-        SetupBackend::CHOICE_NEEDS_REPAIR => Some(("needs_repair", false)),
+    if let Some((code, retry, sentence)) = match error.as_str() {
+        SetupBackend::CHOICE_NOT_INSTALLED => Some((
+            "not_installed",
+            false,
+            "CortexKit isn't set up yet. Finish setup, then choose modules again.",
+        )),
+        SetupBackend::CHOICE_DAEMON_DOWN => Some((
+            "daemon_not_running",
+            true,
+            "The CortexKit service isn't running. Start it, then try again.",
+        )),
+        SetupBackend::CHOICE_NEEDS_REPAIR => Some((
+            "needs_repair",
+            false,
+            "CortexKit needs repair. Use Repair with setup, then try again.",
+        )),
         _ => None,
     } {
         if let Some(stream) = stream {
             stream.start(None);
-            stream.error(code, &error, retry);
+            setup::presentation::log(error);
+            stream.error(code, sentence, retry);
         } else {
             return CkError::Message(error);
         }
@@ -769,6 +786,7 @@ async fn join_summary(
         setup::presentation::emit(setup::presentation::SetupEvent::StreamNote {
             kind: "join_computers",
             line: "Join your other computers in the app.".into(),
+            lines: Vec::new(),
         });
         return;
     }

@@ -837,7 +837,7 @@ older `ck` without the stream.
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
-| `summary_note` | `kind` and `text`. Kinds are `recovery_key` (create the key in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). Show unknown kinds as text. |
+| `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. |
@@ -847,9 +847,19 @@ older `ck` without the stream.
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `search_unavailable` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
-question; only choice indexes say which answers were picked. Titles and choice
+question; only choice indexes say which answers were picked. Except for the
+opt-in `every_setting` diagnostics, the stream's texts are written for a person
+in the app and name no command, flag, raw setting or terminal. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
+
+Each `safety_level` choice also has `recommended` (whether Balanced is the
+recommended level), `now` (`"current"` for an exact match, `"closest"` for the
+closest level to custom settings, or null), `points`, and `every_setting`.
+`points` groups the level's plain-language highlights as objects with a module
+`name` and an array of `lines`. `every_setting` is the complete, opt-in raw
+settings detail for a reader that offers a technical view; `detail` remains the
+short level sentence and change count for readers without that view.
 
 The `components` question is a checklist. Each choice has `component` (the part
 identifier), `installed` (whether the part is installed), `ticked` (the starting
@@ -869,9 +879,9 @@ the question was open; nothing was applied; retry with a new plan),
 `choice_refused` (a checklist answer omitted a locked or required part; the
 sentence names the parts, `retry` is false, and setup asks again with a new `id`
 and the original starting ticks),
-`not_installed` (run `ck setup` first; `retry` is false),
-`daemon_not_running` (start the daemon and try again; `retry` is true),
-`needs_repair` (run `ck setup` to repair the installation; `retry` is false), and
+`not_installed` (finish setup first; `retry` is false),
+`daemon_not_running` (start CortexKit and try again; `retry` is true),
+`needs_repair` (use Repair with setup; `retry` is false), and
 `vault_restart_failed` (setup could not restart the Credential Vault after
 an interrupted recovery-word import). Show unknown codes using
 their `sentence` and `retry` fields. Setup keeps the same install lock behavior

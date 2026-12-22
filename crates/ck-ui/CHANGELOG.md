@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.42
+
+- Setup's safety page shows the current or closest level and how many settings each level changes, so the app and the numbered prompt can share the same plain explanations.
+
 ## 0.9.41
 
 - Name each person's seat on a shared plan apart: the hidden name is made from the account and the person together, and a row without an email adds ", person" and four hex digits. Rows without `personId` keep their names.

@@ -849,8 +849,24 @@ impl SetupBackend {
             Ok(true) => {
                 crate::cli_output::println!("  installed the programs for local MCP servers")
             }
-            Ok(false) => presentation::important(local_mcp::OWN_ENTRY_NOTE),
-            Err(reason) => presentation::important(local_mcp::failure_note(&reason)),
+            Ok(false) => presentation::emit_with_stream(
+                presentation::SetupEvent::Notice {
+                    line: local_mcp::OWN_ENTRY_NOTE.into(),
+                },
+                presentation::SetupEvent::Notice {
+                    line: "Local MCP servers: your existing adapter was left unchanged.".into(),
+                },
+            ),
+            Err(reason) => {
+                let line = local_mcp::failure_note(&reason);
+                presentation::emit_with_stream(
+                    presentation::SetupEvent::Notice { line },
+                    presentation::SetupEvent::Notice {
+                        line: "Local MCP servers couldn't be added. See the log, then try again."
+                            .into(),
+                    },
+                );
+            }
         }
     }
 

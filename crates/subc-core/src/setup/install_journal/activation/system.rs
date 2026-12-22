@@ -267,7 +267,10 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
             runtime::RuntimePlatform::Macos if !observed.live => {
                 let definition = self.paths.definition.to_string_lossy();
                 let quoted = format!("'{}'", definition.replace('\'', "'\"'\"'"));
-                crate::setup::messages::warning(format!("{label} was left stopped rather than starting it by re-registering. To register and start it when ready, run `launchctl bootstrap gui/$(id -u) {quoted}`."));
+                crate::setup::messages::warning_with_stream(
+                    format!("{label} was left stopped rather than starting it by re-registering. To register and start it when ready, run `launchctl bootstrap gui/$(id -u) {quoted}`."),
+                    format!("{label} was left stopped. See the log for details."),
+                );
                 Ok(())
             }
             runtime::RuntimePlatform::Macos => Err(format!(

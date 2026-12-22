@@ -28,6 +28,21 @@ pub(super) fn warning(line: String) {
     emit(line, |line| eprintln!("warning: {line}"));
 }
 
+pub(super) fn warning_with_stream(line: String, app: String) {
+    if crate::setup::presentation::is_listening() {
+        crate::setup::presentation::emit_with_stream(
+            crate::setup::presentation::SetupEvent::Notice {
+                line: format!("warning: {line}"),
+            },
+            crate::setup::presentation::SetupEvent::Notice {
+                line: format!("warning: {app}"),
+            },
+        );
+        return;
+    }
+    warning(line);
+}
+
 pub(super) fn notice(line: String) {
     emit(line, |line| crate::cli_output::println!("{line}"));
 }

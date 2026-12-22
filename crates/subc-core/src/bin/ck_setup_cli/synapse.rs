@@ -138,7 +138,7 @@ fn show_unavailable(session: &SetupSession, may_ask: bool, reason: &str) {
     }
 }
 
-fn ask(session: &SetupSession, question: Question, meta: StreamQuestion<'_>) -> Option<usize> {
+fn ask(session: &SetupSession, question: Question, meta: StreamQuestion) -> Option<usize> {
     if let Some(stream) = session.stream() {
         return stream.ask(question, meta);
     }

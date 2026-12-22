@@ -1,5 +1,10 @@
 use super::*;
 
+use std::{
+    io::{self, Write},
+    sync::{Arc, Mutex},
+};
+
 fn row(module: &str, path: &str, old: Value, target: Value, matched: &[SafetyLevel]) -> Value {
     json!({
         "module_id": module,
@@ -66,6 +71,121 @@ fn safety_marker_is_requested_only_for_answered_outcomes() {
         };
         assert_eq!(outcome.answered(), reason != Some(Reason::Failed));
     }
+}
+
+#[test]
+fn safety_stream_closing_note_covers_every_outcome_without_repeating_warning_boxes() {
+    for (outcome, text, lines) in [
+        (
+            Outcome::applied(SafetyLevel::Balanced, true),
+            "Safety level: Balanced. You can change it later in Settings.",
+            vec!["Fonsos work freely in their own projects.".into()],
+        ),
+        (
+            Outcome::applied(SafetyLevel::Balanced, false),
+            "Safety level: Balanced. You can change it later in Settings.",
+            vec!["Fonsos work freely in their own projects.".into()],
+        ),
+        (
+            Outcome::from_error(
+                SafetyLevel::Careful,
+                &CkError::Rejected {
+                    code: Some("approval_declined".into()),
+                    message: "declined".into(),
+                },
+                false,
+            ),
+            "The safety level wasn't set, because the check was declined. You can choose one later in Settings.",
+            Vec::new(),
+        ),
+        (
+            Outcome::from_error(
+                SafetyLevel::Careful,
+                &CkError::Rejected {
+                    code: Some("approval_surface_unavailable".into()),
+                    message: "unavailable".into(),
+                },
+                false,
+            ),
+            "The safety level couldn't be set. You can choose one later in Settings.",
+            Vec::new(),
+        ),
+        (
+            Outcome::failed(SafetyLevel::Careful, Some(false)),
+            "The safety level couldn't be set. You can choose one later in Settings.",
+            Vec::new(),
+        ),
+    ] {
+        let event = outcome.app_note(vec!["Fonsos work freely in their own projects.".into()]);
+        assert_eq!(
+            event,
+            SetupEvent::StreamNote {
+                kind: "safety_level",
+                line: text.into(),
+                lines,
+            }
+        );
+    }
+}
+
+#[derive(Clone, Default)]
+struct StreamCapture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for StreamCapture {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn safety_stream_reasks_with_one_plain_notice_when_settings_change() {
+    let out = StreamCapture::default();
+    let stream = setup::presentation::SetupStream::new(out.clone(), None, false, false);
+    stream.start(None);
+    stream.read_commands(io::empty(), false, |_| unreachable!());
+    let session = SetupSession::Stream(stream.clone());
+    let choices = [SafetyChoice {
+        label: "Balanced".into(),
+        sentence: "Widening what Fonsos can do asks you.".into(),
+        recommended: true,
+        highlights: Vec::new(),
+        changed_settings: 0,
+        details: Vec::new(),
+    }];
+    let mut asked = false;
+    for _ in 0..2 {
+        assert!(matches!(
+            stream_safety_pick(
+                &session,
+                &stream,
+                &mut asked,
+                &choices,
+                0,
+                SafetyStatus::Custom { nearest: None },
+            ),
+            Pick::Unavailable
+        ));
+    }
+    let events = String::from_utf8(out.0.lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["start", "question", "notice", "question"]
+    );
+    assert_eq!(events[2]["text"], SAFETY_REASK);
+    assert_eq!(events[1]["id"], 1);
+    assert_eq!(events[3]["id"], 2);
+    assert_eq!(events[1]["choices"], events[3]["choices"]);
 }
 
 #[test]

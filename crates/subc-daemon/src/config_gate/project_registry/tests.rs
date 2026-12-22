@@ -637,7 +637,7 @@ async fn registry_layer_path_safety_refusals_stay_per_project() {
             match name {
                 "linked-root" => assert_eq!(
                     error.detail,
-                    "root open refused: input leaf is a symlink or reparse point"
+                    "root open refused: the input path, or a folder in it, is a symlink or reparse point"
                 ),
                 "linked-component" | "linked-leaf" => {
                     assert_eq!(error.detail, "entry is a symlink or reparse point")

@@ -14,7 +14,9 @@ impl std::fmt::Display for OpenRegularError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "input open failed: {error}"),
-            Self::Symlink => f.write_str("input leaf is a symlink or reparse point"),
+            Self::Symlink => {
+                f.write_str("the input path, or a folder in it, is a symlink or reparse point")
+            }
             Self::NotRegularFile => f.write_str("input handle is not a regular file"),
         }
     }

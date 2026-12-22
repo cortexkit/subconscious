@@ -18,17 +18,47 @@ function nameMatches(bytes: Uint8Array, offset: number, length: number, name: Ui
   return length === name.length && name.every((byte, i) => bytes[offset + i] === byte);
 }
 
-function uniqueRootMember(zip: ArrayBuffer, binary: string) {
-  const view = new DataView(zip);
+const MAX_CENTRAL_BYTES = 1024 * 1024;
+
+/** Random access to a ZIP. Ranges are end-exclusive and member payloads stream. */
+export interface ZipMemberSource {
+  size: number;
+  read(start: number, end: number): Promise<Uint8Array>;
+  stream(start: number, end: number): Promise<ReadableStream<Uint8Array>>;
+}
+
+interface LocatedMember {
+  source: ZipMemberSource;
+  start: number;
+  stop: number;
+  method: number;
+  size: number;
+}
+
+function dataView(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+async function readExact(source: ZipMemberSource, start: number, end: number): Promise<Uint8Array> {
+  const bytes = await source.read(start, end);
+  if (bytes.byteLength !== end - start) throw new Error("short ZIP range");
+  return bytes;
+}
+
+async function uniqueRootMember(source: ZipMemberSource, binary: string): Promise<LocatedMember | undefined> {
+  if (!Number.isSafeInteger(source.size) || source.size < END_BYTES) return;
+  const tailStart = Math.max(0, source.size - END_BYTES - MAX_COMMENT_BYTES);
+  const tail = await readExact(source, tailStart, source.size);
+  const view = dataView(tail);
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
-  const bytes = new Uint8Array(zip);
   const name = new TextEncoder().encode(binary);
 
   // The end record follows the central directory and may have a ZIP comment.
-  let end = bytes.length - END_BYTES;
+  let end = tail.length - END_BYTES;
   const earliest = Math.max(0, end - MAX_COMMENT_BYTES);
-  while (end >= earliest && (u32(end) !== END_SIGNATURE || end + END_BYTES + u16(end + 20) !== bytes.length)) {
+  while (end >= earliest &&
+      (u32(end) !== END_SIGNATURE || tailStart + end + END_BYTES + u16(end + 20) !== source.size)) {
     end--;
   }
   if (end < earliest || u16(end + 4) !== 0 || u16(end + 6) !== 0) return;
@@ -36,33 +66,41 @@ function uniqueRootMember(zip: ArrayBuffer, binary: string) {
   if (count === 0 || count === 0xffff || u16(end + 8) !== count) return;
 
   const central = u32(end + 16);
-  if (central < LOCAL_BYTES || central + u32(end + 12) !== end) return;
+  const centralSize = u32(end + 12);
+  const absoluteEnd = tailStart + end;
+  // The cap bounds memory even for an adversarial directory. Such a ZIP still
+  // gets its archive digest; only the optional executable digest is omitted.
+  if (central < LOCAL_BYTES || centralSize > MAX_CENTRAL_BYTES || central + centralSize !== absoluteEnd) return;
+  const directory = await readExact(source, central, absoluteEnd);
+  const directoryView = dataView(directory);
+  const d16 = (at: number) => directoryView.getUint16(at, true);
+  const d32 = (at: number) => directoryView.getUint32(at, true);
   let match: number | undefined;
   const localOffsets: number[] = [];
-  let at = central;
+  let at = 0;
   // Use the raw directory records so readers that coalesce duplicate names
   // cannot make an ambiguous ZIP look like it has a single match.
   for (let i = 0; i < count; i++) {
-    if (at + CENTRAL_BYTES > end || u32(at) !== CENTRAL_SIGNATURE || u16(at + 34) !== 0) return;
-    const nameSize = u16(at + 28);
-    const next = at + CENTRAL_BYTES + nameSize + u16(at + 30) + u16(at + 32);
-    const local = u32(at + 42);
-    if (next > end || local + LOCAL_BYTES > central) return;
+    if (at + CENTRAL_BYTES > directory.length || d32(at) !== CENTRAL_SIGNATURE || d16(at + 34) !== 0) return;
+    const nameSize = d16(at + 28);
+    const next = at + CENTRAL_BYTES + nameSize + d16(at + 30) + d16(at + 32);
+    const local = d32(at + 42);
+    if (next > directory.length || local + LOCAL_BYTES > central) return;
     localOffsets.push(local);
-    if (nameMatches(bytes, at + CENTRAL_BYTES, nameSize, name)) {
+    if (nameMatches(directory, at + CENTRAL_BYTES, nameSize, name)) {
       if (match !== undefined) return;
       match = at;
     }
     at = next;
   }
-  if (at !== end || match === undefined) return;
+  if (at !== directory.length || match === undefined) return;
 
-  const flags = u16(match + 8);
-  const method = u16(match + 10);
-  const crc = u32(match + 16);
-  const compressedSize = u32(match + 20);
-  const size = u32(match + 24);
-  const local = u32(match + 42);
+  const flags = d16(match + 8);
+  const method = d16(match + 10);
+  const crc = d32(match + 16);
+  const compressedSize = d32(match + 20);
+  const size = d32(match + 24);
+  const local = d32(match + 42);
   if ((flags & ~SUPPORTED_FLAGS) !== 0 ||
       (method !== STORED && method !== DEFLATED) || (method === STORED && size !== compressedSize)) return;
 
@@ -74,44 +112,48 @@ function uniqueRootMember(zip: ArrayBuffer, binary: string) {
     if (offset > local) limit = Math.min(limit, offset);
     if (offset === local) offsetsAtMatch++;
   }
-  if (offsetsAtMatch !== 1 || u32(local) !== LOCAL_SIGNATURE || u16(local + 6) !== flags ||
-      u16(local + 8) !== method || !nameMatches(bytes, local + LOCAL_BYTES, u16(local + 26), name)) return;
-  const start = local + LOCAL_BYTES + name.length + u16(local + 28);
+  const localBytes = await readExact(source, local, local + LOCAL_BYTES);
+  const localView = dataView(localBytes);
+  const l16 = (offset: number) => localView.getUint16(offset, true);
+  const l32 = (offset: number) => localView.getUint32(offset, true);
+  if (offsetsAtMatch !== 1 || l32(0) !== LOCAL_SIGNATURE || l16(6) !== flags ||
+      l16(8) !== method || l16(26) !== name.length) return;
+  const localName = await readExact(source, local + LOCAL_BYTES, local + LOCAL_BYTES + name.length);
+  if (!nameMatches(localName, 0, localName.length, name)) return;
+  const start = local + LOCAL_BYTES + name.length + l16(28);
   const stop = start + compressedSize;
   if (stop > limit) return;
   if ((flags & HAS_DESCRIPTOR) !== 0) {
-    let descriptor = stop;
-    if (limit - descriptor === 16 && u32(descriptor) === DESCRIPTOR_SIGNATURE) descriptor += 4;
-    if (limit - descriptor !== 12 || u32(descriptor) !== crc ||
-        u32(descriptor + 4) !== compressedSize || u32(descriptor + 8) !== size) return;
-  } else if (stop !== limit || u32(local + 14) !== crc ||
-      u32(local + 18) !== compressedSize || u32(local + 22) !== size) {
+    const available = limit - stop;
+    if (available < 12) return;
+    const descriptorBytes = await readExact(source, stop, stop + Math.min(16, available));
+    const descriptorView = dataView(descriptorBytes);
+    let descriptor = 0;
+    if (available === 16 && descriptorView.getUint32(0, true) === DESCRIPTOR_SIGNATURE) descriptor = 4;
+    if (available - descriptor !== 12 || descriptorView.getUint32(descriptor, true) !== crc ||
+        descriptorView.getUint32(descriptor + 4, true) !== compressedSize ||
+        descriptorView.getUint32(descriptor + 8, true) !== size) return;
+  } else if (stop !== limit || l32(14) !== crc || l32(18) !== compressedSize || l32(22) !== size) {
     return;
   }
-  return { bytes: bytes.subarray(start, stop), method, size };
+  return { source, start, stop, method, size };
 }
 
-/** Hash the uniquely named root member of a single-disk ZIP, without buffering its output. */
-export async function zipMemberSha256(zip: ArrayBuffer, binary: string): Promise<string | undefined> {
-  const member = uniqueRootMember(zip, binary);
-  if (!member) return;
+/** The absence of a digest can be a valid ZIP shape or a transient read failure. */
+export interface ZipMemberDigest {
+  sha256?: string;
+  complete: boolean;
+}
 
+/** Inspect the uniquely named root member without buffering its output. */
+export async function zipMemberDigestFromSource(source: ZipMemberSource, binary: string): Promise<ZipMemberDigest> {
   try {
-    let offset = 0;
-    const source = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (offset === member.bytes.length) {
-          controller.close();
-          return;
-        }
-        const end = Math.min(offset + CHUNK_BYTES, member.bytes.length);
-        controller.enqueue(member.bytes.subarray(offset, end));
-        offset = end;
-      },
-    });
+    const member = await uniqueRootMember(source, binary);
+    if (!member) return { complete: true };
+    const compressed = await member.source.stream(member.start, member.stop);
     const payload = member.method === DEFLATED
-      ? source.pipeThrough(new DecompressionStream("deflate-raw"))
-      : source;
+      ? compressed.pipeThrough(new DecompressionStream("deflate-raw"))
+      : compressed;
     let remaining = member.size;
     const checkSize = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
@@ -125,9 +167,37 @@ export async function zipMemberSha256(zip: ArrayBuffer, binary: string): Promise
     });
     const digest = new crypto.DigestStream("SHA-256");
     const [sum] = await Promise.all([digest.digest, payload.pipeThrough(checkSize).pipeTo(digest)]);
-    return bytesToHex(new Uint8Array(sum));
+    return { sha256: bytesToHex(new Uint8Array(sum)), complete: true };
   } catch {
     // Unreadable member payloads do not get a digest; the archive digest still applies.
-    return undefined;
+    return { complete: false };
   }
+}
+
+export async function zipMemberSha256FromSource(source: ZipMemberSource, binary: string): Promise<string | undefined> {
+  return (await zipMemberDigestFromSource(source, binary)).sha256;
+}
+
+/** Buffered adapter retained for callers and fixtures that already hold a ZIP. */
+export function zipMemberSha256(zip: ArrayBuffer, binary: string): Promise<string | undefined> {
+  const bytes = new Uint8Array(zip);
+  const source: ZipMemberSource = {
+    size: bytes.byteLength,
+    read: async (start, end) => bytes.subarray(start, end),
+    stream: async (start, end) => {
+      let offset = start;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset === end) {
+            controller.close();
+            return;
+          }
+          const next = Math.min(offset + CHUNK_BYTES, end);
+          controller.enqueue(bytes.subarray(offset, next));
+          offset = next;
+        },
+      });
+    },
+  };
+  return zipMemberSha256FromSource(source, binary);
 }

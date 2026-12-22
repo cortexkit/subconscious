@@ -77,6 +77,9 @@ export interface GitHubAsset {
   name: string;
   browser_download_url: string;
   size: number;
+  id?: number;
+  updated_at?: string;
+  digest?: string | null;
 }
 
 export interface GitHubRelease {
@@ -99,12 +102,19 @@ export async function githubApi(env: Env, fetchFn: FetchFn, url: string): Promis
   });
 }
 
-export async function githubDownload(env: Env, fetchFn: FetchFn, url: string): Promise<Response> {
+export async function githubDownload(
+  env: Env,
+  fetchFn: FetchFn,
+  url: string,
+  range?: { start: number; end: number },
+): Promise<Response> {
   const token = await getInstallationToken(env, fetchFn);
   return fetchFn(url, {
     headers: {
       Authorization: `Bearer ${token}`,
       "User-Agent": USER_AGENT,
+      // Ranges are end-exclusive internally and end-inclusive on HTTP.
+      ...(range ? { Range: `bytes=${range.start}-${range.end - 1}` } : {}),
     },
   });
 }

@@ -31,6 +31,20 @@ export async function sha256Hex(data: BufferSource): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+/** Hash an archive as it arrives, retaining only the digest and its byte count. */
+export async function sha256HexStream(stream: ReadableStream<Uint8Array>): Promise<{ sha256: string; bytes: number }> {
+  let bytes = 0;
+  const count = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  });
+  const digest = new crypto.DigestStream("SHA-256");
+  const [sum] = await Promise.all([digest.digest, stream.pipeThrough(count).pipeTo(digest)]);
+  return { sha256: bytesToHex(new Uint8Array(sum)), bytes };
+}
+
 export function platformKey(os: string, arch: string): string {
   return `${os}-${arch}`;
 }

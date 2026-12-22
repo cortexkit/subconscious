@@ -109,11 +109,12 @@ export interface ComponentEntry {
 export type ComponentResult =
   | { kind: "ok"; entry: ComponentEntry }
   | { kind: "absent" }
-  | { kind: "refused" };
+  | { kind: "refused" }
+  | { kind: "deferred" };
 
 /**
- * A refused component keeps its previous good entry; a component with no
- * published non-draft release is omitted rather than carried forward.
+ * A refused or not-yet-verified component keeps its previous good entry; a
+ * component with no published non-draft release is omitted rather than carried forward.
  */
 export function applyComponentResult(
   components: Record<string, ComponentEntry>,
@@ -125,7 +126,7 @@ export function applyComponentResult(
     components[id] = result.entry;
     return;
   }
-  if (result.kind === "refused" && previous) {
+  if ((result.kind === "refused" || result.kind === "deferred") && previous) {
     components[id] = previous;
   }
 }

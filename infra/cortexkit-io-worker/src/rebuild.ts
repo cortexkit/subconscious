@@ -10,7 +10,7 @@ import {
   type ComponentResult,
   type ComponentSpec,
 } from "./components";
-import { parseSidecar, parseZipName, platformKey, sha256Hex } from "./assets";
+import { parseSidecar, parseZipName, platformKey, sha256Hex, sha256HexStream } from "./assets";
 import {
   githubDownload,
   listReleases,
@@ -21,16 +21,34 @@ import {
 import { compareSemVer, parseSemVer } from "./semver";
 import { signIndex, verifyIndex } from "./sign";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
-import { zipMemberSha256 } from "./zip-member";
+import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
+
+export interface RebuildStorage {
+  get(key: string): Promise<unknown>;
+  put(key: string, value: unknown): Promise<void>;
+}
+
+export interface RebuildOptions {
+  storage?: RebuildStorage;
+  maxRunMs?: number;
+  maxNewArchiveBytes?: number;
+  now?: () => number;
+}
 
 /** Leftover two-key layout; deleted after a successful bundle write. */
 const KV_LEGACY_INDEX = "index.json";
 const KV_LEGACY_SIG = "index.json.sig";
 
-// Checking a candidate can require downloading every archive and sidecar.
+// A run finishes the archive it is processing, then lets a follow-up alarm
+// start the next one. The wall clock is the available proxy for CPU time.
+const MAX_RUN_MS = 20_000;
+const MAX_NEW_ARCHIVE_BYTES_PER_RUN = 256 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+const VERIFIED_ASSET_PREFIX = "verified-asset.v1.";
+const DEFERRED = Symbol("deferred rebuild");
 const MAX_RELEASE_CANDIDATES = 3;
 
 export interface IndexBundle {
@@ -53,7 +71,7 @@ export interface Refusal {
   at_ms: number;
 }
 
-export type RebuildResult = { ok: true } | { ok: false; error: string };
+export type RebuildResult = { ok: true; continuation?: boolean } | { ok: false; error: string };
 
 /**
  * Opening a GitHub issue on the refused component's repository (once per
@@ -64,7 +82,9 @@ export async function rebuild(
   env: Env,
   fetchFn: FetchFn = fetch,
   onPublished?: (generatedAtMs: number) => void,
+  options: RebuildOptions = {},
 ): Promise<RebuildResult> {
+  const budget = new DownloadBudget(options);
   const previousDoc = await readIndex(env.RELEASE_INDEX);
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
@@ -79,12 +99,19 @@ export async function rebuild(
     // Core is resolved first. Both a new entry and its fallback must be
     // compatible with the core selected for this rebuild, not yesterday's core.
     const coreVersion = components.core?.version;
-    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags);
-    const fallback = result.kind === "refused" && previous &&
+    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags, options, budget);
+    // A deferred release uses the same last-known-good entry as a refused one.
+    // In particular, neither can bypass this run's core floor or withheld tag.
+    const fallback = (result.kind === "refused" || result.kind === "deferred") && previous &&
       (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
       ? previous : undefined;
     applyComponentResult(components, spec.id, fallback, result);
   }
+
+  // No durable progress means another alarm would repeat the same work. Let the
+  // coordinator apply its ordinary bounded failure retries instead.
+  const completed = budget.outcome();
+  if (!completed.ok) return completed;
 
   const doc: ReleaseIndex = {
     schema: 1,
@@ -131,7 +158,7 @@ export async function rebuild(
   await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
   await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
   await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
-  return { ok: true };
+  return completed;
 }
 
 function meetsCoreFloor(
@@ -177,6 +204,8 @@ async function ingestComponent(
   coreVersion: string | null | undefined,
   refusals: Refusal[],
   loggedTags: Set<string>,
+  options: RebuildOptions,
+  budget: DownloadBudget,
 ): Promise<ComponentResult> {
   let releases: GitHubRelease[];
   try {
@@ -200,11 +229,12 @@ async function ingestComponent(
     }
 
     try {
-      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals);
+      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget);
       if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
         return { kind: "ok", entry };
       }
     } catch (err) {
+      if (err === DEFERRED) return { kind: "deferred" };
       const msg = err instanceof Error ? err.message : "ingest_error";
       refuse(refusals, spec.id, release.tag_name, null, msg);
     }
@@ -227,6 +257,8 @@ async function buildEntry(
   release: GitHubRelease,
   fields: { version: string | null; train: string | null },
   refusals: Refusal[],
+  options: RebuildOptions,
+  budget: DownloadBudget,
 ): Promise<ComponentEntry | null> {
   const assetsByName = new Map<string, GitHubAsset>();
   for (const asset of release.assets ?? []) {
@@ -295,36 +327,82 @@ async function buildEntry(
     formats = manifest.formats;
   }
 
-  const assets: ComponentEntry["assets"] = {};
-  for (const asset of release.assets ?? []) {
+  const zipAssets = (release.assets ?? []).flatMap((asset) => {
     const parsed = parseZipName(asset.name);
-    if (!parsed) continue;
-    const sidecar = assetsByName.get(`${asset.name}.sha256`);
+    return parsed ? [{ asset, parsed, sidecar: assetsByName.get(`${asset.name}.sha256`) }] : [];
+  });
+  // Sidecars are small and independent. Six matches the runtime's documented
+  // simultaneous connection limit; archive downloads remain sequential.
+  const sidecarReads = await mapConcurrent(zipAssets, 6, async ({ sidecar }) => {
+    if (!sidecar) return { status: 0, text: "" };
+    const response = await githubDownload(env, fetchFn, sidecar.browser_download_url);
+    return { status: response.status, text: response.ok ? await response.text() : "" };
+  });
+
+  const assets: ComponentEntry["assets"] = {};
+  for (let index = 0; index < zipAssets.length; index++) {
+    const { asset, parsed, sidecar } = zipAssets[index];
     if (!sidecar) {
       refuse(refusals, spec.id, release.tag_name, asset.name, "missing_sidecar");
       return null;
     }
-    const zipRes = await githubDownload(env, fetchFn, asset.browser_download_url);
-    if (!zipRes.ok) {
-      refuse(refusals, spec.id, release.tag_name, asset.name, `asset_download_${zipRes.status}`);
+    // Release selection, manifests, sidecars and all policy checks run on every
+    // attempt. Only the archive download, its SHA-256 comparison and the member
+    // hash are remembered, after the exact asset and sidecar identities match.
+    const sidecarRead = sidecarReads[index];
+    if (sidecarRead.status < 200 || sidecarRead.status >= 300) {
+      refuse(refusals, spec.id, release.tag_name, sidecar.name, `sidecar_download_${sidecarRead.status}`);
       return null;
     }
-    const zipBytes = await zipRes.arrayBuffer();
-    const sideRes = await githubDownload(env, fetchFn, sidecar.browser_download_url);
-    if (!sideRes.ok) {
-      refuse(refusals, spec.id, release.tag_name, sidecar.name, `sidecar_download_${sideRes.status}`);
-      return null;
-    }
-    const expected = parseSidecar(await sideRes.text());
+    const expected = parseSidecar(sidecarRead.text);
     if (!expected) {
       refuse(refusals, spec.id, release.tag_name, sidecar.name, "sidecar_unparseable");
       return null;
     }
-    const actual = await sha256Hex(zipBytes);
-    if (actual !== expected) {
-      refuse(refusals, spec.id, release.tag_name, asset.name, "sha256_mismatch");
-      return null;
+
+    const cacheKey = options.storage
+      ? await verifiedAssetKey(spec, release, asset, sidecar, sidecarRead.text)
+      : null;
+    let verified = await readVerifiedAsset(options.storage, cacheKey, expected);
+    if (!verified) {
+      if (asset.size > MAX_ARCHIVE_BYTES) {
+        // Streaming bounds memory; this separate cap bounds one attempt's work.
+        refuse(refusals, spec.id, release.tag_name, asset.name, "asset_too_large");
+        return null;
+      }
+      if (!budget.canStart(asset.size)) {
+        budget.leftoverArchives += 1;
+        throw DEFERRED;
+      }
+      const zipRes = await githubDownload(env, fetchFn, asset.browser_download_url);
+      if (!zipRes.ok) {
+        refuse(refusals, spec.id, release.tag_name, asset.name, `asset_download_${zipRes.status}`);
+        return null;
+      }
+      const empty = () => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } });
+      const hashed = await sha256HexStream(zipRes.body ?? empty());
+      if (hashed.sha256 !== expected) {
+        refuse(refusals, spec.id, release.tag_name, asset.name, "sha256_mismatch");
+        return null;
+      }
+      const executableName = parsed.os === "windows" ? `${parsed.binary}.exe` : parsed.binary;
+      const member = await zipMemberDigestFromSource(
+        rangedZipSource(env, fetchFn, asset, hashed.bytes),
+        executableName,
+      );
+      const executableSha256 = member.sha256;
+      verified = {
+        schema: 1,
+        sha256: hashed.sha256,
+        bytes: hashed.bytes,
+        ...(executableSha256 === undefined ? {} : { executableSha256 }),
+      };
+      // Persist each archive before starting another. A replacement has another
+      // key, so an interrupted attempt can resume without trusting stale bytes.
+      if (options.storage && cacheKey && member.complete) await options.storage.put(cacheKey, verified);
+      if (options.storage && cacheKey && member.complete) budget.verifiedArchives += 1;
     }
+
     let reports = derivedReports(spec.id, parsed.binary, fields);
     const override = manifest?.binaries?.[parsed.binary];
     if (override && Object.prototype.hasOwnProperty.call(override, "reports")) {
@@ -335,15 +413,13 @@ async function buildEntry(
         ["ck-cerebellum-extension", "ck-cerebellum-native-host", "ck-plexus-catalog"].includes(parsed.binary)) {
       reports = null;
     }
-    const executableName = parsed.os === "windows" ? `${parsed.binary}.exe` : parsed.binary;
-    const executableSha256 = await zipMemberSha256(zipBytes, executableName);
     const platform = platformKey(parsed.os, parsed.arch);
     if (!assets[platform]) assets[platform] = {};
     assets[platform][parsed.binary] = {
       url: asset.browser_download_url,
-      sha256: actual,
-      ...(executableSha256 === undefined ? {} : { executable_sha256: executableSha256 }),
-      bytes: zipBytes.byteLength,
+      sha256: verified.sha256,
+      ...(verified.executableSha256 === undefined ? {} : { executable_sha256: verified.executableSha256 }),
+      bytes: verified.bytes,
       reports,
     };
   }
@@ -360,6 +436,152 @@ async function buildEntry(
     ...(stores === undefined ? {} : { stores }),
     ...(formats === undefined ? {} : { formats }),
     assets,
+  };
+}
+
+async function mapConcurrent<T, U>(
+  values: readonly T[],
+  limit: number,
+  fn: (value: T) => Promise<U>,
+): Promise<U[]> {
+  const results = new Array<U>(values.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < values.length) {
+      const index = next++;
+      results[index] = await fn(values[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
+  return results;
+}
+
+class DownloadBudget {
+  verifiedArchives = 0;
+  leftoverArchives = 0;
+  private readonly now: () => number;
+  private readonly startedAt: number;
+  private readonly maxRunMs: number;
+  private readonly maxNewArchiveBytes: number;
+  private newArchiveBytes = 0;
+  private newArchives = 0;
+  private stoppedByBudget = false;
+
+  constructor(options: RebuildOptions) {
+    this.now = options.now ?? Date.now;
+    this.startedAt = this.now();
+    this.maxRunMs = options.maxRunMs ?? MAX_RUN_MS;
+    this.maxNewArchiveBytes = options.maxNewArchiveBytes ?? MAX_NEW_ARCHIVE_BYTES_PER_RUN;
+  }
+
+  canStart(size: number): boolean {
+    const firstArchive = this.newArchives === 0;
+    const outOfTime = this.now() - this.startedAt >= this.maxRunMs;
+    // Time and byte limits gate only new archives. Even an old run may verify
+    // its first one, ensuring that a continuation always has a chance to advance.
+    if (!firstArchive && (this.stoppedByBudget || outOfTime ||
+        this.newArchiveBytes + size > this.maxNewArchiveBytes)) {
+      this.stoppedByBudget = true;
+      return false;
+    }
+    this.newArchives += 1;
+    this.newArchiveBytes += size;
+    if (firstArchive && (outOfTime || size > this.maxNewArchiveBytes)) this.stoppedByBudget = true;
+    return true;
+  }
+
+  outcome(): RebuildResult {
+    if (this.leftoverArchives === 0) return { ok: true };
+    if (this.verifiedArchives === 0) return { ok: false, error: "rebuild_no_progress" };
+    return { ok: true, continuation: true };
+  }
+}
+
+interface VerifiedAsset {
+  schema: 1;
+  sha256: string;
+  executableSha256?: string;
+  bytes: number;
+}
+
+function assetIdentity(asset: GitHubAsset) {
+  const { id, updated_at: updatedAt, size } = asset;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+      typeof updatedAt !== "string" || updatedAt.length === 0 ||
+      !Number.isSafeInteger(size) || size < 0) return null;
+  return {
+    id,
+    updated_at: updatedAt,
+    size,
+    digest: asset.digest ?? null,
+    name: asset.name,
+    url: asset.browser_download_url,
+  };
+}
+
+async function verifiedAssetKey(
+  spec: ComponentSpec,
+  release: GitHubRelease,
+  asset: GitHubAsset,
+  sidecar: GitHubAsset,
+  sidecarText: string,
+): Promise<string | null> {
+  const zip = assetIdentity(asset);
+  const checksum = assetIdentity(sidecar);
+  // Without GitHub's replacement metadata there is no safe reusable identity.
+  if (!zip || !checksum) return null;
+  const sidecarContentSha256 = await sha256Hex(new TextEncoder().encode(sidecarText));
+  const identity = canonicalize({
+    schema: 1,
+    component: spec.id,
+    repository: spec.repository,
+    release: release.tag_name,
+    zip,
+    sidecar: checksum,
+    sidecar_content_sha256: sidecarContentSha256,
+  });
+  return VERIFIED_ASSET_PREFIX + await sha256Hex(new TextEncoder().encode(identity));
+}
+
+async function readVerifiedAsset(
+  storage: RebuildStorage | undefined,
+  key: string | null,
+  expected: string,
+): Promise<VerifiedAsset | undefined> {
+  if (!storage || !key) return;
+  const value = await storage.get(key) as Partial<VerifiedAsset> | undefined;
+  if (!value || value.schema !== 1 || value.sha256 !== expected ||
+      typeof value.bytes !== "number" || !Number.isSafeInteger(value.bytes) || value.bytes < 0 ||
+      (value.executableSha256 !== undefined && !/^[0-9a-f]{64}$/.test(value.executableSha256))) return;
+  return value as VerifiedAsset;
+}
+
+function rangedZipSource(env: Env, fetchFn: FetchFn, asset: GitHubAsset, size: number): ZipMemberSource {
+  const getRange = async (start: number, end: number): Promise<Response> => {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > size) {
+      throw new Error("invalid ZIP range");
+    }
+    const res = await githubDownload(env, fetchFn, asset.browser_download_url, { start, end });
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get("content-range") ?? "");
+    if (res.status !== 206 || !match || Number(match[1]) !== start || Number(match[2]) !== end - 1 ||
+        Number(match[3]) !== size) {
+      await res.body?.cancel();
+      throw new Error("ZIP range unsupported");
+    }
+    return res;
+  };
+  return {
+    size,
+    read: async (start, end) => {
+      if (start === end) return new Uint8Array();
+      return new Uint8Array(await (await getRange(start, end)).arrayBuffer());
+    },
+    stream: async (start, end) => {
+      if (start === end) return new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } });
+      const body = (await getRange(start, end)).body;
+      if (!body) throw new Error("missing ZIP range body");
+      return body;
+    },
   };
 }
 

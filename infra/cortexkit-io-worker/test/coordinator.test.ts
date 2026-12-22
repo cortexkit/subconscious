@@ -9,7 +9,8 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 import { bytesToHex } from "../src/hex";
 import type { Env } from "../src/env";
-import { rebuild, type LastRebuild, type RebuildResult } from "../src/rebuild";
+import { RebuildCoordinator, type LastRebuild } from "../src/coordinator";
+import { rebuild, type RebuildResult } from "../src/rebuild";
 import worker from "../src/worker";
 import { fakeGitHub } from "./fake-github";
 import { TEST_ADMIN_TOKEN, TEST_WEBHOOK_SECRET } from "./keys";
@@ -22,6 +23,8 @@ interface RebuildProbe {
 
 type TestableCoordinator = {
   request(reason: string, immediate?: boolean): Promise<void>;
+  alarm(): Promise<void>;
+  fetch(request: Request): Promise<Response>;
   rebuildExecutor: (env: Env, onPublished: (generatedAtMs: number) => void) => Promise<RebuildResult>;
   probe: RebuildProbe;
 };
@@ -172,6 +175,114 @@ describe("RebuildCoordinator", () => {
     expect(alarmAt!).toBeLessThan(Date.now() + 2_000);
     expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
     expect(await probe()).toEqual({ calls: 1, inFlight: 0, maxInFlight: 1 });
+  });
+  it("continues a bounded rebuild on the next alarm before clearing its request", async () => {
+    await runInDurableObject(coordinatorStub(), (instance) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      coordinator.probe = { calls: 0, inFlight: 0, maxInFlight: 0 };
+      coordinator.rebuildExecutor = async () => {
+        coordinator.probe.calls += 1;
+        return coordinator.probe.calls === 1 ? { ok: true, continuation: true } : { ok: true };
+      };
+      return coordinator.request("split", true);
+    });
+
+    expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
+    expect((await probe()).calls).toBe(1);
+    const active = await runInDurableObject(coordinatorStub(), (_instance, state) =>
+      state.storage.get<{ phase: string }>("active_rebuild"));
+    expect(active?.phase).toBe("continuation");
+    expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
+    expect((await probe()).calls).toBe(2);
+    expect(await runInDurableObject(coordinatorStub(), (_instance, state) =>
+      state.storage.get("active_rebuild"))).toBeUndefined();
+    expect(await runDurableObjectAlarm(coordinatorStub())).toBe(false);
+  });
+
+  it("reports and resumes an interrupted executor on a new object with the same storage", async () => {
+    const outcome = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const first = instance as unknown as TestableCoordinator;
+      let notifyStarted!: () => void;
+      const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+      first.rebuildExecutor = () => {
+        notifyStarted();
+        return new Promise<RebuildResult>(() => {});
+      };
+      await first.request("interrupted", true);
+      void first.alarm();
+      await started;
+
+      const second = new RebuildCoordinator(state, testEnv()) as unknown as TestableCoordinator;
+      const health = await (await second.fetch(new Request("https://rebuild-coordinator/health"))).json<{
+        last_result: string;
+        code?: string;
+      }>();
+      let recovered = 0;
+      second.rebuildExecutor = async () => {
+        recovered += 1;
+        return { ok: true };
+      };
+      await second.alarm();
+      return {
+        health,
+        recovered,
+        active: await state.storage.get("active_rebuild"),
+        last: await state.storage.get<{ outcome: string }>("last_rebuild"),
+      };
+    });
+
+    expect(outcome.health).toMatchObject({ last_result: "interrupted" });
+    expect(outcome.health).not.toHaveProperty("code");
+    expect(outcome.recovered).toBe(1);
+    expect(outcome.active).toBeUndefined();
+    expect(outcome.last?.outcome).toBe("ok");
+  });
+
+  it("caps failed retries and lets the daily request reset their budget", async () => {
+    const outcome = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      let calls = 0;
+      coordinator.rebuildExecutor = async () => {
+        calls += 1;
+        return { ok: false, error: "test_failure" };
+      };
+      await coordinator.request("failure", true);
+      await coordinator.alarm();
+      const beforeCron = await state.storage.get<{ attempts: number }>("active_rebuild");
+      await coordinator.request("cron");
+      const afterCron = await state.storage.get<{ attempts: number }>("active_rebuild");
+      for (let attempt = 0; attempt < 5; attempt++) await coordinator.alarm();
+      return {
+        calls,
+        beforeCron,
+        afterCron,
+        active: await state.storage.get("active_rebuild"),
+        alarm: await state.storage.getAlarm(),
+        last: await state.storage.get<{ outcome: string; error?: string }>("last_rebuild"),
+      };
+    });
+
+    expect(outcome.beforeCron?.attempts).toBe(1);
+    expect(outcome.afterCron?.attempts).toBe(0);
+    expect(outcome.calls).toBe(6);
+    expect(outcome.active).toBeUndefined();
+    expect(outcome.alarm).toBeNull();
+    expect(outcome.last).toMatchObject({ outcome: "failed", error: "test_failure" });
+  });
+  it("grows the pause between failed attempts", async () => {
+    const delays = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      coordinator.rebuildExecutor = async () => ({ ok: false, error: "test_failure" });
+      await coordinator.request("failure", true);
+      await coordinator.alarm();
+      const first = (await state.storage.getAlarm())! - Date.now();
+      await coordinator.alarm();
+      const second = (await state.storage.getAlarm())! - Date.now();
+      return { first, second };
+    });
+
+    expect(delays.first).toBeGreaterThan(25_000);
+    expect(delays.second).toBeGreaterThan(delays.first + 15_000);
   });
 });
 

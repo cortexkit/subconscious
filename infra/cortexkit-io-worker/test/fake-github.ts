@@ -5,6 +5,7 @@ import { TEST_INSTALLATION_ID, TEST_INSTALLATION_TOKEN } from "./keys";
 export interface FakeGitHubCapture {
   jwt?: string;
   apiAuth: string[];
+  downloads?: { url: string; range: string | null }[];
 }
 
 export interface FakeGitHubOptions {
@@ -59,6 +60,22 @@ export function fakeGitHub(opts: FakeGitHubOptions): FetchFn {
       if (auth !== `Bearer ${TEST_INSTALLATION_TOKEN}`) {
         return new Response("unauthorized", { status: 401 });
       }
+      const range = req.headers.get("Range");
+      opts.capture.downloads?.push({ url: url.href, range });
+      if (range) {
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        const bytes = typeof blob === "string" ? new TextEncoder().encode(blob) : blob;
+        if (!match) return new Response("bad range", { status: 400 });
+        const start = Number(match[1]);
+        const end = Number(match[2]) + 1;
+        if (start < 0 || end > bytes.byteLength || start >= end) {
+          return new Response("range outside asset", { status: 416 });
+        }
+        return new Response(bytes.subarray(start, end), {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${end - 1}/${bytes.byteLength}` },
+        });
+      }
       return new Response(blob);
     }
     return new Response("not found", { status: 404 });
@@ -69,6 +86,21 @@ export function downloadUrl(repo: string, tag: string, name: string): string {
   return `https://github.com/${repo}/releases/download/${tag}/${name}`;
 }
 
-export function zipAsset(repo: string, tag: string, name: string, size: number) {
-  return { name, browser_download_url: downloadUrl(repo, tag, name), size };
+export function zipAsset(
+  repo: string,
+  tag: string,
+  name: string,
+  size: number,
+  identity: { id?: number; updated_at?: string; digest?: string | null } = {},
+) {
+  let hash = 2_166_136_261;
+  for (const char of `${repo}/${tag}/${name}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16_777_619);
+  return {
+    id: identity.id ?? ((hash >>> 0) || 1),
+    updated_at: identity.updated_at ?? "2026-04-02T00:00:00Z",
+    digest: identity.digest ?? null,
+    name,
+    browser_download_url: downloadUrl(repo, tag, name),
+    size,
+  };
 }

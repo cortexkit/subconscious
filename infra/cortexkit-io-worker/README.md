@@ -77,6 +77,56 @@ Daily rebuild at `0 4 * * *` (04:00 UTC), in addition to the webhook and
 sources queue the same single-flight coordinator; reingest starts immediately,
 while webhook and cron requests use a 30-second debounce.
 
+## Incremental rebuilds
+
+A verified ZIP is stored in the coordinator's Durable Object storage before the
+next ZIP starts. Its cache identity includes the ZIP's GitHub asset id,
+`updated_at`, size, optional digest and URL, the same sidecar metadata, and a
+SHA-256 of the exact sidecar contents. Missing replacement metadata disables
+reuse. A remembered result contains the archive SHA-256, byte count and optional
+executable SHA-256. Release listing, manifests, sidecars, checksum parsing,
+withholding, manifest validation and core-floor checks still run every time.
+
+Archive bytes are hashed as a stream. The ZIP directory and executable member
+use authenticated HTTP range requests, so the whole ZIP is never buffered; a
+missing or unsupported member only omits the optional executable digest.
+Independent sidecar reads within one component run at most six at a time, the
+runtime's documented simultaneous connection limit; archives stay sequential.
+
+The 20-second and 256 MiB limits gate only whether another new archive may
+start. Listing releases, reading remembered results, manifests and sidecars,
+and applying policy checks continue through every component even after either
+limit. The first new archive may always start, even after 20 seconds, if it is
+at most GitHub's 2 GiB file limit. Once a first archive starts after the time
+limit or above the byte limit, subsequent new archives wait for the one-second
+continuation. Later components are still examined in the current run. An
+archive over 2 GiB is refused by name.
+
+A continuation is requested only when at least one new archive was durably
+verified and at least one was deferred, so each continuation has less new work.
+Leftovers with no durable progress return `rebuild_no_progress` and use the
+ordinary bounded failure retries instead. A component with a deferred archive
+keeps its previous entry only if it is neither withheld nor incompatible with
+the core selected by this run; other components still publish their results.
+
+A run can contain one archive of up to 2 GiB, or smaller archives up to its
+ordinary byte budget. Streamed SHA-256 of 2 GiB in one-megabyte chunks took
+1.11 seconds in the Workers test runtime; downloads and executable decompression
+are additional. That measurement is far below the 300,000 ms CPU limit and
+Cloudflare's 15-minute wall-clock limit for one alarm invocation.
+
+The pending request remains durable until a terminal outcome. Termination or a
+failed attempt is retried at most five times with a 30-second pause doubling to
+a 15-minute cap; the daily cron resets that retry budget. With every ZIP
+remembered, a rebuild makes no ZIP or ZIP-range requests and transfers no
+archive bytes. For 25 components with five archives each, it makes 25
+release-list fetches and 125 sidecar fetches (150 total), plus at most 25
+manifest fetches and one installation-token fetch (176 total), assuming one
+release page per component. The seven KV operations bring that path to at most
+183 counted subrequests before redirects. [Cloudflare's limits](https://developers.cloudflare.com/workers/platform/limits/#subrequests)
+are 50 subrequests per invocation on Workers Free and 10,000 by default on
+Workers Paid, configurable up to 10 million; each redirect counts separately.
+
 ## Release index health
 
 `GET /releases/v1/health` is public and read-only. It returns JSON cached for up
@@ -84,9 +134,11 @@ to 60 seconds. `HEAD` returns the same status and headers without a body.
 
 - `generated_at`: UTC timestamp of the last index publication confirmed by the
   coordinator, or `null` if none has been confirmed since health tracking began.
-- `last_attempt_at` and `last_result`: start time in UTC and result (`ok` or
-  `failed`) of the latest completed rebuild. Both are `null` before any attempt
-  finishes; an in-progress rebuild does not replace the previous result.
+- `last_attempt_at` and `last_result`: start time in UTC and result (`ok`,
+  `failed`, or `interrupted`) of the latest completed rebuild. `interrupted`
+  means the coordinator found a durable attempt whose executor did not finish.
+  Both are `null` before any attempt finishes; an in-progress rebuild does not
+  replace the previous result.
 - `code`: present only when `last_result` is `failed`; one of `signing_failed`,
   `storage_failed`, or `other`. No raw error details are published.
 - `stale`: `true` if `generated_at` is unknown or more than 25 hours old: the

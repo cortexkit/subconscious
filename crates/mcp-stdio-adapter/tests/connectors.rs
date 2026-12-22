@@ -562,10 +562,13 @@ mod launcher {
         );
         for (server, state, reason) in [
             ("outside", "refused", "cwd_outside_folders"),
-            ("unsupported", "refused", "access_unavailable"),
             ("broken", "refused", "sandbox_failed"),
             // The sandbox worked; the command is what's wrong.
             ("bad-program", "failed", "exec"),
+            // Last, because this answer makes the adapter check the computer
+            // again. A test computer that really can't confine a server would
+            // then show every limited one as refused.
+            ("unsupported", "refused", "access_unavailable"),
         ] {
             error(call(&handler, server, "tools/call").await);
             assert_eq!(

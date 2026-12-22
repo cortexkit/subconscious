@@ -1477,8 +1477,8 @@ async fn run_idle_eviction_timer(lifecycle: Arc<ChildLifecycle>, slot: Arc<Serve
 /// Whether `child` ended. If it didn't, its end wakes the calling task.
 ///
 /// The wait is polled once and dropped, so the child can stay behind its lock
-/// while the task sleeps. The child itself keeps the registration. If that ever
-/// stopped being true, an exit would go unnoticed until the idle deadline.
+/// while the task sleeps. The child itself remembers which task to wake. If that
+/// ever stopped being true, an exit would go unnoticed until the idle deadline.
 async fn exited_or_wake_on_exit(child: &mut Child) -> bool {
     let mut wait = std::pin::pin!(child.wait());
     poll_fn(|context| Poll::Ready(wait.as_mut().poll(context).is_ready())).await

@@ -19,8 +19,8 @@ trailing newline. The operations are described in
 
 `version` is opaque. `epoch` is random for each run of the adapter; the test uses
 a fixed one. `status.state`, `status.reason`, `can.highestRisk` and the `reason`
-of an Access choice are open codes, so show an unknown one neutrally. The states
-the samples don't show are `starting` and `failed`; the reasons are listed in the
+of an Access choice can get new values later, so show an unknown one neutrally.
+The states the samples don't show are `starting` and `failed`; the reasons are listed in the
 document above.
 
 This set never changes in place. A new shape gets a new folder.

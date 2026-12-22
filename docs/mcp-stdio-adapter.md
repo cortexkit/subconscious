@@ -432,8 +432,8 @@ refusal at review time.
   advertises adapter children).
 - No authorization decisions of its own (route-plane identity and reserved-module gating trusted).
 - No output DLP on child-authored bytes (results, noise ring) — see disclosure boundary.
-- No sandbox for a server with `full` Access, which runs as the person (tree termination is orphan
-  prevention).
+- No sandbox for a server with `full` Access, which runs as the person. Stopping a server ends its
+  whole process tree, which only prevents leftover processes.
 - No hot reload / no `reload` op in v1.
 - No result caching, no replay/dedup/retry of forwarded calls.
 - No multi-instance adapters (singleton; recorded as assumption-adopted-as-boundary;

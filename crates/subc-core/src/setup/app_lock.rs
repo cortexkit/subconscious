@@ -174,6 +174,20 @@ mod tests {
     use super::*;
     use cortexkit_test_support::ScratchDir;
 
+    /// Take a lock that was just released. A program that another test starts
+    /// at this moment has the open file too, until its own code runs.
+    fn take_released(path: &Path) -> AppLock {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match take_at(path, true) {
+                Err(Refused::Running) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                taken => return taken.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn app_lock_is_free_taken_or_unknown() {
         let root = ScratchDir::new("app-lock");
@@ -197,7 +211,7 @@ mod tests {
             assert_eq!(take_at(&path, create).unwrap_err(), Refused::Running);
         }
         drop(held);
-        drop(take_at(&path, true).unwrap());
+        drop(take_released(&path));
         fs::remove_file(&path).unwrap();
 
         let unknown = || matches!(take_at(&path, true), Err(Refused::Unknown(_)));

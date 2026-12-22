@@ -8,6 +8,7 @@
 - `ck setup` and `ck upgrade` keep the open-source license notices shipped with each program. Undoing an upgrade restores the notices for the version you return to.
 - `ck upgrade --undo` says in plain words what is lost before you confirm, and that sign-ins renewed since the upgrade may need to be done again when it puts an older Credential Vault back.
 - `ck setup` installs the module that runs local MCP servers with Service Connections, and on macOS and Linux the program that starts servers with limited access. `ck upgrade` adds both to an installation that has Service Connections and keeps them up to date. If the module can't start, Service Connections stays installed. An adapter you set up yourself is left alone. `ck doctor` reports a missing or changed copy.
+- `ck upgrade` updates a stopped module without restarting it, then continues with the other modules. The dry run and upgrade report say which modules are left stopped.
 
 ## 0.25.8
 

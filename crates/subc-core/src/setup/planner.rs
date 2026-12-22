@@ -1324,12 +1324,27 @@ impl UpgradePlan {
 
     /// The dry-run text an operator reads before consenting.
     pub fn render(&self) -> String {
+        self.render_with_off_modules(&BTreeSet::new())
+    }
+
+    #[doc(hidden)]
+    pub fn render_with_off_modules(&self, left_stopped: &BTreeSet<String>) -> String {
         let mut rendered = String::from("upgrade plan:\n");
-        for (index, operation) in self.operations.iter().enumerate() {
+        let operations = self.operations.iter().filter(|operation| {
+            !matches!(operation, UpgradeOperation::InitiateModuleRestart { target }
+                | UpgradeOperation::PollModuleRestartCompletion { target }
+                | UpgradeOperation::StopModule { target }
+                | UpgradeOperation::StartModule { target }
+                if target.module_id().is_some_and(|id| left_stopped.contains(id)))
+        });
+        for (index, operation) in operations.enumerate() {
             rendered.push_str(&format!("  {}. {operation}\n", index + 1));
         }
         for outcome in &self.outcomes {
             rendered.push_str(&format!("  outcome: {outcome}\n"));
+        }
+        for module in left_stopped {
+            rendered.push_str(&format!("  {module} will be left stopped.\n"));
         }
         rendered
     }

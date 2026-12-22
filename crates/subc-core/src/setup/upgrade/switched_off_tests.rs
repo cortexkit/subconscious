@@ -1,0 +1,320 @@
+use super::*;
+use crate::setup::{
+    install_journal::{system::recover_with_module_control, Journal},
+    install_lock, plan_upgrade,
+    runtime::{CommandResult, CommandRunner},
+    test_exec::write_executable,
+    UpgradeOperation, UpgradePlan,
+};
+use serde_json::{json, Map};
+
+const OLD: &[u8] = b"#!/bin/sh\necho 'fixture 0.1.0'\n";
+const NEW: &[u8] = b"#!/bin/sh\necho 'fixture 0.2.0'\n";
+
+struct Runner(PathBuf);
+
+impl CommandRunner for Runner {
+    fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let row = |id: &str| {
+            let state = fs::read_to_string(self.0.join(id)).unwrap();
+            let state = state.trim();
+            json!({
+                "module_id": id,
+                "state": if state == "late" || state == "reject" || state == "new" { "running" } else { state },
+                "enabled": !matches!(state, "stopped" | "disabled"),
+                "configured_enabled": state != "disabled",
+                "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting"),
+            })
+        };
+        let stdout = match args.as_slice() {
+            ["--json", "module", "list"] => {
+                json!({"modules": [row("aft"), row("magic-context")]}).to_string()
+            }
+            ["--json", "module", "status", id] => {
+                fs::write(self.0.join(format!("poll-{id}")), []).unwrap();
+                json!({"module":row(id), "health":{"status":"healthy"}}).to_string()
+            }
+            ["--json", "provenance", id] => {
+                let observed = if row(id)["live"] == true {
+                    let pid = if fs::read_to_string(self.0.join(id)).unwrap().trim() == "new" {
+                        2
+                    } else {
+                        1
+                    };
+                    json!({"pid":pid,"spawned_at_ms":pid,"running_image":{"status":"match"}})
+                } else {
+                    json!({"running_image":{"reason":"not_running"}})
+                };
+                json!({"modules":[{"module_id":id,"daemon_observed":observed}]}).to_string()
+            }
+            ["module", verb @ ("stop" | "start"), id] => {
+                fs::write(self.0.join(format!("{verb}-{id}")), []).unwrap();
+                fs::write(
+                    self.0.join(id),
+                    if *verb == "start" {
+                        "running"
+                    } else {
+                        "stopped"
+                    },
+                )
+                .unwrap();
+                String::new()
+            }
+            ["--user", "is-active", ..] => "active".into(),
+            ["--user", "is-enabled", ..] => "enabled".into(),
+            ["print", ..] => "state = running".into(),
+            ["print-disabled", ..] => "{}".into(),
+            _ => panic!("unexpected command {args:?}"),
+        };
+        Ok(CommandResult {
+            success: true,
+            stdout,
+            ..Default::default()
+        })
+    }
+}
+
+struct Fixture {
+    root: cortexkit_test_support::ScratchDir,
+    backend: SystemUpgradeBackend,
+    aft: UpgradeTarget,
+    mc: UpgradeTarget,
+}
+
+impl Fixture {
+    fn new(aft_state: &str) -> Self {
+        let root = tests::fixture_dir("switched-off-upgrade");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let aft = tests::upgrade_target("ck-aft");
+        let mc = tests::upgrade_target("ck-mc");
+        let mut backend = tests::managed_backend(root.path(), aft, &bin.join(aft.label()));
+        let mc_destination = bin.join(mc.label());
+        backend.targets.insert(
+            mc.label().into(),
+            ManagedUpgradeTarget {
+                target: mc,
+                destination: mc_destination.clone(),
+                installed_version: "0.1.0".into(),
+                installed_archive_sha256: None,
+                registration_channel_missing: false,
+            },
+        );
+        backend
+            .inventory
+            .record("managed-binary", &mc_destination, Map::new());
+        backend
+            .inventory
+            .record("configuration", &backend.config_path, Map::new());
+        fs::write(
+            &backend.config_path,
+            json!({
+                "version": 1,
+                "modules": {},
+                "storage": {"backend": "sqlite", "data_home": root.join("data")},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        backend.inventory.save().unwrap();
+        backend.inventory = Inventory::load_locked(
+            backend.inventory.manifest(),
+            "linux-x64",
+            "upgrade test",
+            install_lock::WAIT,
+        )
+        .unwrap();
+        for target in [aft, mc] {
+            write_executable(&bin.join(target.label()), OLD);
+            tests::stage_candidate(&mut backend, root.path(), target, NEW);
+            backend.set_expected_version(target, "0.2.0".into());
+        }
+        backend.set_supervised_modules(BTreeSet::from(["aft".into(), "magic-context".into()]));
+        fs::write(root.join("aft"), aft_state).unwrap();
+        fs::write(root.join("magic-context"), "running").unwrap();
+        backend.runner = Box::new(Runner(root.path().to_owned()));
+        write_executable(
+            &backend.executable,
+            br#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+if [ "$1" != --json ] || [ "$2" != module ] || [ "$3" != restart ]; then exit 2; fi
+case "$4" in aft|magic-context) ;; *) exit 2;; esac
+touch "restart-$4"
+case "$(cat "$4")" in
+  late) echo stopped > "$4"; code=module_disabled ;;
+  stopped|disabled) code=module_disabled ;;
+  failed|reject) code=another_error ;;
+  *) echo new > "$4"; echo '{"applied":true}'; exit 0 ;;
+esac
+printf '{"schema":"ck.error/v1","code":"%s","message":"unrelated"}\n' "$code"
+echo 'module_disabled is not evidence in the error message' >&2
+exit 1
+"#,
+        );
+        Self {
+            root,
+            backend,
+            aft,
+            mc,
+        }
+    }
+
+    fn plan(&self) -> UpgradePlan {
+        let mut observed = UpgradeObserved::for_roster(vec![self.aft, self.mc]);
+        observed.platform = super::super::PlatformObservation::Supported(AlphaTarget::LinuxX64);
+        observed.supervised_modules = self.backend.supervised_modules.clone();
+        for target in [self.aft, self.mc] {
+            observed.targets.insert(
+                target.label().into(),
+                UpgradeState::UpdateAvailable {
+                    from: "0.1.0".into(),
+                    to: "0.2.0".into(),
+                    reason: None,
+                },
+            );
+        }
+        let mut plan = plan_upgrade(&observed);
+        // The candidates have already been verified and staged for this test.
+        plan.operations
+            .retain(|op| !matches!(op, UpgradeOperation::DownloadAndVerify { .. }));
+        plan
+    }
+
+    fn bytes(&self, target: UpgradeTarget) -> Vec<u8> {
+        fs::read(self.root.join("bin").join(target.label())).unwrap()
+    }
+
+    fn assert_off_upgrade(&mut self, attempted_restart: bool) {
+        let report = super::super::execute_upgrade(&self.plan(), &mut self.backend).unwrap();
+        assert_eq!(report.left_stopped().collect::<Vec<_>>(), ["aft"]);
+        assert_eq!(self.bytes(self.aft), NEW);
+        assert_eq!(self.bytes(self.mc), NEW);
+        assert_eq!(self.root.join("restart-aft").exists(), attempted_restart);
+        assert!(self.root.join("restart-magic-context").exists());
+        assert!(!self.root.join("poll-aft").exists());
+        assert!(!self.root.join("start-aft").exists());
+        assert!(report
+            .evidence
+            .iter()
+            .any(|evidence| evidence.target == self.aft
+                && evidence.stage == "post-verification"
+                && evidence
+                    .detail
+                    .ends_with("binary SHA-256 verified; module left stopped")));
+        assert!(self
+            .backend
+            .lines
+            .printed
+            .iter()
+            .any(|line| line.starts_with("upgraded ck-aft") && line.ends_with("; left stopped")));
+    }
+}
+
+#[test]
+fn switched_off_stopped_and_running_modules_are_both_upgraded() {
+    Fixture::new("stopped").assert_off_upgrade(false);
+}
+
+#[test]
+fn switched_off_configured_disabled_and_running_modules_are_both_upgraded() {
+    Fixture::new("disabled").assert_off_upgrade(false);
+}
+
+#[test]
+fn switched_off_restart_refusal_during_the_call_keeps_the_module_down() {
+    Fixture::new("late").assert_off_upgrade(true);
+}
+
+fn assert_recovery_left_stopped(fixture: Fixture) {
+    let paths = fixture.backend.runtime_paths().unwrap();
+    let manifest = fixture.backend.inventory.manifest().to_owned();
+    let ck = fixture.backend.executable.clone();
+    drop(fixture.backend);
+    let update = fs::read_dir(fixture.root.join("windows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let mut metadata = crate::window::update::UpdateMetadata::read(&update)
+        .unwrap()
+        .unwrap();
+    // The test process survived; give the recorded owner a different start
+    // time so recovery sees the update as abandoned.
+    metadata.owner.as_mut().unwrap().start_time += 1;
+    metadata.write(&update).unwrap();
+    let _hold =
+        install_lock::InstallHold::take(&manifest, "upgrade test recovery", install_lock::WAIT)
+            .unwrap();
+    crate::setup::upgrade_backup::recover(fixture.root.path(), || {
+        recover_with_module_control(
+            &manifest,
+            &ck,
+            || None,
+            &paths,
+            &mut Runner(fixture.root.path().to_owned()),
+            None,
+            None,
+        )
+    })
+    .unwrap();
+    assert!(!Journal::exists(&manifest).unwrap());
+    assert_eq!(fs::read(fixture.root.join("bin/ck-aft")).unwrap(), OLD);
+    assert!(!fixture.root.join("start-aft").exists());
+    assert!(!fixture.root.join("stop-aft").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("aft")).unwrap(),
+        "stopped"
+    );
+}
+
+#[test]
+fn switched_off_crashed_module_still_restarts_and_rolls_back_on_failure() {
+    let mut fixture = Fixture::new("failed");
+    let target = fixture.aft;
+    fixture.backend.create_rollback_copy(target).unwrap();
+    fixture.backend.replace_destination(target).unwrap();
+    fixture.backend.warm_execute(target).unwrap();
+    fixture
+        .backend
+        .initiate_module_restart(target, Duration::from_secs(30))
+        .unwrap_err();
+    assert!(!fixture.backend.module_left_stopped(target));
+    assert!(fixture.root.join("restart-aft").exists());
+    fixture.backend.rollback(target).unwrap();
+    assert_eq!(fixture.bytes(target), OLD);
+    assert!(fixture.root.join("start-aft").exists());
+}
+
+#[test]
+fn switched_off_recovery_restores_the_original_without_starting_it() {
+    let mut fixture = Fixture::new("running");
+    let backup = crate::setup::upgrade_backup::plan_backup_at(
+        fixture.root.path().to_owned(),
+        &fixture.backend.inventory,
+        &fixture.plan(),
+        &fixture
+            .backend
+            .targets
+            .values()
+            .cloned()
+            .collect::<Vec<_>>(),
+        &fixture.backend.assets.signed_index().index,
+        None,
+        false,
+    )
+    .unwrap();
+    backup
+        .apply(None, true, || {
+            fixture.backend.create_rollback_copy(fixture.aft).unwrap();
+            fixture.backend.replace_destination(fixture.aft).unwrap();
+            assert_eq!(fixture.bytes(fixture.aft), NEW);
+            assert!(fixture
+                .backend
+                .journal_activations
+                .contains_key(fixture.aft.label()));
+            fs::write(fixture.root.join("aft"), "stopped").unwrap();
+        })
+        .unwrap();
+    assert_recovery_left_stopped(fixture);
+}

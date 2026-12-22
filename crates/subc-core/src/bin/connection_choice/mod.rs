@@ -55,31 +55,51 @@ fn discover(override_path: Option<&Path>, warn: bool) -> Result<ResolvedConnecti
 pub(super) async fn fetch_supervised_roster(
     subc: Option<&Path>,
 ) -> Result<BTreeSet<String>, String> {
-    supervised_roster(subc, discover_connection_file).await
+    fetch_supervised_roster_with_off_state(subc)
+        .await
+        .map(|roster| roster.modules)
 }
 
 pub(super) async fn fetch_supervised_roster_quiet(
     subc: Option<&Path>,
 ) -> Result<BTreeSet<String>, String> {
-    supervised_roster(subc, discover_connection_file_quiet).await
+    supervised_roster(subc, discover_connection_file_quiet)
+        .await
+        .map(|roster| roster.modules)
+}
+
+#[derive(Default)]
+pub(super) struct SupervisedRoster {
+    pub modules: BTreeSet<String>,
+    pub configured_off: BTreeSet<String>,
+    pub temporarily_off: BTreeSet<String>,
+}
+
+pub(super) async fn fetch_supervised_roster_with_off_state(
+    subc: Option<&Path>,
+) -> Result<SupervisedRoster, String> {
+    supervised_roster(subc, discover_connection_file).await
 }
 
 async fn supervised_roster(
     subc: Option<&Path>,
     discover: fn(Option<&Path>) -> Result<ResolvedConnection, CkError>,
-) -> Result<BTreeSet<String>, String> {
+) -> Result<SupervisedRoster, String> {
     #[cfg(feature = "test-support")]
     {
         if let Some(reason) = std::env::var_os("CK_TEST_DAEMON_UNREACHABLE") {
             return Err(reason.to_string_lossy().into_owned());
         }
         if let Some(modules) = std::env::var_os("CK_TEST_SETUP_MODULES") {
-            return Ok(modules
-                .to_string_lossy()
-                .split(',')
-                .filter(|m| !m.is_empty())
-                .map(ToOwned::to_owned)
-                .collect());
+            return Ok(SupervisedRoster {
+                modules: modules
+                    .to_string_lossy()
+                    .split(',')
+                    .filter(|m| !m.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect(),
+                ..SupervisedRoster::default()
+            });
         }
     }
 
@@ -90,13 +110,25 @@ async fn supervised_roster(
     let value = supervisor_list(&mut client)
         .await
         .map_err(|error| error.to_string())?;
-    let modules = modules_array(&value);
-    let ids = modules
-        .iter()
-        .filter_map(|module| module.get("module_id").and_then(serde_json::Value::as_str))
-        .map(ToOwned::to_owned)
-        .collect();
-    Ok(ids)
+    Ok(roster_from_list(&value))
+}
+
+fn roster_from_list(value: &serde_json::Value) -> SupervisedRoster {
+    let mut roster = SupervisedRoster::default();
+    for row in modules_array(value) {
+        let Some(id) = row["module_id"].as_str() else {
+            continue;
+        };
+        roster.modules.insert(id.into());
+        if subc_core::setup::module_is_switched_off(row) {
+            if row["configured_enabled"].as_bool() == Some(false) {
+                roster.configured_off.insert(id.into());
+            } else {
+                roster.temporarily_off.insert(id.into());
+            }
+        }
+    }
+    roster
 }
 
 impl CkClient {

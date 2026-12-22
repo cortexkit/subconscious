@@ -199,7 +199,7 @@ fn upgrade_backup_records_an_ancillary_only_write_and_guards_changed_paths() {
     assert_exit(&output, 0);
     assert_eq!(
         result(&output),
-        json!({"schema": "ck.upgrade/v1", "backup": true, "backup_bytes": before_config.len()})
+        json!({"schema": "ck.upgrade/v1", "backup": true, "backup_bytes": before_config.len(), "left_stopped": []})
     );
     assert_eq!(text(&output.stderr).lines().last().unwrap(), UNDO_AVAILABLE);
 

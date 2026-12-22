@@ -377,13 +377,19 @@ impl ModuleControl {
 pub(super) struct StepError {
     pub exit: i32,
     pub text: String,
+    pub code: Option<String>,
 }
 
 impl From<RpcError> for StepError {
     fn from(error: RpcError) -> Self {
+        let code = match &error {
+            RpcError::Refusal(Some(body), _) => Some(body.code.clone()),
+            _ => None,
+        };
         Self {
             exit: 1,
             text: error.text(),
+            code,
         }
     }
 }
@@ -492,6 +498,7 @@ impl Session {
             return Err(StepError {
                 exit: 1,
                 text: error.clone(),
+                code: None,
             });
         }
         if let (Some(client), Some(path)) = (&mut self.client, &self.path) {
@@ -502,7 +509,11 @@ impl Session {
         if self.client.is_none() {
             if let Err(text) = self.connect(Some(CONTROL_RESPONSE_TIMEOUT)).await {
                 self.stopped = Some(text.clone());
-                return Err(StepError { exit: 3, text });
+                return Err(StepError {
+                    exit: 3,
+                    text,
+                    code: None,
+                });
             }
         }
         self.renew_if_expired(rerun).await
@@ -516,9 +527,11 @@ impl Session {
                 (self.now)().saturating_duration_since(received) >= lifetime
             }
         } {
-            self.authorize(rerun)
-                .await
-                .map_err(|text| StepError { exit: 1, text })?;
+            self.authorize(rerun).await.map_err(|text| StepError {
+                exit: 1,
+                text,
+                code: None,
+            })?;
         }
         Ok(())
     }
@@ -599,7 +612,7 @@ impl Session {
             .map_err(|error| match error {
                 RpcError::Timeout(timeout) => {
                     let (operation, verify) = module.map_or_else(|| ("ck module rescan".into(), "ck module list".into()), |id| (format!("ck module {verb} {id}"), format!("ck module status {id}")));
-                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the daemon reply; it may have completed\nverify with: {verify}") }
+                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the daemon reply; it may have completed\nverify with: {verify}"), code: None }
                 }
                 other => other.into(),
             })?;

@@ -209,6 +209,12 @@ impl SystemUpgradeBackend {
             runner: &mut self.runner,
         };
         let previous = activation::capture(&mut recovery.control(&destination, None), module)?;
+        if let Some(module) =
+            module.filter(|_| previous.module_disabled() && previous.live.is_none())
+        {
+            self.left_stopped.insert(module.into());
+            return Ok(());
+        }
         let transaction = self
             .inventory
             .transaction()
@@ -232,6 +238,13 @@ impl SystemUpgradeBackend {
         let Some(&index) = self.journal_activations.get(target.label()) else {
             return Ok(());
         };
+        if self.module_left_stopped(target) {
+            let transaction = self
+                .inventory
+                .transaction()
+                .ok_or("upgrade target has no install transaction")?;
+            return transaction.journal().done(index);
+        }
         let path = self.target(target)?.destination.clone();
         let paths = self.runtime_paths()?;
         let platform = super::super::runtime::RuntimePlatform::current();
@@ -447,6 +460,9 @@ impl SystemUpgradeBackend {
                 return Err(format!(
                     "{module} is disabled but still running; retry after it exits"
                 ));
+            }
+            if prior.module_disabled() {
+                self.left_stopped.insert(module.into());
             }
             return Ok("module was not enabled; left stopped".into());
         }

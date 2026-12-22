@@ -1049,7 +1049,7 @@ that were not health-checked at the deadline without failing on their account.
 prints one object to stdout once the command has been accepted:
 
 ```text
-{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number,
+{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number, left_stopped:[string],
  updates?:[{component:string, target:string, module_id:string|null,
             from:string, to:string, reason:string|null}],
  hub_step?:{status:"completed"|"skipped"|"failed", message:string}}
@@ -1060,6 +1060,11 @@ previously recorded update. `backup_bytes` is the estimated backup size in
 whole bytes, or zero if no estimate was made. A preview can report a nonzero
 size with `backup:false`. Read the exit status for success or failure, not
 `backup`. Prompts, progress and diagnostics go to stderr, not stdout.
+
+`left_stopped` lists sorted module IDs. With `--dry-run`, it lists updated
+modules that are off now and would stay off; after an upgrade, it lists
+updated modules that were left off. It is empty when there are none or when
+you run `--check`. A temporary stop does not survive a daemon restart.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is

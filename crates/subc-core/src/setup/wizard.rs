@@ -672,6 +672,10 @@ impl<B> Reporting<'_, B> {
 }
 
 impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
+    fn module_left_stopped(&self, target: UpgradeTarget) -> bool {
+        self.inner.module_left_stopped(target)
+    }
+
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         self.inner.abort_before_activation()
     }

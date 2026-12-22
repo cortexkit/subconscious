@@ -32,9 +32,13 @@ Then it updates the parts in this order: the daemon, then the modules, then `ck`
 
 If that last check fails, `ck upgrade` offers to put the old version back.
 
+For a switched-off module, the upgrade checks the program on disk instead of restarting it. A temporary stop ends if the upgrade or undo restarts the daemon. A module with `"enabled": false` in `subc.jsonc` stays off.
+
 A restart lets work in progress finish first. The daemon has 30 seconds to finish its work; each module then has up to 180 seconds to report healthy again.
 
 If the upgrade is interrupted, for example because the computer shut down, the next `ck setup` or `ck upgrade` finishes it or puts the previous version back. On Windows, if `ck` itself is missing after an interrupted upgrade, run the install command again (see [Install on Windows](../getting-started/install-windows.md)); it restores the previous version, and you can then run `ck upgrade` again.
+
+If recovery itself is interrupted, it can leave a module stopped; run `ck module start <id>` when you want it running again.
 
 Only one of these commands can change the installation at a time. A second one waits up to 30 seconds, then stops and, when it can, names the command that is running.
 

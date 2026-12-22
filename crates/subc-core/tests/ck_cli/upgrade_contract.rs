@@ -31,7 +31,7 @@ fn upgrade_preview_prints_one_json_document_and_no_progress_on_stdout() {
 }
 
 fn empty_check_report() -> Value {
-    json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[]})
+    json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[], "left_stopped":[]})
 }
 
 fn check_update(
@@ -219,7 +219,7 @@ fn package_roster_upgrade_checks_and_places_only_the_missing_menu() {
     );
     json_report(
         &output,
-        json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[first]}),
+        json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[first], "left_stopped":[]}),
     );
     assert!(
         !menu.exists(),

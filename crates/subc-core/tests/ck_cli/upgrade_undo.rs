@@ -64,7 +64,7 @@ fn release(base: &str, upgraded: bool, with_notice: bool) -> (Value, BTreeMap<St
         } else {
             "ck-mc-alpha.22464bf2"
         };
-        let mc = format!("#!/bin/sh\nif [ \"$1\" = open-store ]; then exec 3< \"$2\"; exit $?; fi\necho 'ck-mc {version}'\n");
+        let mc = format!("#!/bin/sh\nif [ \"$1\" = open-store ]; then exec 3< \"$2\"; exit $?; fi\nif [ \"$#\" -eq 0 ] && [ -n \"$FAKE_AFT_PID_PATH\" ]; then echo $$ > \"$FAKE_AFT_PID_PATH\"; fi\necho 'ck-mc {version}'\n");
         let mut files = vec![(STORE_PROGRAM, mc.as_bytes())];
         if with_notice {
             files.push((NOTICES, notice.as_bytes()));
@@ -223,17 +223,23 @@ fn contents(connection: &Connection) -> (Vec<String>, Vec<(i64, String)>) {
 
 #[test]
 fn upgrade_undo_restores_a_signed_update_and_leaves_the_rest_of_the_install_unchanged() {
-    signed_upgrade_round_trip(false, true);
+    signed_upgrade_round_trip(false, true, false);
 }
 
 #[test]
 fn upgrade_undo_resumes_a_signed_update_after_ck_exits_mid_restore() {
-    signed_upgrade_round_trip(true, true);
+    signed_upgrade_round_trip(true, true, false);
 }
 
 #[test]
 fn release_notices_upgrade_to_an_archive_without_notices_removes_stale_text() {
-    signed_upgrade_round_trip(false, false);
+    signed_upgrade_round_trip(false, false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_restores_the_configured_off_program_and_store_without_starting_it() {
+    signed_upgrade_round_trip(false, true, true);
 }
 
 /// An installation whose own `ck` and service definition the undo can restore.
@@ -376,8 +382,8 @@ fn upgrade_adds_the_programs_for_local_mcp_servers_and_undo_removes_them() {
     assert!(!manifest.contains(programs[0]), "{manifest}");
 }
 
-fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
-    let (fixture, root) = undoable_installation();
+fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configured_off: bool) {
+    let (mut fixture, root) = undoable_installation();
     let manifest = root.join("installer-manifest.json");
     let companion = root.join("bin").join(platform_binary(COMPANION));
     let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
@@ -428,6 +434,16 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
     let config_file = fixture.home.join(".config/cortexkit/subc.jsonc");
     config["version"] = json!(1);
     config["storage"] = json!({"backend":"sqlite", "data_home":fixture.home.join(".local/share")});
+    let mut daemon = None;
+    let offline_connection = fixture.connection_file.clone();
+    if configured_off {
+        let entry = json!({"program":binary,"protocol":"none","enabled":false});
+        config["modules"][STORE_MODULE] = entry.clone();
+        let kit = common::kit::Kit::boot("upgrade-undo-disabled", &[(STORE_MODULE, entry)]);
+        fixture.connection_file = kit.connection();
+        assert_module_configured_off(&kit);
+        daemon = Some(kit);
+    }
     fs::write(&config_file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
 
     let db = root.join(STORE_MODULE).join("state.sqlite");
@@ -447,9 +463,38 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
     let mut expected_after_undo = installation(&fixture, &root, Some(&db));
 
     let new = serve_signed_index(|base| release(base, true, upgrade_has_notice));
-    let upgrade = command(&fixture, &new, &["upgrade", "--backup"])
+    let upgrade = if configured_off {
+        let dry_run = command(&fixture, &new, &["--json", "upgrade", "--dry-run"])
+            .env_remove("CK_TEST_SETUP_MODULES")
+            .output()
+            .unwrap();
+        assert_exit(&dry_run, 0);
+        let json: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
+        assert_eq!(json["left_stopped"], json!([STORE_MODULE]));
+        assert!(text(&dry_run.stderr).contains(&format!("{STORE_MODULE} will be left stopped.")));
+        let upgrade = command(
+            &fixture,
+            &new,
+            &["--json", "upgrade", "--backup", "--verbose"],
+        )
+        .env_remove("CK_TEST_SETUP_MODULES")
         .output()
         .unwrap();
+        assert_exit(&upgrade, 0);
+        let json: Value = serde_json::from_slice(&upgrade.stdout).unwrap();
+        assert_eq!(json["left_stopped"], json!([STORE_MODULE]));
+        assert!(text(&upgrade.stderr).contains("binary SHA-256 verified; module left stopped"));
+        assert_module_configured_off(daemon.as_ref().unwrap());
+        upgrade
+    } else {
+        command(&fixture, &new, &["upgrade", "--backup"])
+            .output()
+            .unwrap()
+    };
+    // Undo runs with the isolated stack fixture. Disconnect the upgrade's
+    // daemon before restoring, then load the restored config into a fresh one.
+    drop(daemon);
+    fixture.connection_file = offline_connection;
     assert_exit(&upgrade, 0);
     expect_kept_history(&mut expected_after_undo, &root, &new);
     assert!(
@@ -536,6 +581,15 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
         .output()
         .unwrap();
     assert_exit(&undone, 0);
+    if configured_off {
+        assert_eq!(fs::read(&binary).unwrap(), old_binary);
+        let (_, config) = subc_jsonc::read_document(&config_file).unwrap();
+        let entry = config["modules"][STORE_MODULE].clone();
+        assert_eq!(entry["enabled"], false);
+        let restarted =
+            common::kit::Kit::boot("upgrade-undo-restored-disabled", &[(STORE_MODULE, entry)]);
+        assert_module_configured_off(&restarted);
+    }
     assert_eq!(
         fs::read_to_string(&notice).unwrap(),
         OLD_NOTICE,
@@ -623,6 +677,22 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool) {
         .changes
         .iter()
         .any(|change| matches!(change.action, ChangeAction::Snapshot { .. })));
+}
+
+fn assert_module_configured_off(daemon: &common::kit::Kit) {
+    let list = daemon.ck(&["--json", "module", "list"]);
+    assert_exit(&list, 0);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let module = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == STORE_MODULE)
+        .unwrap();
+    assert_eq!(module["configured_enabled"], false);
+    assert_eq!(module["enabled"], false);
+    assert_eq!(module["live"], false);
+    assert!(!daemon.root().join(format!("{STORE_MODULE}.pid")).exists());
 }
 
 fn expect_kept_history(

@@ -94,6 +94,37 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
 }
 
 impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
+    fn module_stop_to_preserve(&mut self, step: &Step) -> Option<String> {
+        use crate::setup::model::PlatformObservation;
+
+        let Action::Activation {
+            module: Some(module),
+            after: Some(Build::Image { .. }),
+            ..
+        } = &step.action
+        else {
+            return None;
+        };
+        let mut upgrade = false;
+        crate::window::upgrade_recording::record(|_| {
+            upgrade = true;
+            Ok(())
+        })
+        .ok()?;
+        let PlatformObservation::Supported(platform) = PlatformObservation::current() else {
+            return None;
+        };
+        let component =
+            crate::setup::components::upgrade_roster(crate::setup::model::Component::ALL)
+                .into_iter()
+                .find(|target| target.module_id() == Some(module))?
+                .component;
+        (upgrade
+            && !component.stops_before_upgrade_on(platform)
+            && self.step_control(step).module_is_off(module))
+        .then(|| module.clone())
+    }
+
     fn is_applied(&mut self, step: &Step) -> Result<bool, String> {
         self.is_applied_with_mark(step, false)
     }
@@ -113,6 +144,9 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
+        if self.module_stop_to_preserve(step).is_some() {
+            return Ok(false);
+        }
         match step.action {
             Action::Directory(_) => super::directory::can_replay(id, step),
             Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
@@ -127,6 +161,9 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String> {
+        if let Some(module) = self.module_stop_to_preserve(step) {
+            return Err(format!("{module} is off; it will be left stopped"));
+        }
         match step.action {
             Action::Directory(_) => super::directory::replay(id, step),
             Action::Activation { .. } => activation::replay(step, &mut self.step_control(step)),

@@ -43,6 +43,9 @@ pub(super) use journal::stop_module_and_wait;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
+#[cfg(all(test, unix))]
+#[path = "upgrade/switched_off_tests.rs"]
+mod switched_off_tests;
 
 #[cfg(all(test, unix))]
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
@@ -1132,6 +1135,7 @@ pub struct SystemUpgradeBackend {
     /// spell the same transition.
     planned_from: BTreeMap<String, String>,
     supervised_modules: BTreeSet<String>,
+    left_stopped: BTreeSet<String>,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
 }
@@ -1380,6 +1384,7 @@ impl SystemUpgradeBackend {
             expected_versions,
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
+            left_stopped: BTreeSet::new(),
             lines,
         }
     }
@@ -1520,7 +1525,14 @@ impl SystemUpgradeBackend {
             .expected_versions
             .get(target.label())
             .expect("a completed upgrade has an expected version");
-        upgraded_line(target, &from, to)
+        if self.module_left_stopped(target) {
+            format!(
+                "upgraded {}; left stopped",
+                super::model::version_transition(&target.to_string(), &from, to)
+            )
+        } else {
+            upgraded_line(target, &from, to)
+        }
     }
 
     fn target(&self, target: UpgradeTarget) -> Result<&ManagedUpgradeTarget, String> {
@@ -1538,21 +1550,42 @@ impl SystemUpgradeBackend {
     }
 
     fn run_ck(&self, args: &[&str]) -> Result<String, String> {
-        let output = self
-            .ck_command()
-            .args(args)
-            .output()
-            .map_err(|error| format!("could not run ck {}: {error}", args.join(" ")))?;
+        self.run_ck_with_error(args).map_err(|(_, message)| message)
+    }
+
+    fn run_ck_with_error(&self, args: &[&str]) -> Result<String, (Option<String>, String)> {
+        let output = self.ck_command().args(args).output().map_err(|error| {
+            (
+                None,
+                format!("could not run ck {}: {error}", args.join(" ")),
+            )
+        })?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
-            Err(format!(
-                "ck {} exited {}: {}",
-                args.join(" "),
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+            let code = ck_error_code(&output.stdout);
+            Err((
+                code,
+                format!(
+                    "ck {} exited {}: {}",
+                    args.join(" "),
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
             ))
         }
+    }
+
+    fn module_is_off(&mut self, module: &str) -> bool {
+        self.run_ck_with_runner(&["--json", "module", "list"])
+            .ok()
+            .and_then(|output| serde_json::from_str::<Value>(&output).ok())
+            .and_then(|list| {
+                list["modules"].as_array()?.iter().find_map(|row| {
+                    (row["module_id"].as_str() == Some(module)).then(|| module_is_switched_off(row))
+                })
+            })
+            .unwrap_or(false)
     }
 
     fn run_ck_with_runner(&mut self, args: &[&str]) -> Result<String, String> {
@@ -1862,6 +1895,12 @@ impl SystemUpgradeBackend {
 }
 
 impl UpgradeExecutionBackend for SystemUpgradeBackend {
+    fn module_left_stopped(&self, target: UpgradeTarget) -> bool {
+        target
+            .module_id()
+            .is_some_and(|id| self.left_stopped.contains(id))
+    }
+
     fn module_control_stopped(&self) -> bool {
         self.module_control
             .as_ref()
@@ -2264,26 +2303,54 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         target: UpgradeTarget,
         drain_timeout: Duration,
     ) -> Result<String, String> {
-        let drain = drain_timeout.as_millis().to_string();
+        let drain_ms =
+            u64::try_from(drain_timeout.as_millis()).map_err(|error| error.to_string())?;
+        let drain = drain_ms.to_string();
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        if let Some(control) = &self.module_control {
-            control
-                .restart(
-                    module_id,
-                    Some(drain.parse::<u64>().map_err(|error| error.to_string())?),
+        if self.module_left_stopped(target) || self.module_is_off(module_id) {
+            self.left_stopped.insert(module_id.into());
+            return Ok("module left stopped; no restart requested".into());
+        }
+        let result = if let Some(control) = &self.module_control {
+            control.restart(module_id, Some(drain_ms)).map_err(|error| {
+                let code = error.code.clone();
+                (
+                    code,
+                    error.exited(&format!("module restart {module_id} --drain-ms {drain}")),
                 )
-                .map_err(|error| {
-                    error.exited(&format!("module restart {module_id} --drain-ms {drain}"))
-                })?;
+            })
         } else {
-            let output = self.run_ck(&["module", "restart", module_id, "--drain-ms", &drain])?;
-            if !output.contains("restart") {
-                return Err(format!(
-                    "restart command returned no initiation acknowledgement for {target}"
-                ));
+            self.run_ck_with_error(&[
+                "--json",
+                "module",
+                "restart",
+                module_id,
+                "--drain-ms",
+                &drain,
+            ])
+            .and_then(|output| {
+                if serde_json::from_str::<Value>(&output)
+                    .is_ok_and(|ack| ack["applied"].is_boolean())
+                {
+                    Ok(())
+                } else {
+                    Err((
+                        None,
+                        format!(
+                            "restart command returned no initiation acknowledgement for {target}"
+                        ),
+                    ))
+                }
+            })
+        };
+        if let Err((code, message)) = result {
+            if code.as_deref() == Some("module_disabled") {
+                self.left_stopped.insert(module_id.into());
+                return Ok("module left stopped; restart no longer applies".into());
             }
+            return Err(message);
         }
         Ok(format!(
             "initiation acknowledged; drain={}s",
@@ -2396,7 +2463,18 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Ok(format!("inode={inode}; binary SHA-256=verified"));
         }
-        let is_supervised_module = if target.component.stops_before_upgrade_on(self.platform) {
+        let left_stopped = self.module_left_stopped(target);
+        if left_stopped
+            && inventory_string(&self.inventory, &destination, "sha256").as_deref()
+                != Some(sha256_file(&destination)?.as_str())
+        {
+            return Err(format!(
+                "{target}: destination no longer matches the verified replacement"
+            ));
+        }
+        let is_supervised_module = if left_stopped {
+            false
+        } else if target.component.stops_before_upgrade_on(self.platform) {
             self.journal_activations.contains_key(target.label())
         } else {
             self.is_module_supervised(target)
@@ -2480,7 +2558,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 )?;
             }
         }
-        if target.module_id().is_some() && !is_supervised_module {
+        if left_stopped {
+            Ok(format!(
+                "{detail}; binary SHA-256 verified; module left stopped"
+            ))
+        } else if target.module_id().is_some() && !is_supervised_module {
             if target.component.stops_before_upgrade_on(self.platform) {
                 Ok(format!(
                     "{detail}; module left stopped and verified by binary version only"
@@ -2532,6 +2614,23 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.close_upgrade_journal(false)?;
         Ok("restored the previous installation from the install journal".into())
     }
+}
+
+/// A stopped or disabled row must also have its runtime switch off. A process
+/// can be stopped after a crash or a clean exit with that switch still on.
+#[doc(hidden)]
+pub fn module_is_switched_off(row: &Value) -> bool {
+    row["enabled"].as_bool() == Some(false)
+        && row["live"].as_bool() != Some(true)
+        && matches!(row["state"].as_str(), Some("stopped" | "disabled"))
+}
+
+fn ck_error_code(stdout: &[u8]) -> Option<String> {
+    let response: Value = serde_json::from_slice(stdout).ok()?;
+    if response["schema"] != "ck.error/v1" {
+        return None;
+    }
+    response["code"].as_str().map(str::to_owned)
 }
 
 pub fn render_execution_report(report: &UpgradeExecutionReport, json: bool) {
@@ -3378,6 +3477,7 @@ pub(super) mod tests {
                 .collect(),
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
+            left_stopped: BTreeSet::new(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -3621,6 +3721,7 @@ pub(super) mod tests {
             expected_versions: BTreeMap::from([(target.label().to_string(), "0.2.0".into())]),
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
+            left_stopped: BTreeSet::new(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -3997,12 +4098,12 @@ pub(super) mod tests {
         write_executable(
             &ck,
             r#"#!/bin/sh
-if [ "$1" = "module" ] && [ "$2" = "restart" ]; then
-    if [ "$3" = "aft" ]; then
-        echo "restart initiated"
+if [ "$1" = "--json" ] && [ "$2" = "module" ] && [ "$3" = "restart" ]; then
+    if [ "$4" = "aft" ]; then
+        echo '{"applied":true}'
         exit 0
     else
-        echo "unknown_module — module_id '$3' is not supervised" >&2
+        echo "unknown_module — module_id '$4' is not supervised" >&2
         exit 1
     fi
 fi
@@ -4061,6 +4162,7 @@ exit 1
                 .collect(),
             planned_from: BTreeMap::new(),
             supervised_modules: ["aft".to_string()].into_iter().collect(),
+            left_stopped: BTreeSet::new(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
@@ -4123,6 +4225,7 @@ exit 1
                 .collect(),
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
+            left_stopped: BTreeSet::new(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 

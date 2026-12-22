@@ -38,11 +38,22 @@ impl std::fmt::Display for UpgradeEvidence {
 pub struct UpgradeExecutionReport {
     changed: bool,
     pub evidence: Vec<UpgradeEvidence>,
+    left_stopped: Option<Box<LeftStopped>>,
 }
+
+// Store this only when needed so returning a failure with its report stays small.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct LeftStopped(BTreeSet<&'static str>);
 
 impl UpgradeExecutionReport {
     pub fn nothing_changed(&self) -> bool {
         !self.changed
+    }
+
+    pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.left_stopped
+            .iter()
+            .flat_map(|modules| modules.0.iter().copied())
     }
 }
 
@@ -53,6 +64,10 @@ pub enum RollbackDecision {
 }
 
 pub trait UpgradeExecutionBackend {
+    fn module_left_stopped(&self, _target: UpgradeTarget) -> bool {
+        false
+    }
+
     fn module_control_stopped(&self) -> bool {
         false
     }
@@ -205,6 +220,12 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             {
                 continue
             }
+            UpgradeOperation::StartModule { target }
+            | UpgradeOperation::PollModuleRestartCompletion { target }
+                if backend.module_left_stopped(*target) =>
+            {
+                continue
+            }
             _ => {}
         }
         let (target, stage, result) = match operation {
@@ -342,6 +363,16 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     });
                 }
                 replaced.remove(target);
+                if let Some(module) = target
+                    .module_id()
+                    .filter(|_| backend.module_left_stopped(*target))
+                {
+                    report
+                        .left_stopped
+                        .get_or_insert_with(Box::default)
+                        .0
+                        .insert(module);
+                }
                 backend.completed(*target);
                 (*target, "post-verification", result)
             }

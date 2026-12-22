@@ -75,7 +75,8 @@ async fn run() -> Result<()> {
     let handler = AdapterHandler::managed(
         UserSettings::locate()?,
         std::sync::Arc::new(credential_resolver),
-    );
+    )
+    .protecting_connection_file(connection_file.clone());
     let (_handle, serve_future) = serve_with_handle(&connection_file, manifest(), handler).await?;
     serve_future.await?;
     Ok(())

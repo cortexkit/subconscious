@@ -378,6 +378,33 @@ jobs:
           SUBC_REQUIRE_LINUX_APP_STAMP: '1'
         run: cargo test --locked -p subc-daemon --features test-support --test linux_app_stamp stamp_real_daemon -- --exact --nocapture
 
+      # The build server blocks user namespaces, so this is where the real Linux
+      # sandbox tests run. The variable turns a skip into a failure, and the
+      # count makes a renamed or empty test file fail as well.
+      - name: Confined MCP servers under the real sandbox
+        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        timeout-minutes: 15
+        shell: bash
+        env:
+          CORTEXKIT_REQUIRE_SANDBOX: '1'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y -o Acquire::Retries=5 bubblewrap
+          probe() {
+            /usr/bin/bwrap --unshare-user --disable-userns --unshare-net --dev-bind / / -- /usr/bin/true
+          }
+          # Ubuntu's AppArmor default can prevent an unprivileged user namespace.
+          if ! probe; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            probe
+          fi
+          run=(cargo test --locked -p mcp-stdio-adapter --test confined_server --)
+          expected="$("${run[@]}" --list | grep -c ': test$')"
+          test "$expected" -gt 0
+          "${run[@]}" --nocapture | tee "$RUNNER_TEMP/confined-server.log"
+          grep -F "test result: ok. $expected passed; 0 failed; 0 ignored" "$RUNNER_TEMP/confined-server.log"
+
       # Root can create cgroup v2 directories under /sys/fs/cgroup; require these tests so they cannot skip in CI.
       - name: Kernel cgroup tests
         if: ${{ !cancelled() && matrix.os == 'ubuntu' }}

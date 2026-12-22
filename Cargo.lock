@@ -1095,6 +1095,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-sandbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95638ddbac18caa3f01b4a8d6f910d25ce27b0deb5674c54b07f01446f4e229c"
+dependencies = [
+ "landlock",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cortexkit-store-types"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2441,6 +2455,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "635839550ae8b90d9fd2571460a6645dc0aec070225956ca7a2831ed31d2795d"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2596,9 +2621,10 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cortexkit-log",
+ "cortexkit-sandbox",
  "cortexkit-store-types",
  "cortexkit-test-support",
  "rustix",

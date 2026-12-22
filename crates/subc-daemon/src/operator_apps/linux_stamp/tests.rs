@@ -228,7 +228,7 @@ async fn pending_launch_waits_for_exec_but_never_past_the_callers_budget() {
             Some(LinuxLaunchPhase::Failed),
             Err(StampRefusal::LaunchPending),
         ),
-        (None, Err(StampRefusal::LaunchPending)),
+        (None, Err(StampRefusal::CheckIncomplete)),
     ] {
         let obs = Observations::default();
         let started = Clock::now();
@@ -341,7 +341,8 @@ async fn linux_app_vectors_match_real_handler_bytes() {
         ),
         (
             "launch_pending",
-            Some(LinuxLaunchPhase::Pending),
+            // A failed launch reports `launch_pending`, but the check is finished.
+            Some(LinuxLaunchPhase::Failed),
             Observations::default(),
         ),
         ("not_candidate", None, Observations::default()),
@@ -406,4 +407,65 @@ async fn linux_app_vectors_match_real_handler_bytes() {
         writeln!(sums, "{:x}  {filename}", Sha256::digest(&bytes)).unwrap();
     }
     check("SHA256SUMS", sums.as_bytes());
+}
+
+#[tokio::test(start_paused = true)]
+async fn linux_describe_distinguishes_pending_launch_from_finished_checks() {
+    use crate::{
+        control::ControlHandler,
+        registry::ConnectionId,
+        router::{FrameSink, RouteCtx},
+    };
+    use subc_control::{ConnectionDescribeReply, ConnectionDescribeRequest};
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+
+    let mut handler = ControlHandler::default();
+    handler.operator_app_policy.linux_enabled = true;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(1),
+        egress: FrameSink::new(tx),
+    };
+    let (launch, phase) = watch::channel(LinuxLaunchPhase::Pending);
+    let describe = |phase: Option<watch::Receiver<LinuxLaunchPhase>>| {
+        let frame = Frame::build(
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&ConnectionDescribeRequest::new()).unwrap(),
+        )
+        .unwrap();
+        handler.describe_linux_connection(&ctx, frame, |deadline| async move {
+            let Some(phase) = phase else {
+                return StampDecision::NotCandidate;
+            };
+            match stamp_conditions(phase, UID, deadline, &Observations::default()).await {
+                Ok(launch) => StampDecision::Stamped(OperatorAppStamp::linux_launch_stamp(
+                    OperatorApp::new(APP, launch.pid),
+                    launch,
+                )),
+                Err(reason) => StampDecision::Unstamped(reason),
+            }
+        })
+    };
+    let decode = |frames: Vec<Frame>| {
+        serde_json::from_slice::<ConnectionDescribeReply>(&frames[0].body).unwrap()
+    };
+    let pending = decode(describe(Some(phase.clone())).await.unwrap());
+    assert!(pending.check_incomplete);
+    assert!(pending.operator_app.is_none());
+
+    launch.send_replace(LinuxLaunchPhase::Live(LAUNCH));
+    let finished = decode(describe(Some(phase)).await.unwrap());
+    assert!(!finished.check_incomplete);
+    assert_eq!(
+        finished.operator_app,
+        Some(OperatorApp::new(APP, LAUNCH.pid))
+    );
+
+    let unrecognised = decode(describe(None).await.unwrap());
+    assert!(!unrecognised.check_incomplete);
+    assert!(unrecognised.operator_app.is_none());
 }

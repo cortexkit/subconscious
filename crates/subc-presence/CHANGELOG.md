@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6
+
+- A Return or Escape meant for another window no longer counts as "declined". When the "Verify it's you" prompt is declined within 1.2 seconds, the same prompt is shown once more, and that answer counts. This holds for every caller on every system. No second prompt appears after the caller withdraws.
+- New `prompt_with_deadline`: a caller that withdraws at a fixed time passes that time, and no second prompt appears when less than two seconds are left.
+- Depends on `tracing` for one debug line when a prompt is shown again.
+
 ## 0.2.5
 
 - Name the check "Verify it's you": the Windows credential and Windows Hello prompts are titled "Verify it's you", and the Linux polkit policy's message reads "Verify it's you to approve a CortexKit request." Existing Linux installs keep the old policy text until `ck setup operator-prompt` is run again.

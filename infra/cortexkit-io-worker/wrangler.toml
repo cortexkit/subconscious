@@ -36,3 +36,7 @@ new_sqlite_classes = ["RebuildCoordinator"]
 
 [triggers]
 crons = ["0 4 * * *"]
+
+[limits]
+# Headroom for streamed hashing across the bounded archive work in one attempt.
+cpu_ms = 300000

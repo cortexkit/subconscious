@@ -112,24 +112,57 @@ pub(crate) struct ScriptBytes {
 
 impl ScriptBytes {
     pub(crate) fn read(path: &Path) -> Result<Self, GateError> {
+        Self::read_with(path, None)
+    }
+
+    pub(crate) fn read_for_observation(
+        path: &Path,
+        check: &dyn Fn() -> Result<(), GateError>,
+    ) -> Result<Self, GateError> {
+        Self::read_with(path, Some(check))
+    }
+
+    fn read_with(
+        path: &Path,
+        check: Option<&dyn Fn() -> Result<(), GateError>>,
+    ) -> Result<Self, GateError> {
         let refused = |error: &dyn std::fmt::Display| {
             GateError::new(
                 "program_refused",
                 format!("script could not be read: {error}"),
             )
         };
+        if let Some(check) = check {
+            check()?;
+        }
         let file = subc_os::open_regular_nofollow_all(path).map_err(|error| refused(&error))?;
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| refused(&error))?;
+        let mut reader = file.take(LIMIT + 1);
+        let digest = if let Some(check) = check {
+            let mut chunk = [0; 64 * 1024];
+            let mut sha = Sha256::new();
+            loop {
+                check()?;
+                let count = reader.read(&mut chunk).map_err(|error| refused(&error))?;
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+                sha.update(&chunk[..count]);
+            }
+            sha.finalize().into()
+        } else {
+            reader
+                .read_to_end(&mut bytes)
+                .map_err(|error| refused(&error))?;
+            Sha256::digest(&bytes).into()
+        };
         if bytes.len() as u64 > LIMIT {
             return Err(GateError::new(
                 "program_refused",
                 "script exceeds the 32 MiB limit",
             ));
         }
-        let digest = Sha256::digest(&bytes).into();
         Ok(Self {
             bytes: bytes.into(),
             digest,

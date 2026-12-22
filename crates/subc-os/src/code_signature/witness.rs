@@ -94,6 +94,23 @@ pub(crate) fn extract(
     mut feed: impl FnMut(&[u8]),
     chunk: usize,
 ) -> Result<FileSignature, SignatureError> {
+    try_extract(
+        length,
+        read,
+        |bytes| {
+            feed(bytes);
+            Ok(())
+        },
+        chunk,
+    )
+}
+
+pub(crate) fn try_extract(
+    length: u64,
+    read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    mut feed: impl FnMut(&[u8]) -> Result<(), SignatureError>,
+    chunk: usize,
+) -> Result<FileSignature, SignatureError> {
     if length > 512 * 1024 * 1024 || chunk == 0 || chunk > 1024 * 1024 {
         return Err(bad());
     }
@@ -144,7 +161,7 @@ pub(crate) fn extract(
         let count = usize::try_from((length - position).min(chunk as u64)).map_err(|_| bad())?;
         let bytes = &mut buffer[..count];
         cache.fill(position, bytes, false)?;
-        feed(bytes);
+        feed(bytes)?;
         for slice in &mut capture.slices {
             for directory in &mut slice.directories {
                 directory.push(slice.range.start, position, bytes)?;

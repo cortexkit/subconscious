@@ -21,6 +21,7 @@ const DENIED: &str = "Only an owner-local connection can manage trusted app buil
 struct Refusal {
     code: &'static str,
     message: String,
+    detail: Option<serde_json::Value>,
 }
 
 impl Refusal {
@@ -28,7 +29,14 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            detail: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_detail(mut self, detail: serde_json::Value) -> Self {
+        self.detail = Some(detail);
+        self
     }
 
     fn store(message: &'static str) -> Self {
@@ -60,10 +68,12 @@ impl ControlHandler {
         }
         let store = self.operator_app_policy.trusted_builds.clone();
         let reply = match op {
-            ops::APP_TRUST => match decode::<AppTrustRequest>(&frame, op) {
-                Ok(request) => return self.handle_app_trust(ctx, frame, request).await,
-                Err(error) => refusal(&frame, error),
-            },
+            ops::APP_TRUST => {
+                match decode::<AppTrustRequest>(&frame, op).and_then(checked_trust_request) {
+                    Ok(request) => return self.handle_app_trust(ctx, frame, request).await,
+                    Err(error) => refusal(&frame, error),
+                }
+            }
             ops::APP_TRUSTED => match decode::<AppTrustedRequest>(&frame, op) {
                 Ok(_) => reply(
                     &frame,
@@ -147,6 +157,15 @@ impl ControlHandler {
             let version = dev_builds::version(&code)
                 .map_err(|message| Refusal::new("app_build_ineligible", message))?;
             let cdhash = dev_builds::format_hash(code.cdhash);
+            if let Some(expected) = &request.expected_cdhash {
+                if expected != &cdhash {
+                    return Err(Refusal::new(
+                        "build_changed",
+                        "The app at this path is not the build you asked to trust. Check the build and try again.",
+                    )
+                    .with_detail(serde_json::json!({"cdhash": cdhash})));
+                }
+            }
             let entries = read_store.list().map_err(Refusal::store)?;
             if let Some(entry) = entries.iter().find(|entry| entry.cdhash == cdhash) {
                 return Ok((entry.clone(), true));
@@ -292,6 +311,23 @@ fn decode<T: serde::de::DeserializeOwned>(frame: &Frame, op: &str) -> Result<T, 
         .map_err(|_| Refusal::new("invalid_control_body", format!("malformed {op} body")))
 }
 
+#[cfg(target_os = "macos")]
+fn checked_trust_request(mut request: AppTrustRequest) -> Result<AppTrustRequest, Refusal> {
+    request.expected_cdhash = request
+        .expected_cdhash
+        .as_deref()
+        .map(|text| {
+            dev_builds::checked_hash(text).ok_or_else(|| {
+                Refusal::new(
+                    "invalid_control_body",
+                    "cdhash must contain exactly 40 hexadecimal characters.",
+                )
+            })
+        })
+        .transpose()?;
+    Ok(request)
+}
+
 fn reply<T: serde::Serialize>(
     frame: &Frame,
     op: &'static str,
@@ -304,7 +340,14 @@ fn reply<T: serde::Serialize>(
 }
 
 fn refusal(frame: &Frame, error: Refusal) -> Result<Frame, RouterError> {
-    control_error_frame(frame, error.code, error.message)
+    control_error_body_frame(
+        frame,
+        ErrorBody {
+            code: error.code.into(),
+            message: error.message,
+            detail: error.detail,
+        },
+    )
 }
 
 #[cfg(target_os = "macos")]

@@ -498,7 +498,7 @@ async fn writer_capacity_timeouts_classify_pending_acceptance() {
                             binary: false,
                             priority: Priority::Interactive,
                             admission_class: AdmissionClass::Normal,
-                            deadline,
+                            deadline: Some(deadline),
                             retain_late_route_open: false,
                             route_open_reverse_requests: None,
                         })
@@ -532,16 +532,112 @@ async fn writer_capacity_timeouts_classify_pending_acceptance() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn dropped_open_leader_gives_waiters_a_typed_abandoned_cause() {
+async fn dropping_first_route_open_caller_keeps_the_exchange_for_two_waiters() {
     let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
-    let mut leader = Box::pin(drain_call(&consumer, b"leader"));
-    let mut waiter = Box::pin(drain_call(&consumer, b"waiter"));
-    assert_pending(leader.as_mut()).await;
-    let _ = next_route_open(&mut receiver, "abandoned leader").await;
-    assert_pending(waiter.as_mut()).await;
-    drop(leader);
-    let err = waiter.await.unwrap_err();
-    assert_not_sent(&err, NotSentCause::RouteOpenAbandoned, true);
+    let mut a = Box::pin(drain_call(&consumer, b"a"));
+    let mut b = Box::pin(drain_call(&consumer, b"b"));
+    let mut c = Box::pin(drain_call(&consumer, b"c"));
+    assert_pending(a.as_mut()).await;
+    let (corr, _) = next_route_open(&mut receiver, "first caller").await;
+    assert_pending(b.as_mut()).await;
+    assert_pending(c.as_mut()).await;
+    drop(a);
+
+    assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+    for (caller, body) in [(&mut b, b"b"), (&mut c, b"c")] {
+        assert_pending(caller.as_mut()).await;
+        let command = receiver
+            .try_recv()
+            .expect("waiting caller sent its request");
+        assert_eq!(command.frame.header.channel, 42, "no second route.open");
+        assert_eq!(command.frame.body, body);
+        assert!(
+            dispatch_frame(
+                &shared,
+                1,
+                response_frame(42, 1, command.frame.header.corr, body.to_vec()),
+            )
+            .await
+        );
+    }
+    assert_eq!(b.await.unwrap(), b"b");
+    assert_eq!(c.await.unwrap(), b"c");
+    assert!(receiver.try_recv().is_err());
+    assert!(shared.lock_inner().openings.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_first_route_open_caller_does_not_hide_the_daemon_refusal() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let mut a = Box::pin(drain_call(&consumer, b"a"));
+    let mut b = Box::pin(drain_call(&consumer, b"b"));
+    assert_pending(a.as_mut()).await;
+    let (corr, _) = next_route_open(&mut receiver, "first caller").await;
+    assert_pending(b.as_mut()).await;
+    drop(a);
+
+    let refusal = ErrorBody::new("capability_forbidden", "provider requires approval");
+    assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 0, Some(refusal))).await);
+    let err = b.await.unwrap_err();
+    assert_eq!(
+        err.route_open_refusal().unwrap().code,
+        "capability_forbidden"
+    );
+    assert!(receiver.try_recv().is_err());
+    assert!(shared.lock_inner().openings.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_all_route_open_callers_releases_slot_and_closes_late_route() {
+    for reply_already_queued in [false, true] {
+        let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+        let mut a = Box::pin(drain_call(&consumer, b"a"));
+        let mut b = Box::pin(drain_call(&consumer, b"b"));
+        assert_pending(a.as_mut()).await;
+        let sent = receiver.try_recv().unwrap();
+        assert!(shared.mark_pending_accepted(sent.pending.unwrap()));
+        let corr = sent.frame.header.corr;
+        assert_pending(b.as_mut()).await;
+        if reply_already_queued {
+            assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+        }
+        drop(a);
+        drop(b);
+        assert_eq!(
+            shared.route_open_slots.available_permits(),
+            MAX_ROUTE_OPENS_IN_FLIGHT
+        );
+        if !reply_already_queued {
+            assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+        }
+
+        let goodbye = receiver
+            .try_recv()
+            .expect("unclaimed channel must get GOODBYE");
+        assert_eq!(goodbye.frame.header.ty, FrameType::Goodbye);
+        assert_eq!(goodbye.frame.header.channel, 42);
+        assert!(receiver.try_recv().is_err());
+        let inner = shared.lock_inner();
+        assert!(inner.routes.is_empty());
+        assert!(inner.route_epochs.is_empty());
+        assert!(inner.pending.is_empty());
+        assert!(inner.openings.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_unsent_route_open_releases_registration_and_slot() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let mut call = Box::pin(drain_call(&consumer, b"unsent"));
+    assert_pending(call.as_mut()).await;
+    let queued = receiver.try_recv().unwrap();
+    drop(call);
+    assert!(!shared.mark_pending_accepted(queued.pending.unwrap()));
+    assert_eq!(
+        shared.route_open_slots.available_permits(),
+        MAX_ROUTE_OPENS_IN_FLIGHT
+    );
+    assert!(shared.lock_inner().pending.is_empty());
     assert!(shared.lock_inner().openings.is_empty());
 }
 
@@ -566,7 +662,7 @@ async fn removed_accepted_pending_error(retain_late_route_open: bool, close: boo
         binary: false,
         priority: Priority::Interactive,
         admission_class: AdmissionClass::Normal,
-        deadline,
+        deadline: Some(deadline),
         retain_late_route_open,
         route_open_reverse_requests: None,
     }));

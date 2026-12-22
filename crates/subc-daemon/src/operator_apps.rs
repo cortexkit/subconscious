@@ -36,8 +36,12 @@ pub const PHONE_OPERATOR_ENABLED: bool = false;
 pub(crate) const EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) const BIND_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// No release is admitted until an enabling release replaces this sentinel.
-pub const RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+/// This floor admits no release at all.
+pub const RESERVED_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+
+/// The oldest Alfonso release this daemon trusts on macOS and Windows. The
+/// first release that opens to the public sets a version here.
+pub const RELEASE_FLOOR: Version = RESERVED_RELEASE_FLOOR;
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {
@@ -106,7 +110,7 @@ pub const COMPILED_APP: CompiledApp = CompiledApp {
 
 pub fn meets_release_floor(version: Option<&str>, floor: &Version) -> bool {
     // The reserved floor admits nothing, including its own numeric spelling.
-    *floor != RELEASE_FLOOR
+    *floor != RESERVED_RELEASE_FLOOR
         && version
             .and_then(|version| Version::parse(version).ok())
             .is_some_and(|version| version.cmp_precedence(floor).is_ge())
@@ -361,7 +365,7 @@ impl OperatorAppStamp {
 
     /// A bind-time stamp is not authority: Windows must still name its own live
     /// launch entry, while macOS checks the captured process token again.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) async fn revalidate_with_launches(
         &self,
         launches: &crate::app_open::LaunchTable,
@@ -391,16 +395,25 @@ impl OperatorAppStamp {
         #[cfg(not(target_os = "macos"))]
         let _ = budget;
         #[cfg(target_os = "macos")]
-        if self.peer.has_audit_token() {
-            let stamp = self.clone();
-            return PeerIdentityLane::native()
-                .run_until(Instant::now() + budget, move || {
-                    matches!(stamp.check_requirement(), Ok(true))
-                })
-                .await
-                .unwrap_or(false);
-        }
+        return self
+            .revalidate_until(Instant::now() + budget)
+            .await
+            .unwrap_or(false);
+        #[cfg(not(target_os = "macos"))]
         false
+    }
+
+    /// `None` means the daemon could not finish revalidation, not a negative verdict.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn revalidate_until(&self, deadline: Instant) -> Option<bool> {
+        if !self.peer.has_audit_token() {
+            return Some(false);
+        }
+        let stamp = self.clone();
+        PeerIdentityLane::native()
+            .run_until(deadline, move || stamp.check_requirement().ok())
+            .await
+            .flatten()
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -908,7 +921,7 @@ impl OperatorAppPolicy {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn config_identity(&self, peer: CapturedPeer) -> Option<OperatorAppStamp> {
-        if self.floor == RELEASE_FLOOR {
+        if self.floor == RESERVED_RELEASE_FLOOR {
             return None;
         }
         let app = self.app.id?;
@@ -943,7 +956,7 @@ impl OperatorAppPolicy {
         if self.test_lane.is_some() {
             return true;
         }
-        (self.macos_enabled || self.floor != RELEASE_FLOOR)
+        (self.macos_enabled || self.floor != RESERVED_RELEASE_FLOOR)
             && self.app.id.is_some()
             && peer.has_audit_token()
     }

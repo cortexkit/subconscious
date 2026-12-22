@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Env } from "../src/env";
+import type { Env, FetchFn } from "../src/env";
 import { canonicalize } from "../src/canonicalize";
 import { sha256Hex } from "../src/assets";
 import { COMPONENTS, type ComponentEntry } from "../src/components";
 import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
-import { KV_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal } from "../src/rebuild";
+import { KV_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal, type RebuildOptions, type RebuildResult, type RebuildStorage } from "../src/rebuild";
 import { verifyIndex } from "../src/sign";
 import worker from "../src/worker";
 import { downloadUrl, fakeGitHub, zipAsset, type FakeGitHubCapture } from "./fake-github";
@@ -55,13 +55,24 @@ interface ReleaseFixture {
   zips: string[];
   zipBodies?: Record<string, Uint8Array<ArrayBuffer>>;
   sidecarHash?: string;
+  sidecarText?: string;
   draft?: boolean;
   manifest?: unknown;
   manifestJson?: string;
   createdAt?: string;
+  assetIds?: Record<string, number>;
+  assetSizes?: Record<string, number>;
 }
 
-async function rebuildFixtures(fixtures: ReleaseFixture[]) {
+async function rebuildFixtures(
+  fixtures: ReleaseFixture[],
+  options: RebuildOptions & {
+    capture?: FakeGitHubCapture;
+    wrapFetch?: (fetchFn: FetchFn) => FetchFn;
+    expectResult?: RebuildResult;
+  } = {},
+) {
+  const { capture = { apiAuth: [] }, wrapFetch, expectResult = { ok: true }, ...rebuildOptions } = options;
   const e = testEnv();
   const blobs: Record<string, string | Uint8Array<ArrayBuffer>> = {};
   const repos: Record<string, GitHubRelease[]> = {};
@@ -72,9 +83,11 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
       const body = fixture.zipBodies?.[zipName];
       const hash = body ? await sha256Hex(body) : EMPTY_SHA256;
       blobs[downloadUrl(fixture.repository, fixture.tag, zipName)] = body ?? "";
-      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = `${fixture.sidecarHash ?? hash}  ${zipName}\n`;
+      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = fixture.sidecarText ??
+        `${fixture.sidecarHash ?? hash}  ${zipName}\n`;
+      const zip = zipAsset(fixture.repository, fixture.tag, zipName, fixture.assetSizes?.[zipName] ?? body?.byteLength ?? 0);
       assets.push(
-        zipAsset(fixture.repository, fixture.tag, zipName, body?.byteLength ?? 0),
+        { ...zip, id: fixture.assetIds?.[zipName] ?? zip.id },
         zipAsset(fixture.repository, fixture.tag, sidecarName, 80),
       );
     }
@@ -94,15 +107,34 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
       },
     );
   }
+  const github = fakeGitHub({ capture, blobs, repos });
   const result = await rebuild(
     e,
-    fakeGitHub({ capture: { apiAuth: [] }, blobs, repos }),
+    wrapFetch ? wrapFetch(github) : github,
+    undefined,
+    rebuildOptions,
   );
-  expect(result).toEqual({ ok: true });
+  expect(result).toMatchObject(expectResult);
   const bundle = parseIndexBundle((await e.RELEASE_INDEX.get(KV_BUNDLE))!);
   const doc = JSON.parse(bundle!.body) as { components: Record<string, ComponentEntry> };
   const refusals = JSON.parse((await e.RELEASE_INDEX.get(KV_REFUSALS)) ?? "[]") as Refusal[];
-  return { doc, refusals, body: bundle!.body, sig: bundle!.sig };
+  return { doc, refusals, body: bundle!.body, sig: bundle!.sig, capture, result };
+}
+
+class MemoryStorage implements RebuildStorage {
+  private readonly values = new Map<string, unknown>();
+
+  async get(key: string): Promise<unknown> {
+    return this.values.get(key);
+  }
+
+  async put(key: string, value: unknown): Promise<void> {
+    this.values.set(key, value);
+  }
+
+  keys(): string[] {
+    return [...this.values.keys()];
+  }
 }
 
 describe("rebuild", () => {
@@ -608,6 +640,478 @@ describe("rebuild", () => {
       '"synapse":{"assets":{"linux-x64":{"ck-synapse":{"bytes":0,"reports":"1.0.0","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","url":"https://github.com/cortexkit/synapse/releases/download/v1.0.0/ck-synapse-linux-x64.zip"}}},"published_at_ms":1775088000000,"release":"v1.0.0","repository":"cortexkit/synapse","requires_core":null,"train":null,"version":"1.0.0"}' +
       '},"generated_at_ms":1800000000000,"schema":1}',
     );
+  });
+
+  it("reuses a verified asset without changing the signed body or signature", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const fixture = {
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", deflated: true }]) },
+    };
+    const firstCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const secondCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const first = await rebuildFixtures([fixture], { storage, capture: firstCapture });
+    const second = await rebuildFixtures([fixture], { storage, capture: secondCapture });
+
+    expect(second.body).toBe(first.body);
+    expect(second.sig).toBe(first.sig);
+    expect(second.doc.components.aft.assets["linux-x64"]["ck-aft"].executable_sha256).toBe(ABC_SHA256);
+    const zipUrl = downloadUrl(repository, tag, zip);
+    expect(firstCapture.downloads?.filter((d) => d.url === zipUrl && d.range === null)).toHaveLength(1);
+    expect(secondCapture.downloads?.filter((d) => d.url === zipUrl)).toEqual([]);
+    const sidecarUrl = downloadUrl(repository, tag, `${zip}.sha256`);
+    expect(secondCapture.downloads?.filter((d) => d.url === sidecarUrl && d.range === null)).toHaveLength(1);
+  });
+
+  it("includes the exact sidecar bytes in a remembered asset's identity", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const body = new TextEncoder().encode(ABC);
+    const fixture = { repository, tag, zips: [zip], zipBodies: { [zip]: body } };
+    await rebuildFixtures([fixture], { storage });
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    await rebuildFixtures(
+      [{ ...fixture, sidecarText: `${ABC_SHA256}\n` }],
+      { storage, capture },
+    );
+
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
+      .toHaveLength(1);
+  });
+
+  it("caps independent sidecar reads within one component at six", async () => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zips = Array.from({ length: 8 }, (_, index) => `ck-aft-${index}-linux-x64.zip`);
+    let active = 0;
+    let maximum = 0;
+
+    const { doc } = await rebuildFixtures([{ repository, tag, zips }], {
+      wrapFetch: (github) => async (input, init) => {
+        const request = new Request(input, init);
+        if (!request.url.endsWith(".sha256")) return github(request);
+        active += 1;
+        maximum = Math.max(maximum, active);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return await github(request);
+        } finally {
+          active -= 1;
+        }
+      },
+    });
+
+    expect(maximum).toBe(6);
+    expect(active).toBe(0);
+    expect(Object.keys(doc.components.aft.assets["linux-x64"])).toHaveLength(8);
+  });
+
+  it("verifies and publishes a first 300 MiB archive in one run despite the smaller byte budget", async () => {
+    const repository = "cortexkit/synapse";
+    const tag = "v1.0.0";
+    const zip = "ck-synapse-worker-cuda-windows-x64.zip";
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const body = new TextEncoder().encode(ABC);
+
+    const { doc, result } = await rebuildFixtures([{
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: body },
+      assetSizes: { [zip]: 300 * 1024 * 1024 },
+    }], { storage: new MemoryStorage(), capture });
+
+    expect(result.ok).toBe(true);
+    expect(doc.components.synapse.release).toBe(tag);
+    expect(doc.components.synapse.assets["windows-x64"]["ck-synapse-worker-cuda"]).toMatchObject({
+      bytes: ABC.length,
+      sha256: ABC_SHA256,
+    });
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
+      .toHaveLength(1);
+  });
+
+  it("defers 300 MiB after a small archive, then admits it as the next run's first new archive", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/synapse";
+    const smallZip = "ck-synapse-linux-x64.zip";
+    const largeZip = "ck-synapse-worker-cuda-windows-x64.zip";
+    const body = new TextEncoder().encode(ABC);
+    await rebuildFixtures([{ repository, tag: "v0.9.0", zips: [] }], { storage });
+    const fixture = {
+      repository,
+      tag: "v1.0.0",
+      zips: [smallZip, largeZip],
+      zipBodies: { [smallZip]: body, [largeZip]: body },
+      assetSizes: { [largeZip]: 300 * 1024 * 1024 },
+    };
+    const firstCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const secondCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const first = await rebuildFixtures([fixture], { storage, capture: firstCapture });
+    expect(first.result).toEqual({ ok: true, continuation: true });
+    expect(first.doc.components.synapse.release).toBe("v0.9.0");
+    expect(firstCapture.downloads?.filter((d) => d.url === downloadUrl(repository, fixture.tag, largeZip)))
+      .toEqual([]);
+
+    const second = await rebuildFixtures([fixture], { storage, capture: secondCapture });
+    expect(second.result.ok).toBe(true);
+    expect(second.doc.components.synapse.release).toBe(fixture.tag);
+    expect(Object.keys(second.doc.components.synapse.assets)).toHaveLength(2);
+    expect(secondCapture.downloads?.filter((d) =>
+      d.url === downloadUrl(repository, fixture.tag, largeZip) && d.range === null)).toHaveLength(1);
+    expect(secondCapture.downloads?.filter((d) =>
+      d.url === downloadUrl(repository, fixture.tag, smallZip) && d.range === null)).toEqual([]);
+  });
+
+  it("refuses an archive over 2 GiB by name without downloading it", async () => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const { doc, refusals } = await rebuildFixtures([{
+      repository,
+      tag,
+      zips: [zip],
+      assetSizes: { [zip]: 2 * 1024 * 1024 * 1024 + 1 },
+    }], { storage: new MemoryStorage(), capture });
+
+    expect(doc.components.aft).toBeUndefined();
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", tag, asset: zip, reason: "asset_too_large" }),
+    ]);
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip))).toEqual([]);
+  });
+
+  it("does not reuse a remembered result for a replacement with the same name and sidecar", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const originalArchive = zipFixture([{ name: "ck-aft" }]);
+    const originalSha256 = await sha256Hex(originalArchive);
+    await rebuildFixtures([{
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: originalArchive },
+      sidecarHash: originalSha256,
+      assetIds: { [zip]: 1_001 },
+    }], { storage });
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const { doc, refusals } = await rebuildFixtures([{
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", contents: "xyz" }]) },
+      sidecarHash: originalSha256,
+      assetIds: { [zip]: 1_002 },
+    }], { storage, capture });
+
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", tag, asset: zip, reason: "sha256_mismatch" }),
+    ]);
+    expect(doc.components.aft.assets["linux-x64"]["ck-aft"].sha256).toBe(originalSha256);
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
+      .toHaveLength(1);
+  });
+
+  it("downloads an archive again when its remembered checksum is another one", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const fixture = {
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", deflated: true }]) },
+    };
+    const { body } = await rebuildFixtures([fixture], { storage });
+    let altered = 0;
+    for (const key of storage.keys()) {
+      const value = await storage.get(key) as { sha256?: unknown };
+      if (typeof value?.sha256 !== "string") continue;
+      await storage.put(key, { ...value, sha256: "0".repeat(64), executableSha256: "0".repeat(64) });
+      altered += 1;
+    }
+    expect(altered).toBe(1);
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const second = await rebuildFixtures([fixture], { storage, capture });
+
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zip) && d.range === null))
+      .toHaveLength(1);
+    expect(second.doc.components.aft.assets).toEqual(JSON.parse(body).components.aft.assets);
+  });
+
+  it("names and remembers no program digest from a range whose archive has another total size", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const fixture = {
+      repository,
+      tag,
+      zips: [zip],
+      zipBodies: { [zip]: zipFixture([{ name: "ck-aft", deflated: true }]) },
+    };
+    let ranges = 0;
+    const { doc } = await rebuildFixtures([fixture], {
+      storage,
+      wrapFetch: (fetchFn) => async (input, init) => {
+        const response = await fetchFn(input, init);
+        const range = response.headers.get("Content-Range");
+        if (!range) return response;
+        ranges += 1;
+        const headers = new Headers(response.headers);
+        headers.set("Content-Range", range.replace(/\d+$/, (total) => String(Number(total) + 1)));
+        return new Response(response.body, { status: response.status, headers });
+      },
+    });
+
+    expect(ranges).toBeGreaterThan(0);
+    expect(doc.components.aft.assets["linux-x64"]["ck-aft"]).not.toHaveProperty("executable_sha256");
+    const next = await rebuildFixtures([fixture], { storage });
+    expect(next.doc.components.aft.assets["linux-x64"]["ck-aft"].executable_sha256).toBe(ABC_SHA256);
+  });
+
+  it("still applies manifest refusals when every archive is remembered", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zips = ["ck-aft-linux-x64.zip"];
+    const first = await rebuildFixtures([{ repository, tag, zips, manifest: { min_version: "1.0.0" } }], { storage });
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const { doc, refusals } = await rebuildFixtures(
+      [{ repository, tag, zips, manifest: { requires_core: "invalid" } }],
+      { storage, capture },
+    );
+
+    expect(doc.components.aft).toEqual(first.doc.components.aft);
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", asset: "release-manifest.json", reason: "requires_core_malformed" }),
+    ]);
+    expect(capture.downloads?.filter((d) => d.url === downloadUrl(repository, tag, zips[0]))).toEqual([]);
+  });
+
+  it("publishes a fallback after the byte budget and finishes from per-asset progress on the next run", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const zips = ["ck-aft-darwin-arm64.zip", "ck-aft-linux-x64.zip"];
+    const body = new TextEncoder().encode(ABC);
+    await rebuildFixtures([{ repository, tag: "v0.9.0", zips: [] }], { storage });
+    const fixture = { repository, tag: "v1.0.0", zips, zipBodies: Object.fromEntries(zips.map((zip) => [zip, body])) };
+    const firstCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const secondCapture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const first = await rebuildFixtures(
+      [fixture],
+      { storage, capture: firstCapture, maxNewArchiveBytes: ABC.length },
+    );
+    expect(first.result).toEqual({ ok: true, continuation: true });
+    expect(first.doc.components.aft.release).toBe("v0.9.0");
+    expect(firstCapture.downloads?.filter((d) => d.range === null && d.url.endsWith(".zip"))).toHaveLength(1);
+
+    const second = await rebuildFixtures(
+      [fixture],
+      { storage, capture: secondCapture, maxNewArchiveBytes: ABC.length },
+    );
+    expect(second.result).toEqual({ ok: true });
+    expect(second.doc.components.aft.release).toBe("v1.0.0");
+    expect(Object.keys(second.doc.components.aft.assets)).toHaveLength(2);
+    expect(secondCapture.downloads?.filter((d) => d.range === null && d.url.endsWith(".zip"))).toHaveLength(1);
+  });
+
+  it("finishes every remembered component after 60 seconds of sidecar reads without continuation", async () => {
+    const storage = new MemoryStorage();
+    const body = new TextEncoder().encode(ABC);
+    const fixtures: ReleaseFixture[] = [
+      { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"] },
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"] },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"] },
+    ];
+    for (const fixture of fixtures) fixture.zipBodies = Object.fromEntries(fixture.zips.map((zip) => [zip, body]));
+    await rebuildFixtures(fixtures, { storage });
+    let now = 0;
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const run = await rebuildFixtures(fixtures, {
+      storage,
+      capture,
+      now: () => now,
+      wrapFetch: (github) => async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith(".sha256")) now += 20_000;
+        return github(request);
+      },
+    });
+
+    expect(now).toBe(60_000);
+    expect(run.result).toEqual({ ok: true });
+    expect(run.doc.components.core.release).toBe("subc-core-v1.0.0");
+    expect(run.doc.components.aft.release).toBe("v1.0.0");
+    expect(run.doc.components.insula.release).toBe("v1.0.0");
+    expect(capture.downloads?.filter((d) => d.range === null && d.url.endsWith(".zip"))).toEqual([]);
+  });
+
+  it("publishes one of three clock-limited new archives in each of exactly three runs", async () => {
+    const storage = new MemoryStorage();
+    const body = new TextEncoder().encode(ABC);
+    await rebuildFixtures([
+      { repository: "cortexkit/subconscious", tag: "subc-core-v0.9.0", zips: [] },
+      { repository: "cortexkit/aft", tag: "v0.9.0", zips: [] },
+      { repository: "cortexkit/insula", tag: "v0.9.0", zips: [] },
+    ], { storage });
+    const fixtures: ReleaseFixture[] = [
+      { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"] },
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"] },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"] },
+    ];
+    for (const fixture of fixtures) fixture.zipBodies = Object.fromEntries(fixture.zips.map((zip) => [zip, body]));
+    let now = 0;
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const run = () => rebuildFixtures(fixtures, {
+      storage,
+      capture,
+      now: () => now,
+      wrapFetch: (github) => async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith(".zip") && !request.headers.has("Range")) now += 21_000;
+        return github(request);
+      },
+    });
+
+    const first = await run();
+    expect(first.result).toEqual({ ok: true, continuation: true });
+    expect(first.doc.components.core.release).toBe("subc-core-v1.0.0");
+    expect(first.doc.components.aft.release).toBe("v0.9.0");
+    expect(first.doc.components.insula.release).toBe("v0.9.0");
+
+    const second = await run();
+    expect(second.result).toEqual({ ok: true, continuation: true });
+    expect(second.doc.components.core.release).toBe("subc-core-v1.0.0");
+    expect(second.doc.components.aft.release).toBe("v1.0.0");
+    expect(second.doc.components.insula.release).toBe("v0.9.0");
+
+    const third = await run();
+    expect(third.result).toEqual({ ok: true });
+    expect(third.doc.components.core.release).toBe("subc-core-v1.0.0");
+    expect(third.doc.components.aft.release).toBe("v1.0.0");
+    expect(third.doc.components.insula.release).toBe("v1.0.0");
+    expect(capture.downloads?.filter((d) => d.range === null && d.url.endsWith(".zip")).map((d) => d.url))
+      .toEqual(fixtures.map((fixture) => downloadUrl(fixture.repository, fixture.tag, fixture.zips[0])));
+  });
+
+  it("fails instead of continuing when deferred archives made no durable progress", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    await rebuildFixtures([{ repository, tag: "v0.9.0", zips: [] }], { storage });
+    const firstZip = "ck-aft-darwin-arm64.zip";
+    const secondZip = "ck-aft-linux-x64.zip";
+    const archive = zipFixture([{ name: "ck-aft" }]);
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+
+    const run = await rebuildFixtures([{
+      repository,
+      tag: "v1.0.0",
+      zips: [firstZip, secondZip],
+      zipBodies: { [firstZip]: archive, [secondZip]: archive },
+    }], {
+      storage,
+      capture,
+      maxRunMs: 0,
+      now: () => 0,
+      expectResult: { ok: false, error: "rebuild_no_progress" },
+      wrapFetch: (github) => async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url === downloadUrl(repository, "v1.0.0", firstZip) && request.headers.has("Range")) {
+          return new Response("range unavailable", { status: 500 });
+        }
+        return github(request);
+      },
+    });
+
+    expect(run.result).toEqual({ ok: false, error: "rebuild_no_progress" });
+    expect(run.doc.components.aft.release).toBe("v0.9.0");
+    expect(capture.downloads?.filter((d) =>
+      d.url === downloadUrl(repository, "v1.0.0", secondZip) && d.range === null)).toEqual([]);
+  });
+
+  it("checks a deferred fallback's core floor against the newly selected core", async () => {
+    const storage = new MemoryStorage();
+    const core = { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.123", zips: [] };
+    const aft = {
+      repository: "cortexkit/aft",
+      tag: "v1.0.0",
+      zips: [],
+      manifest: { requires_core: "0.24.123" },
+    };
+    await rebuildFixtures([core, aft], { storage });
+    const body = new TextEncoder().encode(ABC);
+    const firstZip = "ck-aft-darwin-arm64.zip";
+    const zip = "ck-aft-linux-x64.zip";
+
+    const { doc, refusals, result } = await rebuildFixtures([
+      { ...core, tag: "subc-core-v0.24.99" },
+      {
+        ...aft,
+        tag: "v1.1.0",
+        zips: [firstZip, zip],
+        zipBodies: { [firstZip]: body, [zip]: body },
+      },
+    ], { storage, maxNewArchiveBytes: 0 });
+
+    expect(result).toEqual({ ok: true, continuation: true });
+    expect(doc.components.core.version).toBe("0.24.99");
+    expect(doc.components.aft).toBeUndefined();
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        component: "aft",
+        tag: "v1.0.0",
+        reason: "requires_core_above_index_core: requires_core 0.24.123, index core 0.24.99",
+      }),
+    ]);
+  });
+
+  it("never uses a withheld previous entry for a deferred release", async () => {
+    await testEnv().RELEASE_INDEX.put(KV_BUNDLE, canonicalize({
+      body: canonicalize({
+        schema: 1,
+        channel: "alpha",
+        generated_at_ms: 1,
+        components: { mc: PREVIOUS_MC },
+      }),
+      sig: "placeholder-previous",
+    }));
+    const storage = new MemoryStorage();
+    const firstZip = "ck-mc-darwin-arm64.zip";
+    const zip = "ck-mc-linux-x64.zip";
+    const body = new TextEncoder().encode(ABC);
+
+    const { doc, refusals, result } = await rebuildFixtures([{
+      repository: "cortexkit/magic-context",
+      tag: "ck-mc-alpha.33445566",
+      zips: [firstZip, zip],
+      zipBodies: { [firstZip]: body, [zip]: body },
+    }], { storage, maxNewArchiveBytes: 0 });
+
+    expect(result).toEqual({ ok: true, continuation: true });
+    expect(doc.components.mc).toBeUndefined();
+    expect(refusals).toEqual([]);
   });
 
   it("copies a valid module requires_core and writes null when it is absent", async () => {

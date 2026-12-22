@@ -1,11 +1,14 @@
 [package]
 name = "subc-presence"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 publish = true
 description = "Operating-system operator authentication prompts for the subc daemon."
 license = "MIT"
 repository = "https://github.com/cortexkit/subconscious"
+
+[dependencies]
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

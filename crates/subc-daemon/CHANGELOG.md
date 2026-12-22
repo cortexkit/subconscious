@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.68.30
+
+- A Return or Escape typed for another window just as "Verify it's you" appears no longer declines the request. A decline within 1.2 seconds is asked once more, inside the same time limit. Built with subc-presence 0.2.6.
+- `ck module rescan --dry-run` answers in time on a computer with many large modules, and names the real reason when it can't. It read and checked every module's whole program inside a five-second limit meant for the settings file. Now it reads no programs before settings approval is switched on. After that it remembers the programs that haven't changed, doesn't hold up modules that read their settings, and has its own refusal `rescan_program_observation_timeout`, which you can simply retry. Approvals and starts still read every program again.
+- When the daemon has not finished checking the app on a connection, `connection.describe` says so instead of making it look like the app was not recognised.
+- Alfonso's developers get recorded replies for turning settings approval on and off (`vectors/config-stamp-v1/`), and the guide now says correctly that a trusted Alfonso release can approve both. No behavior changed.
+- On macOS, Alfonso's Trust button approves only exactly the build it showed. If the app at that place has changed meanwhile, the service refuses (`build_changed`) before it asks for Touch ID.
+
 ## 0.68.29
 
 - When an approval question went to the person's other devices and none of them can show the full list, the service's own record says so (`review_unsupported`) instead of `unknown`.

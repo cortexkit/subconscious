@@ -2100,7 +2100,7 @@ impl SubcConsumer {
                 body,
                 priority: Priority::Interactive,
                 admission_class: AdmissionClass::Normal,
-                deadline,
+                deadline: Some(deadline),
                 retain_late_route_open: false,
                 route_open_reverse_requests: None,
             })
@@ -2540,7 +2540,7 @@ impl SubcConsumer {
                         binary,
                         priority: opts.priority,
                         admission_class: opts.admission_class,
-                        deadline: call_deadline,
+                        deadline: Some(call_deadline),
                         retain_late_route_open: false,
                         route_open_reverse_requests: None,
                     },
@@ -3385,16 +3385,31 @@ impl Error for SimpleError {}
 
 type Callback = Arc<Mutex<Box<dyn Fn(ConnectionState) + Send + 'static>>>;
 
-type OpeningWaiter = oneshot::Sender<Result<RouteState, SharedCallFailure>>;
-
-/// An in-flight route.open for one key: the waiters parked behind the lead opener,
-/// plus a `closed` flag a concurrent `close_route` flips so the lead opener refuses
-/// to install its channel (the close-beats-reopen guard). The flag lives here, with
-/// the in-flight open, so it vanishes when the open finishes — no lingering per-key
-/// state to leak for a long-lived consumer with unbounded distinct routes.
+/// A managed route open stays alive until its last caller leaves, including
+/// between wire attempts. The close flag applies to all attempts in that open.
+#[derive(Default)]
 struct Opening {
-    waiters: Vec<OpeningWaiter>,
+    waiters: usize,
     closed: bool,
+    attempt: Option<OpenAttempt>,
+}
+
+type OpenAttemptFuture = futures_util::future::Shared<
+    futures_util::future::BoxFuture<'static, Result<OpenAttemptResult, SharedCallFailure>>,
+>;
+
+#[derive(Clone)]
+struct OpenAttempt {
+    number: usize,
+    result: OpenAttemptFuture,
+    request: Arc<Mutex<Option<PendingKey>>>,
+}
+
+#[derive(Clone)]
+enum OpenAttemptResult {
+    Opened(RouteState),
+    Refused(ErrorBody),
+    StaleTransport,
 }
 
 struct Shared {
@@ -3925,8 +3940,15 @@ impl Shared {
         self: &Arc<Self>,
         deadline: Instant,
     ) -> Result<(), CallError> {
+        self.ensure_connected_before(Some(deadline)).await
+    }
+
+    async fn ensure_connected_before(
+        self: &Arc<Self>,
+        deadline: Option<Instant>,
+    ) -> Result<(), CallError> {
         loop {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(CallError::not_sent(
                     "call deadline elapsed waiting for reconnection",
                 ));
@@ -3984,7 +4006,7 @@ impl Shared {
                             hook();
                         }
                     }
-                    timeout_at(deadline, notified).await.map_err(|_| {
+                    until_deadline(deadline, notified).await.map_err(|_| {
                         CallError::not_sent("call deadline elapsed waiting for reconnection")
                     })?;
                 }
@@ -3996,7 +4018,8 @@ impl Shared {
                         handle.abort();
                     }
                     let mut guard = InlineReconnectGuard::new(Arc::clone(self), generation);
-                    let result = timeout_at(deadline, self.reconnect_with_retry(generation)).await;
+                    let result =
+                        until_deadline(deadline, self.reconnect_with_retry(generation)).await;
                     let (result, gave_up) = match result {
                         Ok(Ok(())) => (Ok(()), None),
                         Ok(Err(err)) => (
@@ -4135,57 +4158,21 @@ impl Shared {
         opts: &CallOptions,
         call_deadline: Instant,
     ) -> Result<RouteState, CallError> {
-        loop {
-            let action = {
-                let mut inner = self.lock_inner();
-                if inner.closed {
-                    return Err(CallError::not_sent("consumer closed"));
-                }
-                if let Some(route) = inner.routes.get(key) {
-                    if route.handle.connection_token() == inner.generation && inner.writer.is_some()
-                    {
-                        return Ok(route.clone());
-                    }
-                }
-                if let Some(opening) = inner.openings.get_mut(key) {
-                    let (tx, rx) = oneshot::channel();
-                    opening.waiters.push(tx);
-                    RouteOpenAction::Wait(rx)
-                } else {
-                    inner.openings.insert(
-                        key.clone(),
-                        Opening {
-                            waiters: Vec::new(),
-                            closed: false,
-                        },
-                    );
-                    RouteOpenAction::Lead
-                }
-            };
-
-            match action {
-                RouteOpenAction::Wait(rx) => match timeout_at(call_deadline, rx).await {
-                    Ok(Ok(Ok(route))) => return Ok(route),
-                    Ok(Ok(Err(err))) => return Err(err.into_call_error()),
-                    Ok(Err(_)) => continue,
-                    Err(_) => {
-                        return Err(CallError::not_sent_with_cause(
-                            "call deadline elapsed waiting for route.open",
-                            NotSentCause::RouteOpenAbandoned,
-                        ));
-                    }
-                },
-                RouteOpenAction::Lead => {
-                    let mut guard = OpeningGuard::new(Arc::clone(self), key.clone());
-                    let result = self
-                        .open_route_with_retry(key, route_open, opts, call_deadline)
-                        .await
-                        .map_err(SharedCallFailure::from);
-                    guard.finish(result.clone());
-                    return result.map_err(SharedCallFailure::into_call_error);
+        {
+            let mut inner = self.lock_inner();
+            if inner.closed {
+                return Err(CallError::not_sent("consumer closed"));
+            }
+            if let Some(route) = inner.routes.get(key) {
+                if route.handle.connection_token() == inner.generation && inner.writer.is_some() {
+                    return Ok(route.clone());
                 }
             }
+            inner.openings.entry(key.clone()).or_default().waiters += 1;
         }
+        let _waiter = OpeningWaiter { shared: self, key };
+        self.open_route_with_retry(key, route_open, opts, call_deadline)
+            .await
     }
 
     async fn open_route_with_retry(
@@ -4197,6 +4184,18 @@ impl Shared {
     ) -> Result<RouteState, CallError> {
         let route_deadline = (Instant::now() + opts.route_retry_deadline).min(call_deadline);
         let mut attempt = 0usize;
+        let mut last_attempt = None;
+        let body = serde_json::to_vec(&ClientControlRequest::RouteOpen {
+            busy_refusals: Some(true),
+            target: route_open.target.clone(),
+            identity: route_open.identity.clone(),
+            consumer_identity: opts.consumer_identity.clone(),
+            consumer_capabilities: route_open.consumer_capabilities.clone(),
+            role_versions: route_open.role_versions.clone(),
+            admission_facts: None,
+            scope: route_open.scope.cloned(),
+        })
+        .map_err(|err| CallError::not_sent(format!("failed to encode route.open: {err}")))?;
         // The retryable refusals seen so far. When the deadline ends the retries,
         // the caller gets the most informative of them rather than a bare
         // "deadline elapsed", so "the module was reloading" stays
@@ -4222,102 +4221,38 @@ impl Shared {
             err
         };
         loop {
+            if Instant::now() >= route_deadline {
+                return Err(expired(route_open_deadline_error(), &mut refusals));
+            }
             attempt = attempt.saturating_add(1);
-            let body = serde_json::to_vec(&ClientControlRequest::RouteOpen {
-                busy_refusals: Some(true),
-                target: route_open.target.clone(),
-                identity: route_open.identity.clone(),
-                consumer_identity: opts.consumer_identity.clone(),
-                consumer_capabilities: route_open.consumer_capabilities.clone(),
-                role_versions: route_open.role_versions.clone(),
-                admission_facts: None,
-                scope: route_open.scope.cloned(),
-            })
-            .map_err(|err| CallError::not_sent(format!("failed to encode route.open: {err}")))?;
-            match self
-                .paced_route_open(
-                    body,
-                    route_deadline,
-                    Some(route_open.reverse_requests.clone()),
-                    key.expect_target.as_ref(),
-                )
-                .await
-            {
-                Ok(TerminalFrame::Response {
-                    generation, body, ..
-                }) => {
-                    let (response, _) = decode_route_open_response(&body).map_err(|err| {
-                        CallError::not_sent_with_cause(
-                            format!("failed to decode route.open response: {err}"),
-                            NotSentCause::RouteOpenAbandoned,
-                        )
-                    })?;
-                    let ClientControlResponse::RouteOpen {
-                        route_channel,
-                        route_epoch,
-                        request_window,
-                        watch_window,
-                        ..
-                    } = response
-                    else {
-                        return Err(CallError::not_sent_with_cause(
-                            "route.open returned an unexpected control response",
-                            NotSentCause::RouteOpenAbandoned,
-                        ));
+            let flight =
+                self.join_open_attempt(key, &body, route_open.reverse_requests, last_attempt)?;
+            last_attempt = Some(flight.number);
+            let result = tokio::select! {
+                biased;
+                () = self.close_token.cancelled() => return Err(CallError::not_sent("consumer closed")),
+                () = sleep_until(route_deadline) => {
+                    let request = *flight.request.lock().unwrap_or_else(|p| p.into_inner());
+                    let accepted = request.is_some_and(|key| self.pending_accepted(key) != Some(false));
+                    let err = if accepted {
+                        if self.lock_inner().openings.get(key).is_some_and(|opening| opening.waiters == 1) {
+                            self.spawn_liveness_probe();
+                        }
+                        CallError::outcome_unknown("route.open reply deadline elapsed", OutcomeUnknownCause::Deadline)
+                    } else {
+                        route_open_deadline_error()
                     };
-                    let handle = self
-                        .ingress_handle(generation, route_channel, route_epoch)
-                        .unwrap_or_else(|| {
-                            RouteHandle::new_consumer(
-                                route_channel,
-                                route_epoch,
-                                generation,
-                                route_open.reverse_requests.clone(),
-                            )
-                        });
-                    let route = RouteState::windows(handle, request_window, watch_window);
-                    let install = {
-                        let mut inner = self.lock_inner();
-                        if inner.closed {
-                            return Err(CallError::not_sent("consumer closed"));
-                        }
-                        // Close-beats-reopen guard: a close_route may have flipped this
-                        // opening's `closed` flag WHILE this route.open was in flight. If
-                        // so, close wins — do NOT cache the channel; GOODBYE it below and
-                        // fail as NotSent (the route was closed before the open landed).
-                        let closed_during_open = inner.openings.get(key).is_some_and(|o| o.closed);
-                        if closed_during_open
-                            || inner.generation != generation
-                            || inner.writer.is_none()
-                        {
-                            RouteInstall::Discard {
-                                closed: closed_during_open,
-                            }
-                        } else {
-                            let cached = inner.cache_route(key.clone(), route.clone());
-                            RouteInstall::Cached(cached)
-                        }
-                    };
-                    match install {
-                        RouteInstall::Cached(cached) => return Ok(cached),
-                        RouteInstall::Discard { closed } => {
-                            if closed {
-                                // GOODBYE the channel we opened so the daemon/module don't
-                                // leak it, then report the close as a NotSent failure.
-                                self.send_route_goodbye(route.handle, true);
-                                self.uninstall_route_handle(route.handle);
-                                return Err(CallError::not_sent_with_cause(
-                                    "route was closed before route.open completed",
-                                    NotSentCause::RouteOpenAbandoned,
-                                ));
-                            }
-                            // Stale generation / writer gone: fall through to retry.
-                        }
-                    }
+                    return Err(expired(err, &mut refusals));
+                },
+                result = flight.result => result.map_err(SharedCallFailure::into_call_error),
+            };
+            match result {
+                Ok(OpenAttemptResult::Opened(route)) => return Ok(route),
+                Ok(OpenAttemptResult::StaleTransport) => {
                     self.sleep_until_retry(route_deadline, self.jittered(opts.route_retry.base))
                         .await?;
                 }
-                Ok(TerminalFrame::Error { body, .. }) => {
+                Ok(OpenAttemptResult::Refused(body)) => {
                     // The deadline is the ONLY binder for retryable refusals.
                     // An attempt cap used to share this condition, and because
                     // the capped backoff sums to seconds it strictly dominated
@@ -4344,16 +4279,13 @@ impl Shared {
                     }
                     continue;
                 }
-                Ok(TerminalFrame::StreamEnd) => {
-                    return Err(CallError::not_sent_with_cause(
-                        "route.open returned StreamEnd",
-                        NotSentCause::RouteOpenAbandoned,
-                    ));
-                }
                 Err(CallError::NotSent(source))
                     if source
                         .downcast_ref::<NotSentSource>()
-                        .is_some_and(ends_route_open_retries) =>
+                        .is_some_and(|source| {
+                            ends_route_open_retries(source)
+                                || source.cause == NotSentCause::RouteOpenAbandoned
+                        }) =>
                 {
                     return Err(CallError::NotSent(source));
                 }
@@ -4366,12 +4298,6 @@ impl Shared {
                 Err(err) => return Err(expired(err, &mut refusals)),
             }
         }
-
-        #[allow(unreachable_code)]
-        Err(CallError::not_sent(format!(
-            "route.open retry deadline elapsed for target {}",
-            key.target_label()
-        )))
     }
 
     async fn sleep_until_retry(&self, deadline: Instant, delay: Duration) -> Result<(), CallError> {
@@ -4521,7 +4447,7 @@ impl Shared {
             retain_late_route_open,
             route_open_reverse_requests,
         } = request;
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(CallError::not_sent(
                 "call deadline elapsed before request was sent",
             ));
@@ -4529,9 +4455,15 @@ impl Shared {
         let slot = match (slot, expected_handle) {
             (Some(slot), _) => Some(slot),
             (None, Some(handle)) if channel != 0 => match self.route_state(handle) {
-                Ok(route) if route.opted_in => {
-                    Some(route.acquire(false, deadline, cancel.as_ref()).await?)
-                }
+                Ok(route) if route.opted_in => Some(
+                    route
+                        .acquire(
+                            false,
+                            deadline.expect("route requests have a deadline"),
+                            cancel.as_ref(),
+                        )
+                        .await?,
+                ),
                 _ => None,
             },
             (None, _) => None,
@@ -4604,6 +4536,9 @@ impl Shared {
             );
             entry.route_open_module = route_open_module;
             inner.pending.insert(key, entry);
+            if let ControlRequestKind::ManagedRouteOpen(request) = &control_kind {
+                *request.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
+            }
             if let Some(slot) = slot.filter(|slot| slot.opted_in()) {
                 inner.wire_slots.insert(key, slot);
             }
@@ -4614,7 +4549,7 @@ impl Shared {
         registration.unary_cancel = cancel.clone();
         registration.withdraw_on_drop = control_kind.withdraw_on_drop();
 
-        match timeout_at(
+        match until_deadline(
             deadline,
             writer.send(WriteCommand {
                 frame,
@@ -4644,7 +4579,11 @@ impl Shared {
         }
 
         if let Some(cancel) = cancel {
-            cancel.activate(key, priority, deadline);
+            cancel.activate(
+                key,
+                priority,
+                deadline.expect("cancellable requests have a deadline"),
+            );
             if cancel.requested() {
                 cancel.cancel().await;
             }
@@ -4657,15 +4596,16 @@ impl Shared {
         self: &Arc<Self>,
         mut registration: PendingRegistration,
         rx: oneshot::Receiver<PendingResult>,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<TerminalFrame, CallError> {
+        let deadline = deadline.into();
         let key = registration.key;
         let channel = key.channel;
         // After writer handoff, settle_pending, a connection drop or close_sync may already
         // have removed the entry and still be settling it. Its absence cannot prove that the
         // request was not written, so a missing entry is classified as possibly written.
         tokio::select! {
-            result = timeout_at(deadline, rx) => match result {
+            result = until_deadline(deadline, rx) => match result {
                 Ok(Ok(result)) => {
                     registration.disarm();
                     result.into_call_result()
@@ -5243,7 +5183,7 @@ impl Shared {
         let Some(entry) = entry else {
             return;
         };
-        if entry.retain_late_route_open && entry.completion_is_closed() {
+        if entry.retain_late_route_open {
             if let PendingTerminal::Response {
                 generation, body, ..
             } = &terminal
@@ -5254,12 +5194,16 @@ impl Shared {
                     ..
                 }) = serde_json::from_slice::<ClientControlResponse>(body)
                 {
-                    let handle = RouteHandle::new(route_channel, route_epoch, *generation);
-                    self.send_route_goodbye(handle, true);
-                    self.uninstall_route_handle(handle);
+                    let cleanup = RouteOpenCleanup {
+                        shared: self.clone(),
+                        handle: Some(RouteHandle::new(route_channel, route_epoch, *generation)),
+                    };
+                    if let PendingCompletion::Unary(tx) = entry.completion {
+                        let _ = tx.send(PendingResult::RouteOpened(terminal, cleanup));
+                    }
+                    return;
                 }
             }
-            return;
         }
         entry.settle_terminal(key, terminal);
     }
@@ -5298,10 +5242,8 @@ impl Shared {
             inner.route_end_reasons.clear();
             inner.legacy_channel_reasons.clear();
             let pending = drain_pending_generation(&mut inner.pending, generation);
-            // An opening belongs to its lead caller, not to a socket generation:
-            // the caller may still be retrying after this transport is replaced.
-            // Keep its waiters and close flag until its OpeningGuard finishes, so
-            // a new caller cannot start a competing open for the same key.
+            // The callers may still retry after this transport is replaced.
+            // Preserve their shared attempt and the close flag until they leave.
             let callbacks = inner.callbacks.clone();
             (true, pending, callbacks)
         };
@@ -5357,7 +5299,7 @@ impl Shared {
                 inner
                     .openings
                     .drain()
-                    .map(|(_, opening)| opening.waiters)
+                    .map(|(_, opening)| opening)
                     .collect::<Vec<_>>(),
                 inner.drain_routes(),
                 inner.reader_task.take(),
@@ -5392,7 +5334,7 @@ impl Shared {
             handle.abort();
         }
         settle_pending_entries(pending, reason.to_string());
-        fail_openings(openings, SharedCallFailure::not_sent(reason.to_string()));
+        drop(openings);
         for waiter in reconnect_waiters {
             waiter.settle(Err(ReconnectError::Closed));
         }
@@ -5508,13 +5450,6 @@ impl Shared {
         }
     }
 
-    fn finish_opening(&self, key: &RouteKey, result: Result<RouteState, SharedCallFailure>) {
-        let opening = self.lock_inner().openings.remove(key);
-        for waiter in opening.map(|o| o.waiters).unwrap_or_default() {
-            let _ = waiter.send(result.clone());
-        }
-    }
-
     async fn close_handle(
         self: &Arc<Self>,
         handle: RouteHandle,
@@ -5547,7 +5482,7 @@ impl Shared {
     /// Tear down one route by key. See [`SubcConsumer::close_route`].
     async fn close_route(self: &Arc<Self>, key: &RouteKey, opts: &CloseRouteOptions) {
         // Under the lock: flip the close-beats-reopen flag on any in-flight open for
-        // this key (so a lead-opener whose channel hasn't been cached yet refuses to
+        // this key (so an open whose channel hasn't been cached yet refuses to
         // install it), and remove the cached route if one exists.
         let route = {
             let mut inner = self.lock_inner();
@@ -5565,7 +5500,7 @@ impl Shared {
         };
 
         // Nothing cached: either never opened (idempotent no-op) or still opening (the
-        // racing lead-opener will see the flag and GOODBYE whatever channel it opens).
+        // racing open will see the flag and GOODBYE whatever channel it opens).
         let Some(route) = route else {
             return;
         };
@@ -5802,21 +5737,6 @@ enum ReconnectState {
     },
 }
 
-/// Outcome of the install decision after a route.open response arrives, taken under
-/// the inner lock so a racing close_route is observed atomically.
-enum RouteInstall {
-    /// Install (or reuse) the cached route and return it.
-    Cached(RouteState),
-    /// Do not install. `closed` => a close_route won the race (GOODBYE + NotSent);
-    /// otherwise the generation moved (retry the open).
-    Discard { closed: bool },
-}
-
-enum RouteOpenAction {
-    Wait(oneshot::Receiver<Result<RouteState, SharedCallFailure>>),
-    Lead,
-}
-
 struct RouteOpenParams<'a> {
     target: &'a RouteTarget,
     identity: &'a BindIdentity,
@@ -5842,7 +5762,7 @@ struct RequestSend {
     binary: bool,
     priority: Priority,
     admission_class: AdmissionClass,
-    deadline: Instant,
+    deadline: Option<Instant>,
     retain_late_route_open: bool,
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
 }
@@ -5934,37 +5854,26 @@ impl Drop for RouteCloseGuard {
     }
 }
 
-struct OpeningGuard {
-    shared: Arc<Shared>,
-    key: RouteKey,
-    finished: bool,
+struct OpeningWaiter<'a> {
+    shared: &'a Shared,
+    key: &'a RouteKey,
 }
 
-impl OpeningGuard {
-    fn new(shared: Arc<Shared>, key: RouteKey) -> Self {
-        Self {
-            shared,
-            key,
-            finished: false,
-        }
-    }
-
-    fn finish(&mut self, result: Result<RouteState, SharedCallFailure>) {
-        self.shared.finish_opening(&self.key, result);
-        self.finished = true;
-    }
-}
-
-impl Drop for OpeningGuard {
+impl Drop for OpeningWaiter<'_> {
     fn drop(&mut self) {
-        if !self.finished {
-            self.shared.finish_opening(
-                &self.key,
-                Err(SharedCallFailure::not_sent(
-                    "route.open future was cancelled",
-                )),
-            );
-        }
+        let abandoned = {
+            let mut inner = self.shared.lock_inner();
+            let Some(opening) = inner.openings.get_mut(self.key) else {
+                return; // Closing the consumer already cleared the opening.
+            };
+            opening.waiters -= 1;
+            (opening.waiters == 0)
+                .then(|| inner.openings.remove(self.key))
+                .flatten()
+        };
+        // The last reference cancels the shared future. Dropping its request
+        // and reconnect guards can acquire the consumer lock again.
+        drop(abandoned);
     }
 }
 
@@ -6188,10 +6097,6 @@ struct SharedCallFailure {
 }
 
 impl SharedCallFailure {
-    fn not_sent(message: impl Into<String>) -> Self {
-        CallError::not_sent_with_cause(message, NotSentCause::RouteOpenAbandoned).into()
-    }
-
     fn into_call_error(self) -> CallError {
         match self.kind {
             FailureKind::NotSent(source) => CallError::NotSent(Box::new(source)),
@@ -6490,7 +6395,17 @@ impl PendingRegistration {
 impl Drop for PendingRegistration {
     fn drop(&mut self) {
         if self.retain_on_drop {
-            self.disarm();
+            if self.active {
+                let mut inner = self.shared.lock_inner();
+                if inner
+                    .pending
+                    .get(&self.key)
+                    .is_some_and(|entry| !entry.accepted)
+                {
+                    // The writer checks for this entry before writing the frame.
+                    inner.remove_pending(&self.key);
+                }
+            }
         } else {
             let _ = self.remove_pending();
         }
@@ -6499,6 +6414,7 @@ impl Drop for PendingRegistration {
 
 enum PendingResult {
     Terminal(PendingTerminal),
+    RouteOpened(PendingTerminal, RouteOpenCleanup),
     CallError(CallError),
     Failure { accepted: bool, reason: String },
 }
@@ -6507,12 +6423,32 @@ impl PendingResult {
     fn into_call_result(self) -> Result<TerminalFrame, CallError> {
         match self {
             Self::Terminal(terminal) => Ok(terminal.into_terminal_frame()),
+            Self::RouteOpened(terminal, mut cleanup) => {
+                cleanup.handle = None;
+                Ok(terminal.into_terminal_frame())
+            }
             Self::CallError(err) => Err(err),
             Self::Failure { accepted, reason } => Err(classify_failure(
                 accepted,
                 reason,
                 OutcomeUnknownCause::CompletionFailed,
             )),
+        }
+    }
+}
+
+/// A successful open must either reach the caller or be closed. The receiver
+/// can disappear before the reader sends the reply or while the reply is queued.
+struct RouteOpenCleanup {
+    shared: Arc<Shared>,
+    handle: Option<RouteHandle>,
+}
+
+impl Drop for RouteOpenCleanup {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle {
+            self.shared.send_route_goodbye(handle, true);
+            self.shared.uninstall_route_handle(handle);
         }
     }
 }
@@ -7391,12 +7327,21 @@ fn drain_pending_handle(
         .collect()
 }
 
-fn fail_openings(openings: Vec<Vec<OpeningWaiter>>, failure: SharedCallFailure) {
-    for waiters in openings {
-        for waiter in waiters {
-            let _ = waiter.send(Err(failure.clone()));
-        }
+async fn until_deadline<F: Future>(
+    deadline: Option<Instant>,
+    future: F,
+) -> Result<F::Output, tokio::time::error::Elapsed> {
+    match deadline {
+        Some(deadline) => timeout_at(deadline, future).await,
+        None => Ok(future.await),
     }
+}
+
+fn route_open_deadline_error() -> CallError {
+    CallError::not_sent_with_cause(
+        "call deadline elapsed waiting for route.open",
+        NotSentCause::RouteOpenAbandoned,
+    )
 }
 
 fn emit_callbacks(callbacks: Vec<Callback>, state: ConnectionState) {
@@ -7769,7 +7714,7 @@ mod tests {
                     body: b"ordinary".to_vec(),
                     priority: Priority::Interactive,
                     admission_class: AdmissionClass::Normal,
-                    deadline: Instant::now() + Duration::from_secs(1),
+                    deadline: Some(Instant::now() + Duration::from_secs(1)),
                     retain_late_route_open: false,
                     route_open_reverse_requests: None,
                 })
@@ -8004,7 +7949,7 @@ mod tests {
                     body: b"sibling".to_vec(),
                     priority: Priority::Interactive,
                     admission_class: AdmissionClass::Normal,
-                    deadline: Instant::now() + Duration::from_secs(1),
+                    deadline: Some(Instant::now() + Duration::from_secs(1)),
                     retain_late_route_open: false,
                     route_open_reverse_requests: None,
                 })
@@ -9884,13 +9829,10 @@ mod tests {
         );
         // Simulate an in-flight lead open: an openings entry exists, not yet closed,
         // with no cached route (channel hasn't been installed yet).
-        shared.lock_inner().openings.insert(
-            key.clone(),
-            Opening {
-                waiters: Vec::new(),
-                closed: false,
-            },
-        );
+        shared
+            .lock_inner()
+            .openings
+            .insert(key.clone(), Opening::default());
 
         // close_route with no cached route is an idempotent no-op on routes, but MUST
         // flip the in-flight opening's flag so the racing open discards.
@@ -11554,7 +11496,7 @@ mod tests {
                 body: b"request".to_vec(),
                 priority: Priority::Interactive,
                 admission_class: AdmissionClass::Normal,
-                deadline: Instant::now() + Duration::from_millis(10),
+                deadline: Some(Instant::now() + Duration::from_millis(10)),
                 retain_late_route_open: false,
                 route_open_reverse_requests: None,
             })
@@ -11718,7 +11660,7 @@ mod tests {
                     body: Vec::new(),
                     priority: Priority::Interactive,
                     admission_class: AdmissionClass::Normal,
-                    deadline: Instant::now() + Duration::from_secs(1),
+                    deadline: Some(Instant::now() + Duration::from_secs(1)),
                     retain_late_route_open: false,
                     route_open_reverse_requests: None,
                 })
@@ -11738,7 +11680,7 @@ mod tests {
                 body: Vec::new(),
                 priority: Priority::Interactive,
                 admission_class: AdmissionClass::Normal,
-                deadline: Instant::now() + Duration::from_millis(10),
+                deadline: Some(Instant::now() + Duration::from_millis(10)),
                 retain_late_route_open: false,
                 route_open_reverse_requests: None,
             })
@@ -12141,52 +12083,94 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn route_open_waiter_deadline_is_not_sent_without_writing() {
-        let shared = Arc::new(reader_skew_tests::legacy_shared(
-            PathBuf::from("/tmp/does-not-exist"),
-            ConsumerOptions::default(),
+        let (shared, consumer, mut rx) = route_open_stand_in(Box::new(|| 0.5));
+        let mut a = Box::pin(consumer.open_route(
+            restart_target("m"),
+            restart_identity(),
+            CallOptions::default(),
         ));
-        let (writer, mut rx) = mpsc::channel(4);
-        let target = RouteTarget::ToolProvider {
-            module_id: "single-flight".to_string(),
-        };
-        let identity = BindIdentity::new("test".to_string(), "route-open".to_string());
-        let opts = CallOptions {
-            timeout: Duration::from_millis(25),
-            consumer_identity: Some(ConsumerIdentity {
-                module_id: "caller".to_string(),
-                launch_nonce: "nonce".to_string(),
-            }),
-            ..CallOptions::default()
-        };
-        let key = RouteKey::new(&target, &identity, opts.consumer_identity.as_ref(), None);
-        {
-            let mut inner = shared.lock_inner();
-            inner.writer = Some(writer);
-            inner.daemon_ver = "0.39.0".into();
-            inner.openings.insert(
-                key,
-                Opening {
-                    waiters: Vec::new(),
-                    closed: false,
-                },
-            );
-        }
-
-        let consumer = SubcConsumer { shared };
-        let result = tokio::time::timeout(
-            Duration::from_millis(250),
-            consumer.open_route(target, identity, opts),
-        )
-        .await
-        .expect("a route.open waiter must finish at its own deadline")
-        .unwrap_err();
-        assert!(matches!(result, CallError::NotSent(_)));
+        let budget = Duration::from_millis(25);
+        let mut b = Box::pin(consumer.open_route(
+            restart_target("m"),
+            restart_identity(),
+            CallOptions {
+                route_retry_deadline: budget,
+                ..CallOptions::default()
+            },
+        ));
+        let mut c = Box::pin(consumer.open_route(
+            restart_target("m"),
+            restart_identity(),
+            CallOptions::default(),
+        ));
+        assert_pending(a.as_mut()).await;
+        let (corr, _) = next_route_open(&mut rx, "first caller").await;
+        assert_pending(b.as_mut()).await;
+        assert_pending(c.as_mut()).await;
+        drop(a);
+        tokio::time::advance(budget).await;
+        let result = std::future::poll_fn(|cx| Poll::Ready(b.as_mut().poll(cx))).await;
+        assert!(matches!(result, Poll::Ready(Err(CallError::NotSent(_)))));
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+        assert_eq!(c.await.unwrap().channel, 42);
         assert!(
             rx.try_recv().is_err(),
             "a timed-out route.open waiter must not write a control frame"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_open_waiter_retries_using_its_own_attempt_count_and_backoff() {
+        let (shared, consumer, mut rx) = route_open_stand_in(Box::new(|| 1.0));
+        let a_opts = CallOptions::default();
+        let b_delay = Duration::from_millis(20);
+        let mut a =
+            Box::pin(consumer.open_route(restart_target("m"), restart_identity(), a_opts.clone()));
+        assert_pending(a.as_mut()).await;
+        let (corr, _) = next_route_open(&mut rx, "A's first attempt").await;
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 0, Some(reloading()))).await);
+        assert_pending(a.as_mut()).await;
+        tokio::time::advance(a_opts.route_retry.base).await;
+        assert_pending(a.as_mut()).await;
+        let (corr, _) = next_route_open(&mut rx, "A's second attempt").await;
+
+        let mut b = Box::pin(consumer.open_route(
+            restart_target("m"),
+            restart_identity(),
+            CallOptions {
+                route_retry: RetryBackoff {
+                    base: b_delay,
+                    ..RetryBackoff::default()
+                },
+                ..CallOptions::default()
+            },
+        ));
+        assert_pending(b.as_mut()).await;
+        drop(a);
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 0, Some(reloading()))).await);
+        assert_pending(b.as_mut()).await;
+
+        let step = Duration::from_millis(1);
+        tokio::time::advance(b_delay - step).await;
+        assert_pending(b.as_mut()).await;
+        assert!(rx.try_recv().is_err(), "B must wait its first backoff");
+        tokio::time::advance(step).await;
+        assert_pending(b.as_mut()).await;
+        let retry = rx
+            .try_recv()
+            .expect("B retries at its first backoff, not A's second");
+        assert!(
+            dispatch_frame(
+                &shared,
+                1,
+                route_open_answer(retry.frame.header.corr, 42, None)
+            )
+            .await
+        );
+        assert_eq!(b.await.unwrap().channel, 42);
+        assert!(rx.try_recv().is_err());
     }
 
     // A route.open whose control reply never arrives before the deadline has an

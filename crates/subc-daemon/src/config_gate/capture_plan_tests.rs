@@ -479,6 +479,9 @@ mod fleet_project_edit_tests;
 mod project_edit_tests;
 #[path = "project_settings_tests.rs"]
 mod project_settings_tests;
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+#[path = "stamp_vectors_tests.rs"]
+mod stamp_vectors;
 pub(crate) use project_settings_tests::show_map_keys_sample;
 #[path = "unstamped_project_tests.rs"]
 mod unstamped_project_tests;

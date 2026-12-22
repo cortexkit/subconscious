@@ -1,0 +1,5 @@
+{
+  "op": "connection.describe",
+  "local": true,
+  "check_incomplete": true
+}

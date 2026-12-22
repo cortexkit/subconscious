@@ -6,13 +6,14 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod polkit;
+mod quick_decline;
 #[cfg(windows)]
 mod windows;
 
@@ -92,6 +93,8 @@ pub trait Withdraw: Send + Sync + 'static {
     fn withdraw(&self);
 }
 
+type Publish = Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>;
+
 /// Show the exact sentence and wait for the OS result without an app owner.
 /// Use [`prompt_with_owner`] to associate the prompt with a Windows app window.
 pub fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
@@ -106,17 +109,50 @@ pub fn prompt_with_owner(
     owner: Option<u64>,
     publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
 ) -> Outcome {
+    prompt_with_deadline(text, owner, None, publish)
+}
+
+/// Like [`prompt_with_owner`], for a caller that will withdraw at `deadline`.
+/// This function does not end a prompt at the deadline; the caller still does.
+///
+/// A decline within 1.2 seconds is most likely a key meant for the window that
+/// had the focus before. The same prompt is then shown once more, and its
+/// outcome is returned whatever it is. No second prompt appears after a
+/// withdrawal or with less than two seconds left before `deadline`. The handle
+/// given to `publish` covers both prompts.
+pub fn prompt_with_deadline(
+    text: &str,
+    owner: Option<u64>,
+    deadline: Option<Instant>,
+    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+) -> Outcome {
+    quick_decline::prompt_again_after_quick_decline(
+        text,
+        deadline,
+        &Instant::now,
+        publish,
+        |text, before_prompt, publish| show_once(text, owner, before_prompt, publish),
+    )
+}
+
+/// Show one prompt with the current system's provider.
+fn show_once(
+    text: &str,
+    owner: Option<u64>,
+    before_prompt: quick_decline::BeforePrompt<'_>,
+    publish: Publish,
+) -> Outcome {
     #[cfg(not(windows))]
     let _ = owner;
     #[cfg(target_os = "macos")]
-    return macos::prompt(text, publish);
+    return macos::prompt(text, before_prompt, publish);
     #[cfg(windows)]
-    return windows::prompt(text, owner, publish);
+    return windows::prompt(text, owner, before_prompt, publish);
     #[cfg(target_os = "linux")]
-    return linux::prompt(text, publish);
+    return linux::prompt(text, before_prompt, publish);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
-        let _ = (text, publish);
+        let _ = (text, before_prompt, publish);
         Outcome::UnsupportedPlatform
     }
 }

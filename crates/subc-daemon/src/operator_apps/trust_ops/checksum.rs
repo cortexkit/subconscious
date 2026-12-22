@@ -449,6 +449,23 @@ mod tests {
     }
 
     #[test]
+    fn checksum_trust_accepts_and_ignores_macos_expected_cdhash() {
+        let request: AppTrustRequest = serde_json::from_value(serde_json::json!({
+            "op":"app.trust",
+            "path":"/build/alfonso-desktop",
+            "expected_cdhash":"not a macOS code hash"
+        }))
+        .unwrap();
+        assert_eq!(request.path, "/build/alfonso-desktop");
+        assert_eq!(
+            request.expected_cdhash.as_deref(),
+            Some("not a macOS code hash")
+        );
+        let refusal = checksum_candidate(request.path).unwrap_err();
+        assert_eq!(refusal.code, "app_build_ineligible");
+    }
+
+    #[test]
     fn checksum_trust_prompt_names_opened_path_caller_size_and_digest_prefix() {
         let caller = CallerIdentity::from_lookup_result(Some(subc_os::socket_peer::SocketPeer {
             pid: 7,

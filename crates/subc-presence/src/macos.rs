@@ -5,7 +5,7 @@ use objc2::runtime::Bool;
 use objc2_foundation::{NSError, NSString};
 use objc2_local_authentication::{LAContext, LAPolicy};
 
-use crate::{Outcome, Withdraw};
+use crate::{quick_decline::BeforePrompt, Outcome, Publish, Withdraw};
 
 enum Event {
     Returned(Outcome),
@@ -20,7 +20,7 @@ impl Withdraw for Handle {
 }
 
 #[allow(unsafe_code)]
-pub(super) fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
+pub(super) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publish) -> Outcome {
     if text.is_empty() || text.contains('\0') {
         return Outcome::ProviderError;
     }
@@ -49,6 +49,9 @@ pub(super) fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Se
         );
         let _ = sender.send(Event::Returned(outcome));
     });
+    if !before_prompt() {
+        return Outcome::ProviderError;
+    }
     // SAFETY: the nonempty reason and sendable reply block are retained for the
     // entire evaluation. DeviceOwnerAuthentication includes the password fallback.
     unsafe {

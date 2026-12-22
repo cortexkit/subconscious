@@ -56,7 +56,7 @@ impl SubcConsumer {
                         body,
                         priority: opts.priority,
                         admission_class: opts.admission_class,
-                        deadline,
+                        deadline: Some(deadline),
                         retain_late_route_open: false,
                         route_open_reverse_requests: None,
                     },

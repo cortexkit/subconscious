@@ -1,0 +1,5 @@
+{
+  "op": "app.trust",
+  "path": "/absolute/path/Alfonso.app",
+  "expected_cdhash": "0123456789abcdef0123456789abcdef01234567"
+}

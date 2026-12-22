@@ -7,7 +7,11 @@ const IMMEDIATE_ALARM_DELAY_MS = 1_000;
 const STALE_AFTER_MS = 25 * 60 * 60 * 1_000;
 
 const PENDING_KEY = "pending";
+const ACTIVE_KEY = "active_rebuild";
 const LAST_REBUILD_KEY = "last_rebuild";
+const MAX_ATTEMPTS = 5;
+const RETRY_BASE_MS = 30_000;
+const MAX_RETRY_DELAY_MS = 15 * 60 * 1_000;
 
 interface PendingRebuild {
   queued: boolean;
@@ -16,10 +20,19 @@ interface PendingRebuild {
   alarm_at_ms: number | null;
 }
 
+interface ActiveRebuild {
+  requested_at_ms: number | null;
+  reasons: string[];
+  attempts: number;
+  started_at_ms: number;
+  phase: "queued" | "running" | "retry" | "continuation";
+  last_error?: string;
+}
+
 export interface LastRebuild {
   started_at_ms: number;
   finished_at_ms: number | null;
-  outcome: "running" | "ok" | "failed";
+  outcome: "running" | "ok" | "failed" | "interrupted";
   refusal_count: number | null;
   error?: string;
 }
@@ -27,7 +40,7 @@ export interface LastRebuild {
 type FailureCode = "signing_failed" | "storage_failed" | "other";
 
 type CompletedAttempt = { started_at_ms: number } & (
-  { outcome: "ok" } | { outcome: "failed"; code: FailureCode }
+  { outcome: "ok" } | { outcome: "failed"; code: FailureCode } | { outcome: "interrupted" }
 );
 
 type StoredLastRebuild = LastRebuild & {
@@ -45,15 +58,14 @@ export interface RebuildStatus {
 
 type RebuildExecutor = (env: Env, onPublished: (generatedAtMs: number) => void) => Promise<RebuildResult>;
 
-/**
- * GitHub gives webhook deliveries only ten seconds to receive a response, but
- * publishing a release emits an edited event for every uploaded asset. Keep
- * the expensive rebuild behind this single named Durable Object so that storm
- * is acknowledged promptly and cannot create concurrent KV writers.
- */
 export class RebuildCoordinator {
   private running = false;
-  private rebuildExecutor: RebuildExecutor = (env, onPublished) => rebuild(env, fetch, onPublished);
+  private rebuildExecutor: RebuildExecutor = (env, onPublished) => rebuild(
+    env,
+    fetch,
+    onPublished,
+    { storage: this.state.storage },
+  );
 
   constructor(
     private readonly state: DurableObjectState,
@@ -74,8 +86,14 @@ export class RebuildCoordinator {
       return Response.json(await this.status());
     }
     if (url.pathname === "/health" && request.method === "GET") {
-      const lastRebuild = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
-      return Response.json(publicHealth(lastRebuild));
+      const [lastRebuild, active] = await Promise.all([
+        this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY),
+        this.state.storage.get<ActiveRebuild>(ACTIVE_KEY),
+      ]);
+      const interruptedAt = !this.running && active?.phase === "running" && lastRebuild?.outcome === "running"
+        ? active.started_at_ms
+        : undefined;
+      return Response.json(publicHealth(lastRebuild, interruptedAt));
     }
     return new Response("not found\n", { status: 404 });
   }
@@ -83,6 +101,14 @@ export class RebuildCoordinator {
   async request(reason: string, immediate = false): Promise<void> {
     const now = Date.now();
     await this.state.storage.transaction(async (storage) => {
+      const active = await storage.get<ActiveRebuild>(ACTIVE_KEY);
+      if (reason === "cron" && active && !this.running) {
+        // A new day gets a fresh retry budget instead of remaining in backoff.
+        await storage.put(ACTIVE_KEY, { ...active, attempts: 0 } satisfies ActiveRebuild);
+        await storage.setAlarm(now + DEBOUNCE_MS);
+        return;
+      }
+
       const existing = await storage.get<PendingRebuild>(PENDING_KEY);
       const keepImmediateAlarm =
         !immediate &&
@@ -102,19 +128,33 @@ export class RebuildCoordinator {
         reasons,
         alarm_at_ms: alarmAt,
       } satisfies PendingRebuild);
-      await storage.setAlarm(alarmAt);
+      const scheduled = active ? await storage.getAlarm() : null;
+      // A webhook during backoff must not postpone the active rebuild's retry.
+      await storage.setAlarm(scheduled === null ? alarmAt : Math.min(scheduled, alarmAt));
     });
   }
 
   async alarm(): Promise<void> {
-    if (this.running) return;
+    if (this.running) {
+      const active = await this.state.storage.get<ActiveRebuild>(ACTIVE_KEY);
+      if (active) await this.state.storage.setAlarm(Date.now() + retryDelay(active.attempts));
+      return;
+    }
     this.running = true;
     try {
-      // A rebuild can await many asset downloads. Requests received during that
-      // wait set pending again, so this loop performs one serialized follow-up
-      // rather than allowing a stale rebuild to overwrite a newer index.
-      while (await this.claimPending()) {
-        await this.rebuildOnce();
+      while (true) {
+        const claim = await this.claimWork();
+        if (!claim) return;
+        const interrupted = claim.interrupted ? await this.noteInterrupted(claim.active) : null;
+        if (claim.active.attempts >= MAX_ATTEMPTS) {
+          if (interrupted) {
+            await this.finish(interrupted);
+          } else {
+            await this.completeFailure(claim.active, claim.active.last_error ?? "rebuild_failed");
+          }
+          continue;
+        }
+        if (await this.rebuildOnce(claim.active) === "paused") return;
       }
     } finally {
       this.running = false;
@@ -127,38 +167,68 @@ export class RebuildCoordinator {
       this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY),
     ]);
     const pending = pendingRecord?.queued === true;
-    const running = this.running || stored?.outcome === "running";
-    if (!stored) return { pending, running, last_rebuild: null };
+    if (!stored) return { pending, running: this.running, last_rebuild: null };
     const { health: _health, ...lastRebuild } = stored;
-    return { pending, running, last_rebuild: lastRebuild };
+    return { pending, running: this.running, last_rebuild: lastRebuild };
   }
 
-  private async claimPending(): Promise<boolean> {
+  private async claimWork(): Promise<{ active: ActiveRebuild; interrupted: boolean } | null> {
     return this.state.storage.transaction(async (storage) => {
+      const active = await storage.get<ActiveRebuild>(ACTIVE_KEY);
+      if (active) {
+        // Only an execution left in the running phase was interrupted. Planned
+        // continuations and handled failures both have an explicit paused phase.
+        return { active, interrupted: active.phase === "running" };
+      }
       const pending = await storage.get<PendingRebuild>(PENDING_KEY);
-      if (pending?.queued !== true) return false;
+      if (pending?.queued !== true) {
+        await storage.deleteAlarm();
+        return null;
+      }
+      const claimed: ActiveRebuild = {
+        requested_at_ms: pending.requested_at_ms,
+        reasons: pending.reasons,
+        attempts: 0,
+        started_at_ms: 0,
+        phase: "queued",
+      };
+      // Move, rather than clear, the request. It remains durable in ACTIVE_KEY
+      // until its rebuild reaches a terminal outcome.
+      await storage.put(ACTIVE_KEY, claimed);
       await storage.put(PENDING_KEY, {
         queued: false,
         requested_at_ms: null,
         reasons: [],
         alarm_at_ms: null,
       } satisfies PendingRebuild);
-      await storage.deleteAlarm();
-      return true;
+      return { active: claimed, interrupted: false };
     });
   }
 
-  private async rebuildOnce(): Promise<void> {
+  private async rebuildOnce(active: ActiveRebuild): Promise<"paused" | "finished"> {
     const startedAt = Date.now();
     const previous = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
     let generatedAtMs = previous?.health?.index_generated_at_ms;
-    await this.state.storage.put(LAST_REBUILD_KEY, {
+    const runningActive: ActiveRebuild = {
+      ...active,
+      attempts: active.attempts + 1,
+      started_at_ms: startedAt,
+      phase: "running",
+    };
+    const runningRecord: StoredLastRebuild = {
       started_at_ms: startedAt,
       finished_at_ms: null,
       outcome: "running",
       refusal_count: null,
       health: { index_generated_at_ms: generatedAtMs, previous_attempt: completedAttempt(previous) },
-    } satisfies StoredLastRebuild);
+    };
+    await this.state.storage.transaction(async (storage) => {
+      await storage.put(ACTIVE_KEY, runningActive);
+      await storage.put(LAST_REBUILD_KEY, runningRecord);
+      // This durable watchdog also covers runtimes that do not redeliver an
+      // alarm automatically after terminating its handler.
+      await storage.setAlarm(startedAt + retryDelay(runningActive.attempts));
+    });
 
     let result: RebuildResult;
     try {
@@ -175,6 +245,23 @@ export class RebuildCoordinator {
       console.error(`coordinated refusal count failed: ${errorMessage(error)}`);
     }
 
+    if (result.ok && result.continuation) {
+      const { last_error: _lastError, ...withoutError } = runningActive;
+      await this.state.storage.transaction(async (storage) => {
+        await storage.put(ACTIVE_KEY, {
+          ...withoutError,
+          attempts: 0,
+          phase: "continuation",
+        } satisfies ActiveRebuild);
+        await storage.put(LAST_REBUILD_KEY, {
+          ...runningRecord,
+          health: { ...runningRecord.health, index_generated_at_ms: generatedAtMs },
+        });
+        await storage.setAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+      });
+      return "paused";
+    }
+
     const lastRebuild: StoredLastRebuild = {
       started_at_ms: startedAt,
       finished_at_ms: Date.now(),
@@ -183,8 +270,66 @@ export class RebuildCoordinator {
       health: { index_generated_at_ms: generatedAtMs },
     };
     if (!result.ok) lastRebuild.error = result.error;
-    await this.state.storage.put(LAST_REBUILD_KEY, lastRebuild);
+
+    if (!result.ok && runningActive.attempts < MAX_ATTEMPTS) {
+      await this.state.storage.transaction(async (storage) => {
+        await storage.put(ACTIVE_KEY, {
+          ...runningActive,
+          phase: "retry",
+          last_error: lastRebuild.error,
+        } satisfies ActiveRebuild);
+        await storage.put(LAST_REBUILD_KEY, lastRebuild);
+        await storage.setAlarm(Date.now() + retryDelay(runningActive.attempts));
+      });
+      return "paused";
+    }
+
+    await this.finish(lastRebuild);
+    return "finished";
   }
+
+  private async noteInterrupted(active: ActiveRebuild): Promise<StoredLastRebuild> {
+    const previous = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
+    const interrupted: StoredLastRebuild = {
+      started_at_ms: active.started_at_ms,
+      finished_at_ms: Date.now(),
+      outcome: "interrupted",
+      refusal_count: null,
+      health: {
+        index_generated_at_ms: previous?.health?.index_generated_at_ms,
+        previous_attempt: completedAttempt(previous),
+      },
+    };
+    await this.state.storage.put(LAST_REBUILD_KEY, interrupted);
+    return interrupted;
+  }
+
+  private async completeFailure(active: ActiveRebuild, error: string): Promise<void> {
+    const previous = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
+    await this.finish({
+      started_at_ms: active.started_at_ms,
+      finished_at_ms: Date.now(),
+      outcome: "failed",
+      refusal_count: null,
+      error,
+      health: { index_generated_at_ms: previous?.health?.index_generated_at_ms },
+    });
+  }
+
+  private async finish(lastRebuild: StoredLastRebuild): Promise<void> {
+    await this.state.storage.transaction(async (storage) => {
+      // The result and release of the durable request commit together. A kill
+      // can therefore repeat an attempt, but cannot lose its only retry state.
+      await storage.put(LAST_REBUILD_KEY, lastRebuild);
+      await storage.delete(ACTIVE_KEY);
+      const pending = await storage.get<PendingRebuild>(PENDING_KEY);
+      if (pending?.queued !== true) await storage.deleteAlarm();
+    });
+  }
+}
+
+function retryDelay(attempts: number): number {
+  return Math.min(RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1), MAX_RETRY_DELAY_MS);
 }
 
 function failureCode(error: string | undefined): FailureCode {
@@ -202,12 +347,15 @@ function failureCode(error: string | undefined): FailureCode {
 function completedAttempt(lastRebuild?: StoredLastRebuild): CompletedAttempt | undefined {
   if (!lastRebuild || lastRebuild.outcome === "running") return lastRebuild?.health?.previous_attempt;
   const { started_at_ms, outcome } = lastRebuild;
-  return outcome === "failed" ? { started_at_ms, outcome, code: failureCode(lastRebuild.error) } : { started_at_ms, outcome };
+  if (outcome === "failed") return { started_at_ms, outcome, code: failureCode(lastRebuild.error) };
+  return { started_at_ms, outcome };
 }
 
-function publicHealth(lastRebuild?: StoredLastRebuild) {
+function publicHealth(lastRebuild?: StoredLastRebuild, interruptedAt?: number) {
   const generatedAt = lastRebuild?.health?.index_generated_at_ms;
-  const attempt = completedAttempt(lastRebuild);
+  const attempt: CompletedAttempt | undefined = interruptedAt === undefined
+    ? completedAttempt(lastRebuild)
+    : { started_at_ms: interruptedAt, outcome: "interrupted" };
   return {
     generated_at: generatedAt === undefined ? null : new Date(generatedAt).toISOString(),
     last_attempt_at: attempt ? new Date(attempt.started_at_ms).toISOString() : null,

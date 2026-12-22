@@ -1,0 +1,10 @@
+{
+  "reply": {
+    "code": "config_changed_since_review",
+    "message": "reviewed configuration changed; plan again"
+  },
+  "request": {
+    "digest": "sha256:e092f88c5c35c5df65387e9a1ca426e02c66026e54973fa57507743f1d85a3eb",
+    "op": "config.apply"
+  }
+}

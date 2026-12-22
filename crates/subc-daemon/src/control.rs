@@ -573,6 +573,8 @@ impl ControlHandler {
                 subc_protocol::ROUTE_CLOSE_REASONS_CAPABILITY.to_string(),
                 subc_control::ROUTE_OPEN_EXPECT_TARGET_CAPABILITY.to_string(),
                 subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY.to_string(),
+                #[cfg(target_os = "macos")]
+                subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.to_string(),
             ]),
             route_bind_relay_timeout: DEFAULT_ROUTE_BIND_RELAY_TIMEOUT,
             route_bind_relay_timeouts: BTreeMap::new(),

@@ -91,11 +91,17 @@ so over a second, client connection. Test:
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
 | `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module exactly as `supervisor.set_enabled` with `enabled: false` does, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
-| `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. | Privileged unless preview. Stamped apply returns `config_gated` before the legacy prompt and still observes files as a proposal; file preview compares against approved entries and records a proposal. |
+| `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
 | `supervisor.release_reserved` | Forget the retained reserved id of a retired module, so another process may register it. | Privileged. While stamped, membership comes from the approved generation, not a proposed file re-add. |
 | `activity.record`, `activity.query`, `activity.subscribe` | The activity ledger. | Accepted from client and module connections; who may call each is in [`activity-ledger.md`](activity-ledger.md). |
+
+A stamped `supervisor.rescan` preview can return two retryable refusals:
+`rescan_program_observation_timeout` means the program observation ran out of
+time, including any wait for another preview; `rescan_proposal_changed` means
+the inputs changed while the daemon was observing them on both attempts. The
+separate `rescan_config_read_timeout` refers to reading `subc.jsonc`.
 
 `server.describe.disk` is sampled at startup and once a minute. It reports the
 daemon's data directory (`path`), the volume's `available_bytes` for the daemon's
@@ -1073,9 +1079,10 @@ them immediately as an Execute rescan would. It cancels proposals, keeps store
 history and notifies opted-in modules whose served file view changed. See
 [`operating-the-daemon.md`](operating-the-daemon.md#integrity-and-platform-limits)
 for integrity modes, recovery and the stopped-daemon, data-home relocation,
-keychain deletion, old-binary and program-identity platform gaps. Release builds
-currently cannot approve a stamp; development approval does not enable release
-surfaces.
+keychain deletion, old-binary and program-identity platform gaps. In a release
+daemon build, a trusted desktop release can approve both stamp and unstamp;
+development and test desktop builds cannot. The separate development-approval
+switch does not enable release surfaces.
 
 ### Fleet-wide settings
 
@@ -1321,7 +1328,11 @@ Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_o
 `"operator_app":{"app":"<id>","pid":4242}`. That value is computed by the
 same function as `route.bind`'s operator-app delivery decision; bind delivery
 additionally requires the target's `operator-app/v1` capability. The field is
-omitted when no app would be stamped. The shared release version floor
+omitted when no app would be stamped. If the check did not finish, the reply
+includes `"check_incomplete":true`; ask again after a short pause. If neither
+`operator_app` nor `check_incomplete` is present, the daemon looked and
+recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
+The shared release version floor
 currently admits no release build; a development build can be stamped after
 explicit approval on macOS, Windows and Linux. Linux has its own release floor
 and platform identity checks (see below).
@@ -1484,6 +1495,7 @@ The path names an `.app`, and `ck app untrust` takes a full cdhash on macOS.
 | Request | Response |
 | --- | --- |
 | `{"op":"app.trust","path":"/absolute/path/Alfonso.app"}` | `{"op":"app.trust","entry":{...}}` |
+| `{"op":"app.trust","path":"/absolute/path/Alfonso.app","expected_cdhash":"<40 hex>"}` | Trusts only the build with that code hash. |
 | `{"op":"app.trusted"}` | `{"op":"app.trusted","entries":[...]}` |
 | `{"op":"app.untrust","cdhash":"<40 hex characters>"}` | `{"op":"app.untrust","removed":true}` (false if absent) |
 
@@ -1499,17 +1511,38 @@ sealed bundle. It refuses `get-task-allow`, `disable-library-validation`, and
 `allow-dyld-environment-variables` entitlements even when set to false. Nested
 code must match the cdhash in its parent's seal. Use single-architecture nested
 executables and frameworks with one version so the seal can pin all of them.
+
+On macOS, `expected_cdhash` is the full code hash that `connection.describe`
+reported for the untrusted build. It has exactly 40 hexadecimal characters.
+Uppercase is accepted and converted to lowercase. Any other value is refused
+`invalid_control_body`. After validating the bundle, the daemon compares this
+member with the hash it computed. A difference is refused `build_changed`, with
+`detail: {"cdhash":"<hash found>"}`. The daemon shows no prompt and stores
+nothing. This check comes before the already-trusted shortcut, so a different
+build at the path cannot succeed merely because that build is already trusted.
+The same in-memory entry then goes to the prompt and the trust store. The bundle
+is not read again. The successful reply's `entry.cdhash` is the hash that was
+trusted.
+
+Without `expected_cdhash`, the request bytes and behavior are unchanged.
+`ck app trust` does not send the member. Older macOS daemons ignore this unknown
+member and approve the build at the path without comparing its hash. Send it
+only when `HELLO_ACK.subc_capabilities` contains
+`app-trust-expected-cdhash/v1`. That capability is advertised on macOS only.
+
 Only a new eligible build asks you to verify it's you. Approval pins the cdhash, not
 the path. The build at `path` need not be the caller: the CLI can request
-trust too. The Verify it's you prompt names the app bundle path, requesting program
-and executable path, version, build time and first 16 hex digits of the code
-hash. It says "Only approve a build you just built or installed."
-An approval does not upgrade already-open connections. Their
-`connection.describe` still reports `dev_build.status: "untrusted"`; reconnect
-to receive the stamp. Any owner-local program can untrust a build without a
-prompt: removal can deny access, never grant it. The daemon closes all open
-connections stamped for the removed cdhash, ending their routes. When the
-build reconnects, `connection.describe` reports it as untrusted.
+trust too. An untrusted copy of Alfonso can ask for trust over its owner-local
+connection; its `connection.describe` reports `dev_build.status: "untrusted"`
+both before approval and on that same connection afterwards. The Verify it's
+you prompt names the app bundle path, requesting program and executable path,
+version, build time and first 16 hex digits of the code hash. It says "Only
+approve a build you just built or installed." An approval does not upgrade
+already-open connections. Reconnect to receive the stamp. Any owner-local
+program can untrust a build without a prompt: removal can deny access, never
+grant it. The daemon closes all open connections stamped for the removed
+cdhash, ending their routes. When the build reconnects,
+`connection.describe` reports it as untrusted.
 
 The daemon stores up to 64 builds in its own data-protection keychain access
 group. One entitled daemon per user writes the list. An unsigned daemon, or
@@ -1528,6 +1561,10 @@ what the file reports about itself, read from its path, so they describe the
 build without proving it.
 A changed file requires a new approval. New approvals do not
 mark a process that was started directly: reopen with `ck app open alfonso-desktop`.
+
+On Windows and Linux, `app.trust` ignores `expected_cdhash`, as the checksum
+request form ignores other members it does not use. No hash comparison is added
+on those platforms.
 
 On the first open of each trusted path and checksum after the daemon starts,
 the daemon verifies the launched image and asks you to verify it's you through Windows Hello or
@@ -2616,6 +2653,10 @@ Summary-only refusals:
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
+If the "Verify it's you" prompt on this computer is declined within 1.2 seconds,
+it is shown once more, because the key was probably meant for another window; the
+second answer counts. The time limit covers both prompts together.
+
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
 
@@ -2932,6 +2973,7 @@ only in `server.describe`.
 | `scope-bind-proof/v2` | Bind proofs are required only from non-attested openers; reserved modules are exempt. Advertised alongside v1. |
 | `scope-replace-if-idle/v1` | Scope records may request atomic idle-only epoch/proof replacement; scoped opens may hold connection presence across route closures. |
 | `activity-ledger/v1` | The `activity.*` ops exist. |
+| `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |

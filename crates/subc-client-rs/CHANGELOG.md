@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.17
+
+- Dropping the first request while a route is opening no longer fails other requests waiting for that route. Each request still has its own retry limit.
+- Connection facts distinguish an unfinished identity check from a connection the daemon checked but did not recognise.
+
 ## 0.52.16
 
 - Change `confirm_operator_review` daemon-refusal mapping: codes shared with `confirm_operator` now return `OperatorReviewError::NotConfirmed` with the same `OperatorConfirmError`, including a person's decline, a recent-decline back-off and a timeout. `operator_presence_unavailable` with reason `review_unsupported` returns the new `NoReviewSurface`. Review-document refusals and unknown codes remain `Refused { code, path }`. No module on any master branch calls this API yet, so this mapping correction intentionally ships as a patch release.

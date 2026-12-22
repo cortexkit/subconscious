@@ -397,6 +397,12 @@ async fn run_swap_inner(
             Err(CutoverDeferred::Busy) => {
                 let deadline =
                     *cutover_deadline.get_or_insert_with(|| Instant::now() + SWAP_CUTOVER_DEADLINE);
+                #[cfg(test)]
+                if let Some(owner) = &config_owner {
+                    owner
+                        .swap_cutover_waits
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 let retry = tokio::select! {
                     ready=wait_for_config_gate(runtime,module_id,commands,end,Some(deadline))=>ready,
                     status=candidate.wait()=>{
@@ -1643,6 +1649,27 @@ mod tests {
         assert!(expired, "the config gate lock await must end at the cutover deadline, even while the mutex stays held");
     }
 
+    /// Poll the swap once and report how it ended if it is no longer running.
+    #[cfg(unix)]
+    async fn assert_swap_open(
+        swap: &mut std::pin::Pin<Box<impl std::future::Future<Output = SwapEnd>>>,
+        answer: &mut oneshot::Receiver<Result<SwapOutcome, SuperviseError>>,
+        snapshot: &SharedSnapshot,
+    ) {
+        std::future::poll_fn(|cx| {
+            let ended = std::future::Future::poll(swap.as_mut(), cx).is_ready();
+            let answer = answer.try_recv();
+            assert!(
+                !ended && matches!(answer, Err(oneshot::error::TryRecvError::Empty)),
+                "a busy cutover must retain its candidate until the deadline; \
+                 swap ended: {ended}, answer: {answer:?}, module: {:?}",
+                snapshot.lock().unwrap(),
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
     #[cfg(unix)]
     async fn busy_cutover_failure(
         hold_module_gate: bool,
@@ -1657,7 +1684,10 @@ mod tests {
         tokio::time::resume();
         let mut fixture = config_timing_fixture();
         #[cfg(target_os = "macos")]
-        fixture.child.confirm_privacy_exec().await;
+        {
+            fixture.child.confirm_privacy_exec().await;
+            assert_eq!(fixture.child.spawn_failure, None);
+        }
         approve_timing_restart(&fixture);
         let owner = fixture.runtime.config_delivery.as_ref().unwrap().0.clone();
         fixture.runtime.supervisor_handle = Some(SupervisorHandle::new());
@@ -1743,6 +1773,8 @@ mod tests {
             frame = fixture.receiver.recv() => frame.unwrap(),
             _ = &mut swap => panic!("swap ended before probing the candidate"),
         };
+        // The swap probes its candidate only after its launch is settled. From
+        // here to the cutover nothing needs real time.
         tokio::time::pause();
         assert_eq!(fixture.runtime.child_roster.live_count_for_test(), 2);
         let candidate_pid = crate::live_children::read_record(&fixture.dir.join("children.json"))
@@ -1778,11 +1810,21 @@ mod tests {
                 ),
             )
             .unwrap();
-        std::future::poll_fn(|cx| {
-            assert!(std::future::Future::poll(swap.as_mut(), cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+        // Move the clock only once the swap waits for the busy gate: an earlier
+        // step has a shorter limit of its own, which the jump would exceed.
+        let started = std::time::Instant::now();
+        while owner
+            .swap_cutover_waits
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the swap never reached its cutover"
+            );
+            assert_swap_open(&mut swap, &mut answer, &snapshot).await;
+            tokio::task::yield_now().await;
+        }
         // Exercise multiple retries when only the owner's state is busy, as well
         // as the single parked lock await when the module gate is held.
         for advance in [
@@ -1790,15 +1832,7 @@ mod tests {
             SWAP_CUTOVER_DEADLINE / 2 - Duration::from_nanos(1),
         ] {
             tokio::time::advance(advance).await;
-            let ended = std::future::poll_fn(|cx| {
-                std::task::Poll::Ready(std::future::Future::poll(swap.as_mut(), cx).is_ready())
-            })
-            .await;
-            assert!(!ended, "the swap ended early: {:?}", answer.try_recv());
-            assert!(
-                matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-                "a busy cutover must retain its candidate until the deadline"
-            );
+            assert_swap_open(&mut swap, &mut answer, &snapshot).await;
         }
         tokio::time::advance(Duration::from_nanos(1)).await;
         // The fake registration has no socket to observe EOF and deregister it.

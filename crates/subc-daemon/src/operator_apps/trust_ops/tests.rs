@@ -708,3 +708,175 @@ async fn app_trust_vectors_match_macos_daemon() {
     drop(release);
     check_daemon_sample("app-trust-timeout.json", timed_out);
 }
+
+#[tokio::test]
+async fn app_trust_expected_cdhash_accepts_matching_build_from_untrusted_owner() {
+    let (handler, presence) = handler(ProviderResult::Approved);
+    let (client, _rx) = ctx(1);
+    let root = cortexkit_test_support::ScratchDir::new("trusted-untrusted-caller");
+    let app = SignedAppFixture::new(&root, IDENTIFIER, Some("1.0.0"), true, None);
+    let mut process = app.launch();
+    owner(&handler, &client);
+    let _socket = capture(&handler, &client, &mut process);
+    let cdhash = dev_builds::format_hash(
+        check_dev_app_bundle(app.bundle(), IDENTIFIER)
+            .unwrap()
+            .cdhash,
+    );
+    let facts = request(
+        &handler,
+        &client,
+        json!({"op":"connection.describe"}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(
+        facts["dev_build"],
+        json!({"status":"untrusted","cdhash":cdhash})
+    );
+
+    let reply = request(
+        &handler,
+        &client,
+        json!({"op":"app.trust","path":app.bundle(),"expected_cdhash":cdhash.to_uppercase()}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(reply["entry"]["cdhash"], cdhash);
+    assert_eq!(presence.prompts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn app_trust_expected_cdhash_refuses_changed_build_before_prompt_or_store() {
+    let (handler, presence) = handler(ProviderResult::Approved);
+    let (client, _rx) = ctx(1);
+    owner(&handler, &client);
+    let root = cortexkit_test_support::ScratchDir::new("changed-before-trust");
+    let app = SignedAppFixture::new(&root, IDENTIFIER, Some("1.0.0"), true, None);
+    let cdhash = dev_builds::format_hash(
+        check_dev_app_bundle(app.bundle(), IDENTIFIER)
+            .unwrap()
+            .cdhash,
+    );
+    // The prompt shows only the start of the hash, so a build that differs
+    // later must be refused as well.
+    let last = if cdhash.ends_with('0') { "1" } else { "0" };
+    let expected = format!("{}{last}", &cdhash[..39]);
+    assert_ne!(expected, cdhash);
+
+    let reply = request(
+        &handler,
+        &client,
+        json!({"op":"app.trust","path":app.bundle(),"expected_cdhash":expected}),
+        FrameType::Error,
+    )
+    .await;
+    assert_eq!(reply["code"], "build_changed");
+    assert_eq!(
+        reply["message"],
+        "The app at this path is not the build you asked to trust. Check the build and try again."
+    );
+    assert_eq!(reply["detail"], json!({"cdhash":cdhash}));
+    assert!(presence.prompts.lock().unwrap().is_empty());
+    let listed = request(
+        &handler,
+        &client,
+        json!({"op":"app.trusted"}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(listed["entries"], json!([]));
+}
+
+#[tokio::test]
+async fn app_trust_expected_cdhash_mismatch_precedes_already_trusted_shortcut() {
+    let (handler, presence) = handler(ProviderResult::Approved);
+    let (client, _rx) = ctx(1);
+    owner(&handler, &client);
+    let root = cortexkit_test_support::ScratchDir::new("changed-already-trusted");
+    let app = SignedAppFixture::new(&root, IDENTIFIER, Some("1.0.0"), true, None);
+    let cdhash = dev_builds::format_hash(
+        check_dev_app_bundle(app.bundle(), IDENTIFIER)
+            .unwrap()
+            .cdhash,
+    );
+    let trusted = handler
+        .operator_app_policy
+        .trusted_builds
+        .add(TrustedAppBuild::new(
+            IDENTIFIER.into(),
+            cdhash.clone(),
+            "1.0.0".into(),
+            None,
+            0,
+        ))
+        .unwrap();
+    let expected = "0".repeat(40);
+    assert_ne!(expected, cdhash);
+
+    let reply = request(
+        &handler,
+        &client,
+        json!({"op":"app.trust","path":app.bundle(),"expected_cdhash":expected}),
+        FrameType::Error,
+    )
+    .await;
+    assert_eq!(reply["code"], "build_changed");
+    assert_eq!(reply["detail"], json!({"cdhash":cdhash}));
+    assert!(presence.prompts.lock().unwrap().is_empty());
+    assert_eq!(
+        handler.operator_app_policy.trusted_builds.list().unwrap(),
+        vec![trusted]
+    );
+}
+
+#[tokio::test]
+async fn app_trust_expected_cdhash_rejects_malformed_hash_without_scanning() {
+    let (handler, presence) = handler(ProviderResult::Approved);
+    let (client, _rx) = ctx(1);
+    owner(&handler, &client);
+    for expected in [
+        String::new(),
+        "a".repeat(39),
+        "a".repeat(41),
+        "g".repeat(40),
+    ] {
+        let reply = request(
+            &handler,
+            &client,
+            json!({"op":"app.trust","path":"/not-scanned.app","expected_cdhash":expected}),
+            FrameType::Error,
+        )
+        .await;
+        assert_eq!(reply["code"], "invalid_control_body");
+        assert_eq!(
+            reply["message"],
+            "cdhash must contain exactly 40 hexadecimal characters."
+        );
+    }
+    assert!(presence.prompts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn app_trust_without_expected_cdhash_keeps_legacy_approval() {
+    let (handler, presence) = handler(ProviderResult::Approved);
+    let (client, _rx) = ctx(1);
+    owner(&handler, &client);
+    let root = cortexkit_test_support::ScratchDir::new("trust-without-expected-hash");
+    let app = SignedAppFixture::new(&root, IDENTIFIER, Some("1.0.0"), true, None);
+    let cdhash = dev_builds::format_hash(
+        check_dev_app_bundle(app.bundle(), IDENTIFIER)
+            .unwrap()
+            .cdhash,
+    );
+
+    let reply = request(
+        &handler,
+        &client,
+        json!({"op":"app.trust","path":app.bundle()}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(reply["entry"]["cdhash"], cdhash);
+    assert_eq!(presence.prompts.lock().unwrap().len(), 1);
+}

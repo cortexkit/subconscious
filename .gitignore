@@ -26,3 +26,4 @@
 docs/private/
 .build/
 .wrangler/
+crates/subc-core/src/doctor/rescue/pins/node_modules/

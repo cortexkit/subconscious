@@ -92,7 +92,7 @@ fn process_cdhash_with_query(
 }
 
 /// Signature identities extracted from the exact bytes sent to the witness callback.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileSignature {
     NotMachO,
     Unsigned,
@@ -115,6 +115,34 @@ pub fn file_signature(
     )
 }
 
+/// Verify the same signed pages as `file_signature` while computing a whole-file
+/// SHA-256 digest with CommonCrypto. `observe` sees the ordered byte stream.
+/// `check` can stop the scan before the next read or chunk of hashing.
+pub fn file_signature_and_sha256(
+    file: &File,
+    check: impl Fn() -> io::Result<()>,
+    mut observe: impl FnMut(&[u8]),
+) -> Result<(FileSignature, [u8; 32]), SignatureError> {
+    use std::os::unix::fs::FileExt;
+
+    let mut sha = ffi::Sha256::new()?;
+    let signature = macho::witness::try_extract(
+        file.metadata().map_err(SignatureError::Other)?.len(),
+        |buffer, offset| {
+            check()?;
+            file.read_at(buffer, offset)
+        },
+        |bytes| {
+            check().map_err(SignatureError::Other)?;
+            sha.update(bytes)?;
+            observe(bytes);
+            Ok(())
+        },
+        64 * 1024,
+    )?;
+    Ok((signature, sha.finish()?))
+}
+
 #[allow(unsafe_code)]
 mod ffi {
     use super::{io, CodeDirectoryHash, SignatureError};
@@ -131,6 +159,53 @@ mod ffi {
         pub(super) fn CC_SHA256(data: *const c_void, length: u32, output: *mut u8) -> *mut u8;
         pub(super) fn CC_SHA384(data: *const c_void, length: u32, output: *mut u8) -> *mut u8;
         pub(super) fn CC_SHA512(data: *const c_void, length: u32, output: *mut u8) -> *mut u8;
+        fn CC_SHA256_Init(context: *mut Sha256) -> libc::c_int;
+        fn CC_SHA256_Update(context: *mut Sha256, data: *const c_void, length: u32) -> libc::c_int;
+        fn CC_SHA256_Final(output: *mut u8, context: *mut Sha256) -> libc::c_int;
+    }
+
+    // Layout of CC_SHA256_CTX in CommonCrypto/CommonDigest.h (CC_LONG is u32).
+    #[repr(C)]
+    pub(super) struct Sha256 {
+        count: [u32; 2],
+        state: [u32; 8],
+        buffer: [u32; 16],
+    }
+
+    impl Sha256 {
+        pub(super) fn new() -> Result<Self, SignatureError> {
+            let mut context = Self {
+                count: [0; 2],
+                state: [0; 8],
+                buffer: [0; 16],
+            };
+            // SAFETY: context has the C layout and is writable for the call.
+            Self::check(unsafe { CC_SHA256_Init(&mut context) })?;
+            Ok(context)
+        }
+
+        pub(super) fn update(&mut self, bytes: &[u8]) -> Result<(), SignatureError> {
+            let length = u32::try_from(bytes.len()).map_err(|_| SignatureError::Parse)?;
+            // SAFETY: the initialized context and the input slice live for the call.
+            Self::check(unsafe { CC_SHA256_Update(self, bytes.as_ptr().cast(), length) })
+        }
+
+        pub(super) fn finish(mut self) -> Result<[u8; 32], SignatureError> {
+            let mut output = [0; 32];
+            // SAFETY: output has CC_SHA256_DIGEST_LENGTH writable bytes.
+            Self::check(unsafe { CC_SHA256_Final(output.as_mut_ptr(), &mut self) })?;
+            Ok(output)
+        }
+
+        fn check(result: libc::c_int) -> Result<(), SignatureError> {
+            if result == 1 {
+                Ok(())
+            } else {
+                Err(SignatureError::Other(io::Error::other(
+                    "CommonCrypto SHA-256 unavailable",
+                )))
+            }
+        }
     }
 
     type CfRef = *const c_void;
@@ -311,6 +386,12 @@ mod tests {
             panic!("signed fixture must have code directories");
         };
         assert_eq!(witness, std::fs::read(&binary).unwrap());
+        use sha2::{Digest as _, Sha256};
+        let (signature, raw) =
+            file_signature_and_sha256(&File::open(&binary).unwrap(), || Ok(()), |_| {}).unwrap();
+        let reference: [u8; 32] = Sha256::digest(&witness).into();
+        assert_eq!(raw, reference);
+        assert_eq!(signature, FileSignature::Signed(expected.clone()));
         let architectures = Command::new("/usr/bin/lipo")
             .arg("-archs")
             .arg(&binary)

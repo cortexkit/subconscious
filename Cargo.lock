@@ -1579,7 +1579,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2004,7 +2004,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3767,7 +3767,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4237,11 +4237,12 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.16"
+version = "0.52.17"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
  "cortexkit-test-support",
+ "futures-util",
  "rustix",
  "serde",
  "serde_json",
@@ -4273,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.7"
+version = "0.52.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -4323,7 +4324,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.5",
+ "subc-presence 0.2.6",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4340,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.29"
+version = "0.68.30"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4371,7 +4372,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.5",
+ "subc-presence 0.2.6",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4440,7 +4441,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.78"
+version = "0.1.79"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4473,13 +4474,14 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
  "rustix",
+ "tracing",
  "windows",
  "windows-future",
  "zbus",
@@ -4602,7 +4604,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

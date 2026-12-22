@@ -38,7 +38,7 @@ use windows::{
 use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{no_presence, Outcome, Withdraw};
+use crate::{no_presence, quick_decline::BeforePrompt, Outcome, Publish, Withdraw};
 
 // The availability check must finish within 5 s (a CI test asserts this).
 // Waiting at most 4 s for its answer leaves room for thread startup, so even a
@@ -251,10 +251,13 @@ fn hello_outcome(result: UserConsentVerificationResult) -> Outcome {
 }
 
 #[allow(unsafe_code)]
-fn hello(text: &str, state: &Mutex<State>) -> Outcome {
+fn hello(text: &str, state: &Mutex<State>, before_prompt: BeforePrompt<'_>) -> Outcome {
     let Ok(interop) = factory::<UserConsentVerifier, IUserConsentVerifierInterop>() else {
         return Outcome::ProviderError;
     };
+    if !before_prompt() {
+        return Outcome::ProviderError;
+    }
     let operation = {
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         if state.withdrawn {
@@ -517,7 +520,10 @@ fn check_credentials(buffer: &AuthBuffer) -> Outcome {
 }
 
 #[allow(unsafe_code)]
-fn credentials(text: &str, state: &Mutex<State>) -> Outcome {
+fn credentials(text: &str, state: &Mutex<State>, before_prompt: BeforePrompt<'_>) -> Outcome {
+    if !before_prompt() {
+        return Outcome::ProviderError;
+    }
     let window = {
         let state = state.lock().unwrap_or_else(|e| e.into_inner());
         if state.withdrawn {
@@ -572,7 +578,8 @@ fn credentials(text: &str, state: &Mutex<State>) -> Outcome {
 pub(super) fn prompt(
     text: &str,
     parent: Option<u64>,
-    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+    before_prompt: BeforePrompt<'_>,
+    publish: Publish,
 ) -> Outcome {
     if text.is_empty() || text.contains('\0') {
         return Outcome::ProviderError;
@@ -587,14 +594,15 @@ pub(super) fn prompt(
         },
         None => None,
     };
-    after_precheck(precheck, text, parent, publish)
+    after_precheck(precheck, text, parent, before_prompt, publish)
 }
 
 fn after_precheck(
     precheck: Precheck,
     text: &str,
     parent: Option<usize>,
-    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+    before_prompt: BeforePrompt<'_>,
+    publish: Publish,
 ) -> Outcome {
     if no_presence(precheck.hello, precheck.input_desktop) {
         return Outcome::NoPresence;
@@ -619,9 +627,9 @@ fn after_precheck(
         close: owner.as_ref().map(|owner| owner.close.clone()),
     }));
     if precheck.hello {
-        hello(text, &state)
+        hello(text, &state, before_prompt)
     } else {
-        credentials(text, &state)
+        credentials(text, &state, before_prompt)
     }
 }
 
@@ -701,6 +709,7 @@ mod tests {
                 },
                 "no prompt",
                 None,
+                &mut || panic!("no_presence must not ask for a prompt"),
                 Box::new(|_| panic!("no_presence must not create a window or withdraw handle"))
             ),
             Outcome::NoPresence
@@ -744,6 +753,7 @@ mod tests {
                 },
                 "withdraw before showing the dialog",
                 Some(window),
+                &mut || true,
                 Box::new(|handle| handle.withdraw()),
             ),
             Outcome::ProviderError

@@ -1,0 +1,11 @@
+{
+  "reply": {
+    "generation": 2,
+    "op": "config.apply",
+    "restart_required": false
+  },
+  "request": {
+    "digest": "sha256:b3db123bd7e485987efda981aa6e54356aebb1a4cf93f9131fbf5d11431be0bd",
+    "op": "config.apply"
+  }
+}

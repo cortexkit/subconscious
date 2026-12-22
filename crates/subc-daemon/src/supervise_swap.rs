@@ -1783,11 +1783,11 @@ mod tests {
             SWAP_CUTOVER_DEADLINE / 2 - Duration::from_nanos(1),
         ] {
             tokio::time::advance(advance).await;
-            std::future::poll_fn(|cx| {
-                assert!(std::future::Future::poll(swap.as_mut(), cx).is_pending());
-                std::task::Poll::Ready(())
+            let ended = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(swap.as_mut(), cx).is_ready())
             })
             .await;
+            assert!(!ended, "the swap ended early: {:?}", answer.try_recv());
             assert!(
                 matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
                 "a busy cutover must retain its candidate until the deadline"

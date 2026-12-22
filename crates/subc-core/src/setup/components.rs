@@ -1766,19 +1766,76 @@ pub(super) fn format_mebibytes(bytes: u64) -> String {
 }
 
 pub(super) fn display_home_path(path: &Path) -> String {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return path.display().to_string();
+    // Windows sets USERPROFILE; HOME exists there only in shells such as Git Bash.
+    let home = std::env::var_os("HOME")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("USERPROFILE"))
+                .flatten()
+        })
+        .map(PathBuf::from);
+    display_path_from(path, home.as_deref())
+}
+
+fn display_path_from(path: &Path, home: Option<&Path>) -> String {
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(relative) if relative.as_os_str().is_empty() => "~".to_string(),
+        Some(relative) => format!("~/{}", relative.display()),
+        None => path.display().to_string(),
     };
-    match path.strip_prefix(&home) {
-        Ok(relative) if relative.as_os_str().is_empty() => "~".to_string(),
-        // Settings paths are joined from fixed "dir/file" pieces, so on Windows
-        // the part under the home folder can mix both separators; show it with
-        // Windows' own after "~".
-        Ok(relative) if cfg!(windows) => {
-            format!("~\\{}", relative.display().to_string().replace('/', "\\"))
+    // Settings paths are joined from fixed "dir/file" pieces, so a Windows path can
+    // mix both separators. Show it with Windows' own.
+    let windows_path = shown.starts_with('~')
+        || matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        );
+    if cfg!(windows) && windows_path {
+        shown.replace('/', "\\")
+    } else {
+        shown
+    }
+}
+
+#[cfg(test)]
+mod display_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_shown_from_the_home_folder_with_the_systems_own_separator() {
+        #[cfg(not(windows))]
+        let cases = [
+            (
+                "/home/a/.config/cortexkit/subc.jsonc",
+                Some("/home/a"),
+                "~/.config/cortexkit/subc.jsonc",
+            ),
+            ("/home/a", Some("/home/a"), "~"),
+            ("/home/ab/x", Some("/home/a"), "/home/ab/x"),
+            ("/srv/x", None, "/srv/x"),
+        ];
+        #[cfg(windows)]
+        let cases = [
+            (
+                r"C:\Users\a\AppData\Roaming\cortexkit/subc.jsonc",
+                Some(r"C:\Users\a"),
+                r"~\AppData\Roaming\cortexkit\subc.jsonc",
+            ),
+            (r"C:\Users\a", Some(r"C:\Users\a"), "~"),
+            (
+                r"D:\data\cortexkit/subc.jsonc",
+                Some(r"C:\Users\a"),
+                r"D:\data\cortexkit\subc.jsonc",
+            ),
+            (r"D:\x/y", None, r"D:\x\y"),
+            ("bin/ck", Some(r"C:\Users\a"), "bin/ck"),
+        ];
+        for (path, home, shown) in cases {
+            assert_eq!(
+                display_path_from(Path::new(path), home.map(Path::new)),
+                shown
+            );
         }
-        Ok(relative) => format!("~/{}", relative.display()),
-        Err(_) => path.display().to_string(),
     }
 }
 

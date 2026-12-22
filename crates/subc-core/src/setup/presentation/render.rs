@@ -1151,13 +1151,25 @@ mod tests {
         renderer.check().unwrap();
     }
 
-    fn normalized(renderer: &TerminalRenderer<Vec<u8>>) -> String {
-        String::from_utf8(renderer.output().clone())
-            .unwrap()
+    /// The goldens show paths the way macOS and Linux do; Windows shows the same
+    /// paths with its own separator.
+    fn golden_paths(shown: &str, log: &Path) -> String {
+        shown
             .replace(
-                &crate::setup::components::display_home_path(renderer.log.path()),
+                &crate::setup::components::display_home_path(log),
                 "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
             )
+            .replace(
+                r"~\.config\cortexkit\subc.jsonc",
+                "~/.config/cortexkit/subc.jsonc",
+            )
+    }
+
+    fn normalized(renderer: &TerminalRenderer<Vec<u8>>) -> String {
+        golden_paths(
+            &String::from_utf8(renderer.output().clone()).unwrap(),
+            renderer.log.path(),
+        )
     }
 
     fn choose_checklist_fixture() -> Checklist {
@@ -1346,11 +1358,7 @@ mod tests {
             "TTY output must redraw live lines"
         );
         assert!(output.contains("⠋"), "working parts use a spinner");
-        let mut final_screen = renderer.final_screen();
-        final_screen = final_screen.replace(
-            &crate::setup::components::display_home_path(renderer.log.path()),
-            "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
-        );
+        let final_screen = golden_paths(&renderer.final_screen(), renderer.log.path());
         assert_eq!(
             final_screen,
             include_str!("../../../tests/golden/setup/install-tty.txt")

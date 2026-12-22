@@ -7,7 +7,7 @@ use std::{
     mem::size_of,
     os::windows::{
         fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     time::Duration,
@@ -53,7 +53,8 @@ pub struct ExecutableCapture {
     identity: WindowsFileIdentity,
 }
 
-/// Identity of a suspended child, retaining the exact process handle used at spawn.
+/// A started child whose mapped image the kernel confirmed to be the captured
+/// file, retaining the exact process handle used at spawn.
 #[derive(Debug)]
 pub struct SpawnedImage {
     process: Process,
@@ -97,7 +98,9 @@ fn open_image(path: &Path) -> io::Result<File> {
 fn open_image_with_sharing(path: &Path, share: u32) -> io::Result<File> {
     let file = std::fs::OpenOptions::new()
         .read(true)
-        // Omitting FILE_SHARE_DELETE pins the name across CreateProcessW.
+        // Omitting FILE_SHARE_DELETE denies renaming or deleting this file
+        // while it is held. Its path can still resolve to another file, so
+        // the image must be confirmed after CreateProcessW.
         .share_mode(share)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -218,8 +221,11 @@ impl ExecutableCapture {
     }
 
     /// Bind while the child is suspended. `child` must be the handle returned by
-    /// the spawn, not a process reopened by PID. The file lock is released only
-    /// after the child's handle and creation time have been retained.
+    /// the spawn, not a process reopened by PID. Fails unless the kernel
+    /// confirms that the child runs the captured file: `path()` was resolved
+    /// again by the spawn and could have named another one. On failure the
+    /// caller still owns the child and must end it. The file lock is released
+    /// only after the child's handle and creation time have been retained.
     pub fn bind(self, child: &std::process::Child) -> io::Result<SpawnedImage> {
         self.bind_held(child)
     }
@@ -248,6 +254,7 @@ impl ExecutableCapture {
     }
 
     /// Bind a protected child using its original process handle before resume.
+    /// Like `bind`, fails unless the child runs the captured file.
     /// This consumes the no-delete capture; the returned image holds only the
     /// process handle and identity facts, so it does not prevent replacement.
     pub fn bind_protected(self, child: &crate::windows_spawn::Child) -> io::Result<SpawnedImage> {
@@ -261,6 +268,12 @@ impl ExecutableCapture {
     }
 
     fn bind_owned(&self, pid: u32, handle: OwnedHandle) -> io::Result<SpawnedImage> {
+        if !crate::windows_image::runs_file(handle.as_handle(), &self.file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the started program is not the captured executable",
+            ));
+        }
         let process = Process { pid, handle };
         let start_time = observe(&process)
             .ok_or_else(|| io::Error::other("spawned process identity unavailable"))?
@@ -275,19 +288,20 @@ impl ExecutableCapture {
 }
 
 /// A daemon-made copy of a verified executable, held open for reading with
-/// neither write nor delete sharing, so its bytes and name cannot change
-/// while it is held. Launching the copy instead of the original means the
-/// process image comes from a file object nobody else ever had open for
-/// writing, rather than from a path or a cached image section another
-/// program could have prepared.
+/// neither write nor delete sharing, so its bytes cannot change and it cannot
+/// be renamed while it is held. Launching the copy instead of the original
+/// means the process image comes from a file object nobody else ever had open
+/// for writing, rather than from a cached image section another program could
+/// have prepared. The launch still names the copy by path, so
+/// `is_image_of` must confirm the started process.
 #[derive(Debug)]
 pub struct PrivateExecutableCopy {
     file: File,
     path: PathBuf,
-    identity: WindowsFileIdentity,
     // The copy's folder and each of its ancestors up to the caller's anchor,
     // opened without delete sharing, so none of them can be renamed or
-    // removed while the copy is held: the path to the copy keeps naming it.
+    // removed while the copy is held. This does not fix what the drive letter
+    // in the path means.
     _folders: Vec<File>,
 }
 
@@ -392,7 +406,6 @@ impl ExecutableCapture {
             Ok(PrivateExecutableCopy {
                 file,
                 path: path.clone(),
-                identity: written,
                 _folders: folders,
             })
         })();
@@ -421,14 +434,17 @@ impl PrivateExecutableCopy {
             .expect("a copy always lives in its own folder")
     }
 
-    /// Whether `child`'s mapped image is this held copy: the image path the
-    /// kernel reports for the suspended process must open to the same file.
-    /// The held handle denies renaming the copy and its folder, so that
-    /// name cannot have pointed at anything else since creation.
+    /// Whether `child` runs this held copy. The kernel compares the held file
+    /// with the image it mapped for the process; the reported image path is
+    /// not used, because opening it again can reach another file. Another
+    /// program is `false`, and so is a copy of the same bytes in another file.
+    /// If the kernel does not answer, that is an error. Only `Ok(true)` is a
+    /// confirmed match.
     pub fn is_image_of(&self, child: &crate::windows_spawn::Child) -> io::Result<bool> {
-        let image = child.image_path()?;
-        let file = open_image_with_sharing(&image, FILE_SHARE_READ)?;
-        Ok(identity(&file)? == self.identity)
+        let process = child
+            .process_handle()
+            .ok_or_else(|| io::Error::other("child already reaped"))?;
+        crate::windows_image::runs_file(process, &self.file)
     }
 }
 
@@ -609,10 +625,24 @@ impl SpawnedImage {
     pub fn identity(&self) -> WindowsFileIdentity {
         self.identity
     }
+    /// The path the child was started from. The file it names now need not be
+    /// the one the child runs.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Whether this process runs the file behind `held`, from the kernel's
+    /// record of the mapped image. Unlike comparing `identity()`, this does
+    /// not depend on file IDs, which the file system supplies. Only
+    /// `Ok(true)` is a confirmed match; an unanswered query is an error.
+    pub fn runs_file(&self, held: &File) -> io::Result<bool> {
+        crate::windows_image::runs_file(self.process.handle.as_handle(), held)
+    }
+
+    /// Compare the running image with the file now at the spawn path, for
+    /// reporting a program replaced on disk. The running side was confirmed
+    /// when the child was bound; the disk side is a fresh lookup of the path
+    /// and says nothing about what runs.
     pub fn agreement(&self, expected_start_time: u64) -> ImageAgreement {
         if expected_start_time != self.start_time {
             return ImageAgreement::Unavailable(ImageUnavailable::ProcessIdentityUnconfirmed);

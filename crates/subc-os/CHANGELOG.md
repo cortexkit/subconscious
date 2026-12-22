@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.77
+
+- On Windows, `PrivateExecutableCopy::is_image_of` confirms the started program with the kernel's own record of its image, using the held file rather than the reported path.
+- On Windows, the `ExecutableCapture::bind` methods make the same check and fail if the child doesn't run the captured file. The caller still owns that child and must end it.
+- Add `SpawnedImage::runs_file`, which checks a bound child against any held file. `Child::image_path` is documented as text for diagnostics only.
+
 ## 0.1.76
 
 - Add `local_peer::check_app_bundle(path, requirement)` on macOS: the signature, runtime and nested-code checks a connected app gets, for a bundle on disk that isn't running.

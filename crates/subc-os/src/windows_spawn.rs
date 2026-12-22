@@ -156,8 +156,13 @@ impl Child {
         Ok(())
     }
 
-    /// The full path of the image the kernel mapped for this process, read
-    /// through the creation handle.
+    /// The path Windows reports for this process's image, for logs and
+    /// diagnostics only. It is text, not proof of what runs: opening it again
+    /// can reach another file than the one that was mapped. To decide whether
+    /// this child runs an expected file, use
+    /// [`PrivateExecutableCopy::is_image_of`](crate::PrivateExecutableCopy::is_image_of)
+    /// or [`ExecutableCapture::bind_protected`](crate::ExecutableCapture::bind_protected),
+    /// which ask the kernel about a held file.
     pub fn image_path(&self) -> io::Result<PathBuf> {
         use std::os::windows::ffi::OsStringExt as _;
         use windows_sys::Win32::System::Threading::{

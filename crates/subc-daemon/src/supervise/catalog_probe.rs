@@ -279,7 +279,6 @@ fn run_manifest_child(
     )?;
     #[cfg(windows)]
     let (capture, job) = {
-        let _ = approved;
         subc_jobobject::suspend_on_create_async(&mut command);
         (
             subc_os::ExecutableCapture::open(&binding.path)?,
@@ -345,8 +344,16 @@ fn run_manifest_child(
             }
             #[cfg(windows)]
             {
+                // The spawn resolved a path again. Check the running image
+                // against the files held since the program was identified and
+                // approved, not against what that path names now.
                 let image = capture.bind_tokio(child)?;
-                if image.identity() != binding.identity {
+                if !image.runs_file(&binding._file)?
+                    || approved
+                        .map(|program| program.is_run_by(&image))
+                        .transpose()?
+                        == Some(false)
+                {
                     return Err(io::Error::other("spawned manifest program changed"));
                 }
                 job.assign(child)?;

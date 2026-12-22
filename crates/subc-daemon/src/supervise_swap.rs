@@ -1651,7 +1651,13 @@ mod tests {
         SupervisorSnapshot,
         SupervisorSnapshot,
     ) {
+        // Two real processes start below, and on macOS each start has five seconds to
+        // be confirmed. A paused clock jumps over those seconds whenever the runtime is
+        // idle, so it stays paused only once both have started.
+        tokio::time::resume();
         let mut fixture = config_timing_fixture();
+        #[cfg(target_os = "macos")]
+        fixture.child.confirm_privacy_exec().await;
         approve_timing_restart(&fixture);
         let owner = fixture.runtime.config_delivery.as_ref().unwrap().0.clone();
         fixture.runtime.supervisor_handle = Some(SupervisorHandle::new());
@@ -1737,6 +1743,7 @@ mod tests {
             frame = fixture.receiver.recv() => frame.unwrap(),
             _ = &mut swap => panic!("swap ended before probing the candidate"),
         };
+        tokio::time::pause();
         assert_eq!(fixture.runtime.child_roster.live_count_for_test(), 2);
         let candidate_pid = crate::live_children::read_record(&fixture.dir.join("children.json"))
             .unwrap()

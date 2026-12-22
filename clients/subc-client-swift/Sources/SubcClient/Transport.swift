@@ -15,6 +15,8 @@ public protocol Transport {
 
 public struct TransportError: Error { public let message: String }
 
+struct SocketDeadlineElapsed: Error {}
+
 // The production connection probe can bound I/O without adding requirements to
 // the public Transport protocol or changing ordinary blocking reads.
 protocol CapabilityProbeTransport: AnyObject, Transport {
@@ -24,14 +26,22 @@ protocol CapabilityProbeTransport: AnyObject, Transport {
 public final class POSIXTransport: Transport, CapabilityProbeTransport {
     private var fd: Int32
     var capabilityProbeDeadline: TimeInterval?
+    private(set) var operationDeadline: TimeInterval?
+    private(set) var wroteDuringOperation = false
     private var bufferedRead = Data()
     private var frameCheckpoint: Data?
 
     init(connectedSocket: Int32) { fd = connectedSocket }
 
-    public init(host: String, port: UInt16) throws {
-        fd = socket(AF_INET, SOCK_STREAM, 0)
+    public convenience init(host: String, port: UInt16) throws {
+        try self.init(address: NumericSocketAddress(host: host, port: port, requireLocal: false), deadline: nil)
+    }
+
+    init(address: NumericSocketAddress, deadline: TimeInterval?) throws {
+        let fd = socket(address.family, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TransportError(message: "socket() failed errno \(errno)") }
+        var connected = false
+        defer { if !connected { Darwin.close(fd) } }
 
         var noSigPipe: Int32 = 1
         let noSigPipeResult = setsockopt(
@@ -42,45 +52,90 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
             socklen_t(MemoryLayout<Int32>.size)
         )
         guard noSigPipeResult == 0 else {
-            Darwin.close(fd)
             throw TransportError(message: "setsockopt(SO_NOSIGPIPE) failed errno \(errno)")
         }
 
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
-            Darwin.close(fd)
-            throw TransportError(message: "inet_pton failed for host \(host)")
-        }
-
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        if let deadline {
+            try Self.connectBefore(deadline, fd: fd, address: address)
+        } else {
+            guard address.withSockAddr({ Darwin.connect(fd, $0, $1) }) == 0 else {
+                throw TransportError(message: "connect() failed errno \(errno)")
             }
         }
-        guard rc == 0 else {
-            Darwin.close(fd)
-            throw TransportError(message: "connect() failed errno \(errno)")
+        self.fd = fd
+        operationDeadline = deadline
+        connected = true
+    }
+
+    private static func connectBefore(_ deadline: TimeInterval, fd: Int32, address: NumericSocketAddress) throws {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw SocketDeadlineElapsed() }
+        let flags = try enableNonblocking(fd)
+        if address.withSockAddr({ Darwin.connect(fd, $0, $1) }) != 0 {
+            let code = errno
+            guard code == EINPROGRESS || code == EINTR else {
+                throw TransportError(message: "connect() failed errno \(code)")
+            }
+            try waitForIO(fd: fd, events: Int16(POLLOUT), until: deadline)
+            var socketError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0 else {
+                throw TransportError(message: "getsockopt(SO_ERROR) failed errno \(errno)")
+            }
+            guard socketError == 0 else {
+                throw TransportError(message: "connect() failed errno \(socketError)")
+            }
+        }
+        // Only budgeted steps use nonblocking I/O after the socket is connected.
+        guard Darwin.fcntl(fd, F_SETFL, flags) == 0 else {
+            throw TransportError(message: "fcntl(restore flags) failed errno \(errno)")
+        }
+    }
+
+    private static func enableNonblocking(_ fd: Int32) throws -> Int32 {
+        let flags = Darwin.fcntl(fd, F_GETFL)
+        guard flags >= 0, Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw TransportError(message: "fcntl(O_NONBLOCK) failed errno \(errno)")
+        }
+        return flags
+    }
+
+    func beginOperation(until deadline: TimeInterval) {
+        operationDeadline = deadline
+        wroteDuringOperation = false
+    }
+
+    func endOperation() { operationDeadline = nil }
+
+    func checkOperationDeadline() throws {
+        if let operationDeadline, ProcessInfo.processInfo.systemUptime >= operationDeadline {
+            throw SocketDeadlineElapsed()
         }
     }
 
     public func writeAll(_ data: Data) throws {
-        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            guard let base = raw.baseAddress else { return }
-            var off = 0
-            while off < data.count {
-                try waitForProbeIO(events: Int16(POLLOUT))
-                let n = Darwin.send(fd, base + off, data.count - off, capabilityProbeDeadline == nil ? 0 : MSG_DONTWAIT)
-                if n < 0, capabilityProbeDeadline != nil, errno == EAGAIN || errno == EINTR { continue }
-                if n <= 0 { throw TransportError(message: "send() failed errno \(errno)") }
-                off += n
+        try withIOFlags { bounded in
+            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                guard let base = raw.baseAddress else { return }
+                var off = 0
+                while off < data.count {
+                    try waitForCurrentIO(events: Int16(POLLOUT))
+                    let n = Darwin.send(fd, base + off, data.count - off, 0)
+                    if n < 0, bounded, errno == EAGAIN || errno == EINTR { continue }
+                    if n <= 0 { throw TransportError(message: "send() failed errno \(errno)") }
+                    if operationDeadline != nil { wroteDuringOperation = true }
+                    off += n
+                }
             }
         }
     }
 
     public func readExact(_ n: Int) throws -> Data {
         guard n > 0 else { return Data() }
+        try checkOperationDeadline()
+        return try withIOFlags { bounded in try receiveExact(n, bounded: bounded) }
+    }
+
+    private func receiveExact(_ n: Int, bounded: Bool) throws -> Data {
         var data = Data(count: n)
         var got = 0
         if !bufferedRead.isEmpty {
@@ -91,12 +146,12 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
             bufferedRead.removeFirst(got)
         }
         while got < n {
-            try waitForProbeIO(events: Int16(POLLIN))
+            try waitForCurrentIO(events: Int16(POLLIN))
             let r = data.withUnsafeMutableBytes { (ptr: UnsafeMutableRawBufferPointer) -> Int in
-                Darwin.recv(fd, ptr.baseAddress!.advanced(by: got), n - got, capabilityProbeDeadline == nil ? 0 : MSG_DONTWAIT)
+                Darwin.recv(fd, ptr.baseAddress!.advanced(by: got), n - got, 0)
             }
             if r == 0 { throw TransportError(message: "peer closed (EOF) after \(got)/\(n) bytes") }
-            if r < 0, capabilityProbeDeadline != nil, errno == EAGAIN || errno == EINTR { continue }
+            if r < 0, bounded, errno == EAGAIN || errno == EINTR { continue }
             if r < 0 { throw TransportError(message: "recv() failed errno \(errno)") }
             frameCheckpoint?.append(data[got..<(got + r)])
             got += r
@@ -104,15 +159,46 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         return data
     }
 
-    private func waitForProbeIO(events: Int16) throws {
-        guard let deadline = capabilityProbeDeadline else { return }
+    private func withIOFlags<T>(_ run: (Bool) throws -> T) throws -> T {
+        guard operationDeadline != nil || capabilityProbeDeadline != nil else { return try run(false) }
+        // Poll can indicate room for less than a full frame. Use descriptor-level
+        // nonblocking mode so a large send cannot wait for the remaining space.
+        let flags = try Self.enableNonblocking(fd)
+        let result = Result { try run(true) }
+        if Darwin.fcntl(fd, F_SETFL, flags) != 0 {
+            let code = errno
+            close()
+            // Report the original error (including a deadline) if I/O already failed.
+            _ = try result.get()
+            throw TransportError(message: "fcntl(restore flags) failed errno \(code)")
+        }
+        return try result.get()
+    }
+
+    private func waitForCurrentIO(events: Int16) throws {
+        if let operationDeadline, operationDeadline <= (capabilityProbeDeadline ?? .infinity) {
+            try Self.waitForIO(fd: fd, events: events, until: operationDeadline)
+        } else if let capabilityProbeDeadline {
+            do {
+                try Self.waitForIO(fd: fd, events: events, until: capabilityProbeDeadline)
+            } catch is SocketDeadlineElapsed {
+                throw TransportError(message: "capability probe timed out")
+            }
+        }
+    }
+
+    private static func waitForIO(fd: Int32, events: Int16, until deadline: TimeInterval) throws {
+        guard fd >= 0 else { throw TransportError(message: "socket is closed") }
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { throw TransportError(message: "capability probe timed out") }
+            guard remaining > 0 else { throw SocketDeadlineElapsed() }
             var descriptor = pollfd(fd: fd, events: events, revents: 0)
             let milliseconds = Int32(min(Double(Int32.max), ceil(remaining * 1_000)))
             let result = Darwin.poll(&descriptor, 1, milliseconds)
-            if result > 0 { return }
+            if result > 0 {
+                guard ProcessInfo.processInfo.systemUptime < deadline else { throw SocketDeadlineElapsed() }
+                return
+            }
             if result < 0 && errno != EINTR { throw TransportError(message: "poll() failed errno \(errno)") }
         }
     }

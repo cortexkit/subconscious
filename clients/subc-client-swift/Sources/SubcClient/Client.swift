@@ -87,7 +87,7 @@ public struct SessionEvent {
 /// A durable resubscribe position: replay strictly AFTER this (wal_seq, sub_index).
 public typealias SubscribeCursor = (walSeq: UInt64, subIndex: UInt32)
 
-/// Only the optional connect-time capability exchange uses this I/O budget.
+/// Maximum time for the optional connect-time capability exchange.
 public let CAPABILITY_PROBE_TIMEOUT: TimeInterval = 2
 
 public struct SubcError: Error {
@@ -160,10 +160,16 @@ private struct InFlightKey: Hashable {
     let corr: UInt64
 }
 
+private enum BudgetedOperation {
+    case routeOpen
+    case call
+}
+
 /// A single-caller synchronous client. This non-Sendable class is not safe for
 /// concurrent callers; each request reads through RESPONSE, ERROR or STREAM_END.
 public final class SubcClient {
     private let transport: Transport
+    private let timeout: Duration?
     private let connectionToken = ConnectionToken()
     private var liveEpochs: [UInt16: UInt32] = [:]
     private var nextCorr: UInt64
@@ -179,12 +185,13 @@ public final class SubcClient {
     public private(set) var droppedIngressFrames: UInt64 = 0
 
     init(
-        transport: Transport, nextCorr: UInt64 = 1,
+        transport: Transport, nextCorr: UInt64 = 1, timeout: Duration? = nil,
         busyNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         busySleep: @escaping (TimeInterval) throws -> Void = { Thread.sleep(forTimeInterval: $0) },
         busyRandom: @escaping () -> Double = { Double.random(in: 0..<1) }
     ) {
         self.transport = transport
+        self.timeout = timeout
         self.nextCorr = nextCorr == 0 ? 1 : nextCorr
         self.busyNow = busyNow
         self.busySleep = busySleep
@@ -194,29 +201,68 @@ public final class SubcClient {
     /// Read the connection file, connect to the first endpoint, run the HMAC
     /// handshake, and return a ready consumer client.
     public static func connect(connectionFilePath: String) throws -> SubcClient {
-        let conn = try readConnectionFile(connectionFilePath)
+        try connect(connectionFilePath: connectionFilePath, options: ConnectOptions())
+    }
+
+    public static func connect(connectionFilePath: String, options: ConnectOptions) throws -> SubcClient {
+        try connect(connectionFilePath: connectionFilePath, options: options, readConnection: readConnectionFile)
+    }
+
+    static func connect(
+        connectionFilePath: String, options: ConnectOptions, readConnection: (String) throws -> ConnectionInfo
+    ) throws -> SubcClient {
+        let conn = try readConnection(connectionFilePath)
         guard let endpoint = conn.endpoints.first else {
             throw SubcError(message: "connection file has no endpoints")
         }
-        let transport = try POSIXTransport(host: endpoint.host, port: endpoint.port)
-        try authenticateClient(transport, conn)
-        return connected(transport: transport)
+        let deadline = options.timeout.map(socketDeadline(after:))
+        let address = try NumericSocketAddress(host: endpoint.host, port: endpoint.port, requireLocal: options.requireLocalEndpoint)
+        do {
+            let transport = try POSIXTransport(address: address, deadline: deadline)
+            var ready = false
+            defer { if !ready { transport.close() } }
+            try authenticateClient(transport, conn)
+            let client = connected(transport: transport, timeout: options.timeout)
+            try transport.checkOperationDeadline()
+            transport.endOperation()
+            ready = true
+            return client
+        } catch is SocketDeadlineElapsed {
+            throw SubcTimeoutError.connect
+        }
     }
 
     // Capability discovery is advisory: a refused or unreadable describe reply
     // must not prevent a connection to an older daemon.
-    static func connected(transport: Transport) -> SubcClient {
-        let client = SubcClient(transport: transport)
+    static func connected(transport: Transport, timeout: Duration? = nil) -> SubcClient {
+        let client = SubcClient(transport: transport, timeout: timeout)
         let probeTransport = transport as? CapabilityProbeTransport
         probeTransport?.capabilityProbeDeadline = ProcessInfo.processInfo.systemUptime + CAPABILITY_PROBE_TIMEOUT
         defer { probeTransport?.capabilityProbeDeadline = nil }
         if let body = try? JSONSerialization.data(withJSONObject: ["op": "server.describe"]),
-           let reply = try? client.controlRequest(body: body, admissionClass: .normal),
+           let reply = try? client.performControlRequest(body: body, admissionClass: .normal),
            let object = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any],
            let capabilities = object["capabilities"] as? [String] {
             client.serverCapabilities = Set(capabilities)
         }
         return client
+    }
+
+    private func withDeadline<T>(_ operation: BudgetedOperation, _ run: () throws -> T) throws -> T {
+        guard let timeout, let socket = transport as? POSIXTransport else { return try run() }
+        socket.beginOperation(until: socketDeadline(after: timeout))
+        defer { socket.endOperation() }
+        do {
+            try socket.checkOperationDeadline()
+            return try run()
+        } catch is SocketDeadlineElapsed {
+            let wroteBytes = socket.wroteDuringOperation
+            close()
+            switch operation {
+            case .routeOpen: throw SubcTimeoutError.routeOpen
+            case .call: throw wroteBytes ? SubcTimeoutError.callOutcomeUnknown : SubcTimeoutError.callNotSent
+            }
+        }
     }
 
     /// List modules subc knows about (channel-0 catalog.list).
@@ -347,6 +393,17 @@ public final class SubcClient {
         consumerCapabilities: [String]? = nil,
         admissionClass: AdmissionClass = .normal
     ) throws -> RouteHandle {
+        try withDeadline(.routeOpen) {
+            try openManagementSurface(moduleId: moduleId, projectRoot: projectRoot, harness: harness,
+                                      session: session, consumerCapabilities: consumerCapabilities,
+                                      admissionClass: admissionClass)
+        }
+    }
+
+    private func openManagementSurface(
+        moduleId: String, projectRoot: String, harness: String, session: String,
+        consumerCapabilities: [String]?, admissionClass: AdmissionClass
+    ) throws -> RouteHandle {
         try validateRequestAdmission(admissionClass)
         var payload: [String: Any] = [
             "op": "route.open",
@@ -401,8 +458,10 @@ public final class SubcClient {
         params: [String: Any] = [:],
         admissionClass: AdmissionClass = .normal
     ) throws -> [String: Any] {
-        let body = try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
-        let reply = try routeRequest(route: route, body: body, admissionClass: admissionClass)
+        let reply = try withDeadline(.call) {
+            let body = try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
+            return try routeRequest(route: route, body: body, admissionClass: admissionClass)
+        }
         // A void handler ends the request with an empty terminal frame rather
         // than a JSON object. There is no result payload to decode in that case.
         if reply.isEmpty { return [:] }
@@ -631,6 +690,12 @@ public final class SubcClient {
     }
 
     private func controlRequest(body: Data, admissionClass: AdmissionClass) throws -> Data {
+        try withDeadline(.call) {
+            try performControlRequest(body: body, admissionClass: admissionClass)
+        }
+    }
+
+    private func performControlRequest(body: Data, admissionClass: AdmissionClass) throws -> Data {
         try validateRequestAdmission(admissionClass)
         let corr = try allocateCorr()
         let key = InFlightKey(channel: 0, epoch: 0, corr: corr)
@@ -840,10 +905,18 @@ public final class SubcClient {
         let end = min(retry.deadline, busyNow() + retry.delay * (0.5 + busyRandom() * 0.5))
         retry.delay = min(1, retry.delay * 2)
         // Short sleeps keep synchronous backoff responsive to Task cancellation.
+        let socket = transport as? POSIXTransport
         while busyNow() < end {
             try Task<Never, Never>.checkCancellation()
-            try busySleep(min(0.01, end - busyNow()))
+            var delay = min(0.01, end - busyNow())
+            if let deadline = socket?.operationDeadline {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { throw SocketDeadlineElapsed() }
+                delay = min(delay, remaining)
+            }
+            try busySleep(delay)
         }
+        try socket?.checkOperationDeadline()
         try Task<Never, Never>.checkCancellation()
         guard busyNow() < retry.deadline else { throw refusal }
         try ensureCurrent(route)

@@ -2,12 +2,12 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately. Do not open a public issue, pull request or
+Report vulnerabilities privately through GitHub: on this repository's
+**Security** tab, choose
+[**Report a vulnerability**](https://github.com/cortexkit/subconscious/security/advisories/new).
+Only the maintainers see the report. Do not open a public issue, pull request or
 discussion for a suspected vulnerability. Include the affected version
 (`ck --version`, `ck daemon`), the platform, and the steps that reproduce it.
-
-<!-- reporting channel: pending owner decision -->
-Private reporting through GitHub will be enabled for this repository; until then, contact the maintainers through the address on the CortexKit organization profile.
 
 ## Threat model
 

@@ -39,7 +39,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 Report security problems privately. Don't open a public issue, pull request or discussion, and don't use `ck doctor --issue`, which files public issues.
 
-Contact the maintainers through the address on the [CortexKit organization profile](https://github.com/cortexkit) on GitHub. Include:
+On GitHub, open the **Security** tab of the repository and choose [**Report a vulnerability**](https://github.com/cortexkit/subconscious/security/advisories/new). Only the maintainers see your report. If you don't know which part of CortexKit is at fault, use the link above. Include:
 
 - the output of `ck --version` and `ck daemon`,
 - your platform (for example macOS on Apple silicon, Linux arm64 or Windows x64), and

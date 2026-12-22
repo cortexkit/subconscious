@@ -6,6 +6,7 @@
 - When a program can't start on Windows, setup and `ck upgrade` say why, for example that a DLL it needs is missing on this computer. Before, they printed only a number.
 - `ck doctor` gets an answer again from Message Bus, its server and the MCP Gateway on Windows. Their Windows builds carried their check descriptions with changed line ends and ended without a report. The release now runs these checks on the finished programs of every system it can start.
 - On Windows, setup shows file paths from the home folder (`~`) and with one kind of slash.
+- On Windows, the setup that Alfonso starts can run the installed `ck` also when its path is longer than 260 characters.
 
 ## 0.25.11
 

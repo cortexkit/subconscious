@@ -705,7 +705,12 @@ mod retirement_tests {
             );
         }
         let config = root.join("subc.jsonc");
-        fs::write(&config, r#"{"version":1}"#).unwrap();
+        // Without its own data home, the undo would read this computer's real one.
+        let settings = serde_json::json!({
+            "version": 1,
+            "storage": {"backend": "sqlite", "data_home": root.join("data")},
+        });
+        fs::write(&config, settings.to_string()).unwrap();
         backend
             .inventory
             .record("configuration", &config, serde_json::Map::new());

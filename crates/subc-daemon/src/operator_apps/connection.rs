@@ -944,9 +944,12 @@ impl ControlHandler {
                 .deliverable_stamp(
                     connection,
                     recognized.fresh,
-                    Some((target_module_id, deadline)),
+                    Some(target_module_id),
+                    deadline,
                 )
-                .await;
+                .await
+                .ok()
+                .flatten();
             #[cfg(target_os = "linux")]
             let stamp = {
                 let _ = (target_module_id, recognized);
@@ -1074,16 +1077,26 @@ impl ControlHandler {
         &self,
         connection: ConnectionId,
         fresh: Option<OperatorAppStamp>,
-        route: Option<(&str, Instant)>,
-    ) -> Option<OperatorAppStamp> {
-        let stamp = Self::cached_stamp(&self.operator_apps, connection);
-        #[cfg(windows)]
-        if stamp.is_none() {
-            return self.pending_windows_stamp(connection).await;
-        }
-        let stamp = stamp?;
+        route: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Option<OperatorAppStamp>, ()> {
+        let Some(stamp) = Self::cached_stamp(&self.operator_apps, connection) else {
+            #[cfg(windows)]
+            {
+                let stamp = self.pending_windows_stamp(connection);
+                return if route.is_some() {
+                    Ok(stamp.await)
+                } else {
+                    tokio::time::timeout_at(deadline.into(), stamp)
+                        .await
+                        .map_err(|_| ())
+                };
+            }
+            #[cfg(not(windows))]
+            return Ok(None);
+        };
         if !stamp.delivery_enabled(&self.operator_app_policy) {
-            return None;
+            return Ok(None);
         }
         // A newly launched process can reuse the PID, but not the connection's incarnation.
         #[cfg(windows)]
@@ -1092,38 +1105,38 @@ impl ControlHandler {
                 .match_live_pid(&stamp.app.app, stamp.app.pid)
                 != Some(incarnation)
         }) {
-            return None;
+            return Ok(None);
         }
         #[cfg(all(test, target_os = "macos"))]
         if stamp.delivery_fixture {
-            return Some(stamp);
+            return Ok(Some(stamp));
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (fresh, route);
+        let _ = (fresh, route, deadline);
         #[cfg(target_os = "macos")]
         {
             if !fresh.is_some_and(|fresh| fresh.same_generation(&stamp)) {
-                if let Some((module_id, deadline)) = route {
+                if let Some(module_id) = route {
                     match stamp
                         .revalidate_route(&self.operator_app_policy, deadline)
                         .await
                     {
                         Ok(true) => {}
-                        Ok(false) => return None,
+                        Ok(false) => return Ok(None),
                         Err(failure) => {
                             self.warn_route_fallback(connection, module_id, failure);
-                            return None;
+                            return Ok(None);
                         }
                     }
-                } else if !stamp.revalidate_with_launches(&self.launch_table).await {
-                    return None;
+                } else if !stamp.revalidate_until(deadline).await.ok_or(())? {
+                    return Ok(None);
                 }
             }
-            Self::cached_stamp(&self.operator_apps, connection)
-                .filter(|current| stamp.same_generation(current))
+            Ok(Self::cached_stamp(&self.operator_apps, connection)
+                .filter(|current| stamp.same_generation(current)))
         }
         #[cfg(not(target_os = "macos"))]
-        Some(stamp)
+        Ok(Some(stamp))
     }
 
     #[cfg(target_os = "linux")]
@@ -1147,7 +1160,7 @@ impl ControlHandler {
         frame: Frame,
         stamp: impl FnOnce(Instant) -> F,
     ) -> Result<Vec<Frame>, RouterError> {
-        use linux_stamp::StampDecision;
+        use linux_stamp::{StampDecision, StampRefusal};
 
         if serde_json::from_slice::<subc_control::ConnectionDescribeRequest>(&frame.body).is_err() {
             return Ok(vec![control_error_frame(
@@ -1165,7 +1178,14 @@ impl ControlHandler {
         let recognized = self
             .recognize_operator_peer(ctx.connection_id, Admission::Immediate, deadline)
             .await;
-        let (stamp, linux_app) = match stamp(deadline).await {
+        let decision = tokio::time::timeout_at(deadline.into(), stamp(deadline))
+            .await
+            .unwrap_or(StampDecision::Unstamped(StampRefusal::CheckIncomplete));
+        let check_incomplete = matches!(
+            decision,
+            StampDecision::Unstamped(StampRefusal::CheckIncomplete)
+        );
+        let (stamp, linux_app) = match decision {
             StampDecision::NotCandidate => (None, None),
             StampDecision::Stamped(stamp) => (Some(stamp), None),
             StampDecision::Unstamped(refusal) => (
@@ -1181,6 +1201,7 @@ impl ControlHandler {
         );
         operator_review::describe_review_capability(&mut reply);
         reply.linux_app = linux_app;
+        reply.check_incomplete = check_incomplete;
         if reply.operator_app.is_none() {
             reply.dev_build = recognized.dev_build;
         }
@@ -1209,37 +1230,38 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(&ctx.connection_id);
+        let deadline = Instant::now() + EVIDENCE_BUDGET;
         let recognized = self
-            .recognize_operator_peer(
-                ctx.connection_id,
-                Admission::Immediate,
-                Instant::now() + EVIDENCE_BUDGET,
-            )
+            .recognize_operator_peer(ctx.connection_id, Admission::Immediate, deadline)
             .await;
         // A bind can publish its result after this caller's deadline, before
         // describe gets to inspect the cache. That result is for later calls.
-        let checked = !recognized.check_incomplete();
-        let stamp = if checked {
-            self.deliverable_stamp(ctx.connection_id, recognized.fresh, None)
-                .await
+        let stamp = if recognized.check_incomplete() {
+            Err(())
         } else {
-            None
+            self.deliverable_stamp(ctx.connection_id, recognized.fresh, None, deadline)
+                .await
         };
-        let operator_app = self.connection_operator_app(stamp.as_ref());
+        let operator_app =
+            self.connection_operator_app(stamp.as_ref().ok().and_then(Option::as_ref));
         let mut reply = subc_control::ConnectionDescribeReply::new(local, operator_app);
+        reply.check_incomplete = stamp.is_err();
         operator_review::describe_review_capability(&mut reply);
         if reply.operator_app.is_none() {
             reply.dev_build = recognized.dev_build;
             #[cfg(target_os = "macos")]
             {
-                if checked && reply.dev_build.is_none() {
+                if !reply.check_incomplete && reply.dev_build.is_none() {
                     if let Some(stamp) = Self::cached_stamp(&self.operator_apps, ctx.connection_id)
                         .filter(OperatorAppStamp::is_dev_build)
                     {
-                        reply.dev_build = crate::peer_identity_lane::PeerIdentityLane::native()
-                            .run(move || stamp.dev_store_diagnostic())
+                        match crate::peer_identity_lane::PeerIdentityLane::native()
+                            .run_until(deadline, move || stamp.dev_store_diagnostic())
                             .await
-                            .flatten();
+                        {
+                            Some(diagnostic) => reply.dev_build = diagnostic,
+                            None => reply.check_incomplete = true,
+                        }
                     }
                 }
                 if let Some(revoked) = self.revoked_build_diagnostic(ctx.connection_id) {

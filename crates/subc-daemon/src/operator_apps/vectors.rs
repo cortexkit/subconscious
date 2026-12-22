@@ -252,6 +252,11 @@ fn app_trust_vectors_match_wire_bytes() {
 
     pin_hello_ack_samples(&mut samples);
     samples.check_sums();
+
+    // Keep the earlier samples and their checksum list unchanged.
+    let mut incomplete = ConnectionDescribeReply::new(true, None);
+    incomplete.check_incomplete = true;
+    Samples::default().pin("connection-describe-check-incomplete.json", &incomplete);
 }
 
 fn pin_hello_ack_samples(samples: &mut Samples) {

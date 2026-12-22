@@ -361,7 +361,7 @@ impl OperatorAppStamp {
 
     /// A bind-time stamp is not authority: Windows must still name its own live
     /// launch entry, while macOS checks the captured process token again.
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) async fn revalidate_with_launches(
         &self,
         launches: &crate::app_open::LaunchTable,
@@ -391,16 +391,25 @@ impl OperatorAppStamp {
         #[cfg(not(target_os = "macos"))]
         let _ = budget;
         #[cfg(target_os = "macos")]
-        if self.peer.has_audit_token() {
-            let stamp = self.clone();
-            return PeerIdentityLane::native()
-                .run_until(Instant::now() + budget, move || {
-                    matches!(stamp.check_requirement(), Ok(true))
-                })
-                .await
-                .unwrap_or(false);
-        }
+        return self
+            .revalidate_until(Instant::now() + budget)
+            .await
+            .unwrap_or(false);
+        #[cfg(not(target_os = "macos"))]
         false
+    }
+
+    /// `None` means the daemon could not finish revalidation, not a negative verdict.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn revalidate_until(&self, deadline: Instant) -> Option<bool> {
+        if !self.peer.has_audit_token() {
+            return Some(false);
+        }
+        let stamp = self.clone();
+        PeerIdentityLane::native()
+            .run_until(deadline, move || stamp.check_requirement().ok())
+            .await
+            .flatten()
     }
 
     #[cfg(all(test, target_os = "macos"))]

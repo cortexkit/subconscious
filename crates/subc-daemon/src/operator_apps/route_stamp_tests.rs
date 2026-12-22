@@ -575,6 +575,7 @@ async fn describe_times_out_but_joining_bind_gets_its_recognition() {
     let described = tokio::time::timeout(Duration::from_secs(1), describe)
         .await
         .expect("joining bind must not prolong describe's wait");
+    assert!(described.check_incomplete);
     assert!(described.operator_app.is_none());
     hold.release();
 
@@ -583,6 +584,18 @@ async fn describe_times_out_but_joining_bind_gets_its_recognition() {
         "bind should extend the in-flight check"
     );
     assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+    let finished = fixture.describe().await;
+    assert!(!finished.check_incomplete);
+    assert!(finished.operator_app.is_some());
+}
+
+#[tokio::test]
+async fn describe_reports_finished_check_for_an_unrecognised_peer() {
+    let fixture = Fixture::with_app("io.cortexkit.fixture.unrecognised", false, false, |_| {});
+    let described = fixture.describe().await;
+    assert!(!described.check_incomplete);
+    assert!(described.operator_app.is_none());
+    assert!(described.dev_build.is_none());
 }
 
 #[tokio::test]

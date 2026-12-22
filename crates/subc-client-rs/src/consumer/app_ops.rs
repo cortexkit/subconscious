@@ -75,6 +75,7 @@ pub enum AppConfirmScreenReaderOutcome {
 
 pub(super) enum ControlRequestKind {
     Ordinary,
+    ManagedRouteOpen(Arc<Mutex<Option<PendingKey>>>),
     ActivityRead,
     AppConfirm,
     ReviewAnswer(operator_review::ReviewAnswerFence),
@@ -99,7 +100,7 @@ impl ControlRequestKind {
 }
 
 impl RequestSend {
-    pub(super) fn control(body: Vec<u8>, deadline: Instant) -> Self {
+    pub(super) fn control(body: Vec<u8>, deadline: impl Into<Option<Instant>>) -> Self {
         Self {
             binary: false,
             expected_handle: None,
@@ -108,7 +109,7 @@ impl RequestSend {
             body,
             priority: Priority::Interactive,
             admission_class: AdmissionClass::Normal,
-            deadline,
+            deadline: deadline.into(),
             retain_late_route_open: false,
             route_open_reverse_requests: None,
         }

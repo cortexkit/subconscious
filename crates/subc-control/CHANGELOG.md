@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.8
+
+- `connection.describe` can say when the daemon has not finished checking the caller's identity.
+
 ## 0.52.7
 
 - Add standalone channel-zero bodies and op names for `daemon.prepare_upgrade` and `daemon.commit_upgrade`. Send them only on a Direct connection to a daemon that advertises both. The prepare reply carries a connection-bound attempt id and a host-monotonic expiry; the commit reply is an `exec_started` receipt, not completion. The exhaustive control enums and `daemon.upgrade_in_place` wire contract are unchanged.

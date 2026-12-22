@@ -47,6 +47,9 @@ pub struct ConnectionDescribeReply {
     /// Review operations available to the currently marked connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_review: Option<ConnectionOperatorReview>,
+    /// The daemon has not finished checking the caller's identity. Ask again later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_incomplete: bool,
 }
 
 /// A snapshot of review support, not a grant of authority for later requests.
@@ -103,6 +106,7 @@ impl ConnectionDescribeReply {
             dev_build: None,
             linux_app: None,
             operator_review: None,
+            check_incomplete: false,
         }
     }
 }
@@ -150,6 +154,19 @@ mod tests {
             serde_json::from_value::<ConnectionDescribeReply>(wire).unwrap(),
             reply
         );
+    }
+
+    #[test]
+    fn connection_describe_incomplete_check_is_optional() {
+        let legacy: ConnectionDescribeReply =
+            serde_json::from_value(json!({"op":"connection.describe", "local":true})).unwrap();
+        assert!(!legacy.check_incomplete);
+        let sample = json!({"op":"connection.describe", "local":true, "check_incomplete":true});
+        let decoded: ConnectionDescribeReply = serde_json::from_value(sample.clone()).unwrap();
+        assert!(decoded.check_incomplete);
+        assert_eq!(decoded.operator_app, None);
+        assert_eq!(decoded.dev_build, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), sample);
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub struct ConnectionFacts {
     local: bool,
     operator_app: Option<subc_protocol::peer::OperatorApp>,
     dev_build: Option<subc_control::ConnectionDevBuild>,
+    check_incomplete: bool,
 }
 
 impl ConnectionFacts {
@@ -14,6 +15,7 @@ impl ConnectionFacts {
             local: reply.local,
             operator_app: reply.operator_app,
             dev_build: reply.dev_build,
+            check_incomplete: reply.check_incomplete,
         }
     }
 
@@ -26,6 +28,12 @@ impl ConnectionFacts {
     /// sends it only to targets that advertise `operator-app/v1`.
     pub fn operator_app(&self) -> Option<&subc_protocol::peer::OperatorApp> {
         self.operator_app.as_ref()
+    }
+
+    /// Whether the daemon returned before it finished checking the connection.
+    /// Ask again after a short pause rather than treating an unnamed app as unrecognised.
+    pub fn check_incomplete(&self) -> bool {
+        self.check_incomplete
     }
 
     /// Advisory development-build diagnostics reported by the daemon, if present.

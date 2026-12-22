@@ -30,6 +30,7 @@ impl StampDecision {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StampRefusal {
     LaunchPending,
+    CheckIncomplete,
     PeerIdentityUnverified,
     PtraceUnrestricted,
     Dumpable,
@@ -42,7 +43,7 @@ pub(super) enum StampRefusal {
 impl StampRefusal {
     pub(super) fn reason(&self) -> &'static str {
         match self {
-            Self::LaunchPending => "launch_pending",
+            Self::LaunchPending | Self::CheckIncomplete => "launch_pending",
             Self::PeerIdentityUnverified => "peer_identity_unverified",
             Self::PtraceUnrestricted => "ptrace_unrestricted",
             Self::Dumpable => "dumpable",
@@ -160,14 +161,13 @@ async fn stamp_conditions(
             LinuxLaunchPhase::Failed => return Err(StampRefusal::LaunchPending),
             LinuxLaunchPhase::Pending => {
                 let deadline = tokio::time::Instant::from_std(deadline);
-                if tokio::time::Instant::now() >= deadline
-                    || !matches!(
-                        tokio::time::timeout_at(deadline, phase.changed()).await,
-                        Ok(Ok(()))
-                    )
-                    || tokio::time::Instant::now() >= deadline
-                {
-                    return Err(StampRefusal::LaunchPending);
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(StampRefusal::CheckIncomplete);
+                }
+                match tokio::time::timeout_at(deadline, phase.changed()).await {
+                    Ok(Err(_)) => return Err(StampRefusal::LaunchPending),
+                    Ok(Ok(())) if tokio::time::Instant::now() < deadline => {}
+                    _ => return Err(StampRefusal::CheckIncomplete),
                 }
             }
         }

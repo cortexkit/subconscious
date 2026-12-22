@@ -1,5 +1,6 @@
 use super::identity::CONSUMER_IDENTITY_CONFLICT;
 use super::*;
+use futures_util::FutureExt as _;
 use subc_control::{
     RouteOpenRequestExt, ROUTE_CLOSE_REASONS_CAPABILITY, ROUTE_OPEN_EXPECT_TARGET_CAPABILITY,
 };
@@ -241,6 +242,128 @@ pub(super) fn ends_route_open_retries(source: &NotSentSource) -> bool {
 }
 
 impl Shared {
+    pub(super) fn join_open_attempt(
+        self: &Arc<Self>,
+        key: &RouteKey,
+        body: &[u8],
+        reverse_requests: &ReverseRequestRegistry,
+        last_seen: Option<usize>,
+    ) -> Result<OpenAttempt, CallError> {
+        let mut inner = self.lock_inner();
+        let opening = inner
+            .openings
+            .get_mut(key)
+            .ok_or_else(|| CallError::not_sent("consumer closed"))?;
+        let number = if let Some(attempt) = &opening.attempt {
+            if Some(attempt.number) != last_seen {
+                // New callers see the last refusal too, so they cannot bypass
+                // backoff and immediately send another open for the same key.
+                return Ok(attempt.clone());
+            }
+            attempt.number + 1
+        } else {
+            1
+        };
+        let shared = self.clone();
+        let key = key.clone();
+        let body = body.to_vec();
+        let reverse_requests = reverse_requests.clone();
+        let request = Arc::new(Mutex::new(None));
+        let track_request = request.clone();
+        let result = async move {
+            let terminal = shared
+                .route_open_exchange(
+                    body,
+                    None,
+                    Some(reverse_requests.clone()),
+                    key.expect_target.as_ref(),
+                    ControlRequestKind::ManagedRouteOpen(track_request),
+                )
+                .await?;
+            shared.apply_open_attempt(&key, reverse_requests, terminal)
+        }
+        .map(|result: Result<_, CallError>| result.map_err(SharedCallFailure::from))
+        .boxed()
+        .shared();
+        let attempt = OpenAttempt {
+            number,
+            result,
+            request,
+        };
+        opening.attempt = Some(attempt.clone());
+        Ok(attempt)
+    }
+
+    fn apply_open_attempt(
+        self: &Arc<Self>,
+        key: &RouteKey,
+        reverse_requests: ReverseRequestRegistry,
+        terminal: TerminalFrame,
+    ) -> Result<OpenAttemptResult, CallError> {
+        let (generation, body) = match terminal {
+            TerminalFrame::Response {
+                generation, body, ..
+            } => (generation, body),
+            TerminalFrame::Error { body, .. } => return Ok(OpenAttemptResult::Refused(body)),
+            TerminalFrame::StreamEnd => {
+                return Err(CallError::not_sent_with_cause(
+                    "route.open returned StreamEnd",
+                    NotSentCause::RouteOpenAbandoned,
+                ))
+            }
+        };
+        let (response, _) = decode_route_open_response(&body).map_err(|err| {
+            CallError::not_sent_with_cause(
+                format!("failed to decode route.open response: {err}"),
+                NotSentCause::RouteOpenAbandoned,
+            )
+        })?;
+        let ClientControlResponse::RouteOpen {
+            route_channel,
+            route_epoch,
+            request_window,
+            watch_window,
+            ..
+        } = response
+        else {
+            return Err(CallError::not_sent_with_cause(
+                "route.open returned an unexpected control response",
+                NotSentCause::RouteOpenAbandoned,
+            ));
+        };
+        let handle = self
+            .ingress_handle(generation, route_channel, route_epoch)
+            .unwrap_or_else(|| {
+                RouteHandle::new_consumer(route_channel, route_epoch, generation, reverse_requests)
+            });
+        {
+            let mut inner = self.lock_inner();
+            if inner.closed {
+                return Err(CallError::not_sent("consumer closed"));
+            }
+            if !inner
+                .openings
+                .get(key)
+                .is_some_and(|opening| opening.closed)
+            {
+                if inner.generation != generation || inner.writer.is_none() {
+                    return Ok(OpenAttemptResult::StaleTransport);
+                }
+                let route = RouteState::windows(handle, request_window, watch_window);
+                return Ok(OpenAttemptResult::Opened(
+                    inner.cache_route(key.clone(), route),
+                ));
+            }
+        }
+        // A concurrent close won before the channel could be cached.
+        self.send_route_goodbye(handle, true);
+        self.uninstall_route_handle(handle);
+        Err(CallError::not_sent_with_cause(
+            "route was closed before route.open completed",
+            NotSentCause::RouteOpenAbandoned,
+        ))
+    }
+
     /// One route.open exchange, paced by [`MAX_ROUTE_OPENS_IN_FLIGHT`]. The
     /// wait for a free slot ends at `deadline` like the exchange itself.
     pub(super) async fn paced_route_open(
@@ -250,8 +373,28 @@ impl Shared {
         reverse_requests: Option<ReverseRequestRegistry>,
         expect_target: Option<&RouteTargetPin>,
     ) -> Result<TerminalFrame, CallError> {
+        self.route_open_exchange(
+            body,
+            Some(deadline),
+            reverse_requests,
+            expect_target,
+            ControlRequestKind::Ordinary,
+        )
+        .await
+    }
+
+    /// A managed exchange has no single caller's deadline. Callers limit how
+    /// long they wait, and dropping the last waiter drops the whole exchange.
+    pub(super) async fn route_open_exchange(
+        self: &Arc<Self>,
+        body: Vec<u8>,
+        deadline: Option<Instant>,
+        reverse_requests: Option<ReverseRequestRegistry>,
+        expect_target: Option<&RouteTargetPin>,
+        control_kind: ControlRequestKind,
+    ) -> Result<TerminalFrame, CallError> {
         let began = Instant::now();
-        let _slot = match timeout_at(deadline, self.route_open_slots.acquire()).await {
+        let _slot = match until_deadline(deadline, self.route_open_slots.acquire()).await {
             Ok(Ok(permit)) => permit,
             Ok(Err(_)) => return Err(CallError::not_sent("consumer closed")),
             Err(_) => {
@@ -260,7 +403,7 @@ impl Shared {
                 )));
             }
         };
-        self.ensure_connected_for_call(deadline).await?;
+        self.ensure_connected_before(deadline).await?;
         {
             let inner = self.lock_inner();
             if !daemon_version_at_least(&inner.daemon_ver, (0, 39, 0)) {
@@ -274,27 +417,21 @@ impl Shared {
         let mut request = RequestSend::control(body, deadline);
         request.retain_late_route_open = true;
         request.route_open_reverse_requests = reverse_requests;
-        self.send_request_with_slot_and_identity(
-            request,
-            None,
-            None,
-            ControlRequestKind::Ordinary,
-            expect_target,
-        )
-        .await
+        self.send_request_with_slot_and_identity(request, None, None, control_kind, expect_target)
+            .await
     }
 
     /// Make sure the connection's capabilities are known well enough for an open
     /// that began at `began`, asking the daemon if they are not.
     async fn describe_route_open_capabilities(
         self: &Arc<Self>,
-        deadline: Instant,
+        deadline: Option<Instant>,
         pinned: bool,
         began: Instant,
     ) -> Result<(), CallError> {
         let mut lookup = None;
         loop {
-            self.ensure_connected_for_call(deadline).await?;
+            self.ensure_connected_before(deadline).await?;
             let generation = {
                 let inner = self.lock_inner();
                 if let Some(settled) = inner
@@ -306,17 +443,18 @@ impl Shared {
                 inner.generation
             };
             if lookup.is_none() {
-                let guard = timeout_at(deadline, self.route_description.lock())
+                let guard = until_deadline(deadline, self.route_description.lock())
                     .await
                     .map_err(|_| CallError::not_sent("deadline waiting for server.describe"))?;
                 lookup = Some(guard);
                 // The open that held the lock may have settled this one too.
                 continue;
             }
+            let probe_deadline = Instant::now() + CAPABILITY_PROBE_TIMEOUT;
             let reply = self
                 .send_request(RequestSend::control(
                     br#"{"op":"server.describe"}"#.to_vec(),
-                    deadline.min(Instant::now() + CAPABILITY_PROBE_TIMEOUT),
+                    deadline.map_or(probe_deadline, |deadline| deadline.min(probe_deadline)),
                 ))
                 .await;
             let described = RouteOpenCapabilities::from_description(reply);

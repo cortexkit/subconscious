@@ -1327,7 +1327,11 @@ Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_o
 `"operator_app":{"app":"<id>","pid":4242}`. That value is computed by the
 same function as `route.bind`'s operator-app delivery decision; bind delivery
 additionally requires the target's `operator-app/v1` capability. The field is
-omitted when no app would be stamped. The shared release version floor
+omitted when no app would be stamped. If the check did not finish, the reply
+includes `"check_incomplete":true`; ask again after a short pause. If neither
+`operator_app` nor `check_incomplete` is present, the daemon looked and
+recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
+The shared release version floor
 currently admits no release build; a development build can be stamped after
 explicit approval on macOS, Windows and Linux. Linux has its own release floor
 and platform identity checks (see below).

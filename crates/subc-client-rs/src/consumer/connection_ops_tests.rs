@@ -37,6 +37,10 @@ async fn describe_connection_decodes_facts_and_only_unknown_control_op_is_older(
             json!({"op":"connection.describe", "local":true, "operator_app":{"app":"fixture", "pid":42}}),
         ),
         (
+            FrameType::Response,
+            json!({"op":"connection.describe", "local":true, "check_incomplete":true}),
+        ),
+        (
             FrameType::Error,
             json!({"code":"unknown_control_op", "message":"unknown client control op"}),
         ),
@@ -66,10 +70,16 @@ async fn describe_connection_decodes_facts_and_only_unknown_control_op_is_older(
             None if body["op"] == "connection.describe" => {
                 let facts = result.unwrap().unwrap();
                 assert!(facts.local());
-                assert_eq!(
-                    facts.operator_app(),
-                    Some(&subc_protocol::peer::OperatorApp::new("fixture", 42))
-                );
+                if body["check_incomplete"] == true {
+                    assert!(facts.check_incomplete());
+                    assert_eq!(facts.operator_app(), None);
+                } else {
+                    assert!(!facts.check_incomplete());
+                    assert_eq!(
+                        facts.operator_app(),
+                        Some(&subc_protocol::peer::OperatorApp::new("fixture", 42))
+                    );
+                }
                 assert_eq!(facts.dev_build(), None);
             }
             None => assert_eq!(

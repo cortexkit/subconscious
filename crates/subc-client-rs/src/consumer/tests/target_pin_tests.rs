@@ -297,6 +297,28 @@ fn undescribed_stand_in() -> (Arc<Shared>, Arc<SubcConsumer>, mpsc::Receiver<Wri
     (shared, consumer, wire)
 }
 
+/// Install a new connection the way a reconnect does, with a scripted wire.
+fn install_scripted_connection(shared: &Arc<Shared>) -> mpsc::Receiver<WriteCommand> {
+    let (client, _daemon) = tokio::io::duplex(1024);
+    shared
+        .install_reconnected(OpenedConnection {
+            claim_bound: false,
+            stream: Box::new(client),
+            daemon_origin_trusted: true,
+            daemon_ver: "0.39.0".into(),
+        })
+        .unwrap();
+    let (writer, wire) = mpsc::channel(64);
+    {
+        // Keep the state the install left, but script the new connection's wire.
+        let mut inner = shared.lock_inner();
+        inner.reader_task.take().unwrap().abort();
+        inner.writer_task.take().unwrap().abort();
+        inner.writer = Some(writer);
+    }
+    wire
+}
+
 /// The next request on the wire. A request that is written but not answered
 /// also makes the client send a Ping, which is skipped. Fails rather than hangs
 /// when no request comes, even after a description's whole wait.
@@ -492,23 +514,7 @@ async fn target_pin_answer_without_the_capability_after_silence_is_final() {
 async fn new_connection_is_asked_even_if_the_last_one_left_the_description_unanswered() {
     let (shared, consumer, mut wire) = undescribed_stand_in();
     open_with_unanswered_description(&shared, &consumer, &mut wire).await;
-    let (client, _daemon) = tokio::io::duplex(1024);
-    shared
-        .install_reconnected(OpenedConnection {
-            claim_bound: false,
-            stream: Box::new(client),
-            daemon_origin_trusted: true,
-            daemon_ver: "0.39.0".into(),
-        })
-        .unwrap();
-    let (writer, mut wire) = mpsc::channel(64);
-    {
-        // Keep the state the install left, but script the new connection's wire.
-        let mut inner = shared.lock_inner();
-        inner.reader_task.take().unwrap().abort();
-        inner.writer_task.take().unwrap().abort();
-        inner.writer = Some(writer);
-    }
+    let mut wire = install_scripted_connection(&shared);
     // Within the pause after the unanswered question, only a new connection
     // makes an open without a pin ask.
     let _open = tokio::spawn({
@@ -549,4 +555,95 @@ async fn target_pin_open_asks_the_next_connection_when_its_connection_ends_unans
     let corr = next_describe(&shared, &mut wire).await;
     answer_describe(&consumer, corr, &[ROUTE_OPEN_EXPECT_TARGET_CAPABILITY]).await;
     serve_pinned_call(&shared, &mut wire, call).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn description_from_a_replaced_connection_does_not_describe_the_new_one() {
+    for (old_pins, new_pins) in [(false, true), (true, false)] {
+        let capabilities = |pins| -> &[&str] {
+            if pins {
+                &[ROUTE_OPEN_EXPECT_TARGET_CAPABILITY]
+            } else {
+                &[]
+            }
+        };
+        let (shared, consumer, mut old_wire) = undescribed_stand_in();
+        // Polled by hand, so that the old answer has arrived but is not yet
+        // processed when the new connection replaces the old one.
+        let mut call = Box::pin(consumer.open_route_with_target_pin(
+            restart_target("pinned"),
+            restart_identity(),
+            pin(4),
+            CallOptions::default(),
+        ));
+        assert_pending(call.as_mut()).await;
+        let corr = next_describe(&shared, &mut old_wire).await;
+        answer_describe(&consumer, corr, capabilities(old_pins)).await;
+        let mut wire = install_scripted_connection(&shared);
+
+        assert_pending(call.as_mut()).await;
+        let corr = next_describe(&shared, &mut wire).await;
+        answer_describe(&consumer, corr, capabilities(new_pins)).await;
+        if new_pins {
+            assert_pending(call.as_mut()).await;
+            let (corr, body) = next_request(&shared, &mut wire).await;
+            assert_eq!(body["op"], "route.open");
+            assert_eq!(body["expect_target"], serde_json::to_value(pin(4)).unwrap());
+            let generation = shared.lock_inner().generation;
+            assert!(dispatch_frame(&shared, generation, route_open_answer(corr, 41, None)).await);
+            call.await.unwrap();
+        } else {
+            assert_eq!(
+                call.await.unwrap_err().not_sent_cause(),
+                Some(NotSentCause::RouteTargetPinUnsupported)
+            );
+            assert_no_request(&mut wire);
+        }
+    }
+}
+
+/// A pinned open learns that its daemon can pin, and then queues its request in
+/// a separate step. Another thread can replace the connection in between, and
+/// the new daemon can already have left another open's description unanswered.
+/// This test starts the second step in that state, because no wait separates
+/// the two steps for a test to interrupt.
+#[tokio::test(start_paused = true)]
+async fn target_pin_meeting_silence_of_a_newer_connection_when_sending_is_retried() {
+    let (shared, consumer, mut wire) = undescribed_stand_in();
+    open_with_unanswered_description(&shared, &consumer, &mut wire).await;
+
+    let body = serde_json::to_vec(&ClientControlRequest::RouteOpen {
+        busy_refusals: Some(true),
+        target: restart_target("pinned"),
+        identity: restart_identity(),
+        consumer_identity: None,
+        consumer_capabilities: None,
+        role_versions: None,
+        admission_facts: None,
+        scope: None,
+    })
+    .unwrap();
+    let mut request = RequestSend::control(body, Instant::now() + Duration::from_secs(5));
+    request.retain_late_route_open = true;
+    let err = shared
+        .send_request_with_slot_and_identity(
+            request,
+            None,
+            None,
+            ControlRequestKind::Ordinary,
+            Some(&pin(4)),
+        )
+        .await
+        .expect_err("a pin must not be sent to a daemon that has not described itself");
+
+    assert_eq!(err.not_sent_cause(), Some(NotSentCause::BeforeQueue));
+    assert_eq!(err.never_forwarded(), Some(true));
+    let CallError::NotSent(source) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        !ends_route_open_retries(source.downcast_ref().unwrap()),
+        "the open must try again, which asks the new connection: {err}"
+    );
+    assert_no_request(&mut wire);
 }

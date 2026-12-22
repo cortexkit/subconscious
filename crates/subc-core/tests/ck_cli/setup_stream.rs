@@ -228,7 +228,8 @@ fn check_app_text_fields(value: &Value, location: &str, problems: &mut Vec<Strin
             for (key, value) in fields {
                 // An error's `detail` is the technical text that the app shows
                 // only on request. The person reads `sentence`.
-                if key == "every_setting" || (key == "detail" && fields["type"] == "error") {
+                let is_error = fields.get("type").is_some_and(|kind| kind == "error");
+                if key == "every_setting" || (key == "detail" && is_error) {
                     continue;
                 }
                 let location = format!("{location}.{key}");

@@ -25,6 +25,7 @@ final class FedIdentityResetTests: XCTestCase {
         }
 
         XCTAssertNotEqual(newKey, oldKey)
+        XCTAssertTrue(FedDialerKey.isDialerKey(newKey))
         let writerRead = try await writer.staticPublicKey()
         let readerRead = try await reader.staticPublicKey()
         XCTAssertEqual(writerRead, newKey)

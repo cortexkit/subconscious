@@ -74,6 +74,47 @@ final class FedKeychainStoreRaceTests: XCTestCase {
         let persisted = await backing.persistedItem(account: "noise")
         XCTAssertEqual(persisted, first)
     }
+
+    /// A phone must be able to open the relay to every computer. Computers' keys
+    /// start with 1 or more.
+    func testANewKeyOpensTheRelayToEveryComputer() async throws {
+        let store = FedKeychainPrivateKeyStore(
+            service: "dialer.test",
+            noiseAccount: "noise",
+            companionAccount: nil,
+            backing: RacyFirstLoadBacking(firstReaders: 1)
+        )
+        let phone = try await store.staticPublicKey()
+        for first in UInt8(1)...UInt8.max {
+            let computer = Data([first] + [UInt8](repeating: 0, count: 31))
+            XCTAssertTrue(FedDialLadder.relayInitiatesOpen(localPublicKey: phone, responderPublicKey: computer))
+        }
+    }
+
+    /// Phones that are paired already keep their key, whatever it starts with.
+    func testAnExistingKeyIsKept() async throws {
+        let existing = Curve25519.KeyAgreement.PrivateKey()
+        let backing = RacyFirstLoadBacking(firstReaders: 0)
+        _ = try await backing.addItemIfAbsent(
+            existing.rawRepresentation, service: "dialer.test", account: "noise", accessGroup: nil
+        )
+        let store = FedKeychainPrivateKeyStore(
+            service: "dialer.test", noiseAccount: "noise", companionAccount: nil, backing: backing
+        )
+        let read = try await store.staticPublicKey()
+        XCTAssertEqual(read, existing.publicKey.rawRepresentation)
+    }
+
+    func testAKeyWithAnotherFirstByteIsSkipped() {
+        var tried: [Data] = []
+        let key = FedDialerKey.generate {
+            let next = Curve25519.KeyAgreement.PrivateKey()
+            tried.append(next.publicKey.rawRepresentation)
+            return next
+        }
+        XCTAssertEqual(tried.last, key.publicKey.rawRepresentation)
+        XCTAssertEqual(tried.filter(FedDialerKey.isDialerKey).count, 1)
+    }
 }
 
 /// Controllable keychain backing that reproduces the SecItemAdd first-load race

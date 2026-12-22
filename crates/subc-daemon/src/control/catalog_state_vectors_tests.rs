@@ -50,19 +50,23 @@ async fn catalog_state_watch_push(
     push
 }
 
-fn catalog_state_hello(corr: u64, version: &str) -> Frame {
-    let mut body = catalog_state_json(&hello_frame(CATALOG_STATE_ID, PROTOCOL_VERSION, corr));
+fn catalog_state_hello(version: &str) -> Frame {
+    let mut body = catalog_state_json(&hello_frame(CATALOG_STATE_ID, PROTOCOL_VERSION, 1));
     body["manifest"]["display_name"] = json!("Sample Reader");
     body["manifest"]["module_version"] = json!(version);
     body["manifest"]["capabilities"] = json!({"provides": ["accepting-drain/v1"]});
     body["control_ops"] = json!(["route.bind"]);
+    catalog_state_hello_frame(&body)
+}
+
+fn catalog_state_hello_frame(body: &Value) -> Frame {
     Frame::build(
         FrameType::Hello,
         control_flags(),
         0,
         0,
-        corr,
-        serde_json::to_vec(&body).unwrap(),
+        1,
+        serde_json::to_vec(body).unwrap(),
     )
     .unwrap()
 }
@@ -160,7 +164,7 @@ async fn catalog_state_v1_vectors() {
     .await
     .expect("the initial module did not launch");
     let (old, mut old_rx) = route_ctx(ConnectionId::new(101));
-    hello_via_sink(&handler, &old, &mut old_rx, catalog_state_hello(1, "0.1.0")).await;
+    hello_via_sink(&handler, &old, &mut old_rx, catalog_state_hello("0.1.0")).await;
 
     let (client, mut client_rx) = route_ctx(ConnectionId::new(102));
     let list = |corr| catalog_state_request(corr, br#"{"op":"catalog.list"}"#);
@@ -267,7 +271,7 @@ async fn catalog_state_v1_vectors() {
         &handler,
         &replacement,
         &mut replacement_rx,
-        catalog_state_hello(1, "0.1.1"),
+        catalog_state_hello("0.1.1"),
     )
     .await;
     let recovered = catalog_state_reply(&handler, &client, list(9), FrameType::Response).await;

@@ -5,6 +5,7 @@ import { SubcProvider, type RouteBindRequest } from "../src/provider.js";
 import { buildFrame, decodeHeader, HEADER_LEN, SUBSCRIPTION_FLAG, FrameType, type Frame } from "../src/envelope.js";
 import { newConnectionToken } from "../src/route-handle.js";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { rejectionOf } from "./settle.js";
 
 const json = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
@@ -121,6 +122,46 @@ describe("reader skew", () => {
     expect(entries.map((entry) => entry.ready)).toEqual([false, false, true, true, false, undefined]);
     expect(entries.map(sdk.isCatalogEntryRunning)).toEqual([true, false, false, true, true, true]);
     expect(entries[1]).toEqual(stopped);
+  });
+
+  test("catalog snapshot reads the recorded completeness samples", async () => {
+    const h = harness();
+    const samples = join(import.meta.dir, "../../../vectors/catalog-complete-v1");
+    const sample = async (name: string, moduleId?: string) => {
+      const body = JSON.parse(readFileSync(join(samples, `catalog-list.${name}.reply.json`), "utf8"));
+      const request = JSON.parse(readFileSync(join(samples,
+        moduleId === undefined ? "catalog-list.request.json" : "catalog-list.message-bus.request.json"), "utf8"));
+      h.setHandler((frame) => {
+        expect(JSON.parse(new TextDecoder().decode(frame.body))).toEqual(request);
+        return h.reply(frame, body);
+      });
+      const snapshot = await h.client.catalogSnapshot(moduleId);
+      expect(snapshot.generation).toBe(body.generation);
+      return [snapshot.modules.map((entry) => entry.module_id), snapshot.catalog_complete];
+    };
+    expect(await sample("starting")).toEqual([["sample-notes"], false]);
+    expect(await sample("complete")).toEqual([["ckbus", "sample-notes"], true]);
+    expect(await sample("replacing")).toEqual([["ckbus", "sample-notes"], false]);
+    expect(await sample("no-message-bus")).toEqual([["sample-notes"], true]);
+    expect(await sample("message-bus.starting", "ckbus")).toEqual([[], false]);
+    expect(await sample("message-bus.absent", "ckbus")).toEqual([[], true]);
+  });
+
+  test("catalog snapshot treats a missing completeness as unknown and refuses an unreadable list", async () => {
+    const h = harness();
+    const reply = { op: "catalog.list", generation: 3, modules: [], subc_ops: [] };
+    for (const body of [reply, { ...reply, catalog_complete: "true" }, { ...reply, catalog_complete: null }]) {
+      h.setHandler((frame) => h.reply(frame, body));
+      const snapshot = await h.client.catalogSnapshot();
+      expect(snapshot).toEqual({ generation: 3, modules: [] });
+      expect(snapshot.catalog_complete).toBeUndefined();
+    }
+    for (const broken of [{ modules: undefined }, { modules: {} }, { generation: undefined }, { generation: -1 }]) {
+      h.setHandler((frame) => h.reply(frame, { ...reply, ...broken, catalog_complete: true }));
+      let failure: unknown;
+      try { await h.client.catalogSnapshot(); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(sdk.SubcError);
+    }
   });
 
   test("catalog reads configured enablement and treats absence as unknown", async () => {

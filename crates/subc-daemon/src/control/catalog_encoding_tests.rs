@@ -20,13 +20,13 @@ fn catalog_cache_builds_only_requested_entry_and_bounds_full_body() {
     let handler = ControlHandler::new(registry);
 
     let (bytes, _) = handler
-        .build_catalog_body(0, generation, Some("small"), 4_096)
+        .build_catalog_body(0, generation, Some("small"), 4_096, || {})
         .unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(reply["modules"].as_array().unwrap().len(), 1);
     assert_eq!(reply["modules"][0]["module_id"], "small");
     let error = handler
-        .build_catalog_body(0, generation, None, 4_096)
+        .build_catalog_body(0, generation, None, 4_096, || {})
         .unwrap_err();
     assert!(error.to_string().contains("control frame size bound"));
 
@@ -55,7 +55,10 @@ fn catalog_cache_returns_the_filtered_snapshot_during_unrelated_churn() {
     for _ in 2..6 {
         let generation = registry.catalog_generation().unwrap();
         let bytes = handler
-            .cached_catalog_body_observed(1, Some("stable"), || {
+            .cached_catalog_body_observed(1, Some("stable"), |step| {
+                if step != CatalogRead::Built {
+                    return;
+                }
                 let n = registry.catalog_generation().unwrap() + 100;
                 register(&format!("unrelated-{n}"), n);
             })
@@ -91,7 +94,10 @@ fn catalog_cache_answers_a_full_read_while_modules_keep_changing() {
     register("first", 1);
     let mut builds = 0;
     let bytes = handler
-        .cached_catalog_body_observed(1, None, || {
+        .cached_catalog_body_observed(1, None, |step| {
+            if step != CatalogRead::Built {
+                return;
+            }
             builds += 1;
             register(&format!("starting-{builds}"), 100 + builds);
         })
@@ -113,4 +119,87 @@ fn catalog_cache_answers_a_full_read_while_modules_keep_changing() {
     let bytes = handler.cached_catalog_body(1, None).unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(reply["modules"].as_array().unwrap().len(), 4);
+}
+
+/// A module leaves and comes back while the entries of a full reply are read.
+/// The list then lacks it although it was complete before and after.
+#[test]
+fn catalog_complete_is_false_in_a_reply_that_a_membership_change_raced() {
+    use crate::registry::CatalogLifecycle;
+    use crate::supervise::ModuleState;
+    use subc_control::ModuleProtocol;
+
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(registry.clone());
+    let lifecycle = |state| CatalogLifecycle {
+        state,
+        enabled: true,
+        draining_to_replace: false,
+    };
+    let install = |id: &str| {
+        registry
+            .catalog_install(id, ModuleProtocol::Subc, lifecycle(ModuleState::Starting))
+            .unwrap()
+    };
+    registry.catalog_configured(
+        ["bus", "notes"].map(|id| (id.to_owned(), ModuleProtocol::Subc)),
+    );
+    install("bus");
+    install("notes");
+    let read = |observe: &mut dyn FnMut(CatalogRead)| -> serde_json::Value {
+        serde_json::from_slice(&handler.cached_catalog_body_observed(1, None, observe).unwrap())
+            .unwrap()
+    };
+
+    let raced = read(&mut |step| match step {
+        CatalogRead::Listed => registry.catalog_remove("bus"),
+        CatalogRead::Built => {
+            install("bus");
+        }
+    });
+    assert_eq!(raced["modules"].as_array().unwrap().len(), 1, "{raced}");
+    assert_eq!(raced["catalog_complete"], false);
+    assert!(handler.catalog_cache.lock().unwrap().full.is_none());
+
+    // The module is back before its row is read, so the row is there. Its ids
+    // still come from another moment than the rows.
+    let raced = read(&mut |step| {
+        if step == CatalogRead::Listed {
+            registry.catalog_remove("bus");
+            install("bus");
+        }
+    });
+    assert_eq!(raced["modules"].as_array().unwrap().len(), 2, "{raced}");
+    assert_eq!(raced["catalog_complete"], false);
+    assert!(raced["generation"].as_u64().unwrap() < registry.catalog_generation().unwrap());
+
+    // Children that aren't listed don't count. A `false` here would stay in the
+    // cache, because their coming and going leaves the generation alone.
+    let plain = read(&mut |step| {
+        if step == CatalogRead::Listed {
+            registry
+                .catalog_install("plain", ModuleProtocol::None, lifecycle(ModuleState::Starting))
+                .unwrap();
+            registry.catalog_remove("plain");
+        }
+    });
+    assert_eq!(plain["catalog_complete"], true);
+    assert!(handler.catalog_cache.lock().unwrap().full.is_some());
+
+    // A module that only changes its state is listed all along.
+    let token = install("notes");
+    let mut stopped = false;
+    let raced = read(&mut |step| {
+        if step == CatalogRead::Listed {
+            stopped = !stopped;
+            let state = if stopped {
+                ModuleState::Stopped
+            } else {
+                ModuleState::Starting
+            };
+            registry.catalog_lifecycle_changed("notes", token, lifecycle(state));
+        }
+    });
+    assert_eq!(raced["catalog_complete"], true);
+    assert!(handler.catalog_cache.lock().unwrap().full.is_none());
 }

@@ -77,20 +77,28 @@ pub(super) fn validate_hello_declarations(hello: &serde_json::Value) -> Result<(
     Ok(())
 }
 
+/// Where a catalog read stands, for tests that change the catalog during it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogRead {
+    /// The ids of a full reply are known, their entries not yet.
+    Listed,
+    Built,
+}
+
 impl ControlHandler {
     pub(super) fn cached_catalog_body(
         &self,
         corr: u64,
         module_id: Option<&str>,
     ) -> Result<Vec<u8>, RouterError> {
-        self.cached_catalog_body_observed(corr, module_id, || {})
+        self.cached_catalog_body_observed(corr, module_id, |_| {})
     }
 
     fn cached_catalog_body_observed(
         &self,
         corr: u64,
         module_id: Option<&str>,
-        mut after_build: impl FnMut(),
+        mut observe: impl FnMut(CatalogRead),
     ) -> Result<Vec<u8>, RouterError> {
         let mut cache = self.catalog_cache.lock().unwrap_or_else(|p| p.into_inner());
         let revision = || -> Result<_, RouterError> {
@@ -107,8 +115,8 @@ impl ControlHandler {
         // is repeated. If changes keep coming, as while many modules start, the
         // last one is returned uncached: each entry was read whole, at or after
         // the generation that the reply names, so a client that follows the
-        // catalog reads it again. A filtered reply captures its entry and
-        // generation together and needs no repeat.
+        // catalog reads it again. A filtered reply captures its entry,
+        // generation and completeness together and needs no repeat.
         let mut raced = None;
         for _ in 0..3 {
             let key = revision()?;
@@ -128,8 +136,9 @@ impl ControlHandler {
                 key.0,
                 module_id,
                 subc_protocol::MAX_FRAME_BODY_LEN as usize,
+                || observe(CatalogRead::Listed),
             );
-            after_build();
+            observe(CatalogRead::Built);
             if revision()? != key {
                 if module_id.is_some() {
                     return built.map(|(body, _)| body);
@@ -156,14 +165,18 @@ impl ControlHandler {
         generation: u64,
         module_id: Option<&str>,
         limit: usize,
+        listed: impl FnOnce(),
     ) -> Result<(Vec<u8>, bool), RouterError> {
-        let (generation, filtered) = if let Some(id) = module_id {
-            self.registry
-                .catalog_module_snapshot(id)
-                .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?
-        } else {
-            (generation, None)
+        let registry_error = |err: crate::registry::RegistryError| {
+            RouterError::backend(0, corr, format!("registry error: {err}"))
         };
+        let filtered = module_id
+            .map(|id| self.registry.catalog_module_snapshot(id))
+            .transpose()
+            .map_err(registry_error)?;
+        let generation = filtered
+            .as_ref()
+            .map_or(generation, |filtered| filtered.generation);
         let mut body = CatalogBytes {
             bytes: Vec::new(),
             limit,
@@ -187,21 +200,26 @@ impl ControlHandler {
             }
             Ok(())
         };
-        if module_id.is_some() {
-            add(self.project_catalog_entry(corr, filtered, true)?)?;
+        let complete = if let Some(filtered) = filtered {
+            add(self.project_catalog_entry(corr, filtered.module, true)?)?;
+            filtered.complete
         } else {
-            for id in self
-                .registry
-                .catalog_ids()
-                .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?
-            {
-                add(self.catalog_entry(corr, &id, false)?)?;
+            let read = self.registry.catalog_ids().map_err(registry_error)?;
+            listed();
+            for id in &read.ids {
+                add(self.catalog_entry(corr, id, false)?)?;
             }
-        }
+            // The entries were read one by one after their ids. If a module
+            // came or went meanwhile, they are no complete list of any moment.
+            // That change raised the generation, so a watcher reads again.
+            read.complete
+                && self.registry.catalog_membership().map_err(registry_error)? == read.membership
+        };
         body.write_all(b"],\"subc_ops\":")
             .map_err(|err| encode_error(&err))?;
         serde_json::to_writer(&mut body, &subc_ops()).map_err(|err| encode_error(&err))?;
-        body.write_all(b"}").map_err(|err| encode_error(&err))?;
+        write!(&mut body, ",\"catalog_complete\":{complete}}}")
+            .map_err(|err| encode_error(&err))?;
         Ok((body.bytes, has_entry))
     }
 
@@ -579,21 +597,21 @@ impl ControlHandler {
         &self,
         corr: u64,
         module_id: Option<&str>,
-    ) -> Result<ClientControlResponse, RouterError> {
+    ) -> Result<subc_control::CatalogListReply, RouterError> {
         let generation = self.registry.catalog_generation().unwrap();
+        let read = self.registry.catalog_ids().unwrap();
         let ids = match module_id {
             Some(id) => vec![id.to_owned()],
-            None => self.registry.catalog_ids().unwrap(),
+            None => read.ids,
         };
         let mut modules = Vec::new();
         for id in ids {
             modules.extend(self.catalog_entry(corr, &id, module_id.is_some())?);
         }
-        Ok(ClientControlResponse::CatalogList {
-            generation,
-            modules,
-            subc_ops: subc_ops(),
-        })
+        Ok(
+            subc_control::CatalogListReply::new(generation, modules, subc_ops())
+                .with_catalog_complete(Some(read.complete)),
+        )
     }
 
     fn catalog_entry(

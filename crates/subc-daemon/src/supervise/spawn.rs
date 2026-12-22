@@ -575,7 +575,11 @@ impl Supervisor {
         restart_policy: RestartPolicy,
         register_timeout: Duration,
     ) -> Result<RegisteredConfiguredModule, SuperviseError> {
-        validate_spec(&spec)?;
+        if let Err(error) = validate_spec(&spec) {
+            self.registry
+                .catalog_install_refused(&spec.module_id, spec.protocol);
+            return Err(error);
+        }
         self.establish_identity(&spec);
 
         let mut runtime = self.runtime_config();

@@ -152,6 +152,9 @@ pub struct BootstrapConfig {
     pub port: u16,
     pub daemon_ver: String,
     configured_modules: Vec<ConfiguredModule>,
+    /// The approved configuration couldn't be read, so `configured_modules` is
+    /// empty without saying that no module is configured.
+    configuration_unavailable: bool,
     storage_config: Option<daemon_config::StorageConfig>,
     admission_facts: AdmissionFactsConfig,
     /// Module ids whose scopes may carry the attributes that grant authority.
@@ -322,6 +325,7 @@ impl BootstrapConfig {
             port,
             daemon_ver: DAEMON_VERSION.to_owned(),
             configured_modules: Vec::new(),
+            configuration_unavailable: false,
             storage_config: None,
             admission_facts: AdmissionFactsConfig::default(),
             scope_authority_owners: daemon_config::default_scope_authority_owners(),
@@ -1015,6 +1019,7 @@ async fn run_with_config_inner(
     let forwarding = Arc::new(ForwardingTable::default());
     forwarding.operator_confirms().configure_bootstrap(&config);
     let configured_modules = config.configured_modules.clone();
+    let configuration_unavailable = config.configuration_unavailable;
     let storage_config = config.storage_config.clone();
     let admission_facts = config.admission_facts.clone();
     let scope_authority_owners = config.scope_authority_owners.clone();
@@ -1117,6 +1122,7 @@ async fn run_with_config_inner(
                 daemon_start_clock,
                 forwarding,
                 configured_modules,
+                configuration_unavailable,
                 storage_config,
                 admission_facts,
                 scope_authority_owners,
@@ -1168,8 +1174,12 @@ fn load_bootstrap_authority(
                 | crate::config_store::StoreState::StoreMissing
         )
     );
+    let in_recovery = || BootstrapConfig {
+        configuration_unavailable: true,
+        ..BootstrapConfig::new(&config.connection_file_path, DEFAULT_SUBC_PORT)
+    };
     let authority = if recovery {
-        BootstrapConfig::new(&config.connection_file_path, DEFAULT_SUBC_PORT)
+        in_recovery()
     } else if store_state == Some(crate::config_store::StoreState::Stamped) {
         let store = store.expect("stamped store was just checked");
         match stamped_authority(&config.connection_file_path, store) {
@@ -1179,7 +1189,7 @@ fn load_bootstrap_authority(
                 // leave the operator no way to reach recovery.
                 tracing::error!(%reason, "approved configuration unusable; starting in recovery");
                 store.enter_recovery(&reason);
-                BootstrapConfig::new(&config.connection_file_path, DEFAULT_SUBC_PORT)
+                in_recovery()
             }
         }
     } else if config.defer_file_load {
@@ -1403,6 +1413,7 @@ async fn serve_bound_daemon(
     daemon_start_clock: crate::clock::StartClock,
     forwarding: Arc<ForwardingTable>,
     configured_modules: Vec<ConfiguredModule>,
+    configuration_unavailable: bool,
     storage_config: Option<daemon_config::StorageConfig>,
     admission_facts: AdmissionFactsConfig,
     scope_authority_owners: Vec<String>,
@@ -1553,6 +1564,15 @@ async fn serve_bound_daemon(
     }
 
     let registry = Arc::new(Registry::default());
+    // In recovery the module list is empty because the approved configuration
+    // can't be read, so the catalog stays incomplete until it can.
+    if !configuration_unavailable {
+        registry.catalog_configured(
+            configured_modules
+                .iter()
+                .map(|module| (module.module_id.clone(), module.protocol)),
+        );
+    }
     let process_liveness = Arc::new(SupervisorProcessLiveness::new());
     let supervisor_handle = SupervisorHandle::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3493,7 +3513,9 @@ mod tests {
         assert_eq!(store.assign_daemon_restart().unwrap(), Some(2));
         drop(store);
         let mut store = open();
-        assert_eq!(stamped_boot(&scratch, &mut store).port, 41002);
+        let config = stamped_boot(&scratch, &mut store);
+        assert_eq!(config.port, 41002);
+        assert!(!config.configuration_unavailable);
     }
 
     #[test]
@@ -3530,6 +3552,10 @@ mod tests {
         let config = stamped_boot(&scratch, &mut store);
         assert_eq!(config.port, DEFAULT_SUBC_PORT);
         assert!(config.configured_modules.is_empty());
+        assert!(
+            config.configuration_unavailable,
+            "an empty list in recovery must not read as a daemon without modules"
+        );
         assert_eq!(store.status().state, StoreState::StoreUnverified);
     }
 

@@ -1421,6 +1421,11 @@ impl ControlHandler {
             }
         }
 
+        self.registry.catalog_configured(
+            configured
+                .values()
+                .map(|module| (module.module_id.clone(), module.protocol)),
+        );
         for module_id in &removed {
             let module = &current
                 .get(module_id)

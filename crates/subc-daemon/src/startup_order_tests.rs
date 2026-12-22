@@ -48,6 +48,10 @@ async fn client(path: &Path) -> TcpStream {
 }
 
 async fn rpc(stream: &mut TcpStream, request: ClientControlRequest) -> ClientControlResponse {
+    serde_json::from_slice(&rpc_body(stream, request).await).unwrap()
+}
+
+async fn rpc_body(stream: &mut TcpStream, request: ClientControlRequest) -> Vec<u8> {
     let described = format!("{request:?}");
     let frame = Frame::build(
         FrameType::Request,
@@ -75,7 +79,7 @@ async fn rpc(stream: &mut TcpStream, request: ClientControlRequest) -> ClientCon
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    serde_json::from_slice(&reply.body).unwrap()
+    reply.body
 }
 
 /// The in-process daemon's log lines, kept so a test that times out waiting
@@ -346,6 +350,51 @@ async fn invalid_configured_module_is_skipped_while_sibling_is_listed_at_publica
     assert_eq!(after_activation.live.len(), 1);
     assert_eq!(after_activation.live[0].module_id, "valid-sibling");
     assert_eq!(after_activation.live[0].spawn_generation, 1);
+}
+
+/// A client that connects as soon as the daemon is discoverable can trust the
+/// list, also about a module that the daemon refuses to supervise.
+#[tokio::test(flavor = "current_thread")]
+async fn catalog_is_complete_when_connection_file_is_published() {
+    let (dir, path) = temp_connection_file_path("catalog-at-publication");
+    let missing = dir.path().join("missing-executable");
+    let mut refused = configured("refused", missing.clone(), true);
+    refused.carry_containment = true;
+    refused.overlap = crate::supervise::ModuleOverlap::Safe;
+    let mut plain = configured("plain", missing.clone(), true);
+    plain.protocol = ModuleProtocol::None;
+    let modules = [refused, plain, configured("ordinary", missing, false)];
+    let (entered, _release) = startup_publication_hook::install(&path);
+    let config = BootstrapConfig::new(&path, 0).with_configured_modules(modules);
+    #[cfg(target_os = "macos")]
+    let config = config.with_privacy_trampoline(crate::supervise::test_privacy_trampoline());
+    let daemon = tokio::spawn(run_with_config(config));
+    timeout(Duration::from_secs(10), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = client(&path).await;
+    let reply = rpc_body(
+        &mut stream,
+        ClientControlRequest::CatalogList { module_id: None },
+    )
+    .await;
+    daemon.abort();
+    assert!(daemon.await.unwrap_err().is_cancelled());
+    let reply: subc_control::CatalogListReply = serde_json::from_slice(&reply).unwrap();
+    let states: Vec<_> = reply
+        .modules
+        .iter()
+        .map(|entry| (entry.module_id.as_str(), entry.state.clone().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("ordinary", subc_control::CatalogState::Disabled),
+            ("refused", subc_control::CatalogState::Failed),
+        ]
+    );
+    assert_eq!(reply.catalog_complete, Some(true));
 }
 
 /// A configured non-wire child never registers over HELLO, so its first spawn

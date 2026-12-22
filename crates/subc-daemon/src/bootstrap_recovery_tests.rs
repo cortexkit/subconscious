@@ -1178,6 +1178,12 @@ async fn config_recovery_spawned_defaults_and_os_unstamp_write_a_fresh_store() {
         })
         .await
         .expect("unstamp must automatically release the enabled held actor");
+        // A daemon that started in recovery couldn't read its module list, so
+        // it learns only here which modules a complete catalog has.
+        assert_eq!(
+            rpc(&mut client, json!({"op":"catalog.list"})).await["catalog_complete"],
+            true
+        );
         let body: Value = serde_json::from_slice(&rig.retained().unwrap()).unwrap();
         assert_eq!(body["revision"], 2);
         assert_eq!(body["body"]["generations"].as_object().unwrap().len(), 1);

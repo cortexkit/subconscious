@@ -284,7 +284,25 @@ struct FixtureSpec {
 type InFlightKey = (u16, u32, u64);
 type InFlightRegistry = Arc<Mutex<HashMap<InFlightKey, oneshot::Sender<()>>>>;
 
+/// End this process two minutes after its parent has gone. A test that is killed
+/// can't stop the modules it started, and they would run on for good. Tests that
+/// look at modules a dead daemon left behind need far less than two minutes.
+#[cfg(unix)]
+fn end_soon_after_parent() {
+    use std::os::unix::process::parent_id;
+    let parent = parent_id();
+    std::thread::spawn(move || {
+        while parent_id() == parent {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        std::thread::sleep(Duration::from_secs(120));
+        std::process::exit(0);
+    });
+}
+
 fn main() -> Result<(), StubError> {
+    #[cfg(unix)]
+    end_soon_after_parent();
     #[cfg(all(windows, feature = "test-support"))]
     if let Some(directory) = env::var_os("FAKE_AFT_PRIMARY_THREAD_DIR") {
         let path = PathBuf::from(directory).join(format!("{}.tid", std::process::id()));

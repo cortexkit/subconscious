@@ -64,6 +64,10 @@ impl ScriptedDaemon {
     }
 
     /// Lifecycle requests can wait for a drain while another connection reads progress.
+    ///
+    /// `ck` reads progress four times a second, so on a slow computer it reads
+    /// more often than the script says. After its script, a session answers the
+    /// same requests again with its last replies until `ck` closes it.
     pub async fn start_concurrent_sessions(
         name: &str,
         sessions: Vec<Vec<ScriptedControlStep>>,
@@ -128,6 +132,7 @@ impl ScriptedDaemon {
                     }
                 };
                 let session = async move {
+                    let mut answered = Vec::new();
                     for step in steps {
                         let request_frame = read_frame(&mut stream)
                             .await
@@ -143,6 +148,7 @@ impl ScriptedDaemon {
                         match step.action {
                             ScriptedControlAction::Reply(response) => {
                                 reply(&mut stream, &request_frame, &response).await;
+                                answered.push((step.expected, response));
                             }
                             ScriptedControlAction::ReplyHealthReports(response) => {
                                 reply(&mut stream, &request_frame, &response).await;
@@ -222,6 +228,19 @@ impl ScriptedDaemon {
                                 );
                             }
                         }
+                    }
+                    if !concurrent {
+                        return;
+                    }
+                    while let Ok(Some(request_frame)) = read_frame(&mut stream).await {
+                        let request: ClientControlRequest =
+                            serde_json::from_slice(&request_frame.body)
+                                .expect("repeated request body decodes");
+                        let (_, response) = answered
+                            .iter()
+                            .rfind(|(expected, _)| *expected == request)
+                            .expect("ck repeats only scripted requests");
+                        reply(&mut stream, &request_frame, response).await;
                     }
                 };
                 if concurrent {

@@ -580,7 +580,9 @@ async fn boot_with_stubborn_module() -> Rig {
             "protocol": "none",
             "reserved": false,
             "registration_channel": false,
-            "drain_timeout_ms": 20_000,
+            // The module must still be stopping when `ck` asks, which can take
+            // long on a computer that runs many of these tests at once.
+            "drain_timeout_ms": 120_000,
         }),
     )
     .await;

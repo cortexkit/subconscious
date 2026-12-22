@@ -77,6 +77,10 @@ pub struct RuntimeOwner {
     pub(crate) warm_restart_busy: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     #[cfg(test)]
     pub(crate) swap_preflight_attempts: std::sync::atomic::AtomicUsize,
+    /// Times a swap found its configuration gate busy and started, or went on,
+    /// waiting for it.
+    #[cfg(test)]
+    pub(crate) swap_cutover_waits: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "test-support")]
     test_hooks: Option<crate::config_store::testing::TestSupport>,
     #[cfg(test)]
@@ -1148,6 +1152,8 @@ impl RuntimeOwner {
             warm_restart_busy: Mutex::new(None),
             #[cfg(test)]
             swap_preflight_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            swap_cutover_waits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "test-support")]
             test_hooks: store.test_support().cloned(),
             #[cfg(test)]

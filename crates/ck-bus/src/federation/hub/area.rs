@@ -1316,7 +1316,18 @@ struct HubKeys {
 #[async_trait]
 impl LocalHub for HubArea {
     async fn identity(&self) -> Result<LocalHubIdentity, String> {
-        HubArea::identity(self).ok_or_else(|| "hub setup has not written a certificate".into())
+        if let Some(identity) = HubArea::identity(self) {
+            return Ok(identity);
+        }
+        let inner = self.inner();
+        Err(if !matches!(inner.view, HubView::SelfHub { .. }) {
+            "the hub on this computer hasn't been told yet that it is the hub"
+        } else if !inner.record_read {
+            "the hub on this computer hasn't read its own record yet"
+        } else {
+            "hub setup has not written a certificate"
+        }
+        .into())
     }
 
     async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {

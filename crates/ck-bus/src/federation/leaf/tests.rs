@@ -160,6 +160,9 @@ impl PeerIssuer for FakeIssuer {
 
 #[derive(Default)]
 struct FakeLocalHub {
+    /// How many identity reads fail before the hub answers.
+    silent: AtomicUsize,
+    reads: AtomicUsize,
     issued: AtomicUsize,
     pin: Mutex<String>,
     publish: Mutex<Vec<String>>,
@@ -168,6 +171,9 @@ struct FakeLocalHub {
 #[async_trait]
 impl LocalHub for FakeLocalHub {
     async fn identity(&self) -> Result<LocalHubIdentity, String> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) < self.silent.load(Ordering::SeqCst) {
+            return Err("the hub hasn't read its own record yet".into());
+        }
         Ok(LocalHubIdentity {
             spki_sha256: self.pin.lock().unwrap().clone(),
             leaf_port: 7422,
@@ -667,6 +673,38 @@ async fn refused_and_hosted_hubs_get_no_remote() {
     assert!(fixture.remotes().is_empty());
     assert_eq!(fixture.metric("fed.remote_state"), "hosted_unsupported");
     assert!(fixture.issuer.calls.lock().unwrap().is_empty());
+}
+
+/// After a start the leaf usually asks before this computer's own hub can answer.
+#[tokio::test]
+async fn a_self_hub_that_answers_late_is_asked_again_within_seconds() {
+    let local = Arc::new(FakeLocalHub {
+        pin: Mutex::new("cd".repeat(32)),
+        silent: AtomicUsize::new(2),
+        ..Default::default()
+    });
+    let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
+    fixture.area.apply_hub(HubView::SelfHub {
+        fingerprint: HUB.to_string(),
+        generation: Some("8".to_owned()),
+    });
+    fixture.at(0).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "self_hub_unavailable");
+    fixture.at(1).await;
+    fixture.at(2).await;
+    assert_eq!(local.reads.load(Ordering::SeqCst), 2, "the pauses grow");
+    fixture.at(3).await;
+    assert_eq!(local.reads.load(Ordering::SeqCst), 3);
+    assert_eq!(local.issued.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], "cd".repeat(32));
+
+    // Once it has answered, the ordinary slow re-read applies, also when it fails.
+    local.silent.store(usize::MAX, Ordering::SeqCst);
+    let poll = Timing::default().key_poll.as_secs();
+    fixture.at(3 + poll).await;
+    fixture.at(3 + poll + 2).await;
+    assert_eq!(local.reads.load(Ordering::SeqCst), 4);
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], "cd".repeat(32));
 }
 
 #[tokio::test]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.80
+
+- After every start, a computer that is its own hub links to it within seconds. Until now
+  the first attempt usually came a moment before the hub was up, and the next one a minute
+  later, so for one to two minutes modules reported that the hub couldn't be reached. The
+  log also names the real reason for that first attempt.
+
 ## 0.13.79
 
 - The spending and media modules' existing consumers also receive the notice that a model

@@ -298,7 +298,7 @@ fn module_with_recovery_snapshot(
             terminal_ring: runtime.terminal_ring,
             commands,
             monitor: Mutex::new(None),
-            effective_drain_timeout: runtime.effective_drain_timeout,
+            shared_drain_limit: runtime.shared_drain_limit,
             provenance_probe: supervisor.provenance_probe.clone(),
             retained: runtime.child_roster.retained_view(),
             update_hold: Default::default(),

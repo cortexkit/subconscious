@@ -131,7 +131,7 @@ pub(super) async fn restart_child(
     process_liveness: &SupervisorProcessLiveness,
     snapshot: &SharedSnapshot,
     child: &mut Option<SupervisedChild>,
-    drain_timeout: Duration,
+    drain_limit: DrainLimit,
 ) -> Result<(), SuperviseError> {
     restart_child_with_budget_policy(
         spec,
@@ -140,7 +140,7 @@ pub(super) async fn restart_child(
         process_liveness,
         snapshot,
         child,
-        drain_timeout,
+        drain_limit,
         true,
     )
     .await
@@ -154,7 +154,7 @@ pub(super) async fn restart_child_with_budget_policy(
     process_liveness: &SupervisorProcessLiveness,
     snapshot: &SharedSnapshot,
     child: &mut Option<SupervisedChild>,
-    drain_timeout: Duration,
+    drain_limit: DrainLimit,
     reset_budget: bool,
 ) -> Result<(), SuperviseError> {
     // Restart cycles a running module; it must not silently start a disabled one.
@@ -163,14 +163,14 @@ pub(super) async fn restart_child_with_budget_policy(
             module_id: spec.module_id.clone(),
         });
     }
-    let stop_notice = begin_forwarding_drain_with_timeout(
+    let stop_notice = begin_forwarding_drain_with_limit(
         spec,
         runtime,
         registry,
         snapshot,
         None,
         RouteCloseReason::Restart,
-        drain_timeout,
+        drain_limit,
     )
     .await?;
     if stop_notice == StopNotice::DaemonShutdown {
@@ -189,7 +189,7 @@ pub(super) async fn restart_child_with_budget_policy(
             &runtime.terminal_ring,
             &runtime.spawn_events,
             child,
-            drain_timeout,
+            drain_limit.resolve(false),
             ModuleState::Restarting,
             Some(true),
             &FailureContext::operator(),
@@ -267,7 +267,7 @@ pub(super) async fn reload_child(
             &runtime.terminal_ring,
             &runtime.spawn_events,
             child,
-            runtime.drain_timeout,
+            runtime.plain_drain_timeout(),
             ModuleState::Restarting,
             Some(true),
             &FailureContext::operator(),
@@ -606,7 +606,7 @@ pub(super) async fn set_child_enabled_with_budget_policy(
             &runtime.terminal_ring,
             &runtime.spawn_events,
             child,
-            runtime.drain_timeout,
+            runtime.plain_drain_timeout(),
             ModuleState::Disabled,
             Some(false),
             failure,

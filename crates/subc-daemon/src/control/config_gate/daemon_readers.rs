@@ -1,4 +1,4 @@
-use super::super::rescan_checked::{configured_drain_timeout, entry_pending_fields, live_change};
+use super::super::rescan_checked::{configured_drain_limit, entry_pending_fields, live_change};
 use super::*;
 use crate::daemon_config::{ConfiguredModule, DaemonConfig};
 
@@ -7,7 +7,7 @@ type Differences = Vec<serde_json::Value>;
 pub(in crate::control) fn preview_approved_daemon(
     current: &DaemonConfig,
     proposed: &[ConfiguredModule],
-    default_drain_timeout: std::time::Duration,
+    default_drain_limit: crate::supervise::DrainLimit,
 ) -> SupervisorRescanResult {
     let mut result = SupervisorRescanResult {
         added: vec![],
@@ -36,10 +36,13 @@ pub(in crate::control) fn preview_approved_daemon(
         let launch_changed = old.module_spec() != next.module_spec();
         let enabled_changed = old.enabled != next.enabled;
         let health_changed = old.health != next.health;
-        let drain_changed = configured_drain_timeout(old, default_drain_timeout)
-            != configured_drain_timeout(next, default_drain_timeout);
+        let drain_changed = configured_drain_limit(old, default_drain_limit)
+            != configured_drain_limit(next, default_drain_limit);
         let configuration_changed = launch_changed || health_changed || drain_changed;
-        let fields = entry_pending_fields(old, next, configuration_changed, default_drain_timeout);
+        // The values are removed below, so which drain default they would show
+        // does not matter.
+        let fields =
+            entry_pending_fields(old, next, configuration_changed, default_drain_limit, false);
         let has_pending = !fields.is_empty();
         if has_pending {
             result
@@ -290,15 +293,15 @@ impl ControlHandler {
                 max_backoff: status.restart_max_backoff,
             };
             difference(&mut rows, id, "restart", &restart, &next.restart);
+            let drain_limit = module
+                .drain_limit()
+                .map_err(|e| GateError::new("config_unavailable", e.to_string()))?;
             difference(
                 &mut rows,
                 id,
                 "drain_timeout_ms",
-                &status.drain_timeout,
-                &next
-                    .drain_timeout_ms
-                    .map(Duration::from_millis)
-                    .unwrap_or(crate::supervise::DEFAULT_DRAIN_TIMEOUT),
+                &drain_limit,
+                &crate::supervise::DrainLimit::from_ms(next.drain_timeout_ms),
             );
         }
         for module in self.supervisor.list() {

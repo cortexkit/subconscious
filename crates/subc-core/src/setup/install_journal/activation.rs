@@ -1,4 +1,5 @@
 use super::{Action, Build, Journal, Live, Step, Undo};
+use crate::setup::restart_wait::{Draining, RestartWait};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -58,6 +59,10 @@ pub(in crate::setup) trait Control {
     }
     fn module_supervised(&mut self, _module: &str) -> Result<bool, String> {
         Ok(true)
+    }
+    /// The daemon's report that `module`'s old process is still draining.
+    fn draining(&mut self, _module: &str) -> Option<Draining> {
+        None
     }
 
     fn same_process(
@@ -189,14 +194,14 @@ pub(in crate::setup) fn wait_verified(
     step: &Step,
     control: &mut impl Control,
 ) -> Result<(), String> {
-    let deadline =
-        std::time::Instant::now() + crate::setup::upgrade_executor::RESTART_COMPLETION_TIMEOUT;
+    let mut wait = restart_wait();
     loop {
         let result = verify(step, control);
         if result.as_ref().is_ok_and(|verified| *verified) {
             return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
+        follow_drain(&mut wait, facts(step).0, control);
+        if wait.expired(std::time::Instant::now()) {
             return match result {
                 Err(error) => Err(refusal(step, &error)),
                 Ok(_) => Err(refusal(
@@ -206,6 +211,24 @@ pub(in crate::setup) fn wait_verified(
             };
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn restart_wait() -> RestartWait {
+    RestartWait::new(
+        crate::setup::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+        std::time::Instant::now(),
+    )
+}
+
+/// Keeps waiting while the module's old process finishes its work, and says so.
+fn follow_drain(wait: &mut RestartWait, module: Option<&str>, control: &mut impl Control) {
+    let Some(module) = module else { return };
+    let said = wait.follow(std::time::Instant::now(), module, || {
+        control.draining(module)
+    });
+    if let Some(line) = said {
+        crate::setup::messages::progress(line);
     }
 }
 
@@ -498,8 +521,7 @@ fn wait_for_build(
     expected: Option<&Build>,
     failure: &str,
 ) -> Result<(), String> {
-    let deadline =
-        std::time::Instant::now() + crate::setup::upgrade_executor::RESTART_COMPLETION_TIMEOUT;
+    let mut wait = restart_wait();
     loop {
         if control
             .verify(module, expected)
@@ -507,7 +529,8 @@ fn wait_for_build(
         {
             return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
+        follow_drain(&mut wait, module, control);
+        if wait.expired(std::time::Instant::now()) {
             return Err(refusal(step, failure));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

@@ -1637,25 +1637,6 @@ impl SystemUpgradeBackend {
         Ok(live && healthy)
     }
 
-    fn wait_until<F>(timeout: Duration, mut ready: F) -> Result<(), String>
-    where
-        F: FnMut() -> Result<bool, String>,
-    {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if ready()? {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "completion did not become healthy within {} seconds",
-                    timeout.as_secs()
-                ));
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-    }
-
     fn daemon_ready(&self) -> Result<bool, String> {
         let target = self
             .targets
@@ -2289,14 +2270,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         ))
     }
 
-    fn initiate_module_restart(
-        &mut self,
-        target: UpgradeTarget,
-        drain_timeout: Duration,
-    ) -> Result<String, String> {
-        let drain_ms =
-            u64::try_from(drain_timeout.as_millis()).map_err(|error| error.to_string())?;
-        let drain = drain_ms.to_string();
+    fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String> {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
@@ -2305,36 +2279,28 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok("module left stopped; no restart requested".into());
         }
         let result = if let Some(control) = &self.module_control {
-            control.restart(module_id, Some(drain_ms)).map_err(|error| {
+            // No drain limit: the module's own decides how long its running
+            // work gets.
+            control.restart(module_id, None).map_err(|error| {
                 let code = error.code.clone();
-                (
-                    code,
-                    error.exited(&format!("module restart {module_id} --drain-ms {drain}")),
-                )
+                (code, error.exited(&format!("module restart {module_id}")))
             })
         } else {
-            self.run_ck_with_error(&[
-                "--json",
-                "module",
-                "restart",
-                module_id,
-                "--drain-ms",
-                &drain,
-            ])
-            .and_then(|output| {
-                if serde_json::from_str::<Value>(&output)
-                    .is_ok_and(|ack| ack["applied"].is_boolean())
-                {
-                    Ok(())
-                } else {
-                    Err((
-                        None,
-                        format!(
-                            "restart command returned no initiation acknowledgement for {target}"
-                        ),
-                    ))
-                }
-            })
+            self.run_ck_with_error(&["--json", "module", "restart", module_id])
+                .and_then(|output| {
+                    if serde_json::from_str::<Value>(&output)
+                        .is_ok_and(|ack| ack["applied"].is_boolean())
+                    {
+                        Ok(())
+                    } else {
+                        Err((
+                            None,
+                            format!(
+                                "restart command returned no initiation acknowledgement for {target}"
+                            ),
+                        ))
+                    }
+                })
         };
         if let Err((code, message)) = result {
             if code.as_deref() == Some("module_disabled") {
@@ -2343,16 +2309,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Err(message);
         }
-        Ok(format!(
-            "initiation acknowledged; drain={}s",
-            drain_timeout.as_secs()
-        ))
+        Ok("initiation acknowledged".into())
     }
 
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
+        say: &mut dyn FnMut(String),
     ) -> Result<String, String> {
         if target.component.stops_before_upgrade_on(self.platform)
             && !self.journal_activations.contains_key(target.label())
@@ -2360,7 +2324,29 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok("module was left stopped; no restart to verify".into());
         }
         let started = Instant::now();
-        Self::wait_until(completion_timeout, || self.module_ready(target))?;
+        let module = target
+            .module_id()
+            .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        let mut wait = super::restart_wait::RestartWait::new(completion_timeout, started);
+        while !self.module_ready(target)? {
+            let said = wait.follow(Instant::now(), module, || {
+                let list = self
+                    .run_ck_with_runner(&["--json", "module", "list"])
+                    .ok()?;
+                super::restart_wait::Draining::from_list(&list, module)
+            });
+            if let Some(line) = said {
+                self.lines.completed(line.clone());
+                say(line);
+            }
+            if wait.expired(Instant::now()) {
+                return Err(format!(
+                    "completion did not become healthy within {} seconds",
+                    completion_timeout.as_secs()
+                ));
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
         Ok(format!(
             "module is live and healthy {:.0}s after restart (budget {}s)",
             started.elapsed().as_secs_f64(),
@@ -4086,6 +4072,8 @@ pub(super) mod tests {
             r#"#!/bin/sh
 if [ "$1" = "--json" ] && [ "$2" = "module" ] && [ "$3" = "restart" ]; then
     if [ "$4" = "aft" ]; then
+        # A drain limit here would override the module's own.
+        [ "$#" = 4 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
         echo '{"applied":true}'
         exit 0
     else
@@ -4152,7 +4140,7 @@ exit 1
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
-        let result = backend.initiate_module_restart(aft, Duration::from_secs(30));
+        let result = backend.initiate_module_restart(aft);
         assert!(result.is_ok(), "initiate_module_restart failed: {result:?}");
     }
 

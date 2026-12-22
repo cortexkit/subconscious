@@ -410,6 +410,7 @@ mod accepting_drain {
         registry: Arc<Registry>,
         snapshot: SharedSnapshot,
         forwarding: Arc<ForwardingTable>,
+        supervisor: Supervisor,
         router: Router,
         module: RouteCtx,
         module_rx: mpsc::Receiver<OutboundFrame>,
@@ -460,9 +461,9 @@ mod accepting_drain {
             let registry = Arc::new(Registry::default());
             let forwarding = Arc::new(ForwardingTable::default());
             let liveness = Arc::new(SupervisorProcessLiveness::new());
-            let runtime = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
-                .with_forwarding(forwarding.clone())
-                .runtime_config();
+            let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+                .with_forwarding(forwarding.clone());
+            let runtime = supervisor.runtime_config();
             let spec = ModuleSpec {
                 module_id: ID.into(),
                 ..serving_spec(std::path::Path::new("."), ModuleProtocol::Subc)
@@ -522,6 +523,7 @@ mod accepting_drain {
                 registry,
                 snapshot,
                 forwarding,
+                supervisor,
                 router,
                 module,
                 module_rx,
@@ -531,19 +533,21 @@ mod accepting_drain {
         }
 
         fn drain(&self, budget: Duration) -> tokio::task::JoinHandle<StopNotice> {
+            self.drain_with(DrainLimit::Set(budget), RouteCloseReason::Restart)
+        }
+
+        fn drain_with(
+            &self,
+            limit: DrainLimit,
+            reason: RouteCloseReason,
+        ) -> tokio::task::JoinHandle<StopNotice> {
             let spec = self.spec.clone();
             let runtime = self.runtime.clone();
             let registry = self.registry.clone();
             let snapshot = self.snapshot.clone();
             tokio::spawn(async move {
-                begin_forwarding_drain_with_timeout(
-                    &spec,
-                    &runtime,
-                    &registry,
-                    &snapshot,
-                    None,
-                    RouteCloseReason::Restart,
-                    budget,
+                begin_forwarding_drain_with_limit(
+                    &spec, &runtime, &registry, &snapshot, None, reason, limit,
                 )
                 .await
                 .unwrap()
@@ -759,7 +763,6 @@ mod accepting_drain {
     #[tokio::test(start_paused = true)]
     async fn accepting_drain_hands_teardown_to_daemon_shutdown_without_waiting() {
         let mut rig = Rig::new(true).await;
-        let started = Instant::now();
         let restart = tokio::spawn({
             let spec = rig.spec.clone();
             let runtime = rig.runtime.clone();
@@ -773,12 +776,14 @@ mod accepting_drain {
                     &SupervisorProcessLiveness::new(),
                     &snapshot,
                     &mut None,
-                    LONG_BUDGET,
+                    DrainLimit::NotSet,
                 )
                 .await
             }
         });
         assert_eq!(body(&next(&mut rig.module_rx).await)["accepting"], true);
+        // Sent before the wait below, so the clock has not moved yet.
+        let started = Instant::now();
         let endpoint = rig.forwarding.active_module_endpoint(ID).unwrap().unwrap();
         assert_eq!(
             rig.forwarding.begin_daemon_drain().unwrap(),
@@ -826,6 +831,250 @@ mod accepting_drain {
             assert_eq!(drain.await.unwrap(), StopNotice::SentOverConnection);
             assert_eq!(started.elapsed(), Duration::ZERO);
         }
+    }
+
+    /// How long the notice gives the module. The deadline is wall-clock time,
+    /// so it can only read a little short of the limit by the time it is
+    /// checked.
+    fn limit_ms(notice: &Frame) -> u64 {
+        let deadline = body(notice)["deadline_ms"].as_u64().unwrap();
+        deadline.saturating_sub(unix_ms_now()).div_ceil(10_000) * 10_000
+    }
+
+    /// Give the module one request it never answers, so a drain that closes
+    /// admission spends its whole limit.
+    async fn hold_a_request(rig: &mut Rig) {
+        let (channel, epoch) = rig.bind(90).await;
+        let held = Frame::build(
+            FrameType::Request,
+            Flags(0),
+            channel,
+            epoch,
+            91,
+            b"held".to_vec(),
+        )
+        .unwrap();
+        rig.router
+            .route_for_connection(&rig.client, held)
+            .await
+            .unwrap();
+        assert_eq!(next(&mut rig.module_rx).await.body, b"held");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepting_drain_with_no_limit_set_gets_ten_minutes() {
+        let mut rig = Rig::new(true).await;
+        let started = Instant::now();
+        let drain = rig.drain_with(DrainLimit::NotSet, RouteCloseReason::Reload);
+        let notice = next(&mut rig.module_rx).await;
+        assert_eq!(body(&notice)["accepting"], true);
+        assert_eq!(limit_ms(&notice), 600_000);
+        tokio::time::advance(Duration::from_secs(599)).await;
+        assert!(rig.forwarding.module_is_accepting_drain(ID).unwrap());
+        assert!(!drain.is_finished());
+        drain.await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(600));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepting_drain_uses_the_most_specific_limit_that_is_set() {
+        // (restart request, module setting, daemon-wide setting, expected)
+        for (request, module, daemon, expected) in [
+            (Some(10_000), Some(20_000), Some(40_000), 10_000),
+            (None, Some(20_000), Some(40_000), 20_000),
+            (None, None, Some(40_000), 40_000),
+            // The same number as the ordinary default is still a choice.
+            (Some(30_000), None, None, 30_000),
+            (None, Some(30_000), None, 30_000),
+            (None, None, Some(30_000), 30_000),
+            (None, None, None, 600_000),
+        ] {
+            let mut rig = Rig::new(true).await;
+            rig.runtime.default_drain_limit = DrainLimit::from_ms(daemon);
+            rig.runtime.set_drain_limit(DrainLimit::from_ms(module));
+            let limit = DrainLimit::from_ms(request).or(rig.runtime.drain_limit);
+            let drain = rig.drain_with(limit, RouteCloseReason::Restart);
+            let notice = next(&mut rig.module_rx).await;
+            assert_eq!(body(&notice)["accepting"], true);
+            assert_eq!(
+                limit_ms(&notice),
+                expected,
+                "{request:?} {module:?} {daemon:?}"
+            );
+            drain.await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_that_refuses_work_stays_at_thirty_seconds_with_no_limit_set() {
+        for (opted_in, reason) in [
+            (false, RouteCloseReason::Restart),
+            (false, RouteCloseReason::Reload),
+            (true, RouteCloseReason::Disable),
+            // An in-place service update stops the modules it can't carry
+            // with this reason.
+            (true, RouteCloseReason::DaemonShutdown),
+        ] {
+            let mut rig = Rig::new(opted_in).await;
+            hold_a_request(&mut rig).await;
+            let started = Instant::now();
+            let drain = rig.drain_with(DrainLimit::NotSet, reason);
+            let notice = next(&mut rig.module_rx).await;
+            assert_eq!(body(&notice)["op"], "module.draining");
+            assert!(body(&notice).get("accepting").is_none());
+            assert_eq!(limit_ms(&notice), 30_000, "{opted_in} {reason:?}");
+            assert_eq!(drain.await.unwrap(), StopNotice::SentOverConnection);
+            assert_eq!(
+                started.elapsed(),
+                Duration::from_secs(30),
+                "{opted_in} {reason:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn health_restart_of_an_accepting_module_stays_at_thirty_seconds_unless_set() {
+        for (limit, expected) in [
+            (DrainLimit::NotSet, 30_000),
+            (DrainLimit::Set(Duration::from_secs(60)), 60_000),
+        ] {
+            let mut rig = Rig::new(true).await;
+            rig.runtime.drain_limit = limit;
+            let restart = tokio::spawn({
+                let spec = rig.spec.clone();
+                let runtime = rig.runtime.clone();
+                let registry = rig.registry.clone();
+                let snapshot = rig.snapshot.clone();
+                async move {
+                    health_restart_child(
+                        &spec,
+                        &runtime,
+                        &registry,
+                        &SupervisorProcessLiveness::new(),
+                        &snapshot,
+                        &mut None,
+                        SupervisorHealthStatus::Unresponsive,
+                        Some("no answer"),
+                        1,
+                    )
+                    .await
+                }
+            });
+            let notice = next(&mut rig.module_rx).await;
+            assert_eq!(body(&notice)["accepting"], true);
+            assert_eq!(limit_ms(&notice), expected, "{limit:?}");
+            rig.ready(&rig.module, 2).await;
+            assert_eq!(
+                next(&mut rig.module_rx).await.header.ty,
+                FrameType::Response
+            );
+            assert_eq!(next(&mut rig.module_rx).await.header.ty, FrameType::Goodbye);
+            rig.forwarding
+                .cleanup_connection(rig.module.connection_id)
+                .unwrap();
+            rig.registry
+                .deregister_connection(rig.module.connection_id)
+                .unwrap();
+            restart.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_accepting_module_does_not_wait_for_the_ten_minutes() {
+        let mut rig = Rig::new(true).await;
+        let started = Instant::now();
+        let drain = rig.drain_with(DrainLimit::NotSet, RouteCloseReason::Restart);
+        assert_eq!(limit_ms(&next(&mut rig.module_rx).await), 600_000);
+        rig.ready(&rig.module, 2).await;
+        drain.await.unwrap();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn daemon_shutdown_does_not_wait_for_the_ten_minutes_of_an_accepting_drain() {
+        let mut rig = Rig::new(true).await;
+        hold_a_request(&mut rig).await;
+        let drain = rig.drain_with(DrainLimit::NotSet, RouteCloseReason::Restart);
+        assert_eq!(limit_ms(&next(&mut rig.module_rx).await), 600_000);
+        let started = Instant::now();
+        rig.supervisor
+            .drain_for_daemon_shutdown(|| {})
+            .await
+            .unwrap();
+        // Up to 0.5 s to deliver the notices and 2 s for the drain.
+        assert!(
+            started.elapsed() <= Duration::from_millis(2_500),
+            "{:?}",
+            started.elapsed()
+        );
+        let handed_over = timeout(Duration::from_secs(1), drain)
+            .await
+            .expect("shutdown ends the accepting drain")
+            .unwrap();
+        assert_eq!(handed_over, StopNotice::DaemonShutdown);
+    }
+
+    #[tokio::test]
+    async fn disabling_a_registered_accepting_module_waits_thirty_seconds_for_its_exit() {
+        let mut rig = Rig::new(true).await;
+        let home = cortexkit_test_support::ScratchDir::new("accepting-drain-disable");
+        let policy = RestartPolicy::new(3, Duration::ZERO);
+        let handle = SupervisorHandle::new();
+        let supervisor = Supervisor::new_for_test(rig.registry.clone(), policy)
+            .with_handle(handle.clone())
+            .with_forwarding(rig.forwarding.clone());
+        let module = supervisor
+            .supervise_configured_with_health(
+                ModuleSpec {
+                    module_id: ID.into(),
+                    ..serving_spec(home.path(), ModuleProtocol::Subc)
+                },
+                true,
+                HealthConfig::default(),
+                None,
+                policy,
+            )
+            .unwrap();
+        running_child(&module, 1).await;
+        assert_eq!(
+            module.status().unwrap().drain_timeout,
+            Duration::from_secs(600)
+        );
+        // The fixture's process ignores the GOODBYE, so the wait for its exit
+        // runs to the limit. The clock is paused only for that wait: a paused
+        // clock also runs on while the killed process is being collected.
+        tokio::time::pause();
+        let disable = tokio::spawn({
+            let module = module.clone();
+            async move { module.set_enabled(false).await }
+        });
+        while next(&mut rig.module_rx).await.header.ty != FrameType::Goodbye {}
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(
+            handle.check_upgrade().is_err(),
+            "an in-place service update is refused while a module drains"
+        );
+        rig.forwarding
+            .cleanup_connection(rig.module.connection_id)
+            .unwrap();
+        rig.registry
+            .deregister_connection(rig.module.connection_id)
+            .unwrap();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(29)).await;
+        assert!(!disable.is_finished());
+        assert!(module.status().unwrap().process_alive);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
+        timeout(Duration::from_secs(10), disable)
+            .await
+            .expect("the process is killed after thirty seconds")
+            .unwrap()
+            .unwrap();
+        assert!(!module.status().unwrap().process_alive);
     }
 
     #[tokio::test]

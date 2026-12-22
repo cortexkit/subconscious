@@ -155,7 +155,7 @@ mod drain;
 use drain::begin_forwarding_drain;
 use drain::begin_forwarding_drain_if_configured;
 use drain::begin_forwarding_drain_with;
-use drain::begin_forwarding_drain_with_timeout;
+use drain::begin_forwarding_drain_with_limit;
 #[cfg(test)]
 use drain::busy_gauge_observation;
 use drain::control_flags;
@@ -184,7 +184,8 @@ use drain::ForwardingDrainContext;
 #[cfg(test)]
 use drain::GaugeVerdict;
 use drain::StopNotice;
-pub use drain::DEFAULT_DRAIN_TIMEOUT;
+pub(crate) use drain::{declares_accepting_drain, DrainLimit};
+pub use drain::{DEFAULT_ACCEPTING_DRAIN_TIMEOUT, DEFAULT_DRAIN_TIMEOUT};
 
 mod exit;
 #[cfg(test)]
@@ -878,15 +879,15 @@ struct SupervisorRuntimeConfig {
     deferred_reload_reply: Arc<Mutex<Option<ReloadReply>>>,
     restart_policy: RestartPolicy,
     register_timeout: Duration,
-    /// This module's RESOLVED drain budget: per-module config when present,
-    /// else `default_drain_timeout`.
-    drain_timeout: Duration,
+    /// The drain limit set for this module: per-module config when present,
+    /// else `default_drain_limit`. It stays "not set" when neither is.
+    drain_limit: DrainLimit,
     /// Shared with the status handle so the attested value changes atomically
     /// when a rescan updates the running drain policy.
-    effective_drain_timeout: Arc<Mutex<Duration>>,
+    shared_drain_limit: Arc<Mutex<DrainLimit>>,
     /// The supervisor-wide fallback, kept so a configuration update that
     /// REMOVES the per-module override can re-resolve to it.
-    default_drain_timeout: Duration,
+    default_drain_limit: DrainLimit,
     health: HealthConfig,
     host_health: HostHealth,
     connection_file_path: Option<PathBuf>,
@@ -1099,7 +1100,7 @@ pub struct Supervisor {
     registry: Arc<Registry>,
     config_delivery: Option<config_delivery::ConfigDelivery>,
     restart_policy: RestartPolicy,
-    drain_timeout: Duration,
+    drain_limit: DrainLimit,
     connection_file_path: Option<PathBuf>,
     capture_logs_dir: Option<PathBuf>,
     forwarding: Option<Arc<ForwardingTable>>,
@@ -1126,7 +1127,7 @@ impl Supervisor {
             registry,
             config_delivery: None,
             restart_policy,
-            drain_timeout: DEFAULT_DRAIN_TIMEOUT,
+            drain_limit: DrainLimit::NotSet,
             connection_file_path: None,
             capture_logs_dir: None,
             forwarding: None,
@@ -1147,13 +1148,13 @@ impl Supervisor {
     }
 
     pub fn with_drain_timeout(mut self, drain_timeout: Duration) -> Self {
-        self.drain_timeout = drain_timeout;
+        self.drain_limit = DrainLimit::Set(drain_timeout);
         self
     }
 
-    /// The drain budget a module gets when its config entry sets none.
-    pub(crate) fn default_drain_timeout(&self) -> Duration {
-        self.drain_timeout
+    /// The drain limit a module gets when its config entry sets none.
+    pub(crate) fn default_drain_limit(&self) -> DrainLimit {
+        self.drain_limit
     }
 
     pub fn with_process_liveness(
@@ -1282,7 +1283,7 @@ struct SupervisedModuleInner {
     terminal_ring: Arc<Mutex<TerminalRing>>,
     commands: mpsc::Sender<SupervisorCommand>,
     monitor: Mutex<Option<JoinHandle<()>>>,
-    effective_drain_timeout: Arc<Mutex<Duration>>,
+    shared_drain_limit: Arc<Mutex<DrainLimit>>,
     provenance_probe: ExecutableIdentityProbe,
     update_hold: update_hold::UpdateHoldSlot,
 }
@@ -1457,17 +1458,17 @@ impl SupervisedModule {
         let restart_count = guard.crash_restarts_in_window(restart_policy.window, Instant::now());
         let snapshot = guard.clone();
         drop(guard);
-        let drain_timeout = *self.inner.effective_drain_timeout.lock().map_err(|_| {
-            SuperviseError::StatePoisoned {
-                module_id: Some(self.inner.module_id.clone()),
-            }
-        })?;
-        let registration_active = self
+        let registration = self
             .inner
             .registry
             .get_module(&self.inner.module_id)
-            .map_err(SuperviseError::Registry)?
-            .is_some();
+            .map_err(SuperviseError::Registry)?;
+        let registration_active = registration.is_some();
+        // The capability is in the manifest, so a module that has not
+        // registered is reported with the ordinary default.
+        let drain_timeout = self
+            .drain_limit()?
+            .resolve(registration.as_ref().is_some_and(declares_accepting_drain));
         let protocol = snapshot
             .spawned_protocol
             .unwrap_or(self.declared_protocol()?);
@@ -1777,16 +1778,21 @@ impl SupervisedModule {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn update_spec_for_test(&self, spec: ModuleSpec) -> Result<(), SuperviseError> {
         let (_, health) = self.configuration()?;
-        let drain_timeout_ms = u64::try_from(
-            self.inner
-                .effective_drain_timeout
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_millis(),
-        )
-        .ok();
+        let drain_timeout_ms = self.drain_limit()?.as_ms();
         self.update_configuration(spec, health, drain_timeout_ms)
             .await
+    }
+
+    /// The drain limit set for this module, which tells "not set" from an
+    /// explicit value. [`ModuleStatus::drain_timeout`] is the time it gives.
+    pub(crate) fn drain_limit(&self) -> Result<DrainLimit, SuperviseError> {
+        self.inner
+            .shared_drain_limit
+            .lock()
+            .map(|limit| *limit)
+            .map_err(|_| SuperviseError::StatePoisoned {
+                module_id: Some(self.inner.module_id.clone()),
+            })
     }
 
     pub(crate) async fn update_configuration(

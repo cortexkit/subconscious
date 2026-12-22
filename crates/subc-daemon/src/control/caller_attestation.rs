@@ -401,9 +401,10 @@ impl ControlHandler {
         let budget = self
             .rescan
             .as_ref()
-            .map_or(crate::supervise::DEFAULT_DRAIN_TIMEOUT, |context| {
-                context.supervisor.default_drain_timeout()
-            });
+            .map_or(crate::supervise::DrainLimit::NotSet, |context| {
+                context.supervisor.default_drain_limit()
+            })
+            .resolve(false);
         let deadline = tokio::time::Instant::now() + budget;
         for (module_id, routes) in pushes {
             send_route_control_pushes(

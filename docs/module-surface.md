@@ -42,6 +42,9 @@ A module is supervised when it has an entry under `modules` in
 ```
 
 The values shown are the defaults; every key except `program` is optional.
+Leave `drain_timeout_ms` out unless you want to change it: a module that
+declares `accepting-drain/v1` gets 10 minutes for a restart only while the key
+isn't set (section "Module lifecycle").
 The meaning of each timeout, and the keys that may also appear at the daemon
 root, are in [`daemon-config.md`](daemon-config.md).
 
@@ -766,8 +769,14 @@ is listed under “No checks yet”.
   module must persist any work it accepts before answering and run it after
   restart. Do not opt in if that guarantee cannot be made. When long work is
   done, send `module.drain_ready` on the registered channel-0 connection. The
-  daemon also proceeds when `deadline_ms` expires. The deadline uses
-  `drain_timeout_ms` unless the operator supplies `ck module restart --drain-ms`.
+  daemon also proceeds when `deadline_ms` expires. The deadline is
+  `ck module restart --drain-ms` when the operator gives it, else
+  `drain_timeout_ms` of the module or the daemon, else 10 minutes. If the daemon
+  restarts the module itself because its health checks failed or it rejected its
+  configuration, the last of these is 30 seconds. An idle module should send
+  `module.drain_ready` at once, so that nobody waits. Tests:
+  `accepting_drain_with_no_limit_set_gets_ten_minutes` (`crates/subc-daemon/src/supervise/restart_ordering_tests.rs`),
+  `accepting_drain_uses_the_most_specific_limit_that_is_set` (`crates/subc-daemon/src/supervise/restart_ordering_tests.rs`).
   Admission then closes and requests already dispatched have up to five seconds
   to finish. If `accepting` is absent, admission closes immediately as before;
   that includes daemon shutdown, older daemons and `ck module restart --now`.

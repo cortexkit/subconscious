@@ -5,14 +5,19 @@ use super::{
     planner::UpgradePlan,
 };
 
+/// The drain limit setup asks for when it restarts the message bus, and the
+/// one the daemon's own stop is described with. Restarts of other modules name
+/// no limit: each module's own limit decides, so one that finishes long work
+/// before it restarts is not cut short by an upgrade.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a restart is given to come back live and healthy. A restart is
-/// the drain (up to `DRAIN_TIMEOUT`, spent in full whenever a consumer holds
-/// a route open) followed by the module's own startup; aft answers `ok` only
+/// the drain followed by the module's own startup; aft answers `ok` only
 /// after warming its roots, which took 75 s on a loaded host and longer on
-/// a cold VM. Polling for only the drain budget refused a restart that
-/// succeeded thirty seconds later and stopped the ladder before the daemon.
+/// a cold VM. Waiting for only the drain refused a restart that succeeded
+/// thirty seconds later and stopped the ladder before the daemon. For a
+/// module, the time restarts for as long as the daemon reports its old process
+/// as draining (see `restart_wait`), so it also covers a drain of minutes.
 pub const RESTART_COMPLETION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MESSAGE_BUS_STAGE: &str = "message bus";
 pub(super) const LOCAL_MCP_STAGE: &str = "local MCP servers";
@@ -123,15 +128,13 @@ pub trait UpgradeExecutionBackend {
     fn refresh_plexus_catalog(&mut self, _target: UpgradeTarget) -> Result<String, String> {
         Err("Plexus catalog placement is not implemented by this backend".into())
     }
-    fn initiate_module_restart(
-        &mut self,
-        target: UpgradeTarget,
-        drain_timeout: Duration,
-    ) -> Result<String, String>;
+    fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String>;
+    /// `say` takes a sentence for the person while the wait goes on.
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
+        say: &mut dyn FnMut(String),
     ) -> Result<String, String>;
     fn restart_daemon_via_service_manager(
         &mut self,
@@ -312,7 +315,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::InitiateModuleRestart { target } => (
                 *target,
                 "restart-initiation",
-                backend.initiate_module_restart(*target, DRAIN_TIMEOUT),
+                backend.initiate_module_restart(*target),
             ),
             UpgradeOperation::StartModule { target } => {
                 (*target, "module-start", backend.start_module(*target))
@@ -320,7 +323,11 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::PollModuleRestartCompletion { target } => (
                 *target,
                 "restart-completion",
-                backend.poll_module_restart_completion(*target, RESTART_COMPLETION_TIMEOUT),
+                backend.poll_module_restart_completion(
+                    *target,
+                    RESTART_COMPLETION_TIMEOUT,
+                    &mut |_| {},
+                ),
             ),
             UpgradeOperation::RestartDaemonViaServiceManager { target } => (
                 *target,
@@ -808,12 +815,7 @@ mod tests {
                 Ok("destination inode executed".to_string())
             }
         }
-        fn initiate_module_restart(
-            &mut self,
-            _target: UpgradeTarget,
-            drain_timeout: Duration,
-        ) -> Result<String, String> {
-            assert_eq!(drain_timeout, DRAIN_TIMEOUT);
+        fn initiate_module_restart(&mut self, _target: UpgradeTarget) -> Result<String, String> {
             self.calls.push("initiate");
             if self.fail_activation {
                 Err("restart acknowledgement was not received".to_string())
@@ -825,6 +827,7 @@ mod tests {
             &mut self,
             _target: UpgradeTarget,
             completion_timeout: Duration,
+            _say: &mut dyn FnMut(String),
         ) -> Result<String, String> {
             // The completion budget must exceed the drain: a restart is the
             // drain plus the module's own startup.

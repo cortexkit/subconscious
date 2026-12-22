@@ -67,7 +67,7 @@ async fn drain_wire_fixture() -> DrainWireFixture {
     let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
         .with_handle(handle.clone()).with_forwarding(forwarding.clone());
     let mut runtime = supervisor.runtime_config();
-    runtime.drain_timeout = Duration::from_secs(2);
+    runtime.drain_limit = DrainLimit::Set(Duration::from_secs(2));
     let mut spec = ModuleSpec {
         script: None,
         module_id: "channel-module".into(), program: "/bin/sleep".into(), args: vec!["60".into()],

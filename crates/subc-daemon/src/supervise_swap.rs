@@ -485,7 +485,7 @@ async fn run_swap_inner(
                         process_liveness,
                         snapshot,
                         child,
-                        runtime.drain_timeout,
+                        runtime.drain_limit,
                     )
                     .await
                     {
@@ -1320,7 +1320,7 @@ pub(super) async fn retire_incumbent(
             snapshot,
             None,
             RouteCloseReason::Restart,
-            runtime.drain_timeout,
+            runtime.drain_limit,
         );
         let result = if let Some(child) = incumbent.as_mut() {
             tokio::select! {
@@ -1355,7 +1355,7 @@ pub(super) async fn retire_incumbent(
     let status = match observed_exit {
         Some(status) => status,
         None => match timeout(
-            incumbent.group_drain_budget(runtime.drain_timeout, stop_notice),
+            incumbent.group_drain_budget(runtime.plain_drain_timeout(), stop_notice),
             incumbent.wait(),
         )
         .await
@@ -1365,8 +1365,8 @@ pub(super) async fn retire_incumbent(
                 warn!(
                     module_id,
                     pid = incumbent.pid,
-                    budget_ms =
-                        u64::try_from(runtime.drain_timeout.as_millis()).unwrap_or(u64::MAX),
+                    budget_ms = u64::try_from(runtime.plain_drain_timeout().as_millis())
+                        .unwrap_or(u64::MAX),
                     reason = "swapped-out incumbent",
                     "drain budget expired before the module exited; killing it"
                 );

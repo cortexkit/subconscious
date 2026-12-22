@@ -1134,3 +1134,42 @@ fn clicks_change_nothing_while_an_upgrade_runs() {
         }
     }
 }
+
+#[test]
+fn a_restart_that_waits_for_running_work_says_so_until_it_ends() {
+    const SAID: &str =
+        "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes.";
+    let plan = daemon_plan();
+    let waiting = plan
+        .stages
+        .iter()
+        .find(|s| s.stage == "restart-completion")
+        .cloned()
+        .unwrap_or_else(|| plan.stages[0].clone());
+    let mut run = Run::new(Snapshot::fixture_now(), &plan.stages);
+    let draw = |run: &Run| {
+        let mut updates = checked(Ok(plan.clone()));
+        updates.run = Some(run.clone());
+        let (app, snap) = updates_session(updates);
+        screen(&render(&app, &snap)).replace('\n', " ")
+    };
+    run.record(stage(&waiting.target, &waiting.stage, StageStatus::Started));
+    assert!(!draw(&run).contains("finishes the work"));
+    run.record(stage(
+        &waiting.target,
+        &waiting.stage,
+        StageStatus::Waiting(SAID.into()),
+    ));
+    let text = draw(&run);
+    assert!(text.contains("finishes the work"), "{text}");
+    // The sentence wraps at the section's width, so read its last words apart.
+    assert!(text.contains("up to 10"), "{text}");
+    assert!(text.contains("minutes."), "{text}");
+    run.record(stage(
+        &waiting.target,
+        &waiting.stage,
+        StageStatus::Ok("done".into()),
+    ));
+    assert_eq!(run.stages.len(), plan.stages.len());
+    assert!(!draw(&run).contains("finishes the work"));
+}

@@ -653,6 +653,16 @@ impl<B> Reporting<'_, B> {
         stage: &'static str,
         call: impl FnOnce(&mut B) -> Result<String, String>,
     ) -> Result<String, String> {
+        self.stage_saying(target, stage, |b, _| call(b))
+    }
+
+    /// A stage that can say why it takes long while it runs.
+    fn stage_saying(
+        &mut self,
+        target: Option<UpgradeTarget>,
+        stage: &'static str,
+        call: impl FnOnce(&mut B, &mut dyn FnMut(String)) -> Result<String, String>,
+    ) -> Result<String, String> {
         // Only the service-manager stages pass no target. The plan names
         // the daemon target with them, so the fallback never shows in
         // practice; it reads as the daemon's binary if it ever did.
@@ -665,7 +675,10 @@ impl<B> Reporting<'_, B> {
             })
         };
         (self.report)(event(StageStatus::Started));
-        let result = call(&mut self.inner);
+        let report = &mut *self.report;
+        let result = call(&mut self.inner, &mut |line| {
+            report(event(StageStatus::Waiting(line)));
+        });
         if let Err(reason) = &result {
             self.failure = Some(reason.clone());
         }
@@ -791,13 +804,9 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         self.stage(Some(target), "warm-execution", |b| b.warm_execute(target))
     }
 
-    fn initiate_module_restart(
-        &mut self,
-        target: UpgradeTarget,
-        drain_timeout: Duration,
-    ) -> Result<String, String> {
+    fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.stage(Some(target), "restart-initiation", |b| {
-            b.initiate_module_restart(target, drain_timeout)
+            b.initiate_module_restart(target)
         })
     }
 
@@ -805,9 +814,11 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
+        _say: &mut dyn FnMut(String),
     ) -> Result<String, String> {
-        self.stage(Some(target), "restart-completion", |b| {
-            b.poll_module_restart_completion(target, completion_timeout)
+        const STAGE: &str = "restart-completion";
+        self.stage_saying(Some(target), STAGE, |b, say| {
+            b.poll_module_restart_completion(target, completion_timeout, say)
         })
     }
 
@@ -976,6 +987,8 @@ mod tests {
     /// asks the person instead.
     struct Scripted {
         fail: Option<&'static str>,
+        /// What a module restart says while it takes long.
+        wait_line: Option<&'static str>,
         completed: Vec<&'static str>,
     }
 
@@ -1010,18 +1023,18 @@ mod tests {
         fn warm_execute(&mut self, _: UpgradeTarget) -> Result<String, String> {
             self.answer("warm-execution")
         }
-        fn initiate_module_restart(
-            &mut self,
-            _: UpgradeTarget,
-            _: Duration,
-        ) -> Result<String, String> {
+        fn initiate_module_restart(&mut self, _: UpgradeTarget) -> Result<String, String> {
             self.answer("restart-initiation")
         }
         fn poll_module_restart_completion(
             &mut self,
             _: UpgradeTarget,
             _: Duration,
+            say: &mut dyn FnMut(String),
         ) -> Result<String, String> {
+            if let Some(line) = self.wait_line {
+                say(line.into());
+            }
             self.answer("restart-completion")
         }
         fn restart_daemon_via_service_manager(&mut self, _: Duration) -> Result<String, String> {
@@ -1082,6 +1095,15 @@ mod tests {
         fail: Option<&'static str>,
         answer: Option<RollbackChoice>,
     ) -> Ran {
+        run_waiting(plan, fail, answer, None)
+    }
+
+    fn run_waiting(
+        plan: &UpgradePlan,
+        fail: Option<&'static str>,
+        answer: Option<RollbackChoice>,
+        wait_line: Option<&'static str>,
+    ) -> Ran {
         let mut events = Vec::new();
         let mut report = |event| {
             if let UpgradeEvent::Stage(event) = event {
@@ -1096,6 +1118,7 @@ mod tests {
         let mut reporting = Reporting {
             inner: Scripted {
                 fail,
+                wait_line,
                 completed: Vec::new(),
             },
             report: &mut report,
@@ -1143,6 +1166,26 @@ mod tests {
         assert_eq!(events, expected);
         assert_eq!(installed[0], "ck-subc 2.0.0");
         assert_eq!(installed.len(), observed().roster.len());
+    }
+
+    #[test]
+    fn a_module_that_finishes_its_work_first_says_so_inside_its_restart_stage() {
+        const LINE: &str = "It finishes its work first.";
+        let plan = plan_upgrade(&observed());
+        let events = run_waiting(&plan, None, None, Some(LINE)).events;
+        let waits: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.status == StageStatus::Waiting(LINE.into()))
+            .collect();
+        assert!(!waits.is_empty());
+        for (index, event) in waits {
+            assert_eq!(event.stage, "restart-completion");
+            assert_eq!(events[index - 1].status, StageStatus::Started);
+            assert_eq!(events[index - 1].target, event.target);
+            assert!(matches!(events[index + 1].status, StageStatus::Ok(_)));
+            assert_eq!(events[index + 1].target, event.target);
+        }
     }
 
     #[test]

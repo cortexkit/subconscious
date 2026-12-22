@@ -52,6 +52,7 @@ mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;
+mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]

@@ -2802,7 +2802,8 @@ mod unix {
             let unrecorded_fence = unrecorded_fence.map(|row| {
                 let budget = registered
                     .as_ref()
-                    .map_or(self.drain_timeout, |entry| entry.runtime.drain_timeout);
+                    .map_or(self.drain_limit, |entry| entry.runtime.drain_limit)
+                    .resolve(false);
                 (
                     row.child.pid,
                     self.child_roster.hold_unrecorded_fence(row, budget),

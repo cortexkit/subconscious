@@ -328,7 +328,7 @@ pub(super) async fn budgeted_restart_child(
             &runtime.terminal_ring,
             &runtime.spawn_events,
             child,
-            runtime.drain_timeout,
+            runtime.plain_drain_timeout(),
             ModuleState::Failed,
             Some(true),
             &runtime.failure_context(true),
@@ -366,13 +366,14 @@ pub(super) async fn budgeted_restart_child(
         "automatic module restart"
     );
 
-    let stop_notice = begin_forwarding_drain_if_configured(
+    let stop_notice = begin_forwarding_drain_with_limit(
         spec,
         runtime,
         registry,
         snapshot,
         Some(true),
         RouteCloseReason::Restart,
+        runtime.drain_limit.without_accepting_default(),
     )
     .await?;
     if stop_notice == StopNotice::DaemonShutdown {
@@ -388,7 +389,7 @@ pub(super) async fn budgeted_restart_child(
         &runtime.terminal_ring,
         &runtime.spawn_events,
         child,
-        runtime.drain_timeout,
+        runtime.plain_drain_timeout(),
         ModuleState::Restarting,
         Some(true),
         &runtime.failure_context(true),

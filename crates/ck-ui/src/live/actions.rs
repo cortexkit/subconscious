@@ -10,7 +10,41 @@ use super::{action_progress, LiveProcess, State};
 use crate::model::{ActionKind, ActionPhase};
 use crate::time::Timestamp;
 
+/// How long an action is followed, not counting the time the daemon reports
+/// the module as draining.
 pub const ACTION_WATCH: Duration = Duration::from_secs(120);
+
+/// How much longer than its own limit a drain may still be reported: 5 s for
+/// requests in flight and 30 s for the process to exit.
+const AFTER_DRAIN: Duration = Duration::from_secs(35);
+
+/// When following an action ends. A drain can take minutes when the module
+/// finishes its work first, so the watch starts again for as long as the
+/// daemon reports one.
+struct WatchEnd {
+    started: tokio::time::Instant,
+    longest_drain: Duration,
+    at: tokio::time::Instant,
+}
+
+impl WatchEnd {
+    fn new(now: tokio::time::Instant, drain_ms: u64) -> Self {
+        Self {
+            started: now,
+            longest_drain: Duration::from_millis(drain_ms),
+            at: now + ACTION_WATCH,
+        }
+    }
+
+    /// The daemon ends every drain by itself, after at most the limit for the
+    /// drain and the limit again for the exit. The bound only keeps a daemon
+    /// that never does from holding the watch for ever.
+    fn still_draining(&mut self, now: tokio::time::Instant) {
+        let bound =
+            self.started + self.longest_drain.saturating_mul(2) + AFTER_DRAIN + ACTION_WATCH;
+        self.at = self.at.max((now + ACTION_WATCH).min(bound));
+    }
+}
 
 pub struct Reading {
     pub state: State,
@@ -313,7 +347,10 @@ pub async fn run_action<S: ActionSource>(
         },
         watch.initial_line(),
     );
-    let deadline = tokio::time::Instant::now() + ACTION_WATCH;
+    let end = std::sync::Mutex::new(WatchEnd::new(
+        tokio::time::Instant::now(),
+        drain_timeout_ms.unwrap_or(initial.budget_ms),
+    ));
     let mut stopped = false;
     let mut starting_pid = None;
     let mut last_drain = watch.initial_line();
@@ -333,6 +370,11 @@ pub async fn run_action<S: ActionSource>(
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             }
             let reading = source.read().await?;
+            if roster_state(&reading.state, module) == Some("draining") {
+                end.lock()
+                    .expect("watch end lock poisoned")
+                    .still_draining(tokio::time::Instant::now());
+            }
             let (phase, line, done) = watch.progress(&reading, Timestamp::system_now(), strict);
             match phase {
                 ActionPhase::Stopped if !stopped => {
@@ -366,8 +408,27 @@ pub async fn run_action<S: ActionSource>(
             }
         }
     };
-    match tokio::time::timeout_at(deadline, following).await {
-        Ok(result) => result,
-        Err(_) => Ok(watch.deadline(Timestamp::system_now())),
-    }
+    let finished = {
+        tokio::pin!(following);
+        loop {
+            let at = end.lock().expect("watch end lock poisoned").at;
+            match tokio::time::timeout_at(at, &mut following).await {
+                Ok(result) => break Some(result),
+                Err(_) if end.lock().expect("watch end lock poisoned").at > at => {}
+                Err(_) => break None,
+            }
+        }
+    };
+    finished.unwrap_or_else(|| Ok(watch.deadline(Timestamp::system_now())))
+}
+
+/// The module's state in the daemon's list, such as "running" or "draining".
+fn roster_state<'a>(state: &'a State, module: &str) -> Option<&'a str> {
+    state
+        .roster
+        .value
+        .iter()
+        .flatten()
+        .find(|entry| entry.module_id == module)
+        .map(|entry| entry.state.as_str())
 }

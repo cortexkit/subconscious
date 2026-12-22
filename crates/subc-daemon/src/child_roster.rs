@@ -53,7 +53,7 @@ pub(crate) struct RosterEntry {
     resume_token_sha256: Option<String>,
     /// The module's resolved drain budget, shared with its supervisor so a
     /// configuration rescan that changes it is seen at shutdown.
-    drain_budget: Arc<Mutex<Duration>>,
+    drain_limit: Arc<Mutex<crate::supervise::DrainLimit>>,
     #[cfg(all(test, unix))]
     shutdown_signals: Option<tokio::sync::mpsc::UnboundedSender<ShutdownSignal>>,
 }
@@ -448,23 +448,12 @@ impl RosterInner {
 /// Shared by every clone of one `Supervisor` and every module task it starts.
 /// A module task's copy also carries that module's drain budget, which every
 /// process it spawns is admitted with.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ChildRoster {
     inner: Arc<RosterInner>,
-    drain_budget: Arc<Mutex<Duration>>,
+    drain_limit: Arc<Mutex<crate::supervise::DrainLimit>>,
     pub(crate) containment: crate::supervise::containment::Slot,
     pub(crate) counters: crate::observability::DaemonCounters,
-}
-
-impl Default for ChildRoster {
-    fn default() -> Self {
-        Self {
-            inner: Arc::default(),
-            drain_budget: Arc::new(Mutex::new(crate::supervise::DEFAULT_DRAIN_TIMEOUT)),
-            containment: Arc::default(),
-            counters: crate::observability::DaemonCounters::default(),
-        }
-    }
 }
 
 /// A cached diagnostic view of containment; it does not own the resource.
@@ -946,10 +935,10 @@ impl ChildRoster {
             .unwrap_or_else(|| Err("no privacy trampoline configured".to_string()))
     }
     /// The same roster, admitting children under one module's drain budget.
-    pub(crate) fn for_module(&self, drain_budget: Arc<Mutex<Duration>>) -> Self {
+    pub(crate) fn for_module(&self, drain_limit: Arc<Mutex<crate::supervise::DrainLimit>>) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-            drain_budget,
+            drain_limit,
             containment: Arc::default(),
             counters: self.counters.clone(),
         }
@@ -1355,7 +1344,7 @@ impl ChildRoster {
                 start_time,
                 recorded,
                 resume_token_sha256: None,
-                drain_budget: Arc::clone(&self.drain_budget),
+                drain_limit: Arc::clone(&self.drain_limit),
                 #[cfg(all(test, unix))]
                 shutdown_signals: None,
             },
@@ -1428,7 +1417,7 @@ impl ChildRoster {
                     start_time: child.start_time,
                     recorded: identity,
                     resume_token_sha256: recorded.resume_token_sha256,
-                    drain_budget: Arc::clone(&self.drain_budget),
+                    drain_limit: Arc::clone(&self.drain_limit),
                     #[cfg(all(test, unix))]
                     shutdown_signals: None,
                 },
@@ -1496,7 +1485,7 @@ impl ChildRoster {
                         cgroup_placement: None,
                     },
                     resume_token_sha256: None,
-                    drain_budget: Arc::clone(&self.drain_budget),
+                    drain_limit: Arc::clone(&self.drain_limit),
                     #[cfg(all(test, unix))]
                     shutdown_signals: None,
                 },
@@ -2287,7 +2276,9 @@ mod unix_shutdown {
     }
 
     fn budget(entry: &RosterEntry, cap: Duration) -> Duration {
-        (*lock(&entry.drain_budget)).min(cap)
+        // The child is ending, not finishing long work, so the longer limit of
+        // an accepting drain never applies here.
+        lock(&entry.drain_limit).resolve(false).min(cap)
     }
 
     fn shutdown_signal(

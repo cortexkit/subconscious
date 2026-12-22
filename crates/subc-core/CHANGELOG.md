@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.15
+
+- `ck upgrade` and `ck setup` let a module finish the work it's doing before they restart it. Before, `ck upgrade` cut that work after 30 seconds, even when you had set a longer limit. When a module needs more than a few seconds, they say so once, for example "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes." The time for the new version to start is counted only after that.
+- `ck module restart` in a terminal follows a restart to its end, also when the module works for several minutes first. Before, it gave up after two minutes.
+
 ## 0.25.14
 
 - When Alfonso Setup can't download or place CortexKit, it says in plain words what happened and whether trying again can help. Each case has its own code in the setup stream, and the technical explanation stands apart in `detail`, without URL query strings or user names.

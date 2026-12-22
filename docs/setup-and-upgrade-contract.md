@@ -839,16 +839,21 @@ Restart semantics are target-specific:
 - Supervised modules, including CortexKit setup's `subc-mcp`, restart through
   `supervisor.restart`, with initiation
   acknowledgement and completion polling; their clients absorb the transition
-  through retry patience. A module absent from the supervisor roster keeps its
+  through retry patience. The restart names no drain limit, so the module's own
+  applies: 30 seconds by default, or 10 minutes for a module that declares
+  `accepting-drain/v1` and finishes its running work first. When such a module
+  takes longer than 5 seconds, setup and upgrade say so once, for example "Model
+  Runner finishes the work it's doing before it restarts. This can take up to 10
+  minutes." Setup's stream carries that sentence as an ordinary `notice`. A module absent from the supervisor roster keeps its
   binary upgrade and post-verification, but reports that its restart was omitted.
   Upgrade does not add a separate process-start path for unsupervised modules.
   The `ck-bus` target upgrades after the daemon and restarts as `ckbus` when
   supervised.
 - Completion polling waits up to 180 seconds for a restarted target to be live
-  and healthy: the drain may spend its full 30 seconds whenever a consumer holds
-  a route open, and a module's own startup follows it (`aft` reports healthy
-  only after warming its roots, which has taken over a minute on a loaded
-  host). A budget equal to the drain alone refused restarts that succeeded
+  and healthy. For a module, the 180 seconds start again for as long as the
+  daemon reports its old process as `draining`, so the drain doesn't use up the
+  time for the module's own startup (`aft` reports healthy only after warming
+  its roots, which has taken over a minute on a loaded host). A budget equal to the drain alone refused restarts that succeeded
   seconds later.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure

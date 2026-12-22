@@ -26,7 +26,7 @@ use super::*;
 use crate::{
     daemon_config::{ActivityConfig, ConfiguredModule, DaemonConfig},
     router::{RouteCtx, RouterError},
-    supervise::{ModuleSpec, SupervisedModule},
+    supervise::{DrainLimit, ModuleSpec, SupervisedModule},
     Frame, HealthConfig,
 };
 
@@ -88,18 +88,17 @@ pub(super) struct CurrentModule {
     spec: ModuleSpec,
     health: HealthConfig,
     enabled: bool,
-    drain_timeout: Duration,
-    staged_drain_timeout: Option<Duration>,
+    drain_limit: DrainLimit,
+    staged_drain_limit: Option<DrainLimit>,
 }
 
 impl CurrentModule {
-    fn drain_changed(&self, next: Duration) -> bool {
+    fn drain_changed(&self, next: DrainLimit) -> bool {
         // A swap can acknowledge an update before replaying it. Comparing
-        // the last staged budget too lets a later rescan undo that update.
-        self.drain_timeout != next
-            || self
-                .staged_drain_timeout
-                .is_some_and(|staged| staged != next)
+        // the last staged limit too lets a later rescan undo that update.
+        // Setting a limit to the value a default already gives is a change:
+        // only a limit that is not set follows the default for the drain.
+        self.drain_limit != next || self.staged_drain_limit.is_some_and(|staged| staged != next)
     }
 }
 
@@ -148,7 +147,8 @@ pub(super) fn entry_pending_fields(
     current: &ConfiguredModule,
     next: &ConfiguredModule,
     applies_configuration: bool,
-    default_drain_timeout: Duration,
+    default_drain_limit: DrainLimit,
+    accepting: bool,
 ) -> Vec<subc_control::SupervisorPendingField> {
     use subc_control::{PendingModuleApply as Apply, SupervisorPendingField};
     let mut fields = Vec::new();
@@ -200,17 +200,16 @@ pub(super) fn entry_pending_fields(
     }
     if !applies_configuration {
         fields.extend(pending_drain_timeout(
-            configured_drain_timeout(current, default_drain_timeout),
-            configured_drain_timeout(next, default_drain_timeout),
+            configured_drain_limit(current, default_drain_limit),
+            configured_drain_limit(next, default_drain_limit),
+            accepting,
         ));
     }
     fields
 }
 
-pub(super) fn configured_drain_timeout(entry: &ConfiguredModule, default: Duration) -> Duration {
-    entry
-        .drain_timeout_ms
-        .map_or(default, Duration::from_millis)
+pub(super) fn configured_drain_limit(entry: &ConfiguredModule, default: DrainLimit) -> DrainLimit {
+    DrainLimit::from_ms(entry.drain_timeout_ms).or(default)
 }
 
 pub(super) fn live_change(
@@ -232,13 +231,16 @@ pub(super) fn live_change(
 }
 
 fn pending_drain_timeout(
-    effective: Duration,
-    configured: Duration,
+    effective: DrainLimit,
+    configured: DrainLimit,
+    accepting: bool,
 ) -> Option<subc_control::SupervisorPendingField> {
     (effective != configured).then(|| subc_control::SupervisorPendingField {
         field: "drain_timeout_ms".to_owned(),
         applies: subc_control::PendingModuleApply::WithNextLaunchOrHealthChange,
-        value: Some(serde_json::json!(duration_ms(configured))),
+        value: Some(serde_json::json!(duration_ms(
+            configured.resolve(accepting)
+        ))),
     })
 }
 
@@ -254,6 +256,19 @@ impl ControlHandler {
             // no registration channel; use their approved metadata instead.
             _ => configured,
         }
+    }
+
+    /// Whether a restart of `module_id` would be an accepting drain, as far as
+    /// its current registration tells.
+    fn accepts_during_drain(&self, module_id: &str) -> Result<bool, String> {
+        self.registry
+            .get_module(module_id)
+            .map(|registration| {
+                registration
+                    .as_ref()
+                    .is_some_and(crate::supervise::declares_accepting_drain)
+            })
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn pending_module_fields(
@@ -286,12 +301,9 @@ impl ControlHandler {
         let Some(next) = proposed.cloned().or(recorded) else {
             return Ok(Vec::new());
         };
-        let default_drain_timeout = self
-            .rescan
-            .as_ref()
-            .map_or(crate::supervise::DEFAULT_DRAIN_TIMEOUT, |context| {
-                context.supervisor.default_drain_timeout()
-            });
+        let default_drain_limit = self.rescan.as_ref().map_or(DrainLimit::NotSet, |context| {
+            context.supervisor.default_drain_limit()
+        });
         let status = module.status().map_err(|e| e.to_string())?;
         let mut current = next.clone();
         current.register_timeout = module
@@ -303,7 +315,7 @@ impl ControlHandler {
             backoff: status.restart_backoff,
             max_backoff: status.restart_max_backoff,
         };
-        current.drain_timeout_ms = Some(status.drain_timeout.as_millis() as u64);
+        current.drain_timeout_ms = module.drain_limit().map_err(|e| e.to_string())?.as_ms();
         current.route_bind_relay_timeout_ms =
             Some(self.route_bind_relay_timeout_for(id).as_millis() as u64);
         current.registration_channel =
@@ -312,7 +324,8 @@ impl ControlHandler {
             &current,
             &next,
             applies_configuration,
-            default_drain_timeout,
+            default_drain_limit,
+            self.accepts_during_drain(id)?,
         );
         // The caller passes the publication it already read for the whole
         // list, so a status of many modules reads it once. With no settings
@@ -684,8 +697,8 @@ impl ControlHandler {
         modules: Vec<ConfiguredModule>,
         candidate: &str,
     ) -> Result<SupervisorRescanResult, String> {
-        let default_drain_timeout = context.supervisor.default_drain_timeout();
-        let plan = self.plan_rescan(modules, default_drain_timeout)?;
+        let default_drain_limit = context.supervisor.default_drain_limit();
+        let plan = self.plan_rescan(modules, default_drain_limit)?;
         let mut result = plan.preview_result();
         let module_ids = plan
             .current
@@ -716,10 +729,8 @@ impl ControlHandler {
                     let changed = changed_parts(
                         &current.spec,
                         &current.health,
-                        current.drain_changed(configured_drain_timeout(
-                            configured,
-                            default_drain_timeout,
-                        )),
+                        current
+                            .drain_changed(configured_drain_limit(configured, default_drain_limit)),
                         configured,
                     );
                     // A rescan stores new launch inputs without touching the
@@ -752,12 +763,17 @@ impl ControlHandler {
                     // A rescan that changes the entry also installs its drain
                     // budget before anything drains; otherwise the module
                     // keeps the budget it runs with now.
-                    entry.drain_timeout_ms = Some(match configured {
+                    let limit = match configured {
                         Some(configured) if plan.configuration_changes.contains(module_id) => {
-                            duration_ms(configured_drain_timeout(configured, default_drain_timeout))
+                            configured_drain_limit(configured, default_drain_limit)
                         }
-                        _ => duration_ms(status.drain_timeout),
-                    });
+                        _ => current.drain_limit,
+                    };
+                    // A stop closes admission at once, so only a restart can
+                    // get the longer limit of an accepting drain.
+                    let accepting = entry.action == RescanModuleActionKind::Restart
+                        && self.accepts_during_drain(module_id)?;
+                    entry.drain_timeout_ms = Some(duration_ms(limit.resolve(accepting)));
                     let metrics = status
                         .health
                         .metrics
@@ -1144,7 +1160,7 @@ impl ControlHandler {
                 config_gate::preview_approved_daemon(
                     approved,
                     &modules,
-                    context.supervisor.default_drain_timeout(),
+                    context.supervisor.default_drain_limit(),
                 ),
                 Vec::new(),
             )),
@@ -1203,9 +1219,9 @@ impl ControlHandler {
     fn plan_rescan(
         &self,
         configured_modules: Vec<crate::daemon_config::ConfiguredModule>,
-        default_drain_timeout: Duration,
+        default_drain_limit: DrainLimit,
     ) -> Result<RescanPlan, String> {
-        let staged_drain_timeouts = self.rescan.as_ref().map(|context| {
+        let staged_drain_limits = self.rescan.as_ref().map(|context| {
             context
                 .module_entries
                 .lock()
@@ -1215,7 +1231,7 @@ impl ControlHandler {
                 .map(|(id, entry)| {
                     (
                         id.clone(),
-                        configured_drain_timeout(entry, default_drain_timeout),
+                        configured_drain_limit(entry, default_drain_limit),
                     )
                 })
                 .collect::<BTreeMap<_, _>>()
@@ -1234,10 +1250,16 @@ impl ControlHandler {
                     module.module_id()
                 )
             })?;
-            let staged_drain_timeout = staged_drain_timeouts
+            let staged_drain_limit = staged_drain_limits
                 .as_ref()
-                .and_then(|timeouts| timeouts.get(module.module_id()))
+                .and_then(|limits| limits.get(module.module_id()))
                 .copied();
+            let drain_limit = module.drain_limit().map_err(|err| {
+                format!(
+                    "failed to read the drain limit for module_id '{}': {err}",
+                    module.module_id()
+                )
+            })?;
             current.insert(
                 module.module_id().to_string(),
                 CurrentModule {
@@ -1245,8 +1267,8 @@ impl ControlHandler {
                     spec,
                     health,
                     enabled: status.enabled,
-                    drain_timeout: status.drain_timeout,
-                    staged_drain_timeout,
+                    drain_limit,
+                    staged_drain_limit,
                 },
             );
         }
@@ -1284,8 +1306,10 @@ impl ControlHandler {
             // accidentally become a live-only policy change. Health is stored
             // separately and applies live without replacing the process.
             let launch_changed = current.spec != configured_module.module_spec();
-            let drain_timeout = configured_drain_timeout(configured_module, default_drain_timeout);
-            let drain_changed = current.drain_changed(drain_timeout);
+            let drain_changed = current.drain_changed(configured_drain_limit(
+                configured_module,
+                default_drain_limit,
+            ));
             let health_changed = current.health != configured_module.health;
             let configuration_changed = launch_changed || health_changed || drain_changed;
             let pending = self.pending_module_fields(
@@ -1376,8 +1400,8 @@ impl ControlHandler {
         preview: bool,
         requester: Principal,
     ) -> Result<(SupervisorRescanResult, Vec<String>), String> {
-        let default_drain_timeout = supervisor.default_drain_timeout();
-        let plan = self.plan_rescan(configured_modules, default_drain_timeout)?;
+        let default_drain_limit = supervisor.default_drain_limit();
+        let plan = self.plan_rescan(configured_modules, default_drain_limit)?;
 
         // Everything above this point is pure computation over two snapshots.
         // Everything below MUTATES. The preview returns here so the boundary is a
@@ -1496,12 +1520,11 @@ impl ControlHandler {
                             "failed to update module_id '{module_id}' configuration during rescan: {err}"
                         )
                     })?;
-                let effective = module
-                    .status()
-                    .map_err(|err| err.to_string())?
-                    .drain_timeout;
-                let configured = configured_drain_timeout(configured_module, default_drain_timeout);
-                if let Some(mut field) = pending_drain_timeout(effective, configured) {
+                let effective = module.drain_limit().map_err(|err| err.to_string())?;
+                let configured = configured_drain_limit(configured_module, default_drain_limit);
+                // The value is not reported here, so which default it would
+                // show does not matter.
+                if let Some(mut field) = pending_drain_timeout(effective, configured, false) {
                     field.value = None;
                     if let Some(pending) = changed_pending
                         .iter_mut()

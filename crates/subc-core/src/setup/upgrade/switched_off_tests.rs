@@ -275,10 +275,7 @@ fn switched_off_crashed_module_still_restarts_and_rolls_back_on_failure() {
     fixture.backend.create_rollback_copy(target).unwrap();
     fixture.backend.replace_destination(target).unwrap();
     fixture.backend.warm_execute(target).unwrap();
-    fixture
-        .backend
-        .initiate_module_restart(target, Duration::from_secs(30))
-        .unwrap_err();
+    fixture.backend.initiate_module_restart(target).unwrap_err();
     assert!(!fixture.backend.module_left_stopped(target));
     assert!(fixture.root.join("restart-aft").exists());
     fixture.backend.rollback(target).unwrap();
@@ -340,10 +337,7 @@ fn switched_off_module_fails_verification_when_its_new_program_was_changed() {
     let target = fixture.aft;
     fixture.backend.create_rollback_copy(target).unwrap();
     fixture.backend.replace_destination(target).unwrap();
-    fixture
-        .backend
-        .initiate_module_restart(target, Duration::from_secs(30))
-        .unwrap();
+    fixture.backend.initiate_module_restart(target).unwrap();
     assert!(fixture.backend.module_left_stopped(target));
     // Nothing starts this program now, so only its digest can show the change.
     write_executable(

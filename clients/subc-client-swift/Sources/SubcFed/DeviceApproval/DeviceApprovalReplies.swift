@@ -1,6 +1,20 @@
 import Foundation
 
+/// A refusal by the account service.
+///
+/// What the app may conclude from some codes:
+/// - `revoked` and `device_token_expired` are about the token, not the device. Renew
+///   the token and let that answer decide. Only the renewal's `device_removed` means
+///   that this device is no longer in the account.
+/// - `removal_conflict` for a removal means that it's already stored. Sending the same
+///   request again finishes it. Never show it as "not removed".
+/// - `enrollment_conflict` means that another device decided the card in the meantime.
+/// - `merge_already_committed` also comes when the merge was cancelled, so it doesn't
+///   say that the accounts are merged.
 public struct DeviceApprovalServerRefusal: Equatable, Sendable {
+    /// Every route that sends the device's token can answer these.
+    private static let deviceToken: Set<String> = ["auth_failed", "revoked", "device_token_expired"]
+
     public let code: DeviceApprovalError.Code
     public let statusCode: Int
     public let retryAfterSeconds: UInt64?
@@ -31,6 +45,7 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
         case .register: add(409, "phone_action_key_conflict")
         }
         if [.approve, .cancel, .removalAuthorize, .removalCancel, .mergeCancel, .register].contains(route) {
+            add(401, "revoked", "device_token_expired")
             add(403, "device_pending", "device_approval_required")
         }
         if route == .collect && !challenge { add(403, "device_pending"); add(503, "activation_pending") }
@@ -45,7 +60,11 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
     static func decodeRead(_ json: Data, statusCode: Int, route: DeviceApprovalReadRoute) throws -> Self {
         var codes: [Int: Set<String>] = [400: ["invalid_request"], 413: ["payload_too_large"], 429: ["rate_limited"],
             401: ["auth_failed"], 403: ["account_not_active"], 503: ["approval_unavailable"]]
-        if route != .enrollmentStatus { codes[403, default: []].formUnion(["device_pending", "device_approval_required"]) }
+        // A device that waits for its approval has an enrollment token and no device token.
+        if route != .enrollmentStatus {
+            codes[401] = deviceToken
+            codes[403, default: []].formUnion(["device_pending", "device_approval_required"])
+        }
         if route == .enrollmentStatus { codes[404] = ["enrollment_not_found"] }
         if route == .mergeStatus { codes[404] = ["merge_not_found"] }
         return try decode(json, statusCode: statusCode, allowed: codes)
@@ -56,7 +75,7 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
     /// list names no id, so it has no `merge_not_found`.
     static func decodeMergeList(_ json: Data, statusCode: Int) throws -> Self {
         let codes: [Int: Set<String>] = [400: ["invalid_request"], 413: ["payload_too_large"], 429: ["rate_limited"],
-            401: ["auth_failed"], 403: ["account_not_active", "device_pending", "device_approval_required"],
+            401: deviceToken, 403: ["account_not_active", "device_pending", "device_approval_required"],
             503: ["approval_unavailable"]]
         return try decode(json, statusCode: statusCode, allowed: codes)
     }
@@ -67,7 +86,13 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
         }
         let object = try ApprovalJSONObject(json: json)
         let retryable = statusCode == 429 || statusCode == 503
-        try object.exact(retryable ? ["error", "retry_after_s"] : ["error"])
+        // The service adds a text for people to some refusals. It never changes the meaning.
+        var members = retryable ? ["error", "retry_after_s"] : ["error"]
+        if object.values["message"] != nil {
+            _ = try object.string("message")
+            members.append("message")
+        }
+        try object.exact(members)
         let code = try object.string("error")
         try approvalRequire(allowed[statusCode]?.contains(code) == true, "error")
         return Self(code: .init(rawValue: code), statusCode: statusCode,

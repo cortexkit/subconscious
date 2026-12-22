@@ -175,15 +175,17 @@ impl ClaustrumRoute {
     }
 }
 
-/// `target_unavailable` and `module_warming` clear on their own and are retried on the
-/// sentinel period; `module_no_protocol` and anything else unnamed are terminal.
+/// `target_unavailable`, `module_warming` and `module_reloading` clear on their own and
+/// are retried on the sentinel period. The daemon answers `module_reloading` only for a
+/// request it did not deliver, for example while it is being upgraded in place.
+/// `module_no_protocol` and anything else unnamed are terminal.
 fn classify_call_error(error: CallError) -> VaultError {
     let code = error
         .route_open_refusal()
         .map(|body| body.code.clone())
         .or_else(|| error.code().map(str::to_string));
     let retry = match code.as_deref() {
-        Some("target_unavailable" | "module_warming") => Retry::Retryable,
+        Some("target_unavailable" | "module_warming" | "module_reloading") => Retry::Retryable,
         Some(_) => Retry::Terminal,
         None if matches!(error, CallError::NotSent(_)) => Retry::Retryable,
         None => Retry::Terminal,
@@ -226,5 +228,26 @@ impl VaultSigning for ClaustrumRoute {
         let reply = self.call(wire::public_key_request(credential_id)).await?;
         wire::parse_public_key_reply(&reply)
             .map_err(|error| VaultError::from_reply(credential_id, error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subc_protocol::ErrorBody;
+
+    #[test]
+    fn a_request_the_daemon_did_not_deliver_is_retryable() {
+        for (code, retry) in [
+            ("module_reloading", Retry::Retryable),
+            ("target_unavailable", Retry::Retryable),
+            ("module_no_protocol", Retry::Terminal),
+        ] {
+            let error = classify_call_error(CallError::Module(ErrorBody::new(code, "refused")));
+            assert!(
+                matches!(error, VaultError::Route { retry: found, .. } if found == retry),
+                "{code}: {error}"
+            );
+        }
     }
 }

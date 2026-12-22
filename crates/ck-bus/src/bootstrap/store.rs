@@ -100,8 +100,15 @@ impl Store {
     }
 
     pub fn read_account(&self) -> AccountFile {
+        self.read_account_with(|path| fs::read(path))
+    }
+
+    pub(crate) fn read_account_with(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    ) -> AccountFile {
         let path = self.account_path();
-        let value = match read_json(&path) {
+        let value = match read_json_with(&path, read) {
             Ok(None) => return AccountFile::Absent,
             Ok(Some(value)) => value,
             Err(reason) => return AccountFile::Damaged { path, reason },
@@ -130,8 +137,15 @@ impl Store {
     /// The federation account's record. Damage is handled as for `account.json`: named,
     /// never repaired by a rewrite.
     pub fn read_federation_account(&self) -> AccountFile {
+        self.read_federation_account_with(|path| fs::read(path))
+    }
+
+    pub(crate) fn read_federation_account_with(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    ) -> AccountFile {
         let path = self.federation_account_path();
-        let value = match read_json(&path) {
+        let value = match read_json_with(&path, read) {
             Ok(None) => return AccountFile::Absent,
             Ok(Some(value)) => value,
             Err(reason) => return AccountFile::Damaged { path, reason },
@@ -177,8 +191,15 @@ impl Store {
     }
 
     pub fn read_own_users(&self) -> OwnUsersFile {
+        self.read_own_users_with(|path| fs::read(path))
+    }
+
+    pub(crate) fn read_own_users_with(
+        &self,
+        read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    ) -> OwnUsersFile {
         let path = self.own_users_path();
-        let value = match read_json(&path) {
+        let value = match read_json_with(&path, read) {
             Ok(None) => return OwnUsersFile::Absent,
             Ok(Some(value)) => value,
             Err(reason) => return OwnUsersFile::Damaged { path, reason },
@@ -259,7 +280,14 @@ fn parse_record(value: &Value, prefix: &str) -> Result<AccountRecord, String> {
 
 /// `Ok(None)` for a missing file; `Err` names why a present file is damaged.
 pub(crate) fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    let bytes = match fs::read(path) {
+    read_json_with(path, |path| fs::read(path))
+}
+
+pub(crate) fn read_json_with(
+    path: &Path,
+    read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Option<Value>, String> {
+    let bytes = match read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("unreadable: {error}")),

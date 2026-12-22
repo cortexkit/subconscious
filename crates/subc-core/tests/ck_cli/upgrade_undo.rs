@@ -859,7 +859,11 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
     for native in [true, false] {
         let fixture = UpgradeFixture::new("doctor-undo");
         let root = install_root(&fixture);
-        SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
+        SetupFixture::write_runtime_definition_to(
+            &new_runtime_definition(&fixture.home, &root),
+            &root,
+            false,
+        );
         let root = root.canonicalize().unwrap();
         let target = root.join("bin/added-companion");
         fs::write(&target, b"new companion").unwrap();

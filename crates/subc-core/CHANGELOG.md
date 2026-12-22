@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.8
+
+- `ck quota --redact` and rows without an email give each person on a shared ChatGPT Business plan their own label. Before, everyone on one plan had the same one (ck-ui 0.9.41).
+- On macOS, `ck setup` and `ck upgrade` no longer add certificates to your login keychain when they check the service app. Before, that step failed over SSH, where the login keychain is locked.
+- On Windows, new installations keep the service's scheduled-task file in the CortexKit data folder instead of your home folder. Existing installations keep using their original file.
+- On Windows, `ck setup` and `ck upgrade` can install into a folder whose path is longer than 260 characters (subc-os 0.1.75).
+
 ## 0.25.7
 
 - `ck quota` names the pools a provider doesn't measure, such as an enterprise plan's shared allowance, as "quota unknown (included in plan)" or "pay as you go" instead of "no limits reported" (ck-ui 0.9.40). On Windows, a refused app launch logs a process handle it could not close again (subc-os 0.1.74).

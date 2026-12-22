@@ -372,6 +372,30 @@ fn a_participant_may_publish_only_its_own_live_hints() {
 }
 
 #[test]
+fn routing_preferences_are_an_exact_live_hint() {
+    let account = grants::derive_account("box_livefixture").unwrap();
+    let hint = "ck.box_livefixture.live.striatum.preferences_changed.v1";
+    for module in ["striatum", "prefrontal", "magic-context", "runner-one"] {
+        let grant = grants::issued_grant(&account, module, "credential", &[]).unwrap();
+        let allows = |patterns: &std::collections::BTreeSet<String>, name: &str| {
+            patterns.iter().any(|p| subject_matches(p, name))
+        };
+        assert_eq!(allows(grant.publish_allow(), hint), module == "striatum");
+        assert_eq!(
+            allows(grant.subscribe_allow(), hint),
+            matches!(module, "prefrontal" | "magic-context")
+        );
+        for other in [
+            "ck.other.live.striatum.preferences_changed.v1",
+            "ck.box_livefixture.live.striatum.preferences_changed.v2",
+            "ck.box_livefixture.event.striatum.preferences_changed.v1",
+        ] {
+            assert!(!allows(grant.subscribe_allow(), other), "{module}: {other}");
+        }
+    }
+}
+
+#[test]
 fn live_subscriptions_preserve_event_reader_boundaries() {
     let account = grants::derive_account("box_livefixture").unwrap();
     let participant = grants::issued_grant(&account, "runner-one", "credential", &[]).unwrap();
@@ -445,15 +469,19 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
         }
     }
     let durable_subject = "ck.box_livefixture.event.plexus.plugin_access_changed.v1";
-    assert!(cortexkit_bus_naming::event_consumer_specs(&account)
-        .unwrap()
+    let specs = cortexkit_bus_naming::event_consumer_specs(&account).unwrap();
+    let readers = specs
         .iter()
         .filter(|spec| spec.consumer.durable.starts_with("m_prefrontal"))
-        .all(|spec| spec
-            .consumer
-            .filter_subjects
-            .iter()
-            .all(|filter| !subject_matches(filter, durable_subject))));
+        .flat_map(|spec| {
+            spec.consumer
+                .filter_subjects
+                .iter()
+                .map(|filter| (spec.consumer.durable.as_str(), filter.as_str()))
+        })
+        .filter(|(_, filter)| subject_matches(filter, durable_subject))
+        .collect::<Vec<_>>();
+    assert_eq!(readers, [("m_prefrontal", durable_subject)]);
 }
 
 #[test]

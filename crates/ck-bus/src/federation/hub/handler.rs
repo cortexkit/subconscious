@@ -12,7 +12,8 @@ use std::{
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use subc_client_rs::{
-    BindDecision, HandlerOutcome, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle,
+    BindDecision, HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx, ResumeRefused,
+    RouteBindRequest, RouteHandle, ScopeCallError, ScopeSyncReply, UpgradeNotice,
 };
 use subc_protocol::{
     manifest::{
@@ -34,18 +35,11 @@ use crate::federation::leaf::{
     hub::is_hex,
 };
 
-/// Routes are identified by channel and epoch, as in the other areas.
-type RouteKey = (u16, u32);
-
 /// `ckbus.hub_identity_read` refuses with this retryable code while ck-bus can't yet
 /// tell whether it serves a hub certificate (see `HubArea::identity_json`).
 const HUB_IDENTITY_NOT_READY: &str = "not_ready";
 /// The view and record normally load within a second of a start.
 const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
-
-fn route_key(handle: &RouteHandle) -> RouteKey {
-    (handle.channel, handle.epoch)
-}
 
 /// Who opened a route: the daemon's principal and the opener's harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,7 +281,7 @@ pub struct HubHandler<H> {
     inner: H,
     area: Arc<HubArea>,
     leaf: Arc<LeafArea>,
-    callers: Mutex<HashMap<RouteKey, Caller>>,
+    callers: Mutex<HashMap<RouteHandle, Caller>>,
 }
 
 impl<H> HubHandler<H> {
@@ -300,7 +294,7 @@ impl<H> HubHandler<H> {
         }
     }
 
-    fn callers(&self) -> std::sync::MutexGuard<'_, HashMap<RouteKey, Caller>> {
+    fn callers(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, Caller>> {
         self.callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -310,7 +304,7 @@ impl<H> HubHandler<H> {
 #[async_trait]
 impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
-        let caller = self.callers().get(&route_key(&ctx.route_handle())).cloned();
+        let caller = self.callers().get(&ctx.route_handle()).cloned();
         match answer(&self.area, &self.leaf, caller.as_ref(), &ctx, &body).await {
             Some(outcome) => outcome,
             None => self.inner.handle(ctx, body).await,
@@ -321,9 +315,27 @@ impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
         self.inner.on_hello_ack(ack).await;
     }
 
+    /// Drops the callers of routes that ended with the old connection, as issuance does.
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        self.callers().clear();
+        self.inner.check_resume(handle).await
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.inner.on_upgrading(notice).await;
+    }
+
+    async fn on_reconnected(
+        &self,
+        handle: &ModuleHandle,
+        scope_sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        self.inner.on_reconnected(handle, scope_sync).await;
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.callers().insert(
-            route_key(&request.handle),
+            request.handle,
             Caller {
                 principal: request.principal.clone(),
                 harness: request.identity.harness.clone(),
@@ -350,7 +362,7 @@ impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
     }
 
     async fn on_route_gone(&self, handle: &RouteHandle) {
-        self.callers().remove(&route_key(handle));
+        self.callers().remove(handle);
         self.inner.on_route_gone(handle).await;
     }
 }

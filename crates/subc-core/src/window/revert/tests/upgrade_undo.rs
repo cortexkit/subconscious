@@ -396,6 +396,41 @@ fn upgrade_undo_preserves_custom_definition_but_refuses_a_changed_program() {
     }
 }
 
+#[test]
+fn windows_definition_location_committed_upgrade_undo_restores_home_xml() {
+    let mut rig = Rig::new();
+    let root = rig.windows.root();
+    let platform = RuntimePlatform::Windows;
+    let old = rig.work.join("cortexkit-subc-daemon.xml");
+    let default = runtime::runtime_paths(platform, &root.join("bin"), &rig.work);
+    inventory_rows(
+        &rig,
+        &[json!({"kind": "runtime-registration", "path": old})],
+    );
+    let paths = runtime::session_runtime_paths(platform, &root.join("bin"), &rig.work).unwrap();
+    assert_eq!(paths.definition, old);
+
+    let upgraded = runtime::desired_definition_checked(platform, &paths).unwrap();
+    let original = upgraded.replace("<Count>255</Count>", "<Count>10</Count>");
+    assert_ne!(original, upgraded);
+    let step = rig.file(
+        &old,
+        Some(original.as_bytes()),
+        Some(upgraded.as_bytes()),
+        None,
+        None,
+    );
+    update(&rig, vec![journaled(step, ChangeState::Done)]);
+    rig.env.platform.set(Some(platform));
+    rig.env.real_stack = Some(Stack::with_test_paths(root, platform, paths));
+
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert_eq!(fs::read_to_string(&old).unwrap(), original);
+    assert!(!default.definition.exists());
+    assert!(rig.env.happened("stop/restart"));
+}
+
 fn check_custom_definition(platform: RuntimePlatform) {
     for tamper in [false, true] {
         let mut rig = Rig::new();

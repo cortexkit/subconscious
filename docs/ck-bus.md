@@ -22,6 +22,21 @@ sentinel reports message-plane health separately from NATS readiness.
 
 An acceptance row may retire its F-PROV fixture only after every gate covering that row is discharged and no row still runs against that fixture; an absent dependency is a named skip or rig failure, never a pass.
 
+## Diagnosing a stopped bus
+
+Run `ck doctor` for the bus's read-only checks. `ck setup` reruns the managed
+local server setup, including `ck-bus install-plan` and `ck-bus install-apply`;
+this can re-create the local server configuration and operator record. The setup
+step that only turns on the server's monitoring port edits an existing
+configuration and cannot re-create it.
+Setup does not replace a present engine just to repair a missing execute bit.
+
+The hub has a separate configuration that ck-bus writes when a computer starts
+hosting it or the hub's keys rotate. A computer can retain hub records after it
+stops hosting, so the doctor check does not use those files to decide whether
+the computer is the current hub. The queue check only reads its SQLite header,
+and skips it when a journal or write-ahead sidecar is present.
+
 ## Live hints
 
 `ck.{acct}.live.<module>.<kind>` is the transient sibling of `event`, for example
@@ -76,6 +91,25 @@ Wildcards return `ckbus_event_probe_wildcard`; malformed subjects or subjects
 outside this box's EVENT namespace return `ckbus_event_probe_subject`. An
 unreadable or not-yet-ready EVENT stream returns `ckbus_event_probe_unavailable`.
 There is no `ck bus` command-line interface; use the management surface directly.
+
+## In-place daemon upgrade
+
+On macOS and Linux, `ck-bus` and both `ck-nats-server` instances keep running through
+`ck daemon upgrade --in-place` ([`module-surface.md`](module-surface.md), "Daemon
+upgrade in place"). The NATS engines, every NATS connection, and every credential, key
+and epoch stay as they are. ck-bus then opens its daemon connections, routes, watches
+and the spawn and activity streams again. A carried module keeps its spawn generation,
+so its census entry stays valid under the new daemon. That daemon refuses
+`spawn_cursor.json`, which names a position in the old daemon's spawn events, so ck-bus
+takes a fresh snapshot and follows the new events from there. The snapshot can lack
+modules the new daemon has not taken over yet. The old daemon's `module.upgrading`
+notice names a deadline by which carried modules must reconnect. Until 10 s after it,
+ck-bus treats a missing module as unknown: it does not revoke the module's credential,
+and refuses its credential requests with the retryable
+`ckbus_spawn_snapshot_unavailable`. An exit event from the new daemon still revokes at
+once. If the resumed daemon names another machine id, ck-bus ends and is started fresh.
+Any other end of the daemon connection, or a missed deadline, stops the wrapper's engine
+and ends ck-bus.
 
 ## Non-goals
 
@@ -384,8 +418,8 @@ never called, and a signing key refuses them by design.
   asserting authorization was served by anything but `claustrum-binary`, or in which
   an arm authenticates to the broker with material the harness signer did not sign
   under a key the harness wrote into the server config.
-- Refusals are classified, not collapsed. `target_unavailable` and `module_warming` are
-  retryable and retried on the sentinel period. `module_no_protocol` is terminal and
+- Refusals are classified, not collapsed. `target_unavailable`, `module_warming` and
+  `module_reloading` are retryable and retried on the sentinel period. `module_no_protocol` is terminal and
   reports health down/`Unavailable` naming the target, without exiting.
 
 Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69`).

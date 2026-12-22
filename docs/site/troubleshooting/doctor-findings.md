@@ -32,6 +32,10 @@ Findings you are likely to see:
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |
 | This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |
+| The Message Bus can't read its saved account, access records, or messages waiting for other computers. | Send a doctor report before changing anything. |
+| The Message Bus Server is missing something it needs to start. | Run `ck setup` to put it back. If doctor says its engine isn't marked as a program, follow the steps it shows instead. |
+| Process Inspector is missing a system tool for recording what a program is doing. | Install the tool shown. |
+| Two sets of MCP Gateway settings are keeping apps from connecting. | Keep the settings you want to use and remove the other set. |
 
 A module's "starting", "restarting" or "finishing work before it stops" is a passing state. Run `ck doctor` again in a minute.
 

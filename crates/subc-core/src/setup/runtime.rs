@@ -61,6 +61,8 @@ pub struct RuntimePaths {
     pub config_store_root: PathBuf,
 }
 
+const WINDOWS_TASK_FILE: &str = "cortexkit-subc-daemon.xml";
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeStatus {
     pub registered: bool,
@@ -313,7 +315,11 @@ pub fn runtime_paths(
             .join("systemd")
             .join("user")
             .join("cortexkit-subc.service"),
-        RuntimePlatform::Windows => user_home.join("cortexkit-subc-daemon.xml"),
+        // Setup passes its data directory's bin folder, including in an isolated home.
+        RuntimePlatform::Windows => binary_home
+            .parent()
+            .unwrap_or(binary_home)
+            .join(WINDOWS_TASK_FILE),
     };
     RuntimePaths {
         definition,
@@ -322,19 +328,102 @@ pub fn runtime_paths(
     }
 }
 
-/// [`runtime_paths`] for this process's session: on Linux the unit goes
-/// where the systemd user manager searches, which honours an absolute
-/// `XDG_CONFIG_HOME`.
+/// Resolve the service definition used by this installation. Linux honors the
+/// user manager's search path; Windows keeps an installation at its recorded path.
 pub fn session_runtime_paths(
     platform: RuntimePlatform,
     binary_home: &Path,
     user_home: &Path,
-) -> RuntimePaths {
+) -> Result<RuntimePaths, String> {
     let mut paths = runtime_paths(platform, binary_home, user_home);
-    if platform == RuntimePlatform::Linux {
-        paths.definition = super::systemd_unit::session_unit_path(user_home);
+    match platform {
+        RuntimePlatform::Linux => {
+            paths.definition = super::systemd_unit::session_unit_path(user_home);
+        }
+        RuntimePlatform::Windows => {
+            let root = binary_home.parent().unwrap_or(binary_home);
+            let inventory = Inventory::load_snapshot(
+                root.join("installer-manifest.json"),
+                &super::model::PlatformObservation::current().to_string(),
+            )?;
+            paths.definition =
+                windows_definition_path(&paths, user_home, &inventory, &mut SystemCommandRunner)?;
+        }
+        RuntimePlatform::Macos => {}
     }
-    paths
+    Ok(paths)
+}
+
+pub(in crate::setup) fn windows_definition_path(
+    paths: &RuntimePaths,
+    user_home: &Path,
+    inventory: &Inventory,
+    runner: &mut impl CommandRunner,
+) -> Result<PathBuf, String> {
+    let new = &paths.definition;
+    let old = user_home.join(WINDOWS_TASK_FILE);
+    if old == *new {
+        return Ok(old);
+    }
+    let registration = |path| inventory.owns_path("runtime-registration", path);
+    let definition = |path: &Path| inventory.entry_for_path("runtime-definition", path);
+    // The registration receipt identifies the XML even when its contents have
+    // been edited. Keep using that path so the existing ownership check can refuse.
+    match (registration(&old), registration(new)) {
+        (true, false) => return Ok(old),
+        (false, true) => return Ok(new.clone()),
+        (false, false) => match (definition(&old), definition(new)) {
+            (Some(_), None) => return Ok(old),
+            (None, Some(_)) => return Ok(new.clone()),
+            (None, None) => {
+                return if windows_task_registered(runner)? {
+                    Ok(old)
+                } else {
+                    Ok(new.clone())
+                };
+            }
+            (Some(_), Some(_)) => {}
+        },
+        (true, true) => {}
+    }
+
+    // Task Scheduler stores the XML, not the filename it was imported from.
+    // Two receipts can be resolved only if exactly one owned file matches it.
+    let refusal = || {
+        format!(
+            "refusal: cannot tell which file defines the CortexKit task: {} or {}; neither file was changed",
+            old.display(),
+            new.display()
+        )
+    };
+    let registered = export_windows_task("\\CortexKit\\", "subc-daemon", runner)
+        .map_err(|error| format!("{}: {error}", refusal()))?;
+    if !registered.success {
+        return Err(refusal());
+    }
+    let user = current_windows_user().map_err(|error| format!("{}: {error}", refusal()))?;
+    let matches = |path: &Path| -> Option<bool> {
+        let row = definition(path)?;
+        use std::io::Read as _;
+        let mut text = String::new();
+        subc_os::open_regular_nofollow(path)
+            .ok()?
+            .read_to_string(&mut text)
+            .ok()?;
+        if !definition_trusted(RuntimePlatform::Windows, paths, row, &text) {
+            return None;
+        }
+        Some(
+            windows_task_difference(&text, &registered.stdout, &[&user])
+                .ok()?
+                .is_none(),
+        )
+    };
+    match (matches(&old), matches(new)) {
+        (Some(true), Some(false)) => Ok(old),
+        (Some(false), Some(true)) => Ok(new.clone()),
+        _ => Err(refusal()),
+    }
 }
 
 /// How long the service manager lets the daemon run after asking it to stop,
@@ -696,23 +785,21 @@ pub fn observe<R: CommandRunner>(
             let result = runner.run("systemctl", &login_start::linux_query_args())?;
             result.success || login_start::linux_state(&result) == login_start::State::Off
         }
-        RuntimePlatform::Windows => {
-            runner
-                .run(
-                    "schtasks.exe",
-                    &[
-                        "/Query".to_string(),
-                        "/TN".to_string(),
-                        platform.identifier().to_string(),
-                    ],
-                )?
-                .success
-        }
+        RuntimePlatform::Windows => windows_task_registered(runner)?,
     };
     Ok(RuntimeStatus {
         registered,
         live: service_live(platform, runner)?,
     })
+}
+
+fn windows_task_registered(runner: &mut impl CommandRunner) -> Result<bool, String> {
+    Ok(runner
+        .run(
+            "schtasks.exe",
+            &["/Query", "/TN", RuntimePlatform::Windows.identifier()].map(str::to_owned),
+        )?
+        .success)
 }
 
 /// Verify registration independently of the login switch when it must be preserved.

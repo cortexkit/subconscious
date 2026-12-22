@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.75"
+version = "0.13.77"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -633,6 +633,8 @@ dependencies = [
  "cortexkit-bus-nats",
  "cortexkit-bus-testkit",
  "cortexkit-bus-trait",
+ "cortexkit-doctor 0.6.1",
+ "cortexkit-doctor-conformance 0.6.1",
  "cortexkit-lease",
  "cortexkit-store-types",
  "cortexkit-test-support",
@@ -650,6 +652,7 @@ dependencies = [
  "subc-core",
  "subc-daemon",
  "subc-jsonc",
+ "subc-os",
  "subc-protocol",
  "subc-transport",
  "syn 2.0.118",
@@ -661,10 +664,12 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.27"
+version = "0.5.28"
 dependencies = [
  "async-trait",
  "ck-inspect",
+ "cortexkit-doctor 0.6.1",
+ "cortexkit-doctor-conformance 0.6.1",
  "cortexkit-store-types",
  "rustc-demangle",
  "rustix",
@@ -707,9 +712,11 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "async-trait",
+ "cortexkit-doctor 0.6.1",
+ "cortexkit-doctor-conformance 0.6.1",
  "cortexkit-store-types",
  "serde",
  "serde_json",
@@ -722,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.40"
+version = "0.9.41"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -877,9 +884,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.26"
+version = "0.5.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "631f20d83f80e477584341b8501f95066d29d1d51758be14d4cd3d9cf69a5c0b"
+checksum = "8edd8032ce57de5d5e6309bd66bd963f607d6cb1b37bced9e6545be1dc60f740"
 
 [[package]]
 name = "cortexkit-bus-nats"
@@ -951,12 +958,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-doctor"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "48e903d5ca98edaf9cfb9a48bdb10e22475a47974495f79d7b9db1922aa6a433"
+dependencies = [
+ "chrono",
+ "cortexkit-log",
+ "cortexkit-store-types",
+ "hmac",
+ "libc",
+ "regex",
+ "ryu-js 0.2.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subc-presence 0.2.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cortexkit-doctor-conformance"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04c0d8a8422a7678870ea36e450e7f1de79fcdc2e6213ecca449ff5cf4870858"
 dependencies = [
- "cortexkit-doctor",
+ "cortexkit-doctor 0.4.0",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cortexkit-doctor-conformance"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d43e60adbdba10023a0553bb7c3b11a62326241297bf390bc894f6ffe899c48"
+dependencies = [
+ "cortexkit-doctor 0.6.1",
  "rustix",
  "sha2",
  "tempfile",
@@ -1507,7 +1547,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1932,7 +1972,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3683,7 +3723,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4198,14 +4238,14 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.7"
+version = "0.25.8"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
  "ck-ui",
- "cortexkit-doctor",
- "cortexkit-doctor-conformance",
+ "cortexkit-doctor 0.4.0",
+ "cortexkit-doctor-conformance 0.4.0",
  "cortexkit-log",
  "cortexkit-paths",
  "cortexkit-release-index",
@@ -4251,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.23"
+version = "0.68.24"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4324,9 +4364,11 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "async-trait",
+ "cortexkit-doctor 0.6.1",
+ "cortexkit-doctor-conformance 0.6.1",
  "cortexkit-log",
  "cortexkit-paths",
  "cortexkit-store-types",
@@ -4349,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4511,7 +4553,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

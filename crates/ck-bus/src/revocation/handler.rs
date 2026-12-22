@@ -29,7 +29,8 @@ use async_trait::async_trait;
 use cortexkit_bus_naming::AccountNames;
 use serde_json::{json, Value};
 use subc_client_rs::{
-    BindDecision, HandlerOutcome, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle,
+    BindDecision, HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx, ResumeRefused,
+    RouteBindRequest, RouteHandle, ScopeCallError, ScopeSyncReply, UpgradeNotice,
 };
 use subc_protocol::{
     manifest::ModuleManifest, session::HealthReport, ModuleHelloAckBody, Principal,
@@ -45,13 +46,6 @@ use crate::{
 
 /// The refusal a credential request gets when the module's census entry cannot be read.
 pub const CENSUS_UNAVAILABLE: &str = "ckbus_census_unavailable";
-
-/// Routes are identified by channel and epoch, as in issuance.
-type RouteKey = (u16, u32);
-
-fn route_key(handle: &RouteHandle) -> RouteKey {
-    (handle.channel, handle.epoch)
-}
 
 /// The revocation area's shared state.
 pub struct Area {
@@ -175,7 +169,7 @@ impl issuance::CensusReplacement for Area {
 pub struct RevocationHandler<H> {
     inner: H,
     area: Arc<Area>,
-    principals: Mutex<HashMap<RouteKey, Option<Principal>>>,
+    principals: Mutex<HashMap<RouteHandle, Option<Principal>>>,
 }
 
 impl<H> RevocationHandler<H> {
@@ -187,7 +181,7 @@ impl<H> RevocationHandler<H> {
         }
     }
 
-    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteKey, Option<Principal>>> {
+    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, Option<Principal>>> {
         self.principals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -223,7 +217,7 @@ impl<H: ModuleHandler> ModuleHandler for RevocationHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let principal = self
             .principals()
-            .get(&route_key(&ctx.route_handle()))
+            .get(&ctx.route_handle())
             .cloned()
             .flatten();
         // Only an attested credential request can issue, and issuance answers every
@@ -266,9 +260,27 @@ impl<H: ModuleHandler> ModuleHandler for RevocationHandler<H> {
         self.inner.on_hello_ack(ack).await;
     }
 
+    /// Drops the callers of routes that ended with the old connection, as issuance does.
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        self.principals().clear();
+        self.inner.check_resume(handle).await
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.inner.on_upgrading(notice).await;
+    }
+
+    async fn on_reconnected(
+        &self,
+        handle: &ModuleHandle,
+        scope_sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        self.inner.on_reconnected(handle, scope_sync).await;
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.principals()
-            .insert(route_key(&request.handle), request.principal.clone());
+            .insert(request.handle, request.principal.clone());
         self.inner.on_bind(request).await
     }
 
@@ -281,7 +293,7 @@ impl<H: ModuleHandler> ModuleHandler for RevocationHandler<H> {
     }
 
     async fn on_route_gone(&self, handle: &RouteHandle) {
-        self.principals().remove(&route_key(handle));
+        self.principals().remove(handle);
         self.inner.on_route_gone(handle).await;
     }
 }

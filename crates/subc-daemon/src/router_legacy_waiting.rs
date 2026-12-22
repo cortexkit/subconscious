@@ -185,17 +185,18 @@ impl ForwardBackend {
         // after reopening the route. That is a wire guarantee documented on
         // `error_codes::MODULE_RELOADING`; do not emit this code for a request
         // that already reached the module's queue.
-        if self
-            .forwarding
-            .endpoint_is_draining(route.module_endpoint)
-            .map_err(RouterError::Forwarding)?
+        if route.flow.draining_for_authority()
+            || self
+                .forwarding
+                .endpoint_is_draining(route.module_endpoint)
+                .map_err(RouterError::Forwarding)?
         {
             return Ok(RouterError::route_error_with_epoch(
                 channel,
                 epoch,
                 corr,
-                "module_reloading",
-                format!("module endpoint for route channel {channel} is reloading"),
+                error_codes::MODULE_RELOADING,
+                format!("route channel {channel} is draining; reopen the route"),
             ));
         }
         Ok(RouterError::backend_with_epoch(

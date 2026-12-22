@@ -494,7 +494,7 @@ pub fn manifest() -> ModuleManifest {
         .icon("activity")
         .expect("inspect icon name is valid")
         .capabilities(Some(CapabilityDeclarations {
-            provides: vec!["flow-scopes/v1".into()],
+            provides: vec!["flow-scopes/v1".into(), "doctor/v1".into()],
             requires: vec![],
             must_never_reach: vec![],
         }))

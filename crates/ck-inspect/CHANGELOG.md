@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.28
+
+- `ck doctor` tells you when Process Inspector's system profiler is missing.
+
 ## 0.5.27
 
 - Build against the control and client 0.52 release lines.

@@ -2123,7 +2123,7 @@ impl ForwardBackend {
                         frame.header.epoch,
                         corr,
                         error_codes::MODULE_RELOADING,
-                        format!("module endpoint for route channel {channel} is reloading"),
+                        format!("route channel {channel} is draining; reopen the route"),
                     ));
                 }
                 RequestAdmission::Stale => {

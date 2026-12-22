@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.75
+
+- On Windows, durable file replacement and moves to new names support ordinary paths beyond `MAX_PATH`, including when the write-through legacy move is used.
+
 ## 0.1.74
 
 - On Windows, the error from `PendingApp::duplicate_to` says when it could not close a process handle it had already copied into the requesting process.

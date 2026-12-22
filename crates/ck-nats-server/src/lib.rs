@@ -11,7 +11,7 @@ use std::{
 use serde_json::{json, Value};
 use subc_client_rs::{
     async_trait, config::ConfigView, ConnectionEnd, HandlerOutcome, HealthReport, HealthStatus,
-    ModuleHandler, RequestCtx, RouteCloseReason,
+    ModuleHandler, RequestCtx, RouteCloseReason, ServeOptions,
 };
 use subc_protocol::{config::ConfigDeclareRequest, manifest::ModuleManifest};
 use tokio::sync::RwLock;
@@ -190,6 +190,11 @@ fn settings_declaration(module_id: &str) -> ConfigDeclareRequest {
 
 fn manifest(module_id: &str) -> ModuleManifest {
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
+        .capabilities(Some(subc_protocol::manifest::CapabilityDeclarations {
+            provides: vec!["doctor/v1".into()],
+            requires: vec![],
+            must_never_reach: vec![],
+        }))
         .registration_channel(true)
         .display_name(Some(display_name(module_id).to_string()))
         .expect("message bus display names are valid")
@@ -219,9 +224,17 @@ pub async fn run(config: PathBuf, executable: PathBuf, connection: PathBuf) -> R
     };
     // Adoption marks the daemon's registration descriptor close-on-exec before
     // any engine process can inherit the module's serving channel.
-    let (_handle, serving) = subc_client_rs::serve_with_handle(&connection, manifest, handler)
+    //
+    // An announced in-place daemon upgrade keeps the engine and its connections: the SDK
+    // reconnects this wrapper, and `bus::follow` redials ck-bus by itself. The serve
+    // future ends, and stops the engine below, for every other end of the connection and
+    // for a reconnect that misses its deadline.
+    let (_handle, serving) = ServeOptions::default()
+        .with_live_upgrade(true)
+        .serve_with_handle(&connection, manifest, handler)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .ok_or("the daemon connection ended before registration")?;
     let (engine, mut running) =
         Engine::spawn(&executable, &config, snapshot, bus.clone(), hub).await?;
     engine_slot

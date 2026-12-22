@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.21
+
+- `ck doctor` tells you if the program that runs the Message Bus Server or Shared Hub is missing or not executable.
+- The NATS engine and its connections keep running when the daemon is upgraded in place
+  on macOS and Linux. The engine still stops when the daemon connection ends for any
+  other reason, or when the wrapper can't reconnect before the daemon's deadline.
+
 ## 0.1.20
 
 - Build against the client 0.52 release line.

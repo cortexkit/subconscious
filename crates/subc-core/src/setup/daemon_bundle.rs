@@ -55,6 +55,34 @@ fn run<R: CommandRunner + ?Sized>(
     Ok(result.stdout)
 }
 
+/// Reads the property list inside a provisioning profile, which Apple ships
+/// as signed CMS data.
+///
+/// `security cms -D` would also store the profile's certificates in the login
+/// keychain. That fails over SSH, where the login keychain is locked, and
+/// leaves certificates behind elsewhere. `openssl` only reads the file. It
+/// checks the signature but not who signed it: `codesign` has already verified
+/// the bundle that seals this file.
+#[cfg(unix)]
+fn decode_profile<R: CommandRunner + ?Sized>(
+    profile: &Path,
+    runner: &mut R,
+) -> Result<String, String> {
+    run(
+        runner,
+        "openssl",
+        &[
+            "smime".into(),
+            "-verify".into(),
+            "-noverify".into(),
+            "-inform".into(),
+            "DER".into(),
+            "-in".into(),
+            profile.to_string_lossy().into_owned(),
+        ],
+    )
+}
+
 /// Checks a daemon bundle's code signature and that its embedded profile
 /// names the daemon's application identifier. The profile is decoded to a
 /// scratch file beside the bundle, with a name no one can have prepared,
@@ -75,16 +103,7 @@ pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
     )
     .map_err(|error| format!("refusal: daemon bundle signature verification failed: {error}"))?;
     let profile = bundle.join("Contents/embedded.provisionprofile");
-    let decoded = run(
-        runner,
-        "security",
-        &[
-            "cms".into(),
-            "-D".into(),
-            "-i".into(),
-            profile.to_string_lossy().into_owned(),
-        ],
-    )?;
+    let decoded = decode_profile(&profile, runner)?;
     // Decode outside the signed bundle: an extra file inside it would
     // invalidate the resource seal we just checked.
     let nonce = std::time::SystemTime::now()
@@ -131,4 +150,62 @@ pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
 pub(super) fn exchange(first: &Path, second: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, first, CWD, second, RenameFlags::EXCHANGE).map_err(std::io::Error::from)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::setup::runtime::SystemCommandRunner;
+
+    #[test]
+    fn the_system_tool_reads_a_signed_profile_and_refuses_a_changed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let plist = "<plist version=\"1.0\"><dict/></plist>\n";
+        fs::write(path("profile.plist"), plist).unwrap();
+        let mut runner = SystemCommandRunner;
+        let mut openssl = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            run(&mut runner, "openssl", &args).unwrap();
+        };
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=test",
+            "-days",
+            "2",
+            "-keyout",
+            &path("key.pem"),
+            "-out",
+            &path("cert.pem"),
+        ]);
+        openssl(&[
+            "smime",
+            "-sign",
+            "-binary",
+            "-nodetach",
+            "-outform",
+            "DER",
+            "-signer",
+            &path("cert.pem"),
+            "-inkey",
+            &path("key.pem"),
+            "-in",
+            &path("profile.plist"),
+            "-out",
+            &path("profile.der"),
+        ]);
+        let profile = dir.path().join("profile.der");
+        assert_eq!(decode_profile(&profile, &mut runner).unwrap(), plist);
+
+        let mut bytes = fs::read(&profile).unwrap();
+        let at = bytes.windows(4).position(|part| part == b"dict").unwrap();
+        bytes[at] = b'D';
+        fs::write(&profile, bytes).unwrap();
+        decode_profile(&profile, &mut runner).unwrap_err();
+    }
 }

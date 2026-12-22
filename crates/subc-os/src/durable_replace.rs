@@ -88,10 +88,15 @@ fn durable_replace_impl(
     }
     #[cfg(windows)]
     {
+        // Use the same spelling for the source handle, the move, and any
+        // inspection after an error. A path rejected here was never moved.
+        let from =
+            windows_rename_path(from).map_err(|error| DurableReplaceError::new(error, false))?;
+        let to = windows_rename_path(to).map_err(|error| DurableReplaceError::new(error, false))?;
         windows_replace_with_operation(
-            from,
-            to,
-            || windows_move(from, to).and_then(|()| after_rename()),
+            &from,
+            &to,
+            || windows_move(&from, &to).and_then(|()| after_rename()),
             windows_path_identity,
         )
     }
@@ -209,6 +214,61 @@ fn windows_wide(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
+fn windows_rename_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+        path::{Component, Prefix},
+    };
+    use windows_sys::Win32::Foundation::MAX_PATH;
+
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"));
+    }
+    for prefix in [br"\\?\", br"\??\", br"\\.\"] {
+        if bytes.starts_with(prefix) {
+            // These are already explicit namespace paths. Do not normalize
+            // them or reinterpret them as ordinary drive or UNC paths.
+            return Ok(path.to_owned());
+        }
+    }
+
+    // Resolve drive-relative paths, separators and dot components the same
+    // way as std's Windows file APIs, without looking up filesystem entries.
+    let absolute = std::path::absolute(path)?;
+    let bytes = absolute.as_os_str().as_encoded_bytes();
+    let ambiguous = || io::Error::new(io::ErrorKind::InvalidInput, "ambiguous Windows rename path");
+    let tail = match (absolute.components().next(), bytes) {
+        (Some(Component::Prefix(prefix)), [_, b':', b'\\', tail @ ..])
+            if matches!(prefix.kind(), Prefix::Disk(_)) =>
+        {
+            tail
+        }
+        (Some(Component::Prefix(prefix)), [b'\\', b'\\', tail @ ..]) if matches!(prefix.kind(), Prefix::UNC(server, share) if !server.is_empty() && !share.is_empty()) => {
+            tail
+        }
+        // In particular, Win32 can turn an ordinary name like NUL into a
+        // device path during normalization. Never prefix that as a file.
+        _ => return Err(ambiguous()),
+    };
+    if absolute.as_os_str().encode_wide().count() < MAX_PATH as usize {
+        return Ok(absolute);
+    }
+    // Extended paths bypass Win32 name normalization. Refuse spellings with
+    // components that could change meaning instead of making them literal.
+    if tail.split(|byte| *byte == b'\\').any(|name| {
+        name.is_empty()
+            || matches!(name.last(), Some(b'.' | b' '))
+            || name.iter().any(|byte| matches!(byte, b'/' | b':' | b'?'))
+    }) {
+        return Err(ambiguous());
+    }
+    let wide = crate::windows_acl::wide(&absolute)?;
+    Ok(OsString::from_wide(&wide[..wide.len() - 1]).into())
+}
+
+#[cfg(windows)]
 #[allow(unsafe_code)]
 fn windows_posix_move(from: &Path, to: &Path) -> io::Result<bool> {
     use std::{
@@ -225,7 +285,7 @@ fn windows_posix_move(from: &Path, to: &Path) -> io::Result<bool> {
             FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
         },
     };
-    let destination = windows_wide(&std::path::absolute(to)?)?;
+    let destination = windows_wide(to)?;
     let name_bytes = (destination.len() - 1) * size_of::<u16>();
     let buffer_bytes =
         offset_of!(FILE_RENAME_INFO, FileName) + destination.len() * size_of::<u16>();
@@ -296,8 +356,8 @@ fn windows_move_file_ex(from: &Path, to: &Path, replace: bool) -> io::Result<()>
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
-    let from = windows_wide(from)?;
-    let to = windows_wide(to)?;
+    let from = windows_wide(&windows_rename_path(from)?)?;
+    let to = windows_wide(&windows_rename_path(to)?)?;
     // SAFETY: Both paths are NUL-terminated and live through the call. There
     // are no borrowed handles. WRITE_THROUGH returns only once the move is
     // flushed; Windows has no directory fsync. Failure is never retried using
@@ -362,6 +422,166 @@ mod tests {
             crate::retained_file_identity(&fs::File::open(&to).unwrap()).unwrap()
         );
     }
+
+    #[cfg(windows)]
+    fn long_windows_files(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::{
+            os::windows::ffi::OsStrExt,
+            path::{Component, Prefix},
+        };
+
+        let root = std::path::absolute(root).unwrap();
+        assert!(
+            matches!(root.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_)))
+        );
+        let prefix_len = root.as_os_str().encode_wide().count() + 1;
+        assert!(prefix_len < 261);
+        let parent = root.join("p".repeat(261 - prefix_len));
+        let stage = parent.join("s".repeat(35));
+        fs::create_dir_all(&stage).unwrap();
+        let from = stage.join("next");
+        let to = parent.join("ck.exe");
+        assert_eq!(from.as_os_str().encode_wide().count(), 302);
+        assert_eq!(to.as_os_str().encode_wide().count(), 268);
+        let mut file = fs::File::create(&from).unwrap();
+        file.write_all(b"next").unwrap();
+        file.sync_all().unwrap();
+        (from, to)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn durable_replace_windows_long_ordinary_paths() {
+        let root = root();
+        let (from, to) = long_windows_files(&root);
+        durable_replace(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"next");
+        assert!(!from.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn durable_replace_windows_long_paths_replace_existing() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+
+        for legacy in [false, true] {
+            for verbatim_from in [false, true] {
+                for verbatim_to in [false, true] {
+                    let root = root();
+                    let (from, to) = long_windows_files(&root);
+                    fs::write(&to, b"previous").unwrap();
+                    let verbatim = |path: &Path| {
+                        let wide = crate::windows_acl::wide(path).unwrap();
+                        PathBuf::from(OsString::from_wide(&wide[..wide.len() - 1]))
+                    };
+                    let from_arg = verbatim_from.then(|| verbatim(&from));
+                    let to_arg = verbatim_to.then(|| verbatim(&to));
+                    let from_arg = from_arg.as_deref().unwrap_or(&from);
+                    let to_arg = to_arg.as_deref().unwrap_or(&to);
+                    let result: io::Result<()> = if legacy {
+                        windows_legacy_move(from_arg, to_arg)
+                    } else {
+                        durable_replace(from_arg, to_arg).map_err(Into::into)
+                    };
+                    result.unwrap_or_else(|error| panic!(
+                        "legacy={legacy} verbatim_from={verbatim_from} verbatim_to={verbatim_to}: {error}"
+                    ));
+                    assert_eq!(fs::read(&to).unwrap(), b"next");
+                    assert!(!from.exists());
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn durable_replace_windows_long_move_does_not_replace() {
+        let root = root();
+        let (from, to) = long_windows_files(&root);
+        fs::write(&to, b"previous").unwrap();
+        assert_eq!(
+            durable_move_to_new_name(&from, &to).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"previous");
+        assert_eq!(fs::read(&from).unwrap(), b"next");
+        fs::remove_file(&to).unwrap();
+        durable_move_to_new_name(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"next");
+        assert!(!from.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn durable_replace_windows_normalizes_file_paths_lexically() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+
+        assert_eq!(
+            windows_rename_path(Path::new("C:/folder/absent/../file")).unwrap(),
+            Path::new(r"C:\folder\file")
+        );
+        let component = "p".repeat(150);
+        let relative = format!("{component}/absent/../{component}/file");
+        let absolute = std::env::current_dir()
+            .unwrap()
+            .join(&component)
+            .join(&component)
+            .join("file");
+        let expected = crate::windows_acl::wide(&absolute).unwrap();
+        assert_eq!(
+            windows_rename_path(Path::new(&relative)).unwrap(),
+            PathBuf::from(OsString::from_wide(&expected[..expected.len() - 1]))
+        );
+        for (root, extended) in [
+            ("C:/", r"\\?\C:\"),
+            ("//server/share/", r"\\?\UNC\server\share\"),
+        ] {
+            assert_eq!(
+                windows_rename_path(Path::new(&format!("{root}{relative}"))).unwrap(),
+                PathBuf::from(format!(r"{extended}{component}\{component}\file"))
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn durable_replace_windows_preserves_explicit_namespaces_and_rejects_ambiguous_names() {
+        for spelling in [
+            r"\\?\C:\folder\..\file",
+            r"\\?\UNC\server\share\folder\..\file",
+            r"\??\C:\folder\..\file",
+            r"\\.\pipe\fixture",
+        ] {
+            let path = Path::new(spelling);
+            assert_eq!(
+                windows_rename_path(path).unwrap().as_os_str(),
+                path.as_os_str()
+            );
+        }
+
+        for spelling in [
+            r"C:\folder\NUL",
+            r"//?/C:/folder/file",
+            "\\\\?\\C:\\file\0name",
+            r"\\server",
+        ] {
+            assert_eq!(
+                windows_rename_path(Path::new(spelling)).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{spelling:?}"
+            );
+        }
+        let component = "p".repeat(130);
+        for tail in [r"literal. \file", "file:stream"] {
+            let path = format!(r"C:\{component}\{component}\{tail}");
+            assert_eq!(
+                windows_rename_path(Path::new(&path)).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+
     #[test]
     fn durable_replace_missing_source_is_error() {
         let root = root();

@@ -53,6 +53,7 @@ async fn assert_hub_unavailable_after(linked_before: Option<&str>, rows: &[&[u8]
         dir.path(),
         Arc::new(SpawnSnapshotGenerations::new(
             dir.path().join("unused.json"),
+            Default::default(),
         )),
         Arc::new(ReadyPlane::new(ready.clone())),
     ));

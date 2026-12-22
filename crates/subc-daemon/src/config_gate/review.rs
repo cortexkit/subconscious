@@ -1,4 +1,4 @@
-//! Daemon-side validation of a module's pure immutable review reply.
+//! The daemon's own list of changed settings, and a module's verdict on them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,12 @@ use subc_protocol::config::{ConfigLayer, ConfigReviewReply, ConfigView};
 
 use super::{GateError, Result};
 
+/// Returns the daemon's list of changed fields unless the module refused them.
+///
+/// Only `reply.refusals` counts. The plan, the approval and the delivered view
+/// all come from the daemon's own merge, so `reply.fields` can add nothing to
+/// them. It is ignored rather than compared, because a comparison would refuse
+/// a correct plan whenever a module lists its settings in larger groups.
 pub(crate) fn checked_fields(
     module: &str,
     schema: &Schema,
@@ -31,26 +37,11 @@ pub(crate) fn checked_fields(
                 .with_settings_review_paths(attribution),
         );
     }
-    let expected = expected_fields(module, schema, base, base_schema, candidate)?;
-    let mut seen = BTreeSet::new();
-    for mut field in reply.fields {
-        let Some(wanted) = expected.get(&field.path) else {
-            return Err(invalid(module));
-        };
-        if !seen.insert(field.path.clone()) {
-            return Err(invalid(module));
-        }
-        // Reasons may add explanation, but cannot alter the checked old/new
-        // values, source layers, apply kind, module or project identity.
-        field.reasons.clear();
-        if field != *wanted {
-            return Err(invalid(module));
-        }
-    }
-    if seen.len() != expected.len() {
-        return Err(invalid(module));
-    }
-    Ok(expected.into_values().collect())
+    Ok(
+        expected_fields(module, schema, base, base_schema, candidate)?
+            .into_values()
+            .collect(),
+    )
 }
 
 pub(crate) fn attributed_review_refusals(
@@ -249,7 +240,12 @@ pub(super) fn expected_fields(
                 new_opaque.is_some(),
             ),
             if new.is_none() {
-                let old_view = base.ok_or_else(|| invalid(module))?;
+                let old_view = base.ok_or_else(|| {
+                    GateError::new(
+                        "module_review_invalid",
+                        format!("{module}: a removed field has no approved view"),
+                    )
+                })?;
                 if let Some(schema) = old_opaque {
                     apply_kind(schema.get("x-ck-apply"))?
                 } else {
@@ -278,13 +274,6 @@ pub(super) fn expected_fields(
         expected.insert(path.clone(), field);
     }
     Ok(expected)
-}
-
-fn invalid(module: &str) -> GateError {
-    GateError::new(
-        "module_review_invalid",
-        format!("{module}: reply differs from the schema-validated immutable old/new view"),
-    )
 }
 
 fn recorded_leaf(value: Option<&Value>, opaque: bool) -> RecordedValue {
@@ -720,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn config_review_checks_immutable_old_values_sources_and_apply() {
+    fn config_review_uses_the_daemons_own_list_whatever_the_module_lists() {
         let schema = Schema::new(json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","unevaluatedProperties":false,"x-ck-layers":["user"],"x-ck-apply":"module_restart","properties":{"limit":{"type":"integer","description":"Limit","default":1}}})).unwrap();
         let base = ConfigView::new(
             1,
@@ -745,38 +734,27 @@ mod tests {
         );
         field.old_source = Layer::User;
         field.new_source = Layer::User;
-        assert!(checked_fields(
-            "worker",
-            &schema,
-            Some(&base),
-            Some(&schema),
-            &candidate,
-            ConfigReviewReply::new(vec![field.clone()], vec![])
-        )
-        .is_ok());
-        field.old = RecordedValue::new(json!(0));
-        assert_eq!(
-            checked_fields(
+        let mut wrong_value = field.clone();
+        wrong_value.old = RecordedValue::new(json!(0));
+        let mut grouped = field.clone();
+        grouped.path = "/".into();
+        for listed in [
+            vec![field.clone()],
+            vec![],
+            vec![wrong_value],
+            vec![grouped.clone(), grouped],
+        ] {
+            let fields = checked_fields(
                 "worker",
                 &schema,
                 Some(&base),
                 Some(&schema),
                 &candidate,
-                ConfigReviewReply::new(vec![field], vec![])
+                ConfigReviewReply::new(listed, vec![]),
             )
-            .unwrap_err()
-            .code,
-            "module_review_invalid"
-        );
-        assert!(checked_fields(
-            "worker",
-            &schema,
-            Some(&base),
-            Some(&schema),
-            &candidate,
-            ConfigReviewReply::new(vec![], vec![])
-        )
-        .is_err());
+            .unwrap();
+            assert_eq!(fields, [field.clone()]);
+        }
     }
 
     #[test]
@@ -972,15 +950,16 @@ mod tests {
         );
         field.old_source = Layer::User;
         field.new_source = Layer::User;
-        assert!(checked_fields(
+        let fields = checked_fields(
             "worker",
             &schema,
             Some(&base),
             Some(&schema),
             &candidate,
-            ConfigReviewReply::new(vec![field], vec![])
+            ConfigReviewReply::new(vec![], vec![]),
         )
-        .is_ok());
+        .unwrap();
+        assert_eq!(fields, [field]);
         assert_eq!(
             apply_for(
                 schema.normalized(),

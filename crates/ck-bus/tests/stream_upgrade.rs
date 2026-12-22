@@ -1140,6 +1140,58 @@ async fn bootstrap_updates_event_filters_and_limits_in_place_preserving_ack_floo
 }
 
 #[tokio::test]
+async fn bootstrap_adds_saved_plugin_changes_without_rewinding_coordination() {
+    let _gate = harness::acceptance_gate().await;
+    let Some(plane) = UpgradePlane::start().await else {
+        return;
+    };
+    drop(plane.bootstrap().await);
+    let durable = "m_prefrontal";
+    let topic = plane
+        .names
+        .event_subject("plexus", "plugin_access_changed", 1)
+        .unwrap();
+    let expected_config = plane.cursor(durable).await["config"].clone();
+    let mut old = plane.consumer(durable).await.cached_info().config.clone();
+    assert_eq!(
+        old.filter_subjects.iter().filter(|s| **s == topic).count(),
+        1
+    );
+    old.filter_subjects.retain(|filter| filter != &topic);
+    plane
+        .js
+        .update_consumer_on_stream(old, &plane.names.streams().event)
+        .await
+        .unwrap();
+
+    // A grant before the acknowledged position must not reappear after the upgrade.
+    plane.store_event("plexus", "plugin_access_changed").await;
+    let prior = plane.store_event("broca", "run.started").await;
+    assert_eq!(plane.ack_one(durable).await, prior);
+    let queued = plane.store_event("broca", "run.started").await;
+    let mut expected = plane.cursor(durable).await;
+    assert_eq!(expected["num_pending"], 1);
+    // The snapshot includes the consumer configuration as well as its cursor.
+    // Only the new topic should differ from the pre-upgrade state.
+    let filters = expected["config"]["filter_subjects"]
+        .as_array_mut()
+        .unwrap();
+    assert!(!filters.iter().any(|subject| subject == &topic));
+    filters.push(serde_json::Value::String(topic));
+    assert_eq!(expected["config"], expected_config);
+    drop(plane.bootstrap().await);
+    assert_eq!(plane.cursor(durable).await, expected);
+    assert_eq!(plane.ack_one(durable).await, queued);
+    plane.store_event("plexus", "route_fact").await;
+    let change = plane.store_event("plexus", "plugin_access_changed").await;
+    // The change stays queued while the reader is offline through another restart.
+    drop(plane.bootstrap().await);
+    assert_eq!(plane.ack_one(durable).await, change);
+    assert_eq!(plane.cursor(durable).await["num_pending"], 0);
+    plane.server.stop().await;
+}
+
+#[tokio::test]
 async fn bootstrap_removes_striatum_step_filters_preserving_delivered_position() {
     let _gate = harness::acceptance_gate().await;
     let Some(plane) = UpgradePlane::start().await else {

@@ -30,7 +30,7 @@ for descriptor in descriptors:
         persistent_descriptors.append(descriptor)
     except OSError:
         pass
-record(dict(startup=True, hub=hub, descriptors=descriptors, persistent_descriptors=persistent_descriptors,
+record(dict(startup=True, process_id=os.getpid(), hub=hub, descriptors=descriptors, persistent_descriptors=persistent_descriptors,
             retained_environment=os.environ.get("NATS_ENGINE_INHERITANCE_SENTINEL"),
             subc_environment=sorted(name for name in os.environ if name.startswith("SUBC_"))))
 if not config.get("lifecycle"):

@@ -516,12 +516,20 @@ async fn config_pending_settings_worker_reads_accepted_decline_when_the_poll_win
     .await
     .expect("accepted decline must restore A even when the worker poll wins");
     assert_eq!(std::fs::read(&b).unwrap(), b"{\"limit\":3}");
-    assert!(
-        tokio::time::timeout(Duration::from_secs(35), fixture.frames.recv())
-            .await
-            .is_err(),
-        "the unchanged A must not get a second card"
-    );
+    // B was edited again after the declined card, so B alone gets a new one.
+    let next = tokio::time::timeout(Duration::from_secs(35), fixture.frames.recv())
+        .await
+        .expect("B's later edit must get its own card")
+        .unwrap();
+    let next: ConsentRequest = serde_json::from_slice(&next.frame.body).unwrap();
+    let modules: Vec<_> = next
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .map(|field| field.module_id.as_str())
+        .collect();
+    assert_eq!(modules, ["b"], "the unchanged A must not get a second card");
     assert!(fixture.owner.plan_get(&card.plan_digest).is_ok());
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());

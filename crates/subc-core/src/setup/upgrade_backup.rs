@@ -315,7 +315,7 @@ pub(super) fn plan_backup_at(
                     platform,
                     &backup.root.join("bin"),
                     &super::user_home()?,
-                );
+                )?;
                 backup.file(paths.definition.clone(), false, false);
                 #[cfg(unix)]
                 if platform == super::runtime::RuntimePlatform::Linux {

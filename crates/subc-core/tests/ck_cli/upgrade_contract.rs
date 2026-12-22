@@ -691,7 +691,11 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     );
     let newer = format!("{}-0002", time.to_utc().format("%Y%m%d-%H%M%S"));
     fs::create_dir_all(&root).unwrap();
-    SetupFixture::write_runtime_definition_at(data.path(), &root, false);
+    SetupFixture::write_runtime_definition_to(
+        &new_runtime_definition(data.path(), &root),
+        &root,
+        false,
+    );
     let root = root.canonicalize().unwrap();
     let old_paths = seed_update(
         &root,

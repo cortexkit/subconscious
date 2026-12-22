@@ -1,4 +1,6 @@
-use std::{ffi::OsString, path::PathBuf};
+mod doctor;
+
+use std::{ffi::OsStr, path::PathBuf, process::ExitCode};
 
 const USAGE: &str =
     "usage: ck-nats-server --version | -c <server.conf> --subc <connection file> [--engine <path>]";
@@ -27,13 +29,7 @@ fn arguments() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let config = config.ok_or(USAGE)?;
     let engine = match engine {
         Some(path) => path,
-        None => std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .with_file_name(OsString::from(if cfg!(windows) {
-                "ck-nats-engine.exe"
-            } else {
-                "ck-nats-engine"
-            })),
+        None => default_engine().map_err(|e| e.to_string())?,
     };
     Ok((
         config,
@@ -42,8 +38,24 @@ fn arguments() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     ))
 }
 
+fn default_engine() -> std::io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "ck-nats-engine.exe"
+    } else {
+        "ck-nats-engine"
+    }))
+}
+
+fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
+        return doctor::run();
+    }
+    serve();
+    ExitCode::SUCCESS
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     if std::env::args_os().any(|arg| arg == "--version") {
         println!("ck-nats-server {}", env!("CARGO_PKG_VERSION"));
         return;

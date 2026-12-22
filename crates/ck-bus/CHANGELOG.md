@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.77
+
+- `ck doctor` explains when a damaged account, access record, or sharing queue, or missing server files, prevents the Message Bus from working.
+- Receive saved plugin access changes on the existing coordination consumer.
+  Its live subscription and delivery position stay unchanged.
+- ck-bus keeps running, with its NATS connections and every credential it issued, when
+  the daemon is upgraded in place on macOS and Linux. It then opens its daemon
+  connections, routes and watches again. Until the deadline the daemon announced has
+  passed, a module missing from the new daemon's spawn snapshot keeps its credential,
+  because the daemon may still be taking it over.
+- A leftover request from a daemon connection that has ended can no longer be read as
+  coming from the caller of a newer route.
+
+## 0.13.76
+
+- Agent Coordination and Magic Context can subscribe to live routing preference
+  changes on this computer. The notification contains only a revision ID and
+  grants no access to stored events or settings.
+
 ## 0.13.75
 
 - The hub creates the `HUB_PLEXUS_EVENTS` stream and `plexus-watches` bucket on

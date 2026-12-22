@@ -926,16 +926,18 @@ async fn capture_plan_first_review_identifies_each_tuple_and_persists_cutoffs() 
         requests.push(tuple.project.clone().unwrap());
     }
     assert_eq!(requests, ["A", "B"]);
+    // A module that names another project can't move the change there.
     let mut wrong = rig.prepare().await.unwrap();
     let mut echo = reply(wrong.project_reviews().next().unwrap().1);
     echo.fields[0].project_id = Some("B".into());
-    assert_eq!(
-        wrong
-            .accept_project_review(&tuple(Some("A")), echo)
-            .unwrap_err()
-            .code,
-        "module_review_invalid"
-    );
+    let fields = wrong
+        .accept_project_review(&tuple(Some("A")), echo)
+        .unwrap();
+    assert!(!fields.is_empty());
+    assert!(fields
+        .iter()
+        .all(|field| field.project_id.as_deref() == Some("A")));
+    // B was never reviewed, so the plan still can't finish.
     assert!(rig.owner.finish_plan(wrong, daemon_review).is_err());
 
     let plan = finish(&rig.owner, prepared);

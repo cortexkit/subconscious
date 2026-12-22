@@ -131,7 +131,7 @@ impl Decision {
 
 pub(crate) fn current(root: &Path) -> Result<Decision, String> {
     let platform = RuntimePlatform::current();
-    let paths = runtime::session_runtime_paths(platform, &root.join("bin"), &super::user_home()?);
+    let paths = runtime::session_runtime_paths(platform, &root.join("bin"), &super::user_home()?)?;
     Ok(Decision::read(
         root,
         platform,

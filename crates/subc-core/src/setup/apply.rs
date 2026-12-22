@@ -282,7 +282,7 @@ impl SetupBackend {
         let data_dir = data_directory()?;
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
-        let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home);
+        let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home)?;
         let manifest = data_dir.join("installer-manifest.json");
         let platform_label = PlatformObservation::current().to_string();
         let checking_installed = if let (Some(component), PlatformObservation::Supported(target)) =
@@ -293,7 +293,7 @@ impl SetupBackend {
         } else {
             false
         };
-        let paths = SetupPaths {
+        let mut paths = SetupPaths {
             data_dir,
             binary_home,
             config_path: subc_daemon::daemon_config::default_config_path(),
@@ -406,6 +406,11 @@ impl SetupBackend {
                 super::install_lock::WAIT,
             )?
         };
+        if platform == RuntimePlatform::Windows && !preview {
+            // Recovery can remove a just-created task or restore its inventory records.
+            paths.runtime_paths =
+                runtime::session_runtime_paths(platform, &paths.binary_home, &runtime_home)?;
+        }
         Ok(Self {
             bus_control: super::bus_control_for_setup(
                 &executable,
@@ -2354,7 +2359,7 @@ pub fn default_claustrum_key_path() -> Result<Option<PathBuf>, String> {
 pub fn installed_service_facts() -> Result<runtime::ServiceFacts, String> {
     let platform = RuntimePlatform::current();
     let paths =
-        runtime::session_runtime_paths(platform, &data_directory()?.join("bin"), &user_home()?);
+        runtime::session_runtime_paths(platform, &data_directory()?.join("bin"), &user_home()?)?;
     Ok(runtime::service_facts(
         platform,
         &paths,
@@ -2367,7 +2372,7 @@ pub fn installed_service_facts() -> Result<runtime::ServiceFacts, String> {
 pub fn start_installed_service() -> Result<(), String> {
     let platform = RuntimePlatform::current();
     let paths =
-        runtime::session_runtime_paths(platform, &data_directory()?.join("bin"), &user_home()?);
+        runtime::session_runtime_paths(platform, &data_directory()?.join("bin"), &user_home()?)?;
     runtime::start_installed(platform, &paths, &mut SystemCommandRunner)
 }
 

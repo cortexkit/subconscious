@@ -1,6 +1,25 @@
-//! The supervised gateway's HELLO manifest and its static `--manifest` output.
+//! The supervised gateway's HELLO manifest and its offline discovery probes.
 
-use subc_protocol::manifest::{ConsumerRole, ModuleManifest};
+use subc_protocol::manifest::{CapabilityDeclarations, ConsumerRole, ModuleManifest};
+
+/// Discovery must work before mode parsing, logging, or any check that the
+/// daemon started this program: assembly tooling and `ck` can invoke these
+/// probes without a running daemon.
+pub(super) fn print_offline_probe() -> bool {
+    let first = std::env::args_os().nth(1);
+    if first.as_deref() == Some(std::ffi::OsStr::new("--manifest")) {
+        print_manifest(supervision_manifest(super::MANIFEST_MODULE_ID.to_string()));
+    } else if first.as_deref() == Some(std::ffi::OsStr::new("--ck-domain")) {
+        println!("CortexKit MCP gateway");
+    } else if std::env::args_os().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{}", super::USAGE);
+    } else if first.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("ck-subc-mcp {}", env!("CARGO_PKG_VERSION"));
+    } else {
+        return false;
+    }
+    true
+}
 
 /// Builds the module manifest the gateway serves on its supervision connection.
 pub(crate) fn supervision_manifest(module_id: String) -> ModuleManifest {
@@ -20,6 +39,11 @@ pub(crate) fn supervision_manifest(module_id: String) -> ModuleManifest {
             .expect("build provenance must be canonical"),
         ))
         .consumes(vec![ConsumerRole::ToolClient { of: Vec::new() }])
+        .capabilities(Some(CapabilityDeclarations {
+            provides: vec!["doctor/v1".into()],
+            requires: vec![],
+            must_never_reach: vec![],
+        }))
         .build()
 }
 

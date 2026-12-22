@@ -53,7 +53,9 @@ pub fn table_account_label(entry: &Value) -> String {
 /// Without `redact` it is the account's email when the row carries one, else
 /// its account id (a UUID cut to its first eight characters), else
 /// "<credential source> account", else "account", so a row is never
-/// nameless.
+/// nameless. An account id gets ", person " and four hex digits when the row
+/// is one person's seat ([`person_id`]), because the people on a shared plan
+/// have the same account id.
 ///
 /// With `redact` it is [`account_pseudonym`] instead, for every row. The
 /// account id is replaced too: a UUID names no person, but it is the same in
@@ -69,7 +71,12 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
         .and_then(Value::as_str)
         .filter(|email| !email.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| table_account_label(entry));
+        .unwrap_or_else(|| match (table_account_label(entry), person_id(entry)) {
+            (account, Some(person)) if !account.is_empty() => {
+                format!("{account}, person {}", short_digest(person))
+            }
+            (account, _) => account,
+        });
     if !name.is_empty() {
         return name;
     }
@@ -98,10 +105,27 @@ pub fn account_org(entry: &Value, redact: bool) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whose seat the row is, on a plan several people share: the quota module
+/// then sends one row per person, all with the same account id. `None` on
+/// every other row.
+fn person_id(entry: &Value) -> Option<&str> {
+    entry
+        .get("personId")
+        .and_then(Value::as_str)
+        .filter(|person| !person.is_empty())
+}
+
+/// Four hex digits that stand for `id` without showing it.
+fn short_digest(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    format!("{:02x}{:02x}", digest[0], digest[1])
+}
+
 /// The name an account is shown under while account identifiers are hidden
 /// (`ck quota --redact`): "account " and four hex digits taken from a
 /// SHA-256 of the account id, or of the email when the row has no id.
-/// "account" alone when the row has neither.
+/// "account" alone when the row has neither. A person's seat ([`person_id`])
+/// is named from the account id and the person together.
 ///
 /// It is not blank, because one provider often has several accounts, and
 /// without a name per account a reader can't tell which windows belong
@@ -125,16 +149,16 @@ pub fn account_pseudonym(entry: &Value) -> String {
                 .filter(|email| !email.is_empty())
         })
         .unwrap_or("");
-    if seed.is_empty() {
-        return "account".to_string();
+    match (seed, person_id(entry)) {
+        ("", None) => "account".to_string(),
+        (seed, None) => format!("account {}", short_digest(seed)),
+        (seed, Some(person)) => format!("account {}", short_digest(&format!("{seed}\n{person}"))),
     }
-    let digest = Sha256::digest(seed.as_bytes());
-    format!("account {:02x}{:02x}", digest[0], digest[1])
 }
 
 /// The values `--redact` hides for one row: its email, its account id
-/// (whole, and shortened as [`account_name`] shows it), its organization's
-/// name, and the label of the stored credential the reading came from
+/// (whole, and shortened as [`account_name`] shows it), the id of the person
+/// whose seat it is, its organization's name, and the label of the stored credential the reading came from
 /// (`credentialRef`). That label was chosen when the credential was saved, so
 /// it can read like a nickname. Empty values are left out.
 pub fn account_identifiers(entry: &Value) -> Vec<String> {
@@ -153,7 +177,8 @@ pub fn account_identifiers(entry: &Value) -> Vec<String> {
         .unwrap_or_default()
         .to_string();
     let mut out: Vec<String> = Vec::new();
-    for value in [email, id, short, org, credential] {
+    let person = person_id(entry).unwrap_or_default().to_string();
+    for value in [email, id, short, person, org, credential] {
         if !value.is_empty() && !out.contains(&value) {
             out.push(value);
         }
@@ -743,6 +768,37 @@ mod tests {
             account_name(&email_only("two@example.com"), true)
         );
         assert_eq!(account_name(&json!({ "source": "oauth" }), true), "account");
+    }
+
+    /// The people on a shared plan have one account id and their own usage, so
+    /// each needs their own name wherever an email isn't shown.
+    #[test]
+    fn people_on_a_shared_plan_get_their_own_names() {
+        let seat = |person: &str| json!({ "account": "0f1e2d3c-aaaa-bbbb-cccc-000000000001", "personId": person });
+        let whole = json!({ "account": "0f1e2d3c-aaaa-bbbb-cccc-000000000001" });
+        let (one, two) = (seat("person-one"), seat("person-two"));
+        for redact in [true, false] {
+            let names = [&one, &two, &whole].map(|entry| account_name(entry, redact));
+            assert_eq!(names[0], account_name(&seat("person-one"), redact));
+            assert_ne!(names[0], names[1]);
+            assert_ne!(names[0], names[2]);
+            assert!(
+                names.iter().all(|name| !name.contains("person-")),
+                "{names:?}"
+            );
+        }
+        assert!(account_name(&one, false).starts_with("0f1e2d3c, person "));
+        // A row for a whole account has no person part.
+        assert_eq!(account_name(&whole, false), "0f1e2d3c");
+        assert_eq!(
+            account_name(&json!({ "account": "acct-1" }), true),
+            "account ba36"
+        );
+
+        let mut named = one.clone();
+        named["accountInfo"] = json!({ "email": "alex@example.com" });
+        assert_eq!(account_name(&named, false), "alex@example.com");
+        assert!(account_identifiers(&one).contains(&"person-one".to_string()));
     }
 
     /// Unredacted, a row is named by its email, its shortened account id,

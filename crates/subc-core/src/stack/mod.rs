@@ -113,7 +113,7 @@ impl Stack {
         let root = setup::data_directory()?;
         let platform = RuntimePlatform::current();
         let paths =
-            runtime::session_runtime_paths(platform, &root.join("bin"), &setup::user_home()?);
+            runtime::session_runtime_paths(platform, &root.join("bin"), &setup::user_home()?)?;
         Ok(Self {
             root,
             paths,

@@ -131,7 +131,7 @@ pub(super) fn place(
             platform,
             &root.join("bin"),
             &apply::user_home()?,
-        );
+        )?;
         let mut runner = crate::setup::runtime::SystemCommandRunner;
         let lifecycle = if manages_runtime {
             crate::setup::protected::Decision::read(root, platform, &paths, &mut runner).lifecycle()

@@ -31,6 +31,8 @@ const CARRY: &str = "carried-stub";
 const AUTO: &str = "auto-stub";
 const MANUAL: &str = "manual-stub";
 const NONCE_CONSUMER: &str = "nonce-consumer-stub";
+const NATS_SERVER: &str = "nats-server";
+const NATS_HUB: &str = "nats-hub";
 
 fn isolated(program: impl AsRef<Path>, root: &Path) -> Command {
     let mut command = Command::new(program.as_ref());
@@ -62,6 +64,11 @@ enum UpgradeFixture {
     ResumeBindGate,
     NonceConsumer,
     ChannelNonceConsumer,
+    /// Both instances of the NATS wrapper, each running a real engine.
+    NatsWrapper {
+        wrapper: PathBuf,
+        engine: PathBuf,
+    },
     ReleaseOrigin {
         signed_at_launch: bool,
         format_3_recipient: bool,
@@ -93,7 +100,7 @@ impl Rig {
                 },
             })
         };
-        let modules = match fixture {
+        let modules = match &fixture {
             UpgradeFixture::Standard => json!({
                 CARRY:module("e2e-carry", true, true),
                 AUTO:module("slow-stop", true, true),
@@ -106,10 +113,14 @@ impl Rig {
             UpgradeFixture::ChannelNonceConsumer => json!({
                 NONCE_CONSUMER:module("channel-nonce-consumer", true, true),
             }),
+            UpgradeFixture::NatsWrapper { wrapper, engine } => json!({
+                NATS_SERVER:nats_wrapper(root.path(), NATS_SERVER, wrapper, engine),
+                NATS_HUB:nats_wrapper(root.path(), NATS_HUB, wrapper, engine),
+            }),
             UpgradeFixture::ReleaseOrigin {
                 signed_at_launch, ..
             } => {
-                if signed_at_launch {
+                if *signed_at_launch {
                     publish_release_origin(root.path(), true);
                 }
                 let mut carried = module("release-carry", true, true);
@@ -577,6 +588,220 @@ async fn live_upgrade_carried_release_origin_is_other_without_launch_evidence() 
 #[tokio::test]
 async fn live_upgrade_carried_release_origin_is_other_after_format_3_downgrade() {
     assert_carried_release_origin(true, true, true).await;
+}
+
+/// The config entry for one instance of the NATS wrapper. Its server listens on ports the
+/// kernel chooses and names them in a file under `<instance>-ports`.
+fn nats_wrapper(root: &Path, module_id: &str, wrapper: &Path, engine: &Path) -> Value {
+    let ports = root.join(format!("{module_id}-ports"));
+    fs::create_dir_all(&ports).unwrap();
+    let config = root.join(format!("{module_id}.conf"));
+    fs::write(
+        &config,
+        format!(
+            "listen: \"127.0.0.1:-1\"\nports_file_dir: {}\njetstream {{ store_dir: {} }}\n",
+            json!(ports),
+            json!(root.join(format!("{module_id}-js"))),
+        ),
+    )
+    .unwrap();
+    json!({
+        "program":wrapper,"args":["-c",config,"--engine",engine],
+        "protocol":"subc","enabled":true,"reserved":true,"registration_channel":true,
+        "restart":{"max_restarts":0},"drain_timeout_ms":5000,
+        "env":{
+            "XDG_DATA_HOME":root.join("data"),"XDG_RUNTIME_DIR":root.join("runtime"),
+            "XDG_CONFIG_HOME":root.join("config"),"HOME":root,
+        },
+    })
+}
+
+/// The wrapper's one child, its engine.
+async fn engine_of(rig: &Rig, wrapper: u32) -> u32 {
+    timeout(WAIT, async {
+        loop {
+            let output = isolated("pgrep", rig.root.path())
+                .args(["-P", &wrapper.to_string()])
+                .output()
+                .await
+                .unwrap();
+            if let Ok(pid) = String::from_utf8_lossy(&output.stdout).trim().parse() {
+                return pid;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("wrapper {wrapper} has no engine: {}", rig.all_logs()))
+}
+
+/// The client port in the ports file the engine writes once it listens.
+async fn client_port(rig: &Rig, module_id: &str) -> u16 {
+    let ports = rig.root.join(format!("{module_id}-ports"));
+    timeout(WAIT, async {
+        loop {
+            let port = fs::read_dir(&ports)
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+                .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                .find_map(|ports| {
+                    let url = ports["nats"][0].as_str()?;
+                    url.rsplit(':').next()?.parse().ok()
+                });
+            if let Some(port) = port {
+                return port;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{module_id} did not listen: {}", rig.all_logs()))
+}
+
+async fn supervised_pid(rig: &Rig, module_id: &str) -> u32 {
+    let (kind, provenance) = control(
+        &mut connect_authed_client(&rig.connection).await.unwrap(),
+        &ClientControlRequest::SupervisorProvenance {
+            module_id: Some(module_id.into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(kind, FrameType::Response, "{provenance}");
+    provenance["modules"][0]["daemon_observed"]["pid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no pid for {module_id}: {provenance}")) as u32
+}
+
+/// Asks the module for its health now, over whatever connection it holds.
+async fn probe_health(rig: &Rig, module_id: &str) -> Value {
+    timeout(WAIT, async {
+        loop {
+            let (kind, report) = control(
+                &mut connect_authed_client(&rig.connection).await.unwrap(),
+                &ClientControlRequest::SupervisorHealthProbe {
+                    module_id: module_id.into(),
+                },
+            )
+            .await
+            .unwrap();
+            if kind == FrameType::Response && report["status"] == "ok" {
+                return report;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{module_id} never reported ok: {}", rig.all_logs()))
+}
+
+/// A NATS client on a plain socket, so nothing can reconnect it behind the test's back.
+struct NatsClient(io::BufReader<std::net::TcpStream>);
+
+impl NatsClient {
+    fn connect(port: u16) -> Self {
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let mut client = Self(io::BufReader::new(stream));
+        assert!(client.line().starts_with("INFO "));
+        client.send("CONNECT {\"verbose\":false,\"pedantic\":false}\r\nSUB upgrade.check 1\r\n");
+        client.round_trip("before");
+        client
+    }
+
+    fn send(&mut self, text: &str) {
+        io::Write::write_all(self.0.get_mut(), text.as_bytes()).unwrap();
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        assert_ne!(self.0.read_line(&mut line).unwrap(), 0, "connection closed");
+        line.trim_end().to_string()
+    }
+
+    /// Publishes to the client's own subscription. Receiving it needs the connection and
+    /// the subscription the server has held since `connect`.
+    fn round_trip(&mut self, payload: &str) {
+        self.send(&format!(
+            "PUB upgrade.check {}\r\n{payload}\r\n",
+            payload.len()
+        ));
+        loop {
+            let line = self.line();
+            if line == "PING" {
+                self.send("PONG\r\n");
+            } else if line.starts_with("MSG upgrade.check 1 ") {
+                assert_eq!(self.line(), payload);
+                return;
+            } else {
+                assert!(line.starts_with("INFO "), "unexpected line: {line}");
+            }
+        }
+    }
+}
+
+/// Build the wrapper with `cargo build --locked -p ck-nats-server` and the engine with
+/// `bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh`, then name them in
+/// `CK_NATS_WRAPPER_TEST_BIN` and `CK_NATS_ENGINE_BIN`. Run this case with
+/// `cargo test --locked -p subc-core --features test-support --test live_upgrade live_upgrade_keeps_the_nats_engines_and_their_connections -- --ignored --exact`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a separately built ck-nats-server and ck-nats-engine; see doc comment"]
+async fn live_upgrade_keeps_the_nats_engines_and_their_connections() {
+    let binary = |name: &str| {
+        cortexkit_test_support::ckdev_binary(
+            std::env::var_os(name).unwrap_or_else(|| panic!("build the binary and set {name}")),
+        )
+    };
+    let mut rig = Rig::start_with(UpgradeFixture::NatsWrapper {
+        wrapper: binary("CK_NATS_WRAPPER_TEST_BIN"),
+        engine: binary("CK_NATS_ENGINE_BIN"),
+    })
+    .await;
+    let mut before = Vec::new();
+    for module_id in [NATS_SERVER, NATS_HUB] {
+        probe_health(&rig, module_id).await;
+        let wrapper = supervised_pid(&rig, module_id).await;
+        before.push((module_id, wrapper, engine_of(&rig, wrapper).await));
+    }
+    // An idle hub's engine runs without opening any port, so only the local server has a
+    // client.
+    let port = client_port(&rig, NATS_SERVER).await;
+    let mut client = NatsClient::connect(port);
+
+    rig.stage().await;
+    let result = report(rig.upgrade_when_idle().await, 0);
+    assert_eq!(result["outcome"], "upgraded", "{result}");
+    assert_eq!(result["carried"], json!([NATS_HUB, NATS_SERVER]));
+    assert_eq!(result["restarted"], json!([]));
+
+    let mut engines = Vec::new();
+    client.round_trip("after");
+    for (module_id, wrapper, engine) in before {
+        assert_eq!(supervised_pid(&rig, module_id).await, wrapper);
+        assert_eq!(engine_of(&rig, wrapper).await, engine);
+        probe_health(&rig, module_id).await;
+        engines.push(engine);
+    }
+
+    // The new daemon stops the wrappers normally, and no engine is left behind.
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(rig.process.id().unwrap() as i32).unwrap(),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    assert!(timeout(WAIT, rig.process.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    for engine in engines {
+        let pid = rustix::process::Pid::from_raw(engine as i32).unwrap();
+        assert!(
+            rustix::process::test_kill_process(pid).is_err(),
+            "engine {engine} outlived the daemon: {}",
+            rig.all_logs()
+        );
+    }
 }
 
 fn host_cold_starts() -> usize {

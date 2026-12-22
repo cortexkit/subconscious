@@ -28,6 +28,15 @@ A workspace file counts only in a workspace you have approved, and a project fil
 
 Settings never hold secrets such as API keys or passwords. A setting that needs one names a credential, and the secret itself stays in the [Credential Vault](./vault.md).
 
+## Settings for all computers
+
+Some settings can be set once for all computers. Run `ck config fleet` to
+list them, or `ck config fleet <module>` to look at one module. The command
+shows the value this computer uses, whether it comes from all computers, this
+computer, or the default, and what happened to any record stored here. It
+does not change settings. If the CortexKit service is too old to report the
+stored record, the values and their sources are still shown.
+
 ## How settings are checked
 
 Each module tells the daemon which settings it has and what values they accept. The daemon checks your files against that description. If a file can't be read or a value isn't allowed, the daemon reports it with the file's full path and, when it can, the setting at fault. To see the current state, including any file problems:

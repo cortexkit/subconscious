@@ -150,11 +150,20 @@ fn ensure_with_mode(
     file.rewind().map_err(|error| error.to_string())?;
     let candidate = workspace.0.join("catalog");
     file_modes::create_private_directory(&candidate)?;
-    extract(file, &candidate)?;
+    let notices = extract(file, &candidate)?;
+    let notices_path = super::release_notices::path(
+        inventory
+            .manifest()
+            .parent()
+            .ok_or("installer manifest has no parent")?,
+        super::model::Component::Plexus,
+        ASSET,
+    )?;
     let transaction = inventory
         .transaction()
         .ok_or("Plexus catalog requires an install transaction")?;
     let digest = directory::place(transaction.journal(), path, &candidate, before)?;
+    super::release_notices::place(transaction, &notices_path, notices.as_deref())?;
     if inventory.owns_path(KIND, path) {
         inventory.update_owned_string(KIND, path, "archive_sha256", sha256.into())?;
         inventory.update_owned_string(KIND, path, "tree_sha256", digest)?;
@@ -192,7 +201,7 @@ impl Drop for Scratch {
     }
 }
 
-fn extract(file: fs::File, destination: &Path) -> Result<(), String> {
+fn extract(file: fs::File, destination: &Path) -> Result<Option<String>, String> {
     let invalid = |detail| format!("invalid {ASSET} ZIP: {detail}");
     let mut directory = file
         .try_clone()
@@ -204,12 +213,20 @@ fn extract(file: fs::File, destination: &Path) -> Result<(), String> {
         zip.len(),
     )
     .map_err(|error| invalid(error.to_string()))?;
+    let mut notices = None;
     for index in 0..zip.len() {
         let mut entry = zip
             .by_index(index)
             .map_err(|error| invalid(error.to_string()))?;
         let name =
             std::str::from_utf8(entry.name_raw()).map_err(|error| invalid(error.to_string()))?;
+        if name.strip_suffix('/').unwrap_or(name) == super::release_notices::NAME {
+            notices = Some(
+                super::release_notices::read_entry(entry)
+                    .map_err(|error| invalid(error.to_string()))?,
+            );
+            continue;
+        }
         if !entry.is_file()
             || !matches!(entry.unix_mode().unwrap_or(0) & 0o170000, 0 | 0o100000)
             || !plain_name(name)
@@ -223,7 +240,7 @@ fn extract(file: fs::File, destination: &Path) -> Result<(), String> {
             fs::File::create_new(&target).map_err(|error| invalid(error.to_string()))?;
         io::copy(&mut entry, &mut output).map_err(|error| invalid(error.to_string()))?;
     }
-    Ok(())
+    Ok(notices)
 }
 
 fn plain_name(name: &str) -> bool {

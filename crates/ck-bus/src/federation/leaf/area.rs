@@ -3,9 +3,16 @@
 //! One task owns every decision: it follows callosum's hub row, makes sure the
 //! federation account exists, reads the leaf key, gets and renews the hub's JWT for it,
 //! builds the remote, watches whether the link is up (to reopen a failed Callosum relay
-//! bridge or bounce the link after a renewal), and publishes `{generation,
-//! remotes}` to every `ckbus.leaf_watch`. `ckbus.leaf_sign` only reads the published
-//! remote and the current JWT, so a signature never waits on that task.
+//! bridge or reconnect a link whose permissions are out of date), and publishes
+//! `{generation, remotes}` to every `ckbus.leaf_watch`. `ckbus.leaf_sign` only reads the
+//! published remote and the current JWT, so a signature never waits on that task.
+//!
+//! The hub applies the permissions a leaf connection presented when it connected, and
+//! keeps them until that connection ends. So the area remembers which credential the live
+//! connection was signed with, asks the hub from time to time whether its grant changed,
+//! and reconnects the leaf once when the two differ. A renewal that only extends the
+//! credential's life leaves the connection alone until shortly before the hub would close
+//! it for expiry.
 
 use std::{
     sync::{
@@ -54,10 +61,16 @@ pub struct Timing {
     /// The grace before replacing a bridge with no live link (10 s by default), enough
     /// for a TLS handshake, the engine's 5 s signature wait, and the server's reconnect.
     pub round_per_url: Duration,
-    /// How long the outbound side must be idle before a renewal kick.
+    /// How long the outbound side must be idle before a deliberate reconnect.
     pub quiet_window: Duration,
-    /// The latest a renewal kick waits for a quiet moment.
+    /// The latest a deliberate reconnect waits for a quiet moment.
     pub kick_cap: Duration,
+    /// How often a connected leaf asks the hub whether its grant changed.
+    pub grant_check_period: Duration,
+    /// How long before the live connection's JWT expires the leaf reconnects with the
+    /// renewed one. The hub closes an expired connection; through a relay bridge, which
+    /// carries one connection only, coming back would then take the bridge grace.
+    pub expiry_margin: Duration,
     /// The driving task's idle wake-up.
     pub tick: Duration,
     /// The bound on one `credential.sign`, inside the wrapper's 4 s bound on
@@ -74,6 +87,8 @@ impl Default for Timing {
             round_per_url: Duration::from_secs(10),
             quiet_window: Duration::from_secs(2),
             kick_cap: Duration::from_secs(3600),
+            grant_check_period: Duration::from_secs(600),
+            expiry_margin: Duration::from_secs(300),
             tick: Duration::from_secs(1),
             sign_timeout: Duration::from_millis(3_500),
         }
@@ -144,12 +159,75 @@ impl SignRefusal {
     }
 }
 
-/// A renewal or key change replaced the JWT the live connection presented; the
-/// connection is bounced once so its reconnect signs with the new one.
+/// A deliberate reconnect waiting for a quiet moment.
 #[derive(Debug, Clone, Copy)]
 struct KickPlan {
     deadline: Instant,
 }
+
+/// One leaf connection on one run of the local server: its server id and connection id.
+/// A reconnect or a server restart gives a new pair.
+type LinkId = (String, u64);
+
+fn link_id(link: &LeafLink) -> LinkId {
+    (link.server_id.clone(), link.id)
+}
+
+/// The credential the last leaf connect was signed with. It is kept on disk because the
+/// connection outlives a ck-bus restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignedConnect {
+    key_id: String,
+    grant_digest: String,
+    expires_at: i64,
+    /// The connection it opened, once a leaf report has shown it. A live connection with
+    /// another id was signed by some other ck-bus (an older version, for example), so
+    /// this record says nothing about it.
+    link: Option<LinkId>,
+}
+
+impl SignedConnect {
+    fn to_json(&self) -> Value {
+        json!({
+            "key_id": self.key_id,
+            "grant_digest": self.grant_digest,
+            "expires_at": self.expires_at,
+            "link": self.link.as_ref().map(|(server_id, id)| json!({
+                "server_id": server_id,
+                "id": id,
+            })),
+        })
+    }
+
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let text = |name: &str| {
+            value[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{name} is missing or not a string"))
+        };
+        let link = match &value["link"] {
+            Value::Null => None,
+            link => Some(
+                link["server_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .zip(link["id"].as_u64())
+                    .ok_or("link names no connection")?,
+            ),
+        };
+        Ok(Self {
+            key_id: text("key_id")?,
+            grant_digest: text("grant_digest")?,
+            expires_at: value["expires_at"]
+                .as_i64()
+                .ok_or("expires_at is missing or not a number")?,
+            link,
+        })
+    }
+}
+
+const EXPIRING: &str = "expiring";
 
 /// What the area knows about the link from the local server's leaf report.
 #[derive(Debug, Default)]
@@ -215,18 +293,36 @@ struct Inner {
     credential_pin: Option<String>,
     renew_due: Option<Instant>,
     issue_retry: Retry,
-    /// Set when the current JWT was dropped because the leaf key changed, so the one that
-    /// replaces it also bounces the connection.
-    replacing: bool,
+    /// The digest the hub reported when its grant differed from the current JWT's: a new
+    /// JWT is due now rather than at half its life.
+    reissue: Option<String>,
+    /// A reported digest that a new JWT did not match. The same report does not ask for
+    /// another one.
+    unmatched_grant: Option<String>,
+    grant_check: Retry,
+    grant_check_failure: Option<String>,
     bridge: Option<u16>,
     bridge_retry: Retry,
     link: LinkTrack,
+    /// The live connection the last usable leaf report showed.
+    seen_link: Option<LinkId>,
+    signed: Option<SignedConnect>,
+    signed_on_disk: Option<Value>,
+    /// Counts signed connects, so a leaf report taken around one is not matched to it.
+    signs: u64,
     kick: Option<KickPlan>,
+    reconnect_retry: Retry,
+    /// The last connection closed on purpose, which is never closed twice.
+    kicked: Option<LinkId>,
     remote_state: &'static str,
 }
 
 impl Inner {
-    fn new(last_linked_hub: Option<String>, link_history_unreadable: bool) -> Self {
+    fn new(
+        last_linked_hub: Option<String>,
+        link_history_unreadable: bool,
+        signed: Option<SignedConnect>,
+    ) -> Self {
         Self {
             hub: HubView::None,
             hub_known: false,
@@ -246,11 +342,20 @@ impl Inner {
             credential_pin: None,
             renew_due: None,
             issue_retry: Retry::default(),
-            replacing: false,
+            reissue: None,
+            unmatched_grant: None,
+            grant_check: Retry::default(),
+            grant_check_failure: None,
             bridge: None,
             bridge_retry: Retry::default(),
             link: LinkTrack::default(),
+            seen_link: None,
+            signed,
+            signed_on_disk: None,
+            signs: 0,
             kick: None,
+            reconnect_retry: Retry::default(),
+            kicked: None,
             remote_state: "none",
         }
     }
@@ -288,7 +393,75 @@ impl Inner {
         self.last_linked_hub.is_none() && !self.link_history_unreadable
     }
 
-    /// Forgets everything tied to the previous hub computer.
+    fn forget_grant(&mut self) {
+        self.reissue = None;
+        self.unmatched_grant = None;
+        self.grant_check = Retry::default();
+        self.grant_check_failure = None;
+    }
+
+    /// The live connection at the port the current remote dials. A connection still up on
+    /// an earlier bridge port is replaced when the engine applies the new one.
+    fn live_link(&self) -> Option<&LeafLink> {
+        let port = self
+            .bridge
+            .or_else(|| self.local.as_ref().map(|hub| hub.leaf_port))?;
+        if self.link.connected != Some(true) {
+            return None;
+        }
+        self.link
+            .links
+            .iter()
+            .find(|link| link.ip == "127.0.0.1" && link.port == port)
+    }
+
+    /// Ties the live connection to the credential it was signed with. `signs_before` is
+    /// the sign count from before the report was requested: a connect signed since then
+    /// may or may not be the connection the report shows.
+    fn match_live_link(&mut self, signs_before: u64) {
+        if self.signs != signs_before {
+            return;
+        }
+        let Some(link) = self.live_link().map(link_id) else {
+            return;
+        };
+        if self.seen_link.as_ref() != Some(&link) {
+            // The hub may have been upgraded while the leaf was away from it.
+            self.grant_check = Retry::default();
+            self.seen_link = Some(link.clone());
+        }
+        if let Some(signed) = &mut self.signed {
+            if signed.link.get_or_insert_with(|| link.clone()) != &link {
+                self.signed = None;
+            }
+        }
+    }
+
+    /// Why the live connection has to be replaced, if it has to. `None` also when no
+    /// connection is up: the next connect presents the current JWT anyway.
+    fn reconnect_reason(&self, unix: i64, expiry_margin: Duration) -> Option<&'static str> {
+        let credential = self.credential.as_ref()?;
+        let link = self.live_link()?;
+        let Some(signed) = &self.signed else {
+            return Some("unknown_credential");
+        };
+        if signed.link != Some(link_id(link)) {
+            return None;
+        }
+        if signed.key_id != credential.key_id {
+            return Some("key_changed");
+        }
+        if signed.grant_digest != credential.grant_digest {
+            return Some("grant_changed");
+        }
+        let margin = i64::try_from(expiry_margin.as_secs()).unwrap_or(i64::MAX);
+        (credential.expires_at > signed.expires_at
+            && signed.expires_at.saturating_sub(margin) <= unix)
+            .then_some(EXPIRING)
+    }
+
+    /// Forgets everything tied to the previous hub computer. What the live connection was
+    /// signed with stays: it names a connection, not a hub.
     fn leave_hub(&mut self) {
         self.local = None;
         self.local_retry = None;
@@ -297,11 +470,12 @@ impl Inner {
         self.credential_pin = None;
         self.renew_due = None;
         self.issue_retry = Retry::default();
-        self.replacing = false;
+        self.forget_grant();
         self.bridge = None;
         self.bridge_retry = Retry::default();
         self.link = LinkTrack::default();
         self.kick = None;
+        self.reconnect_retry = Retry::default();
     }
 }
 
@@ -346,11 +520,25 @@ impl LeafArea {
                 (None, true)
             }
         };
+        let signed = deps
+            .store
+            .read_leaf_connection()
+            .and_then(|value| value.as_ref().map(SignedConnect::from_json).transpose())
+            .unwrap_or_else(|error| {
+                log_event(
+                    "ckbus.federation.leaf_connection_unreadable",
+                    json!({
+                        "error": error,
+                        "residual": "a leaf link that is already up is reconnected once",
+                    }),
+                );
+                None
+            });
         Arc::new(Self {
             deps,
             timing,
             leaf_key_id,
-            inner: Mutex::new(Inner::new(last_linked_hub, link_history_unreadable)),
+            inner: Mutex::new(Inner::new(last_linked_hub, link_history_unreadable, signed)),
             published,
             inbox_route: watch::channel(None).0,
             inbox_drain: watch::channel(None).0,
@@ -434,6 +622,10 @@ impl LeafArea {
                 .credential
                 .as_ref()
                 .map(|credential| credential.expires_at.saturating_mul(1000))),
+        );
+        metrics.insert(
+            "fed.leaf_reconnect_pending".into(),
+            json!(inner.reconnect_reason((self.wall_clock)(), self.timing.expiry_margin)),
         );
         metrics
     }
@@ -617,8 +809,9 @@ impl LeafArea {
         if let HubView::Peer { fingerprint, .. } = &hub {
             self.ensure_bridge(now, fingerprint, polled).await;
         }
+        self.check_grant(now, &hub).await;
         if polled {
-            self.kick_if_due(now).await;
+            self.reconnect_if_due(now, &hub).await;
         }
         let bridge = self.inner().bridge;
         let remote = match (&hub, &local) {
@@ -837,7 +1030,6 @@ impl LeafArea {
                     inner.credential = None;
                     inner.renew_due = None;
                     inner.issue_retry = Retry::default();
-                    inner.replacing = true;
                 }
                 inner.key = Some(key);
                 inner.key_backoff.reset();
@@ -855,8 +1047,8 @@ impl LeafArea {
         inner.key.clone()
     }
 
-    /// Gets a JWT when there is none and renews it at half its life. Returns whether a
-    /// usable one is held.
+    /// Gets a JWT when there is none, and renews it at half its life or once the hub's
+    /// grant changed. Returns whether a usable one is held.
     async fn ensure_credential(
         &self,
         now: Instant,
@@ -874,11 +1066,13 @@ impl LeafArea {
                 inner.credential = None;
                 inner.renew_due = None;
                 inner.issue_retry = Retry::default();
+                inner.forget_grant();
             }
-            let renewing = inner
-                .credential
-                .as_ref()
-                .is_some_and(|credential| credential.renew_in((self.wall_clock)()) == 0);
+            let renewing = inner.reissue.is_some()
+                || inner
+                    .credential
+                    .as_ref()
+                    .is_some_and(|credential| credential.renew_in((self.wall_clock)()) == 0);
             if (inner.credential.is_some() && !renewing) || !inner.issue_retry.due(now) {
                 return inner.credential.is_some();
             }
@@ -897,7 +1091,7 @@ impl LeafArea {
         let mut inner = self.inner();
         match accepted {
             Ok(credential) => {
-                let replaces = inner.credential.is_some() || inner.replacing;
+                let replaces = inner.credential.is_some();
                 let renew_in = credential.renew_in(unix);
                 log_event(
                     "ckbus.federation.leaf_credential",
@@ -907,18 +1101,17 @@ impl LeafArea {
                         "expires_at": credential.expires_at,
                         "renew_in_s": renew_in,
                         "replaces": replaces,
+                        "grant_digest": credential.grant_digest,
                     }),
                 );
+                if let Some(wanted) = inner.reissue.take() {
+                    if wanted != credential.grant_digest {
+                        inner.unmatched_grant = Some(wanted);
+                    }
+                }
                 inner.renew_due = Some(now + Duration::from_secs(renew_in));
                 inner.credential = Some(credential);
                 inner.issue_retry.succeeded();
-                inner.replacing = false;
-                if replaces {
-                    // A kick already waiting keeps its deadline: the cap counts from the
-                    // first JWT the live connection is behind on.
-                    let deadline = now + self.timing.kick_cap;
-                    inner.kick.get_or_insert(KickPlan { deadline });
-                }
             }
             Err(reason) => {
                 log_event(
@@ -936,6 +1129,7 @@ impl LeafArea {
         if self.inner().link.next_poll.is_some_and(|at| now < at) {
             return false;
         }
+        let signs_before = self.inner().signs;
         let report = self.deps.links.leafs(account).await;
         let mut inner = self.inner();
         inner.link.next_poll = Some(now + self.timing.link_poll);
@@ -952,6 +1146,8 @@ impl LeafArea {
                         inner.link.bridge_down_since.get_or_insert(now);
                     }
                 }
+                inner.match_live_link(signs_before);
+                self.store_signed(&mut inner);
             }
             Err(reason) => {
                 // An unreadable report is not evidence that a live link went down.
@@ -1021,38 +1217,159 @@ impl LeafArea {
         }
     }
 
-    /// Bounces the leaf connection once after its JWT was replaced, at a quiet moment
-    /// or when the cap runs out. The server keeps the JWT a connection presented, so only
-    /// a reconnect makes the engine sign with the new one.
-    async fn kick_if_due(&self, now: Instant) {
-        let links = {
-            let mut inner = self.inner();
-            let Some(plan) = inner.kick else { return };
-            match inner.link.connected {
-                // Down: its reconnect presents the new JWT anyway.
-                Some(false) => {
-                    inner.kick = None;
-                    return;
-                }
-                None => return,
-                Some(true) => {}
-            }
-            if !(self.deps.quiet.quiet_for(self.timing.quiet_window) || now >= plan.deadline) {
+    /// Asks the hub, every `grant_check_period` and after each new connection, which grant
+    /// it would issue now. A digest other than the current JWT's makes a new JWT due at
+    /// once: otherwise a hub upgrade would reach this computer only at the next renewal.
+    async fn check_grant(&self, now: Instant, hub: &HubView) {
+        {
+            let inner = self.inner();
+            if inner.live_link().is_none() || inner.reissue.is_some() || !inner.grant_check.due(now)
+            {
                 return;
             }
-            inner.kick = None;
-            inner.link.links.clone()
+        }
+        let answer = match hub {
+            HubView::SelfHub { .. } => Ok(self.deps.local_hub.leaf_grant_digest()),
+            _ => {
+                let Some(fingerprint) = hub.fingerprint() else {
+                    return;
+                };
+                self.deps.issuer.hub_leaf_grant_digest(fingerprint).await
+            }
         };
-        for link in links {
-            let result = self.deps.links.kick(&link).await;
+        let mut inner = self.inner();
+        match answer {
+            Ok(reported) => {
+                inner.grant_check.succeeded();
+                inner.grant_check.at = Some(now + self.timing.grant_check_period);
+                inner.grant_check_failure = None;
+                // A hub that reports no digest changes nothing: the half-life renewal
+                // still picks up its grant.
+                let Some(reported) = reported else { return };
+                let current = inner
+                    .credential
+                    .as_ref()
+                    .map(|credential| credential.grant_digest.clone());
+                if current.as_ref() == Some(&reported)
+                    || inner.unmatched_grant.as_ref() == Some(&reported)
+                {
+                    return;
+                }
+                log_event(
+                    "ckbus.federation.leaf_grant_changed",
+                    json!({ "hub": hub.fingerprint(), "from": current, "to": reported }),
+                );
+                inner.reissue = Some(reported);
+                inner.issue_retry = Retry::default();
+                self.wake.notify_one();
+            }
+            Err(reason) => {
+                if inner.grant_check_failure.as_deref() != Some(reason.as_str()) {
+                    log_event(
+                        "ckbus.federation.leaf_grant_unread",
+                        json!({ "hub": hub.fingerprint(), "reason": reason }),
+                    );
+                    inner.grant_check_failure = Some(reason);
+                }
+                let wait = inner.grant_check.backoff.failed();
+                inner.grant_check.at = Some(now + wait.min(self.timing.grant_check_period));
+            }
+        }
+    }
+
+    /// Replaces the live leaf connection once when the credential it presented is out of
+    /// date, at a quiet moment or when the cap runs out. Nothing else on the local server
+    /// is touched.
+    ///
+    /// Through a peer hub the replacement is a new bridge: the engine closes the old
+    /// connection when it applies the new port, and the old one stays up if the bridge
+    /// can't be opened. A self hub's listener keeps its port, so there the server is asked
+    /// to close that one connection, and it redials by itself.
+    async fn reconnect_if_due(&self, now: Instant, hub: &HubView) {
+        let (reason, link, old_bridge) = {
+            let mut inner = self.inner();
+            let unix = (self.wall_clock)();
+            let Some(reason) = inner.reconnect_reason(unix, self.timing.expiry_margin) else {
+                inner.kick = None;
+                inner.reconnect_retry.succeeded();
+                return;
+            };
+            let deadline = now + self.timing.kick_cap;
+            let deadline = inner.kick.get_or_insert(KickPlan { deadline }).deadline;
+            if (reason != EXPIRING
+                && now < deadline
+                && !self.deps.quiet.quiet_for(self.timing.quiet_window))
+                || !inner.reconnect_retry.due(now)
+            {
+                return;
+            }
+            let link = inner.live_link().expect("a reason has a live link").clone();
+            if inner.kicked == Some(link_id(&link)) {
+                return;
+            }
+            (reason, link, inner.bridge)
+        };
+        let log = |via: &str, outcome: &str| {
             log_event(
-                "ckbus.federation.leaf_kicked",
+                "ckbus.federation.leaf_reconnect",
                 json!({
+                    "reason": reason,
+                    "via": via,
                     "server_id": link.server_id,
                     "id": link.id,
-                    "outcome": match &result { Ok(()) => "kicked".to_string(), Err(e) => e.clone() },
+                    "outcome": outcome,
                 }),
             );
+        };
+        if let HubView::Peer { fingerprint, .. } = hub {
+            let opened = self.deps.callosum.leaf_bridge_open(fingerprint).await;
+            let mut inner = self.inner();
+            match opened {
+                Ok(port) if Some(port) != old_bridge => {
+                    log("bridge", "opened");
+                    inner.bridge = Some(port);
+                    inner.link.bridge_down_since = Some(now);
+                    return;
+                }
+                // The same port again gives the engine nothing to apply, so the server
+                // has to close the connection itself.
+                Ok(_) => {}
+                Err(error) => {
+                    log("bridge", &error);
+                    inner.reconnect_retry.failed(now);
+                    return;
+                }
+            }
+        }
+        let result = self.deps.links.kick(&link).await;
+        let mut inner = self.inner();
+        match result {
+            Ok(()) => {
+                log("kick", "closed");
+                inner.kicked = Some(link_id(&link));
+            }
+            Err(error) => {
+                log("kick", &error);
+                inner.reconnect_retry.failed(now);
+            }
+        }
+    }
+
+    /// Writes what the leaf connection was signed with, if that changed. A failed write
+    /// costs at most one needless reconnect after a restart.
+    fn store_signed(&self, inner: &mut Inner) {
+        let Some(value) = inner.signed.as_ref().map(SignedConnect::to_json) else {
+            return;
+        };
+        if inner.signed_on_disk.as_ref() == Some(&value) {
+            return;
+        }
+        match self.deps.store.write_leaf_connection(&value) {
+            Ok(()) => inner.signed_on_disk = Some(value),
+            Err(error) => log_event(
+                "ckbus.federation.leaf_connection_unwritten",
+                json!({ "error": error.to_string() }),
+            ),
         }
     }
 
@@ -1071,7 +1388,7 @@ impl LeafArea {
                 "nonce_b64 must be the 15-character base64url nonce nats-server sends",
             ));
         }
-        let (jwt, key_id, expires_at) = {
+        let (jwt, key_id, grant_digest, expires_at) = {
             let inner = self.inner();
             let published = self.published.borrow();
             let Some(remote) = published.remotes.iter().find(|r| r.name == remote) else {
@@ -1094,6 +1411,7 @@ impl LeafArea {
             (
                 credential.jwt.clone(),
                 credential.key_id.clone(),
+                credential.grant_digest.clone(),
                 credential.expires_at,
             )
         };
@@ -1133,6 +1451,17 @@ impl LeafArea {
             ));
         }
         self.check_sign_expiry(expires_at)?;
+        {
+            let mut inner = self.inner();
+            inner.signs += 1;
+            inner.signed = Some(SignedConnect {
+                key_id,
+                grant_digest,
+                expires_at,
+                link: None,
+            });
+            self.store_signed(&mut inner);
+        }
         Ok(json!({
             "jwt": jwt,
             "signature_b64": URL_SAFE_NO_PAD.encode(signature.signature),

@@ -13,6 +13,10 @@ const STORE_MODULE: &str = "magic-context";
 const STORE_MODULE: &str = "claustrum";
 const COMPANION: &str = "ck-script-runner-python";
 const NOW: u64 = 1_704_067_200_000;
+const NOTICES: &str = "THIRD-PARTY-NOTICES.md";
+const OLD_NOTICE: &str = "License text for the original program.";
+const NEW_NOTICE: &str = "License text for the replacement program.";
+const COMPANION_NOTICE: &str = "License text for the new companion.";
 
 fn install_root(fixture: &UpgradeFixture) -> PathBuf {
     // Join cortexkit to the data home just as setup does. The Windows task
@@ -46,12 +50,13 @@ fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Comm
     command
 }
 
-fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
+fn release(base: &str, upgraded: bool, with_notice: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
     let mut release = current_upgrade_index(base);
     // Setup installed the CortexKit account program, so upgrade needs its release.
     release.0["components"]["account"] =
         account_fixture_release(base, &mut release.1, &host_target());
     let stores = json!({"state.sqlite": if upgraded { 2 } else { 1 }});
+    let notice = if upgraded { NEW_NOTICE } else { OLD_NOTICE };
     #[cfg(unix)]
     {
         let version = if upgraded {
@@ -59,8 +64,12 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
         } else {
             "ck-mc-alpha.22464bf2"
         };
-        let mc = format!("#!/bin/sh\nif [ \"$1\" = open-store ]; then exec 3< \"$2\"; exit $?; fi\necho 'ck-mc {version}'\n");
-        let archive = stored_zip(&[(STORE_PROGRAM, mc.as_bytes())]);
+        let mc = format!("#!/bin/sh\nif [ \"$1\" = open-store ]; then exec 3< \"$2\"; exit $?; fi\nif [ \"$#\" -eq 0 ] && [ -n \"$FAKE_AFT_PID_PATH\" ]; then echo $$ > \"$FAKE_AFT_PID_PATH\"; fi\necho 'ck-mc {version}'\n");
+        let mut files = vec![(STORE_PROGRAM, mc.as_bytes())];
+        if with_notice {
+            files.push((NOTICES, notice.as_bytes()));
+        }
+        let archive = stored_zip(&files);
         release.0["components"]["mc"] = index_component(
             version,
             None,
@@ -84,7 +93,12 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
         // of the installed vault instead so the test still exercises a signed
         // artifact and its owning module's store format change.
         let auth = tagged_vault_fixture("undo-auth-upgrade");
-        let archive = stored_zip(&[(&platform_binary(STORE_PROGRAM), &auth)]);
+        let program = platform_binary(STORE_PROGRAM);
+        let mut files = vec![(program.as_str(), auth.as_slice())];
+        if with_notice {
+            files.push((NOTICES, notice.as_bytes()));
+        }
+        let archive = stored_zip(&files);
         let vault = &mut release.0["components"][STORE_MODULE];
         vault["assets"][host_target()][STORE_PROGRAM] = fixture_asset(
             format!("{base}/auth.zip"),
@@ -103,7 +117,10 @@ fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
         let companion = b"#!/bin/sh\necho 'ck-script-runner-python 0.1.0'\n".to_vec();
         #[cfg(windows)]
         let companion = tagged_vault_fixture("python-runner");
-        let archive = stored_zip(&[(&platform_binary(COMPANION), &companion)]);
+        let archive = stored_zip(&[
+            (&platform_binary(COMPANION), &companion),
+            (NOTICES, COMPANION_NOTICE.as_bytes()),
+        ]);
         core.insert(
             COMPANION.into(),
             fixture_asset(
@@ -206,15 +223,27 @@ fn contents(connection: &Connection) -> (Vec<String>, Vec<(i64, String)>) {
 
 #[test]
 fn upgrade_undo_restores_a_signed_update_and_leaves_the_rest_of_the_install_unchanged() {
-    signed_upgrade_round_trip(false);
+    signed_upgrade_round_trip(false, true, false);
 }
 
 #[test]
 fn upgrade_undo_resumes_a_signed_update_after_ck_exits_mid_restore() {
-    signed_upgrade_round_trip(true);
+    signed_upgrade_round_trip(true, true, false);
 }
 
-fn signed_upgrade_round_trip(interrupt: bool) {
+#[test]
+fn release_notices_upgrade_to_an_archive_without_notices_removes_stale_text() {
+    signed_upgrade_round_trip(false, false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_restores_the_configured_off_program_and_store_without_starting_it() {
+    signed_upgrade_round_trip(false, true, true);
+}
+
+/// An installation whose own `ck` and service definition the undo can restore.
+fn undoable_installation() -> (UpgradeFixture, PathBuf) {
     #[cfg(target_os = "macos")]
     let fixture = {
         // Setup sees its executable through /private/var, even when the temp
@@ -229,8 +258,6 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let root = install_root(&fixture);
     SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
     let manifest = root.join("installer-manifest.json");
-    let companion = root.join("bin").join(platform_binary(COMPANION));
-    let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
     let ck = root.join("bin").join(platform_binary("ck"));
     common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
     let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
@@ -239,13 +266,149 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         "kind": "runtime-definition", "path": runtime_definition(&fixture.home),
     }));
     fs::write(&manifest, subc_jsonc::to_string_pretty_sorted(&inventory)).unwrap();
+    (fixture, root)
+}
+
+/// Service Connections is installed and current. The release adds the programs
+/// for local MCP servers, and undoing the update takes them away again.
+#[cfg(unix)]
+#[test]
+fn upgrade_adds_the_programs_for_local_mcp_servers_and_undo_removes_them() {
+    let (fixture, root) = undoable_installation();
+    let config = fixture.home.join(".config/cortexkit/subc.jsonc");
+    let catalog = root.join("plexus/catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    let mut rows = vec![json!({
+        "kind": "plexus-catalog", "path": catalog, "archive_sha256": "aa".repeat(32),
+        "tree_sha256": sha256_hex(b""),
+    })];
+    for binary in ["ck-plexus", "ck-plexus-admin"] {
+        let path = root.join("bin").join(binary);
+        write_executable(&path, &format!("#!/bin/sh\necho '{binary} 1.2.3'\n"));
+        rows.push(
+            json!({"kind": "managed-binary", "path": path, "archive_sha256": "bb".repeat(32)}),
+        );
+    }
+    upgrade_contract::add_upgrade_inventory_rows(&root, rows);
+    let programs = ["ck-mcp-stdio-adapter", "ck-sandbox-launch"];
+    let index = serve_signed_index(|base| {
+        let (mut index, mut blobs) = current_upgrade_index(base);
+        let asset =
+            |digest: &str| fixture_asset(format!("{base}/unused.zip"), digest.repeat(32), 1, None);
+        index["components"]["plexus"] = index_component(
+            "v1.2.3",
+            Some("1.2.3"),
+            &host_target(),
+            [
+                ("ck-plexus", asset("bb")),
+                ("ck-plexus-admin", asset("bb")),
+                ("ck-plexus-catalog", asset("aa")),
+            ],
+        );
+        for binary in programs {
+            let body = format!("#!/bin/sh\necho '{binary} 0.10.1'\n");
+            let archive = stored_zip(&[
+                (binary, body.as_bytes()),
+                (NOTICES, COMPANION_NOTICE.as_bytes()),
+            ]);
+            index["components"]["core"]["assets"][host_target()][binary] = fixture_asset(
+                format!("{base}/{binary}.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                None,
+            );
+            blobs.insert(format!("/{binary}.zip"), archive);
+        }
+        (index, blobs)
+    });
+
+    let check = command(&fixture, &index, &["upgrade", "--check"])
+        .output()
+        .unwrap();
+    assert_exit(&check, 0);
+    for binary in programs {
+        assert!(
+            text(&check.stdout).contains(&format!("{binary} → release ")),
+            "{}",
+            text(&check.stdout)
+        );
+    }
+    assert!(!text(&check.stdout).contains("ck-plexus →"));
+
+    // A program at one of these places that setup didn't install stops the
+    // whole upgrade before anything changes.
+    let adapter = root.join("bin").join(programs[0]);
+    fs::write(&adapter, "mine").unwrap();
+    let refused = command(&fixture, &index, &["upgrade", "--backup"])
+        .output()
+        .unwrap();
+    assert_exit(&refused, 1);
+    assert!(text(&refused.stdout).contains(programs[0]));
+    assert_eq!(fs::read_to_string(&adapter).unwrap(), "mine");
+    fs::remove_file(&adapter).unwrap();
+
+    let before = fs::read(&config).unwrap();
+    let upgrade = command(&fixture, &index, &["upgrade", "--backup"])
+        .output()
+        .unwrap();
+    let output = format!("{}\n{}", text(&upgrade.stdout), text(&upgrade.stderr));
+    assert_exit(&upgrade, 0);
+    let notice = |binary: &str| root.join("licenses/plexus").join(format!("{binary}.md"));
+    for binary in programs {
+        assert!(root.join("bin").join(binary).is_file(), "{output}");
+        assert_eq!(
+            fs::read_to_string(notice(binary)).unwrap(),
+            COMPANION_NOTICE
+        );
+    }
+    let (_, settings) = subc_jsonc::read_document(&config).unwrap();
+    assert_eq!(
+        settings["modules"]["mcp-stdio-adapter"],
+        json!({"program": adapter, "reserved": true, "registration_channel": true}),
+        "{output}"
+    );
+
+    let undone = command(&fixture, &index, &["upgrade", "--undo"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_exit(&undone, 0);
+    for binary in programs {
+        assert!(!root.join("bin").join(binary).exists());
+        assert!(!notice(binary).exists());
+    }
+    assert_eq!(fs::read(&config).unwrap(), before);
+    let manifest = fs::read_to_string(root.join("installer-manifest.json")).unwrap();
+    assert!(!manifest.contains(programs[0]), "{manifest}");
+}
+
+fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configured_off: bool) {
+    let (mut fixture, root) = undoable_installation();
+    let manifest = root.join("installer-manifest.json");
+    let companion = root.join("bin").join(platform_binary(COMPANION));
+    let binary = root.join("bin").join(platform_binary(STORE_PROGRAM));
+    let store_component = if cfg!(windows) { "claustrum" } else { "mc" };
+    let notice = root
+        .join("licenses")
+        .join(store_component)
+        .join(format!("{STORE_PROGRAM}.md"));
+    let companion_notice = root.join("licenses/core").join(format!("{COMPANION}.md"));
 
     #[cfg(unix)]
     {
-        let old = serve_signed_index(|base| release(base, false));
+        let old = serve_signed_index(|base| release(base, false, true));
         let setup = command(&fixture, &old, &["setup", "mc"]).output().unwrap();
         assert_exit(&setup, 0);
+        assert!(!text(&setup.stdout).contains(OLD_NOTICE));
+        assert!(!text(&setup.stderr).contains(OLD_NOTICE));
     }
+    #[cfg(windows)]
+    {
+        fs::create_dir_all(notice.parent().unwrap()).unwrap();
+        fs::write(&notice, OLD_NOTICE).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&notice).unwrap(), OLD_NOTICE);
+    assert!(!companion_notice.exists());
     // Setup needs the current core, but the install we upgrade from predates
     // the optional Python runner.
     fs::remove_file(&companion).unwrap();
@@ -271,6 +434,16 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let config_file = fixture.home.join(".config/cortexkit/subc.jsonc");
     config["version"] = json!(1);
     config["storage"] = json!({"backend":"sqlite", "data_home":fixture.home.join(".local/share")});
+    let mut daemon = None;
+    let offline_connection = fixture.connection_file.clone();
+    if configured_off {
+        let entry = json!({"program":binary,"protocol":"none","enabled":false});
+        config["modules"][STORE_MODULE] = entry.clone();
+        let kit = common::kit::Kit::boot("upgrade-undo-disabled", &[(STORE_MODULE, entry)]);
+        fixture.connection_file = kit.connection();
+        assert_module_configured_off(&kit);
+        daemon = Some(kit);
+    }
     fs::write(&config_file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
 
     let db = root.join(STORE_MODULE).join("state.sqlite");
@@ -289,10 +462,39 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     let expected = contents(&writer);
     let mut expected_after_undo = installation(&fixture, &root, Some(&db));
 
-    let new = serve_signed_index(|base| release(base, true));
-    let upgrade = command(&fixture, &new, &["upgrade", "--backup"])
+    let new = serve_signed_index(|base| release(base, true, upgrade_has_notice));
+    let upgrade = if configured_off {
+        let dry_run = command(&fixture, &new, &["--json", "upgrade", "--dry-run"])
+            .env_remove("CK_TEST_SETUP_MODULES")
+            .output()
+            .unwrap();
+        assert_exit(&dry_run, 0);
+        let json: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
+        assert_eq!(json["left_stopped"], json!([STORE_MODULE]));
+        assert!(text(&dry_run.stderr).contains(&format!("{STORE_MODULE} will be left stopped.")));
+        let upgrade = command(
+            &fixture,
+            &new,
+            &["--json", "upgrade", "--backup", "--verbose"],
+        )
+        .env_remove("CK_TEST_SETUP_MODULES")
         .output()
         .unwrap();
+        assert_exit(&upgrade, 0);
+        let json: Value = serde_json::from_slice(&upgrade.stdout).unwrap();
+        assert_eq!(json["left_stopped"], json!([STORE_MODULE]));
+        assert!(text(&upgrade.stderr).contains("binary SHA-256 verified; module left stopped"));
+        assert_module_configured_off(daemon.as_ref().unwrap());
+        upgrade
+    } else {
+        command(&fixture, &new, &["upgrade", "--backup"])
+            .output()
+            .unwrap()
+    };
+    // Undo runs with the isolated stack fixture. Disconnect the upgrade's
+    // daemon before restoring, then load the restored config into a fresh one.
+    drop(daemon);
+    fixture.connection_file = offline_connection;
     assert_exit(&upgrade, 0);
     expect_kept_history(&mut expected_after_undo, &root, &new);
     assert!(
@@ -302,6 +504,18 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         text(&upgrade.stderr),
     );
     assert!(companion.is_file(), "N+1 must place a new companion");
+    if upgrade_has_notice {
+        assert_eq!(fs::read_to_string(&notice).unwrap(), NEW_NOTICE);
+    } else {
+        assert!(
+            !notice.exists(),
+            "replacing an asset must remove stale notices"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&companion_notice).unwrap(),
+        COMPANION_NOTICE
+    );
     let directories = update_directories(&root);
     assert_eq!(directories.len(), 1);
     let directory = &directories[0];
@@ -367,6 +581,24 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         .output()
         .unwrap();
     assert_exit(&undone, 0);
+    if configured_off {
+        assert_eq!(fs::read(&binary).unwrap(), old_binary);
+        let (_, config) = subc_jsonc::read_document(&config_file).unwrap();
+        let entry = config["modules"][STORE_MODULE].clone();
+        assert_eq!(entry["enabled"], false);
+        let restarted =
+            common::kit::Kit::boot("upgrade-undo-restored-disabled", &[(STORE_MODULE, entry)]);
+        assert_module_configured_off(&restarted);
+    }
+    assert_eq!(
+        fs::read_to_string(&notice).unwrap(),
+        OLD_NOTICE,
+        "undo must restore the previous notices"
+    );
+    assert!(
+        !companion_notice.exists(),
+        "undo must remove notices absent before the upgrade"
+    );
     let stderr = text(&undone.stderr);
     assert!(
         stderr.starts_with(
@@ -445,6 +677,22 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         .changes
         .iter()
         .any(|change| matches!(change.action, ChangeAction::Snapshot { .. })));
+}
+
+fn assert_module_configured_off(daemon: &common::kit::Kit) {
+    let list = daemon.ck(&["--json", "module", "list"]);
+    assert_exit(&list, 0);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let module = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == STORE_MODULE)
+        .unwrap();
+    assert_eq!(module["configured_enabled"], false);
+    assert_eq!(module["enabled"], false);
+    assert_eq!(module["live"], false);
+    assert!(!daemon.root().join(format!("{STORE_MODULE}.pid")).exists());
 }
 
 fn expect_kept_history(

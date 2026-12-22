@@ -37,6 +37,8 @@ pub(crate) mod review;
 pub(crate) mod review_devices;
 pub(crate) mod review_watch;
 mod shortcut;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod staged_upgrade;
 pub(crate) use shortcut::ShortcutContext;
 
 /// Person declines of privileged client requests that start a cooldown when
@@ -364,6 +366,8 @@ pub(crate) struct Outcome {
     os_error_domain: Option<String>,
     os_error_code: Option<isize>,
     service_answered_on: Option<&'static str>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) staged_expires_at: Option<u64>,
 }
 impl Outcome {
     fn presence_answer(&self) -> Option<subc_protocol::session::PresenceOutcome> {
@@ -389,6 +393,8 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_expires_at: None,
         }
     }
     pub(crate) fn declined(reason: &'static str) -> Self {
@@ -400,6 +406,8 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_expires_at: None,
         }
     }
     fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
@@ -415,6 +423,8 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_expires_at: None,
         }
     }
     fn from_provider(result: ProviderResult) -> Self {
@@ -427,6 +437,8 @@ impl Outcome {
                 os_error_domain: None,
                 os_error_code: None,
                 service_answered_on: None,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                staged_expires_at: None,
             },
             ProviderResult::Declined => Self::declined("person"),
             ProviderResult::Unavailable => Self::unavailable("provider_error"),
@@ -670,11 +682,12 @@ impl ModuleControlGrant {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ClientPrompt {
     Privileged,
     Presence,
     ModuleControlGrant,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    StagedUpgrade(staged_upgrade::Clock),
 }
 
 enum RequestKind {
@@ -705,6 +718,20 @@ struct Request {
     any_device: Option<AnyDeviceContext>,
     review: Option<Mutex<Option<review::ServiceReview>>>,
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Request {
+    fn is_staged_upgrade(&self) -> bool {
+        matches!(
+            self.kind,
+            RequestKind::Privileged {
+                prompt: ClientPrompt::StagedUpgrade(_),
+                ..
+            }
+        )
+    }
+}
+
 struct Active {
     request: Arc<Request>,
     started: Option<Instant>,
@@ -1222,7 +1249,7 @@ impl OperatorConfirms {
         let (answer, receive) = oneshot::channel();
         let id = {
             let mut state = self.lock();
-            if prompt == ClientPrompt::ModuleControlGrant {
+            if matches!(prompt, ClientPrompt::ModuleControlGrant) {
                 // A new check revokes the existing grant even if the prompt cannot be shown.
                 state.module_control_grants.remove(&ctx.connection_id);
             }
@@ -1263,7 +1290,7 @@ impl OperatorConfirms {
                 summary: text.clone(),
                 principal: caller,
                 text,
-                gate_presence: prompt == ClientPrompt::Presence,
+                gate_presence: matches!(prompt, ClientPrompt::Presence),
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
@@ -1590,11 +1617,22 @@ impl OperatorConfirms {
         if !active.committed {
             let expired = Instant::now() >= active.request.delivery_deadline
                 || self.service_review_expired(&state, active.request.id);
-            let mut outcome = if expired {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_expired = active.request.is_staged_upgrade()
+                && active
+                    .local_deadline(state.limits.prompt_timeout)
+                    .is_some_and(|at| at <= Instant::now());
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let local_expired = false;
+            let mut outcome = if expired || local_expired {
                 Outcome::unavailable("timeout")
             } else {
                 Outcome::from_provider(result)
             };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if outcome.code == "confirmed" {
+                outcome.staged_expires_at = active.request.staged_expiry();
+            }
             if !expired
                 && outcome.presence_answer().is_none()
                 && self.hold_for_service_review(
@@ -1684,9 +1722,21 @@ impl OperatorConfirms {
                         );
                         active.committed = true;
                         let presence = active.finish_remote(now >= request.delivery_deadline);
-                        self.commit_with_presence(
-                            &mut state, request, outcome, started, shown, presence,
-                        );
+                        // The local check has its own timeout. A delivered
+                        // staged service review can still decide until the
+                        // request's delivery deadline.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let keep_review = request.is_staged_upgrade()
+                            && now < request.delivery_deadline
+                            && self
+                                .hold_for_service_review(&mut state, request.id, shown, &outcome);
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        let keep_review = false;
+                        if !keep_review {
+                            self.commit_with_presence(
+                                &mut state, request, outcome, started, shown, presence,
+                            );
+                        }
                     }
                 }
                 let grace = state.limits.stuck_grace;

@@ -134,6 +134,25 @@ fn synapse_cuda_repair_restores_owned_runtime_and_license_from_the_same_bundle()
 }
 
 #[test]
+fn release_notices_cuda_extracts_the_root_notice_alongside_vendor_licenses() {
+    let asset = prepare(archive(
+        manifest(b"worker", &[]),
+        &[
+            (EXE, b"worker"),
+            (LICENSE, b"vendor license"),
+            (crate::setup::release_notices::NAME, b"release license"),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(asset.notices.as_deref(), Some("release license"));
+    assert_eq!(
+        fs::read(asset.candidate.with_file_name(LICENSE)).unwrap(),
+        b"vendor license"
+    );
+    asset.cleanup();
+}
+
+#[test]
 fn synapse_cuda_bundle_places_only_selected_files_and_manages_replacement_undo_and_removal() {
     let root = ScratchDir::new("setup-synapse-cuda");
     let data = root.join("data");

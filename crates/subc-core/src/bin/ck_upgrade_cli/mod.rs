@@ -12,7 +12,9 @@ use subc_control::CatalogEntry;
 use subc_core::setup::{self, text::upgrade_current_summary};
 
 use super::{
-    ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkClient, CkError, Command,
+    ck_hub_setup,
+    connection_choice::{fetch_supervised_roster_with_off_state, SupervisedRoster},
+    discover_connection_file, fetch_supervised_roster, CkClient, CkError, Command,
     ResolvedConnection, UPGRADE_HELP,
 };
 
@@ -162,6 +164,7 @@ struct Report {
     finished_record: bool,
     hub_step: Option<ck_hub_setup::HubStep>,
     updates: Vec<CheckUpdate>,
+    left_stopped: BTreeSet<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -216,6 +219,7 @@ pub(super) async fn upgrade_command(
             "schema": "ck.upgrade/v1",
             "backup": report.backup,
             "backup_bytes": report.backup_bytes,
+            "left_stopped": report.left_stopped,
         });
         if options.check {
             output["updates"] = serde_json::json!(report.updates);
@@ -341,9 +345,9 @@ async fn apply_command(
     // Availability is a signed-index observation, not an activation attempt.
     // A stopped daemon must not prevent a read-only update check.
     let roster = if check || person_stopped {
-        Ok(BTreeSet::new())
+        Ok(SupervisedRoster::default())
     } else {
-        fetch_supervised_roster(subc).await
+        fetch_supervised_roster_with_off_state(subc).await
     };
     let cerebellum = cfg!(target_os = "macos")
         .then(|| {
@@ -356,8 +360,19 @@ async fn apply_command(
         .cloned_index()
         .map_err(|error| CkError::Message(error.to_string()))?;
     let planning_index = if check { None } else { Some(&index.index) };
-    let observed = setup::observed_upgrade_targets(&metadata, &discovered, roster, planning_index);
+    let supervised_ids = roster
+        .as_ref()
+        .map(|roster| roster.modules.clone())
+        .map_err(Clone::clone);
+    let observed =
+        setup::observed_upgrade_targets(&metadata, &discovered, supervised_ids, planning_index);
     let plan = setup::plan_upgrade(&observed);
+    let (planned_left_stopped, starts_after_daemon_restart) = roster
+        .as_ref()
+        .ok()
+        .filter(|_| plan.is_authorized())
+        .map(|roster| planned_module_stops(&plan, roster))
+        .unwrap_or_default();
     if plan.is_authorized() {
         if let Some(module) = cerebellum {
             if module
@@ -378,7 +393,11 @@ async fn apply_command(
     .map_err(CkError::rejected)?;
     summary.backup_bytes = backup_plan.bytes;
     if dry_run {
-        line!("{}", plan.render());
+        line!("{}", plan.render_with_off_modules(&planned_left_stopped));
+        for module in starts_after_daemon_restart {
+            line!("{module} will start again because CortexKit will restart.");
+        }
+        summary.left_stopped = planned_left_stopped;
         line!("Backup size: {} bytes.", backup_plan.bytes);
         return if plan.is_authorized() {
             Ok(())
@@ -458,6 +477,13 @@ async fn apply_command(
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
         return Ok(());
+    }
+
+    for module in &planned_left_stopped {
+        line!("{module} will be left stopped.");
+    }
+    for module in starts_after_daemon_restart {
+        line!("{module} will start again because CortexKit will restart.");
     }
 
     #[cfg(feature = "test-support")]
@@ -552,6 +578,9 @@ async fn apply_command(
     summary.finished_record = finished.is_some();
     match result {
         Ok(report) => {
+            summary
+                .left_stopped
+                .extend(report.left_stopped().map(str::to_owned));
             line!(
                 "{}",
                 if report.nothing_changed() {
@@ -579,6 +608,9 @@ async fn apply_command(
             Ok(())
         }
         Err(failure) => {
+            summary
+                .left_stopped
+                .extend(failure.report.left_stopped().map(str::to_owned));
             setup::render_execution_report(&failure.report, json);
             if let Some(finished) = finished {
                 eprintln!("{}", backup::undo_line(finished));
@@ -588,4 +620,35 @@ async fn apply_command(
             Err(CkError::rejected(failure.to_string()))
         }
     }
+}
+
+fn planned_module_stops(
+    plan: &setup::UpgradePlan,
+    roster: &SupervisedRoster,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let daemon_restarts = plan.operations.iter().any(|op| {
+        matches!(
+            op,
+            setup::UpgradeOperation::RestartDaemonViaServiceManager { .. }
+        )
+    });
+    let left_stopped = plan
+        .operations
+        .iter()
+        .filter_map(|op| {
+            let setup::UpgradeOperation::ReplaceDestination { target } = op else {
+                return None;
+            };
+            let id = target.module_id()?;
+            (roster.configured_off.contains(id)
+                || (!daemon_restarts && roster.temporarily_off.contains(id)))
+            .then(|| id.to_owned())
+        })
+        .collect();
+    let starts_after_daemon_restart = if daemon_restarts {
+        roster.temporarily_off.clone()
+    } else {
+        BTreeSet::new()
+    };
+    (left_stopped, starts_after_daemon_restart)
 }

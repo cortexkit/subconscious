@@ -131,6 +131,7 @@ impl ControlHandler {
 pub(super) fn subc_ops() -> Vec<String> {
     SUBC_CONTROL_OPS
         .iter()
+        .chain(super::advertised_ops::setup_advertisement())
         .map(|op| (*op).to_string())
         .collect()
 }

@@ -121,6 +121,13 @@ daemon may be mid-key-rotation; re-read the connection file on the next
 attempt). Reconnect attempts are generation-fenced in both SDKs so a stale
 reconnect task cannot replace a newer connection.
 
+The daemon decides who a connection belongs to when the connection is made, so a
+change such as trusting the desktop app takes a new connection to show. The Rust
+SDK's `SubcConsumer::reconnect` replaces the connection under the same consumer.
+Everyone sharing that consumer sees a lost and restored connection and does the
+same as after a real one: subscribe again, get new route handles, and check calls
+that ended as `outcome_unknown` before repeating them.
+
 ## 6. Deadline expiry under load is arbitrated, not acted on
 
 (TS managed `call()` path.) When a request deadline expires, the event loop

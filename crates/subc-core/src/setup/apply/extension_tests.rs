@@ -53,6 +53,40 @@ fn assert_version(paths: &Paths, version: u8) {
 }
 
 #[test]
+fn release_notices_extension_swaps_the_root_notice_with_the_tree() {
+    let root = ScratchDir::new("extension-notices");
+    let paths = Paths::new(root.path());
+    let mut inventory = inventory(root.path());
+    let name = crate::setup::release_notices::NAME;
+    let good = archive(
+        &[
+            ("manifest.json", &formatted_version(1)),
+            (name, "Extension licenses"),
+        ],
+        None,
+    );
+    assert!(install(&paths, &mut inventory, &good).unwrap());
+    assert_eq!(
+        fs::read_to_string(paths.live.join(name)).unwrap(),
+        "Extension licenses"
+    );
+    let bad = archive(
+        &[
+            ("manifest.json", &formatted_version(2)),
+            (name, &"x".repeat(8 * 1024 * 1024 + 1)),
+        ],
+        None,
+    );
+    assert!(install(&paths, &mut inventory, &bad)
+        .unwrap_err()
+        .contains("exceeds 8 MiB"));
+    assert_version(&paths, 1);
+    assert!(install(&paths, &mut inventory, &archive_for(2)).unwrap());
+    assert!(!paths.live.join(name).exists());
+    assert_version(&paths, 2);
+}
+
+#[test]
 fn extension_repair_restores_a_changed_nested_file_only_from_the_installed_zip() {
     let root = ScratchDir::new("ck-extension-repair");
     let paths = Paths::new(root.path());

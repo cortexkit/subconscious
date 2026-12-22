@@ -28,7 +28,7 @@ fn main() {
         Pop-Location
     }
 
-    $companions = @('ck-subc', 'ck-subc-mcp', 'ck-script-runner-bun', 'ck-script-runner-python', 'ck-nats-server', 'ck-nats-engine', 'ck-bus', 'ck-menu')
+    $companions = @('ck-subc', 'ck-subc-mcp', 'ck-script-runner-bun', 'ck-script-runner-python', 'ck-nats-server', 'ck-nats-engine', 'ck-bus', 'ck-menu', 'ck-mcp-stdio-adapter')
     foreach ($binary in $companions) {
         Copy-Item -LiteralPath (Join-Path $source 'ck.exe') -Destination (Join-Path $source "$binary.exe")
     }
@@ -52,7 +52,10 @@ fn main() {
                 throw "Invalid sidecar for $archiveName"
             }
         }
-        Write-Output "Windows package fixtures passed for ${arch}: 9 archives and sidecars"
+        if (Test-Path -Path (Join-Path $dist 'ck-sandbox-launch-*')) {
+            throw 'The sandbox launcher must not have a Windows archive'
+        }
+        Write-Output "Windows package fixtures passed for ${arch}: 10 archives and sidecars"
     }
 
     # Replace a companion rather than ck to test the whole package inventory.

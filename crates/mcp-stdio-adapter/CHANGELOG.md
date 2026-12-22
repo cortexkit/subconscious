@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.0
+
+- Add `connectors.list` and `connectors.watch`: the configured servers as rows of the app's Connectors page, with each server's status, Access, settings location and vault ids, plus the Access choices this computer can enforce. Reading never starts a server. Rows never carry a command, an argument or an environment value.
+- Only the desktop app, a paired phone and `reserved:cingulate` can read them. The build feature `dev-connectors-direct` (off by default) also admits plain local programs.
+- A server that ends by itself between calls is noticed at once instead of at the next call or idle stop. How such an exit counts toward the start attempt budget is unchanged.
+- A server with limited Access can't ask the system to start another program for it: apps, links and Apple events on macOS, the session bus and the user's systemd on Linux. Such a program would run without the limits.
+- The CortexKit release and `ck setup` install the adapter with Service Connections. On macOS and Linux they also install `ck-sandbox-launch` beside it, so servers with limited Access start without extra steps. This crate now builds that program.
+
+## 0.10.0
+
+- A server whose Access is "write to selected folders", with or without internet, starts confined. It can write only to its folders, a private temporary folder and the package caches. It can't read keys, browser and password-manager data, sign-ins of common tools, or CortexKit's own data and settings, and it can't connect to the ssh agent, the gpg agent or the daemon's local socket. `folders_offline` also turns the network off. If any of this can't be set up, the server doesn't start and the refusal says why in `detail`.
+- This needs the program `ck-sandbox-launch` beside the adapter. Setup and releases don't install it yet, so until they do these servers still refuse with `launcher_missing`.
+- On Linux both limited choices need bubblewrap and user namespaces. A limited server there can't list a folder that directly contains a private one, such as the home folder, and can't read a file created directly in such a folder until the server restarts. Windows refuses both choices with `access_unavailable`.
+- Health metrics gain `access_choices`: which Access choices this computer can use, and why not.
+- A limited server whose settings set a variable that changes how programs load code, such as `LD_PRELOAD`, refuses to start.
+
 ## 0.9.0
 
 - Every successful tool reply carries `payload_kind`: `"result"` when `payload` is the MCP server's JSON-RPC result, `"error"` when it is the server's JSON-RPC error object. Replies served from the `tools/list` cache say `"result"`, since errors are never cached. Clients can rely on the field from this version on.

@@ -2,6 +2,12 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
+#[path = "daemon_upgrade_op/staged.rs"]
+mod staged;
+#[path = "daemon_upgrade_op/staged_outcomes.rs"]
+mod staged_outcomes;
+#[path = "common/staged_parent.rs"]
+mod staged_parent;
 
 use common::{connect_authed_client, copy_executable, kit::ShortRoot};
 use serde_json::{json, Value};
@@ -101,6 +107,7 @@ impl Daemon {
     }
 
     /// `module_config` holds extra keys merged into every module's config entry.
+    /// `{root}` in `approval` stands for the fixture's own directory.
     async fn boot_fixture_with(
         hook: Option<(&str, &str)>,
         prompt: &str,
@@ -151,6 +158,7 @@ impl Daemon {
         )
         .unwrap();
         let script = root.join("approval-script");
+        let approval = approval.replace("{root}", root.path().to_str().unwrap());
         fs::write(&script, format!("{approval}\n").repeat(8)).unwrap();
         let log = fs::File::create(root.join("daemon.log")).unwrap();
         let mut launch = daemon_command(root.path(), &executable, &connection);
@@ -169,6 +177,7 @@ impl Daemon {
         launch
             .env("SUBC_PORT", port.to_string())
             .env("SUBC_TEST_OPERATOR_SCRIPT", script)
+            .env("SUBC_TEST_OPERATOR_EVENTS", root.join("operator-events"))
             .env_remove("SUBC_TEST_UPGRADE_TEAM_ID")
             .stdout(log.try_clone().unwrap())
             .stderr(log);

@@ -93,6 +93,8 @@ pub(super) struct Inherited {
 
 pub(super) struct Resume {
     handover: Handover,
+    /// This process's own hash of the image it is running.
+    measured_sha256: HexBytes<32>,
     streams: BTreeMap<RawFd, std::os::fd::OwnedFd>,
     deadline: Instant,
     #[cfg(feature = "test-support")]
@@ -165,11 +167,12 @@ fn validate(
     })
     .map_err(refused)?;
 
-    if let Err(error) = verify_running_image(config, &handover.verified_image) {
+    let measured_sha256 = match verify_running_image(config, &handover.verified_image) {
+        Ok(digest) => digest,
         // Close the inherited descriptors without adopting their locks. The
         // cold boot removes the handover once it owns the run directory.
-        return Ok(Err(error));
-    }
+        Err(error) => return Ok(Err(error)),
+    };
 
     let current = fs::symlink_metadata(path).map_err(refused)?;
     if current.dev() != stat.dev() || current.ino() != stat.ino() {
@@ -232,6 +235,7 @@ fn validate(
         tcp_listeners,
         resume: Resume {
             handover,
+            measured_sha256,
             streams: descriptors,
             deadline,
             #[cfg(feature = "test-support")]
@@ -304,7 +308,13 @@ fn validate_cohort(handover: &Handover) -> Result<(), BootstrapError> {
     Ok(())
 }
 
-fn verify_running_image(_config: &BootstrapConfig, expected: &VerifiedImage) -> io::Result<()> {
+/// Hash the image this process is running and compare it with the one the old
+/// daemon verified. Returns the hash measured here. It runs before the runtime
+/// starts, so it never blocks an event loop.
+fn verify_running_image(
+    _config: &BootstrapConfig,
+    expected: &VerifiedImage,
+) -> io::Result<HexBytes<32>> {
     #[cfg(target_os = "linux")]
     let (path, cdhash_matches) = (PathBuf::from("/proc/self/exe"), expected.cdhash.is_none());
     #[cfg(target_os = "macos")]
@@ -324,12 +334,13 @@ fn verify_running_image(_config: &BootstrapConfig, expected: &VerifiedImage) -> 
     };
     let mut digest = Sha256::new();
     io::copy(&mut File::open(path)?, &mut digest)?;
-    if !cdhash_matches || HexBytes(digest.finalize().into()) != expected.sha256 {
+    let measured = HexBytes(digest.finalize().into());
+    if !cdhash_matches || measured != expected.sha256 {
         return Err(io::Error::other(
             "running executable digest or code signature differs from the verified target",
         ));
     }
-    Ok(())
+    Ok(measured)
 }
 
 /// Cold cleanup is only callable with ownership of the same run directory.
@@ -360,8 +371,10 @@ pub(super) struct AdoptionPlan {
 }
 
 impl Resume {
-    pub(super) fn verified_digest(&self) -> HexBytes<32> {
-        self.handover.verified_image.sha256
+    /// What `server.describe` reports as this daemon's executable digest: the
+    /// hash this process computed, never the value the old daemon handed over.
+    pub(super) fn measured_digest(&self) -> HexBytes<32> {
+        self.measured_sha256
     }
 
     pub(super) fn reconcile(mut self, owner: &RunDirLock) -> Result<AdoptionPlan, BootstrapError> {

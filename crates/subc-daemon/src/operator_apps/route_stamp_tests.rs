@@ -79,24 +79,23 @@ impl Fixture {
                 })
                 .with_check_probe(probe),
         );
-        let mut handler = ControlHandler::default();
-        handler.operator_app_policy = TestOperatorAppPolicy {
-            macos_enabled: true,
-            windows_enabled: false,
-            linux_enabled: false,
-            app: "test-app",
-            requirement: if compiled_requirement {
-                MACOS_REQUIREMENT
-            } else {
-                "identifier \"io.cortexkit.fixture.route-stamp\""
-            },
-            floor: semver::Version::new(1, 2, 10),
-            windows_path: None,
-            linux_path: None,
-            windows_breakaway: true,
-            linux_force_direct: false,
-        }
-        .into();
+        let mut handler =
+            ControlHandler::default().with_test_operator_app_policy(TestOperatorAppPolicy {
+                macos_enabled: true,
+                windows_enabled: false,
+                linux_enabled: false,
+                app: "test-app",
+                requirement: if compiled_requirement {
+                    MACOS_REQUIREMENT
+                } else {
+                    "identifier \"io.cortexkit.fixture.route-stamp\""
+                },
+                floor: semver::Version::new(1, 2, 10),
+                windows_path: None,
+                linux_path: None,
+                windows_breakaway: true,
+                linux_force_direct: false,
+            });
         let store = dev_builds::TrustedBuilds::memory_for_tests();
         if trusted {
             add_dev_trust(&store, &bundle, identifier);
@@ -1007,7 +1006,7 @@ async fn expired_recognition_result_cannot_stamp_a_waiting_bind() {
     progress.complete_for_test(deadline);
     tokio::time::sleep_until(deadline.into()).await;
     publish.send_replace(RecognitionVerdict::Complete {
-        stamp: Some(stamp),
+        stamp: Some(Box::new(stamp)),
         dev_build: None,
     });
     assert!(
@@ -1047,7 +1046,7 @@ async fn expired_complete_recognition_cannot_be_fresh_on_retry() {
         &fixture,
         deadline,
         RecognitionVerdict::Complete {
-            stamp: Some(OperatorAppStamp::fixture("test-app", 42)),
+            stamp: Some(Box::new(OperatorAppStamp::fixture("test-app", 42))),
             dev_build: None,
         },
         progress,

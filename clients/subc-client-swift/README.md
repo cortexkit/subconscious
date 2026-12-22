@@ -9,6 +9,32 @@ Native client libraries for macOS 13+ and iOS 16+: `SubcClient` implements the
 outer wire protocol, `SubcFed` implements fed sessions, and
 `SubcChatAskSupport` provides shared surface models.
 
+## Local-only connections and deadlines (`SubcClient`)
+
+```swift
+let client = try SubcClient.connect(
+    connectionFilePath: path,
+    options: .init(requireLocalEndpoint: true, timeout: .seconds(5))
+)
+defer { client.close() }
+```
+
+`requireLocalEndpoint` checks the first endpoint from the same connection file
+read that supplies the handshake key. It accepts numeric loopback addresses
+(`127.0.0.0/8`, `::1`, and IPv4-mapped loopback addresses). Host names, including
+`localhost`, and non-loopback addresses throw `LocalEndpointError`; there is
+no DNS lookup and no fallback to another endpoint. The direct Swift client
+does not dial Unix sockets from a connection file.
+
+`timeout` gives each socket connection (including authentication and capability
+discovery), route open, and unary RPC its own budget for writes and replies. The
+connection file read, long-lived stream reads, and standalone `cancel` and
+`closeRoute` writes are not covered. Expiry closes the connection and invalidates
+its routes. `SubcTimeoutError.callNotSent` means no request bytes were sent;
+`.callOutcomeUnknown` means the daemon may have acted. Verify the result before
+retrying a call with an unknown outcome. Reconnect before using the client again.
+Both options are off by default; `connect(connectionFilePath:)` is unchanged.
+
 ## Sharing a durable fed store with an app extension
 
 Use one `FedSQLiteStateStore(directoryURL:)` in an App Group container for a

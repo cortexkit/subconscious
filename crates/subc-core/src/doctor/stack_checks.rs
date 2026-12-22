@@ -233,6 +233,30 @@ pub(super) fn install(
         }
         Err(error) => findings.push(check_failed(Layer::Install, "runtime_paths", error)),
     }
+    // The daemon keeps running an adapter whose file is gone, and never starts
+    // the launcher itself, so only the installed files show the problem.
+    match host.damaged_programs() {
+        Ok(programs) => findings.extend(programs.into_iter().map(|program| {
+            let path = program.path.to_string_lossy().into_owned();
+            let (id, state) = if program.missing {
+                ("install.binary_missing", "is missing at")
+            } else {
+                (
+                    "install.binary_changed",
+                    "was changed after installation at",
+                )
+            };
+            Finding::new(
+                id,
+                Layer::Install,
+                Severity::Error,
+                format!("The installed {} {state} {path}", program.binary),
+                json!({"binary": program.binary, "path": path, "component": "plexus"}),
+            )
+            .for_subject(path)
+        })),
+        Err(error) => findings.push(check_failed(Layer::Install, "inventory", error)),
+    }
     let versions = match host.versions() {
         Ok(versions) => versions,
         Err(error) => {

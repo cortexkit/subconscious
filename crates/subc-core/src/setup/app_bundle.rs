@@ -59,6 +59,19 @@ impl AppBundle {
         extracted.join(self.name()).join(self.executable_path())
     }
 
+    pub(super) fn read_notices(self, extracted: &Path) -> Result<Option<String>, String> {
+        use super::release_notices;
+
+        let mut path = extracted.to_owned();
+        for directory in [self.name(), "Contents", "Resources"] {
+            path.push(directory);
+            if !release_notices::directory_exists(&path)? {
+                return Ok(None);
+            }
+        }
+        release_notices::read_file(&path.join(release_notices::NAME))
+    }
+
     pub(super) fn destination(self, binary_home: &Path) -> PathBuf {
         match self {
             Self::Daemon => daemon_bundle::executable(binary_home),

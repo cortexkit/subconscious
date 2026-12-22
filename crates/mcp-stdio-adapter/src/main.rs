@@ -3,15 +3,19 @@
 use std::{env, error::Error, ffi::OsString, path::PathBuf, process};
 
 use mcp_stdio_adapter::{
-    adapter::{AdapterHandler, ClaustrumCredentialResolver},
+    adapter::{AdapterHandler, ClaustrumCredentialResolver, CONNECTORS_LIST, CONNECTORS_WATCH},
     attestation::StartupAttestation,
     settings::{UserSettings, MODULE_ID},
 };
 use serde_json::json;
 use subc_client_rs::serve_with_handle;
-use subc_protocol::manifest::{
-    CapabilityDeclarations, Concurrency, IdentityScope, ManagementOperation,
-    ManagementOperationKind, ModuleManifest, ObservabilityKind, ObservabilitySurface, ProviderRole,
+use subc_protocol::{
+    manifest::{
+        CapabilityDeclarations, Concurrency, IdentityScope, ManagementOperation,
+        ManagementOperationKind, ModuleManifest, ObservabilityKind, ObservabilitySurface,
+        OperationDelivery, ProviderRole,
+    },
+    peer::OPERATOR_APP_CAPABILITY,
 };
 
 static LOGGER_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -75,7 +79,8 @@ async fn run() -> Result<()> {
     let handler = AdapterHandler::managed(
         UserSettings::locate()?,
         std::sync::Arc::new(credential_resolver),
-    );
+    )
+    .protecting_connection_file(connection_file.clone());
     let (_handle, serve_future) = serve_with_handle(&connection_file, manifest(), handler).await?;
     serve_future.await?;
     Ok(())
@@ -137,6 +142,22 @@ fn manifest() -> ModuleManifest {
                         .to_string(),
                 ),
             },
+            ManagementOperation {
+                name: CONNECTORS_LIST.to_string(),
+                kind: ManagementOperationKind::Query,
+                description: Some(
+                    "See the MCP servers set up on this computer, whether they run, and which folders they may change."
+                        .to_string(),
+                ),
+            },
+            ManagementOperation {
+                name: CONNECTORS_WATCH.to_string(),
+                kind: ManagementOperationKind::Query,
+                description: Some(
+                    "Be told when an MCP server on this computer changes or stops."
+                        .to_string(),
+                ),
+            },
         ],
         config_schema: json!({"type": "object"}),
         observability: vec![ObservabilitySurface {
@@ -146,9 +167,24 @@ fn manifest() -> ModuleManifest {
         identity_scope: vec![IdentityScope::Project, IdentityScope::Session],
         concurrency: Concurrency::ModuleManaged,
     }])
-    // Callers send `expect_digest` on tool routes only to an adapter that declares this.
+    // A paired phone shows these two operations beside a switch.
+    .operation_title(CONNECTORS_LIST, "See local MCP servers")
+    .expect("the operation is declared above and its title is plain text")
+    .operation_title(CONNECTORS_WATCH, "Follow local MCP servers")
+    .expect("the operation is declared above and its title is plain text")
+    .operation_delivery(
+        [(CONNECTORS_WATCH.to_string(), OperationDelivery::WATCH)].into(),
+    )
+    // Do not add `scope-federated/v1`. Connected Devices opens every route of a
+    // paired device under a federated scope once a module declares it, phones
+    // included, and the connectors operations refuse every scoped route.
     .capabilities(Some(CapabilityDeclarations {
-        provides: vec![EXPECT_DIGEST_CAPABILITY.to_string()],
+        provides: vec![
+            // Callers send `expect_digest` on tool routes only to an adapter that declares this.
+            EXPECT_DIGEST_CAPABILITY.to_string(),
+            // Asks the daemon to say when a route comes from the desktop app.
+            OPERATOR_APP_CAPABILITY.to_string(),
+        ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
@@ -198,7 +234,7 @@ fn required_value(arguments: &mut impl Iterator<Item = OsString>, flag: &str) ->
 #[cfg(test)]
 mod tests {
     use super::{manifest, StartupArgs, MODULE_ID};
-    use subc_protocol::manifest::{Concurrency, ProviderRole};
+    use subc_protocol::manifest::{Concurrency, ManagementOperationKind, ProviderRole};
 
     #[test]
     fn management_surface_manifest_has_the_adapter_identity_and_health() {
@@ -226,12 +262,39 @@ mod tests {
     }
 
     #[test]
-    fn manifest_advertises_the_expect_digest_guard() {
+    fn manifest_declares_exactly_the_capabilities_the_adapter_honours() {
         let capabilities = manifest()
             .capabilities
             .expect("adapter manifest declares capabilities");
-        assert_eq!(capabilities.provides, vec!["mcp-expect-digest/v1"]);
+        // Declaring `scope-federated/v1` would lock paired phones out of the
+        // connectors operations; see the note where the manifest is built.
+        assert_eq!(
+            capabilities.provides,
+            vec!["mcp-expect-digest/v1", "operator-app/v1"]
+        );
         assert!(capabilities.requires.is_empty());
+    }
+
+    #[test]
+    fn a_paired_phone_can_offer_the_connectors_operations() {
+        let manifest = manifest();
+        let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
+            panic!("adapter manifest must expose a management surface");
+        };
+        let watches: Vec<_> = operations
+            .iter()
+            .map(|operation| operation.name.as_str())
+            .filter(|name| manifest.is_watch_operation(name))
+            .collect();
+        assert_eq!(watches, ["connectors.watch"]);
+        for (name, title) in [
+            ("connectors.list", "See local MCP servers"),
+            ("connectors.watch", "Follow local MCP servers"),
+        ] {
+            assert_eq!(manifest.operation_titles[name], title);
+            let operation = operations.iter().find(|operation| operation.name == name);
+            assert_eq!(operation.unwrap().kind, ManagementOperationKind::Query);
+        }
     }
 
     #[test]

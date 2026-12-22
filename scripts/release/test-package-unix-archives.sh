@@ -16,7 +16,7 @@ finish() {
 trap finish EXIT
 
 mkdir -p "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
-binaries=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu)
+binaries=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch)
 for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
   [[ "$binary" == ck ]] && continue
   printf '%s fixture\n' "$binary" > "$FIXTURE_DIR/source/$binary"
@@ -54,7 +54,7 @@ for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
     shasum -a 256 -c "${archive_name}.sha256"
   )
 done
-printf 'Unix package fixtures passed (9 archives and sidecars, test-support refusal)\n'
+printf 'Unix package fixtures passed (11 archives and sidecars, test-support refusal)\n'
 if command -v ditto >/dev/null; then
   bundle="$FIXTURE_DIR/source/Subconscious.app"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"
@@ -94,7 +94,7 @@ if command -v ditto >/dev/null; then
     fi
     (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive_name.sha256")
   done
-  printf 'Darwin package fixtures passed (9 archives and sidecars, bundle contents)\n'
+  printf 'Darwin package fixtures passed (11 archives and sidecars, bundle contents)\n'
 else
   printf 'Darwin package fixtures skipped: native ditto not available\n'
 fi

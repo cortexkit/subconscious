@@ -820,6 +820,7 @@ impl ControlHandler {
         if let Some(code) = refusal {
             return self.refuse_claim_connection(ctx, frame, code).await;
         }
+        ctx.egress.control_ownership().revoke();
         Ok(vec![control_response_body_frame(
             frame,
             &ClaimPresentReply::new(),

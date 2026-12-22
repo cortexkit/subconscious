@@ -460,6 +460,12 @@ update_dev_origin_record() {
   fi
 }
 
+invalidate_dev_origin_companions() {
+  [ "$MODULE" = cerebellum ] || return 0
+  python3 "$(dirname "$0")/lib/dev_origin_record.py" --invalidate-companions \
+    || refuse "could not clear the development companion record before replacing the program"
+}
+
 FACE_STATE="not_checked"
 FACE_NAMES=()
 FACE_CREATE_NAMES=()
@@ -844,6 +850,7 @@ rollback_mode() {
   fi
 
   say "=== place"
+  invalidate_dev_origin_companions
   cp "$rollback_file" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"
   if [ -f "$rollback_file.format-versions.json" ]; then
     cp "$rollback_file.format-versions.json" "$DEST.format-versions.json.tmp" \
@@ -933,7 +940,14 @@ for cand in "$staged_base.sha256.postsign" "$staged_base.sha256"; do
   [ -f "$staged_dir/$cand" ] && { sidecar="$cand"; break; }
 done
 [ -n "$sidecar" ] || refuse "no sidecar beside the staged artifact (bare-binary staging directories are refused)"
-(cd "$staged_dir" && shasum -c "$sidecar" >/dev/null 2>&1) || refuse "staged sidecar does not verify its own artifact: $sidecar"
+companion_digests=""
+if [ "$MODULE" = cerebellum ]; then
+  companion_digests=$(python3 "$(dirname "$0")/lib/dev_origin_record.py" \
+    --verify-companions "$staged_dir" "$sidecar" "$staged_base") \
+    || refuse "staged sidecar does not verify its own artifact: $sidecar"
+else
+  (cd "$staged_dir" && shasum -c "$sidecar" >/dev/null 2>&1) || refuse "staged sidecar does not verify its own artifact: $sidecar"
+fi
 
 # BOTH FILES MUST BE THE SAME KIND OF THING, and this is a separate question
 # from every other arm here.
@@ -1797,6 +1811,7 @@ if [ -n "$UPDATE" ]; then
   if [ -n "$staged_map" ] || [ -e "$live_map" ] || [ -L "$live_map" ]; then map_step=1; fi
 fi
 say "=== place"
+invalidate_dev_origin_companions
 cp "$STAGED" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"
 if [ -z "$UPDATE" ]; then
   find_staged_map
@@ -1986,3 +2001,10 @@ if [ "$RESTART" -eq 1 ]; then
 fi
 [ "$PERSON_STOPPED" -eq 0 ] || say "The new version runs at the next ck stack start."
 finished=1
+
+# Only a completed standalone placement can attest companions. Fleet undo can
+# replace a recorded update's binary without running this script.
+if [ -z "$UPDATE" ] && [ -n "$published_commit" ] && [ -n "$companion_digests" ]; then
+  exec python3 "$(dirname "$0")/lib/dev_origin_record.py" --publish-companions \
+    "$BIN_DIR" "$DEST" "$published_commit" "$placed_digest" "$companion_digests"
+fi

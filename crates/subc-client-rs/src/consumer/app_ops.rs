@@ -78,12 +78,16 @@ pub(super) enum ControlRequestKind {
     ActivityRead,
     AppConfirm,
     ReviewAnswer(operator_review::ReviewAnswerFence),
+    OnGeneration(u64),
 }
 
 impl ControlRequestKind {
     pub(super) fn check_connection(&self, generation: u64) -> Result<(), CallError> {
         match self {
             Self::ReviewAnswer(fence) => fence.check(generation),
+            Self::OnGeneration(expected) => {
+                super::permission_setup::check_generation(*expected, generation)
+            }
             _ => Ok(()),
         }
     }

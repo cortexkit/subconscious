@@ -997,6 +997,87 @@ async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
     );
 }
 
+#[tokio::test]
+async fn hub_status_tells_a_paired_computer_the_digest_of_its_own_grant() {
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+    let request = json!({"method": "ckbus.hub_status", "params": {}});
+    let reported = |caller: Caller| {
+        let (area, leaf, request) = (fixture.area.clone(), leaf.clone(), request.clone());
+        async move {
+            let Some(HandlerOutcome::Response(body)) =
+                query(&area, &leaf, Some(&caller), &request).await
+            else {
+                panic!("{caller:?} must receive hub status");
+            };
+            let status = serde_json::from_slice::<Value>(&body).unwrap();
+            status["result"].get("leaf_grant_digest").cloned()
+        }
+    };
+    let peer = caller(reserved("callosum"), &format!("fed-computer:{PEER_FP}"));
+    assert_eq!(reported(peer.clone()).await, None, "nothing issued yet");
+
+    let nkey = leaf_nkey();
+    let jwt = fixture.area.leaf_issue(PEER_FP, &nkey).await.unwrap();
+    let digest = reported(peer.clone()).await.expect("an issued computer");
+    // The leaf computer derives the same digest from the JWT alone.
+    let credential = crate::federation::leaf::credential::LeafCredential::accept(
+        &jwt,
+        &crate::federation::leaf::credential::LeafKey {
+            nkey,
+            key_id: "k".to_string(),
+        },
+        HUB_FP,
+        0,
+    )
+    .unwrap();
+    assert_eq!(digest, json!(credential.grant_digest));
+
+    assert_eq!(reported(caller(Some(Principal::Direct), "ck")).await, None);
+    let other = caller(reserved("callosum"), &format!("fed-computer:{PHONE_FP}"));
+    assert_eq!(reported(other).await, None);
+
+    // A restarted hub on the same build reports the same digest from its record.
+    let vault_calls = fixture.vault.calls.lock().unwrap().len();
+    let restarted = HubArea::new(
+        HubDeps {
+            callosum: Arc::new(NoCallosum),
+            devices: fixture.devices.clone(),
+            vault: fixture.vault.clone(),
+            server: fixture.server.clone(),
+            own: Arc::new(FakeOwn),
+            files: fixture.files.clone(),
+            local_server_url: None,
+        },
+        HubTiming::default(),
+    );
+    assert_eq!(fixture.vault.calls.lock().unwrap().len(), vault_calls);
+    restarted.apply_hub(HubView::SelfHub {
+        fingerprint: HUB_FP.to_string(),
+        generation: None,
+    });
+    restarted.step(Instant::now()).await;
+    assert_eq!(
+        restarted.leaf_grant_digest(PEER_FP).map(Value::from),
+        Some(digest)
+    );
+}
+
+/// The previous inbox names in a grant are part of its digest, in any order.
+#[test]
+fn the_grant_digest_covers_the_draining_hub_names() {
+    let machine = BoxId::parse(PEER_BOX).unwrap();
+    let hub = |byte: &str| HubName::from_key_pin(&byte.repeat(32)).unwrap();
+    let digest =
+        |draining: &[HubName]| super::grant::leaf_grant_digest(&machine, &hub("ab"), draining);
+    assert_eq!(
+        digest(&[hub("cd"), hub("ef")]),
+        digest(&[hub("ef"), hub("cd")])
+    );
+    assert_ne!(digest(&[]), digest(&[hub("cd")]));
+}
+
 #[test]
 fn the_share_and_the_watch_are_declared() {
     use subc_protocol::manifest::{Concurrency, ProviderRole};

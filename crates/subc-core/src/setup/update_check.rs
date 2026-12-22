@@ -313,7 +313,10 @@ fn train_release_metadata_names_the_release_tag() {
 }
 
 pub(super) fn upgrade_target_index_path(target: UpgradeTarget) -> (&'static str, &'static str) {
-    (target.component.label(), target.label())
+    (
+        super::local_mcp::release_component(target.component, target.binary).label(),
+        target.label(),
+    )
 }
 
 /// The state shown by bare `ck`. A failed refresh deliberately does not turn a
@@ -571,6 +574,10 @@ pub(super) fn observed_from_metadata(
             continue;
         }
         let Some(release_digest) = release.sha256.as_deref() else {
+            if target.is_local_mcp() {
+                // A CortexKit release without these programs changes nothing.
+                continue;
+            }
             if super::components::is_optional_companion(target.component, target.binary) {
                 observed
                     .releases
@@ -614,6 +621,9 @@ pub(super) fn observed_from_metadata(
         let (needs_replacement, reason) = match installed.archive_sha256.as_deref() {
             Some(digest) if digest == release_digest => (false, None),
             Some(_) => (true, None),
+            None if target.is_local_mcp() && installed.version.is_empty() => {
+                (true, Some("adds local MCP servers".to_string()))
+            }
             None => (
                 true,
                 Some("no recorded digest; replacing to establish one".to_string()),
@@ -727,7 +737,9 @@ fn release_can_replace(
     };
     roster_for_installed(installed)
         .into_iter()
-        .filter(|sibling| sibling.component == target.component)
+        .filter(|sibling| {
+            upgrade_target_index_path(*sibling).0 == upgrade_target_index_path(target).0
+        })
         .filter(|sibling| {
             metadata
                 .targets

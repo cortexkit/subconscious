@@ -2143,3 +2143,29 @@ async fn config_pending_settings_worker_withdraws_and_refiles_after_an_edit() {
     tokio::time::resume();
     fixture.stop().await;
 }
+
+/// An open settings approval refuses the commit of a staged upgrade, so it must
+/// refuse the prepare too, before anyone is asked to approve a replacement.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_open_settings_approval_refuses_a_staged_prepare_like_a_commit() {
+    let mut fixture = Fixture::new().await;
+    file_plan(&mut fixture).await;
+    let presence = install_presence_counter(&fixture);
+    let supervisor = &fixture.handler.rescan.as_ref().unwrap().supervisor;
+    let executable = cortexkit_test_support::cargo_profile_bin("ck-subc-under-test");
+    let runtime =
+        crate::bootstrap::upgrade_runtime_for_test(&fixture.scratch.0, supervisor, executable)
+            .await;
+    Arc::get_mut(&mut fixture.handler).unwrap().upgrade = Some(runtime.clone());
+    assert!(runtime.blocker(&fixture.handler).is_none());
+
+    let apply = request(&fixture);
+    let _card = fixture.request().await;
+    let before = presence.0.load(Ordering::Relaxed);
+    let refusal = runtime.blocker(&fixture.handler).unwrap();
+    assert_eq!(refusal.code, "upgrade_busy");
+    assert_eq!(refusal.detail.unwrap()["reason"], "settings");
+    assert_eq!(presence.0.load(Ordering::Relaxed), before);
+    apply.abort();
+}

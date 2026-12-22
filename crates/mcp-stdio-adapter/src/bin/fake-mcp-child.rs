@@ -136,8 +136,18 @@ fn main() {
                     json!({"tools": [{"name": "first"}], "nextCursor": "p2"})
                 }
             }
+            Some("tools/list") if mode == "annotated" => json!({"tools": [
+                {"name": "find_issue", "annotations": {"readOnlyHint": true}},
+                {"name": "list_issues", "annotations": {"readOnlyHint": true}},
+                {"name": "delete_issue",
+                 "annotations": {"readOnlyHint": false, "destructiveHint": true}},
+            ]}),
             Some("tools/list") => json!({"tools": [{"name": "fixture"}]}),
+            Some("tools/call") if request.pointer("/params/attempt").is_some() => {
+                attempt(&request["params"]["attempt"])
+            }
             Some("tools/call") => json!({
+                "descriptors": open_descriptors(),
                 "echo": request.get("params").cloned().unwrap_or(Value::Null),
                 "environment": environment,
                 "working_folder": std::env::current_dir().unwrap(),
@@ -149,11 +159,48 @@ fn main() {
             &mut stdout,
             json!({"jsonrpc":"2.0","id":id,"result":result}),
         );
+        if mode == "answer-once" {
+            return;
+        }
     }
     #[cfg(unix)]
     if let Some(mut helper) = grandchild {
         let _ = helper.wait();
     }
+}
+
+/// Tries one operation a sandbox may refuse, and says how it went.
+fn attempt(request: &Value) -> Value {
+    let text = |name: &str| request[name].as_str().unwrap_or_default().to_string();
+    let path = text("path");
+    let result = match text("kind").as_str() {
+        "read" => std::fs::read(&path).map(drop),
+        "write" => std::fs::write(&path, "written by the server"),
+        #[cfg(unix)]
+        "connect_unix" => std::os::unix::net::UnixStream::connect(&path).map(drop),
+        "connect_tcp" => std::net::TcpStream::connect(text("address")).map(drop),
+        other => Err(io::Error::other(format!("unknown attempt {other}"))),
+    };
+    match result {
+        Ok(()) => json!({"allowed": true}),
+        Err(error) => json!({"allowed": false, "error": error.to_string()}),
+    }
+}
+
+/// Descriptors above the standard streams that this process was started with.
+fn open_descriptors() -> Vec<String> {
+    let names: Vec<_> = std::fs::read_dir("/dev/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.parse::<i32>().is_ok_and(|number| number > 2))
+        .collect();
+    // The listing's own descriptor is closed by now.
+    names
+        .into_iter()
+        .filter(|name| std::fs::symlink_metadata(format!("/dev/fd/{name}")).is_ok())
+        .collect()
 }
 
 /// Answers like a small real MCP server, with nothing that varies between runs:

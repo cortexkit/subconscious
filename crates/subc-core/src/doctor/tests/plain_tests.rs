@@ -402,3 +402,37 @@ fn doctor_plain_spawn_failure_names_the_setup_repair_command() {
     );
     assert!(rendered.contains("ck upgrade"), "{rendered}");
 }
+
+#[test]
+fn doctor_plain_puts_back_local_mcp_programs_with_the_setup_command_of_their_part() {
+    let damaged = |id: &str| {
+        Finding::new(
+            id,
+            Layer::Install,
+            Severity::Error,
+            "The installed program is damaged",
+            json!({"binary": "ck-sandbox-launch", "path": "/bin", "component": "plexus"}),
+        )
+    };
+    let failed = Finding::new(
+        "module_program.spawn_failed",
+        Layer::ModuleProgram,
+        Severity::Error,
+        "The module check could not launch",
+        json!({"detail": "not_found"}),
+    )
+    .for_module("mcp-stdio-adapter");
+    for finding in [
+        damaged("install.binary_missing"),
+        damaged("install.binary_changed"),
+        failed,
+    ] {
+        let id = finding.id.clone();
+        let rendered =
+            String::from_utf8(render(&report(true, vec![finding], &[]), Some(1), false)).unwrap();
+        assert!(
+            rendered.contains("Run: ck setup plexus"),
+            "{id}: {rendered}"
+        );
+    }
+}

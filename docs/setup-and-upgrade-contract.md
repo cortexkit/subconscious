@@ -309,7 +309,10 @@ The binaries each component needs on each target are listed in
 CortexKit includes `ck-subc`, `ck-subc-mcp`, `ck-script-runner-bun`,
 `ck-script-runner-python`, `ck-nats-engine`, `ck-nats-server`, and `ck-bus`
 from this repository's release lane; `ck` itself is placed by the bootstrap
-installer. On macOS Synapse requires `ck-synapse`,
+installer. The CortexKit release also carries `ck-mcp-stdio-adapter` and, on
+macOS and Linux, `ck-sandbox-launch`. They aren't CortexKit components: setup
+installs them with Service Connections (see
+[local MCP servers](#local-mcp-servers)). On macOS Synapse requires `ck-synapse`,
 `ck-synapse-worker-ane-direct`, and `ck-synapse-worker-llama`. Linux x64 and
 Windows x64 use the same set without the Apple Neural Engine worker; Arm Linux
 and Arm Windows take only `ck-synapse`. Releases that still carry the retired
@@ -398,18 +401,21 @@ The command surface is:
   computer if the return transfers arrived after its initial run. The computers
   retain their existing keys and, absent an explicit key ID, Broca chooses the
   lowest-numbered readable key for new sessions. No settings are changed.
-- `ck setup --with plexus` selects Claustrum and Entorhinal as hard dependencies.
-  It writes a reserved `modules.plexus` entry with a registration channel but no
-  arguments, environment, or module settings file. It authorizes `reserved:plexus`
-  to read vault entries in the `github-app-native` and `web-search` categories.
-  After installing the programs, setup publishes the verified catalog as one directory at
-  `<data home>/cortexkit/plexus/catalog/`. Upgrade uses the same journaled
-  replacement and places the catalog before restarting Plexus. Once setup has
-  committed, it waits until `ck-plexus-admin connector-home status` reports
-  Plexus admitted as the connector host. It checks whether signed GitHub Fonso (your long-lived AI partner) policies are
-  already enabled, and otherwise uses
-  `ck-plexus-admin` to ask for operator confirmation. A refusal is not an install
-  failure. Upgrade does not offer to change the policy.
+- `ck setup --with plexus` selects Claustrum and Entorhinal as hard dependencies
+  of Service Connections. Setup places `ck-plexus` and `ck-plexus-admin` and writes
+  a reserved `modules.plexus` entry with a registration channel but no arguments,
+  environment, or module settings file. It authorizes `reserved:plexus` to read
+  vault entries in the `github-app-native` and `web-search` categories. Setup
+  places the verified catalog as one directory at `<data home>/cortexkit/plexus/catalog/`
+  when the release supplies a catalog that matches the programs. Upgrade uses
+  the same journaled replacement and places the catalog before restarting an
+  enabled Plexus. Setup checks the daemon with `ck daemon triage` and the module
+  with `ck health plexus`, retrying module health for 60 seconds if needed. Setup
+  does not check whether Plexus has permission to host connections or ask about
+  GitHub policies. After a successful install, interactive setup can ask the usual
+  safety-level question if it has not already been answered and the settings do not
+  already match a level. Choosing to keep the current settings does not undo the
+  install.
 - `ck setup --with basal` selects CortexKit, Cingulate, Entorhinal and their
   dependencies. It installs `ck-basal` and `ck-basal-worker` in the same managed
   binary directory and writes a reserved `modules.basal` entry with a
@@ -552,6 +558,44 @@ every OS; file/API providers do not depend on browser-cookie encryption.
 After successful wiring, setup validates with `ck daemon triage`, `ck health`,
 and `ck fleet lint`, and then prints the MCP harness snippet. The relevant
 triage command and selected-component health checks must succeed.
+
+### Local MCP servers
+
+`ck-mcp-stdio-adapter` runs the MCP servers a person adds, and
+`ck-sandbox-launch` starts the ones with limited access. Windows gets only the
+adapter, because limited access isn't available there. Both belong to Service
+Connections: their inventory rows and license notices name `plexus`, and removing
+`plexus` stops the adapter and removes the programs. They are published with the
+CortexKit release, so setup and upgrade look them up under `core` in the index.
+No other component takes programs from another component's release.
+
+- **When:** setup handles them last, after Service Connections is healthy.
+  Upgrade handles them after the modules and before `ck`, whether or not
+  `plexus` itself has a new release, and adds them to an installation that has
+  Service Connections without them.
+- **Together:** both programs, the settings entry and the adapter's start are one
+  install transaction. If the adapter isn't healthy in time, only that
+  transaction is undone. Setup still succeeds and ends with a line saying that
+  `ck setup plexus` tries again. Upgrade finishes its other steps, reports the
+  failure as `local MCP servers` and exits non-zero.
+- **Settings:** a missing `modules.mcp-stdio-adapter` entry is added with
+  `program`, `reserved: true` and `registration_channel: true`. An existing
+  entry is never changed. If it runs another program, setup and upgrade leave
+  the adapter to the person: they install neither program, and setup says so in
+  one line. Removing Service Connections removes the entry only if it runs the
+  installed adapter.
+- **Same release:** setup adds the programs only when the installed daemon has the
+  version of the index's CortexKit release, or is being installed from it.
+  Otherwise it prints `Run ck upgrade to add local MCP servers.` Upgrade makes
+  the same comparison with the daemon it will leave running.
+- **Not published:** if the CortexKit release lacks a program for this computer,
+  Service Connections installs without them and installed copies stay.
+- **Placed by hand:** a file at either destination that setup didn't install
+  refuses setup of Service Connections and the whole upgrade, and is never run.
+- **Stopped:** an adapter the person disabled is updated but not started.
+- **Doctor:** `ck doctor` reports an installed program that is gone
+  (`install.binary_missing`) or no longer has the recorded SHA-256
+  (`install.binary_changed`). `ck setup plexus` puts it back.
 
 ### Local message bus
 

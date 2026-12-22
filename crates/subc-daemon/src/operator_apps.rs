@@ -410,6 +410,21 @@ impl OperatorAppStamp {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn with_setup_revision<T>(
+        &self,
+        revision: Option<u64>,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        match (&self.macos_rule, revision) {
+            (MacStampRule::Dev { trusted_builds, .. }, Some(revision)) => {
+                trusted_builds.with_revocation_revision(revision, publish)
+            }
+            (MacStampRule::Release { .. }, None) => Some(publish()),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn dev_hash(&self) -> Option<String> {
         match self.macos_rule {
             MacStampRule::Dev { cdhash, .. } => Some(dev_builds::format_hash(cdhash)),

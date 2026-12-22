@@ -131,6 +131,9 @@ fn scan(directory: &Path, inventory: &mut Inventory) {
             let source = fs::read_to_string(&path).unwrap();
             let expected = if path.file_name().unwrap() == "consumer.rs" {
                 19
+            } else if path.ends_with("consumer/permission_setup.rs") {
+                // One match pattern that maps a received error; it constructs none.
+                1
             } else {
                 0
             };

@@ -1,10 +1,12 @@
 use super::*;
 use subc_control::config::ConfigControlRequest as Request;
 
+mod fleet;
+
 // The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
 const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the daemon's dev-placement feature.\n";
+pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the daemon's dev-placement feature.\n";
 
 impl CkClient {
     pub(super) async fn connect_config_local(
@@ -71,6 +73,10 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let words: Vec<_> = strings.iter().map(|arg| arg.as_ref()).collect();
     let request = match words.as_slice() {
         [] | ["help" | "-h" | "--help"] => return Ok(Command::Help(HELP.into())),
+        ["fleet"] => Request::FleetStatus { module_id: None },
+        ["fleet", module] if !module.starts_with('-') => Request::FleetStatus {
+            module_id: Some((*module).to_owned()),
+        },
         [verb] => match *verb {
             "status" => Request::Status {},
             "plan" => Request::Plan {
@@ -125,6 +131,9 @@ pub(super) async fn run(
     request: Request,
     json_output: JsonOutput,
 ) -> Result<(), CkError> {
+    if let Request::FleetStatus { module_id } = request {
+        return fleet::run(client, module_id, json_output).await;
+    }
     let applies = matches!(request, Request::Apply { .. });
     let places = matches!(request, Request::PlaceProgram { .. });
     let timeout = if applies {

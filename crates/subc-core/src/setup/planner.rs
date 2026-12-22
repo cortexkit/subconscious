@@ -388,6 +388,11 @@ fn plan_setup_with_text(
                 reason: format!("{name}: {reason}"),
             });
         }
+        if component == Component::Plexus {
+            if let Some(reason) = unowned_binary_refusal(observed, component, stream) {
+                plan.outcomes.push(PlanOutcome::Refusal { reason });
+            }
+        }
         if plan.is_authorized() {
             plan.validation.push(component);
             if let Some(steps) = observed.module_steps.get(&component) {
@@ -401,6 +406,7 @@ fn plan_setup_with_text(
                         .map(|message| PlanOutcome::SetupNote { message }),
                 );
             }
+            append_local_mcp(observed, false, &mut plan);
         }
         return plan;
     }
@@ -670,6 +676,7 @@ fn plan_setup_with_text(
         }
     }
 
+    append_local_mcp(observed, core_is_being_installed, &mut plan);
     plan.operations.extend([
         SetupOperation::Validate {
             instrument: "ck daemon triage",
@@ -679,6 +686,33 @@ fn plan_setup_with_text(
         },
     ]);
     plan
+}
+
+/// Adds the programs for local MCP servers once Service Connections is set up.
+fn append_local_mcp(observed: &SetupObserved, core_is_being_installed: bool, plan: &mut SetupPlan) {
+    use super::local_mcp::{Status, OTHER_VERSION_NOTE, OWN_ENTRY_NOTE};
+
+    if !plan.validation.contains(&Component::Plexus) {
+        return;
+    }
+    let note = match observed.local_mcp {
+        Status::NotPublished | Status::Current => return,
+        Status::OwnEntry => OWN_ENTRY_NOTE,
+        // The programs come with the CortexKit release. An adapter newer than
+        // the installed daemon might not be able to register with it.
+        Status::Due
+            if core_is_being_installed
+                || (observed.installed_core_version.is_some()
+                    && observed.installed_core_version == observed.available_core_version) =>
+        {
+            plan.operations.push(SetupOperation::InstallLocalMcp);
+            return;
+        }
+        Status::Due => OTHER_VERSION_NOTE,
+    };
+    plan.outcomes.push(PlanOutcome::SetupNote {
+        message: note.into(),
+    });
 }
 
 fn runtime_steps(
@@ -1290,12 +1324,27 @@ impl UpgradePlan {
 
     /// The dry-run text an operator reads before consenting.
     pub fn render(&self) -> String {
+        self.render_with_off_modules(&BTreeSet::new())
+    }
+
+    #[doc(hidden)]
+    pub fn render_with_off_modules(&self, left_stopped: &BTreeSet<String>) -> String {
         let mut rendered = String::from("upgrade plan:\n");
-        for (index, operation) in self.operations.iter().enumerate() {
+        let operations = self.operations.iter().filter(|operation| {
+            !matches!(operation, UpgradeOperation::InitiateModuleRestart { target }
+                | UpgradeOperation::PollModuleRestartCompletion { target }
+                | UpgradeOperation::StopModule { target }
+                | UpgradeOperation::StartModule { target }
+                if target.module_id().is_some_and(|id| left_stopped.contains(id)))
+        });
+        for (index, operation) in operations.enumerate() {
             rendered.push_str(&format!("  {}. {operation}\n", index + 1));
         }
         for outcome in &self.outcomes {
             rendered.push_str(&format!("  outcome: {outcome}\n"));
+        }
+        for module in left_stopped {
+            rendered.push_str(&format!("  {module} will be left stopped.\n"));
         }
         rendered
     }
@@ -1389,6 +1438,12 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         if target.component.stops_before_upgrade_on(*platform) {
             if target.module_id().is_some() {
                 plan_stopped_module_upgrade(&mut plan, observed, target);
+            }
+            continue;
+        }
+        if target.is_local_mcp() {
+            if target.module_id().is_some() {
+                plan_local_mcp_upgrade(&mut plan, observed, target);
             }
             continue;
         }
@@ -1773,6 +1828,52 @@ fn plan_plexus_upgrade(plan: &mut UpgradePlan, observed: &UpgradeObserved, modul
     plan_upgrade_target(plan, module, observed, Some(catalog));
 }
 
+/// The adapter and launcher for local MCP servers are replaced together,
+/// whether or not Service Connections itself has a new release.
+fn plan_local_mcp_upgrade(
+    plan: &mut UpgradePlan,
+    observed: &UpgradeObserved,
+    adapter: UpgradeTarget,
+) {
+    let updates = observed
+        .roster
+        .iter()
+        .copied()
+        .filter(|target| target.is_local_mcp())
+        .filter_map(|target| match observed.target_state(target) {
+            UpgradeState::UpdateAvailable { from, to, reason } => Some((target, from, to, reason)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // They belong to one CortexKit release and must run on that daemon.
+    let runs_on_its_daemon = |release: &str| {
+        observed
+            .roster
+            .iter()
+            .filter(|target| target.is_daemon())
+            .any(|&daemon| match observed.target_state(daemon) {
+                UpgradeState::UpdateAvailable { to, .. } => to == release,
+                _ => observed.installed_core_version.as_deref() == Some(release),
+            })
+    };
+    if updates.is_empty() || !updates.iter().all(|(_, _, to, _)| runs_on_its_daemon(to)) {
+        plan.outcomes.push(PlanOutcome::Noop {
+            scope: "the programs for local MCP servers need no change".into(),
+        });
+        return;
+    }
+    for (target, from, to, reason) in updates {
+        plan.outcomes.push(PlanOutcome::UpgradeAvailable {
+            target,
+            from,
+            to,
+            reason,
+        });
+    }
+    plan.operations
+        .push(UpgradeOperation::InstallLocalMcp { target: adapter });
+}
+
 fn plan_upgrade_target(
     plan: &mut UpgradePlan,
     target: UpgradeTarget,
@@ -2092,6 +2193,7 @@ mod tests {
             module_steps: BTreeMap::new(),
             module_notes: BTreeMap::new(),
             partial_installs: BTreeMap::new(),
+            local_mcp: Default::default(),
             program_files: None,
             daemon_running: false,
             running_ck_adoption: None,

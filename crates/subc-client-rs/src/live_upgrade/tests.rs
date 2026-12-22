@@ -15,6 +15,37 @@ use tokio::{
 const BUDGET: Duration = Duration::from_secs(4);
 const CATALOG: &str = "catalog.update";
 
+/// Make this process's claim owner a module whose daemon has announced an
+/// in-place upgrade due within `window`. The owner can be installed only once
+/// per process. Keep the returned handle alive for as long as it is needed.
+pub(crate) fn owner_of_claims_during_upgrade(window: Duration) -> ModuleHandle {
+    let ack = ModuleHelloAckBody {
+        negotiated_ver: PROTOCOL_VERSION,
+        subc_ops: vec!["claim.mint".into()],
+        subc_capabilities: vec![],
+        machine_id: None,
+        storage: None,
+        resume_token: None,
+    };
+    let (tx, _rx) = mpsc::channel(1);
+    let handle = ModuleHandle::new(
+        &ack,
+        tx,
+        1,
+        CancellationToken::new(),
+        tokio::runtime::Handle::current(),
+    );
+    handle.shared().lock_inner().upgrade.manifest =
+        Some(ModuleManifest::builder("upgrading", "1").build());
+    registration::rebind_owner(&handle.shared());
+    registration::install_resumed_nonce_owner(&handle).unwrap();
+    let reconnect_by = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + window;
+    handle
+        .announce_upgrade(reconnect_by.as_millis() as u64)
+        .expect("the upgrade is announced");
+    handle
+}
+
 #[test]
 fn hello_advertises_presence_request_only_for_the_manifest_opt_in() {
     let manifest = |capability: Option<&str>| {

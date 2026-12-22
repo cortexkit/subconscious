@@ -1,4 +1,4 @@
-use super::{control_error_frame, control_flags, ControlHandler};
+use super::{advertised_ops::SETUP_OPS, control_error_frame, control_flags, ControlHandler};
 use crate::operator_apps::COMPILED_APP;
 use crate::operator_confirm::Outcome;
 use serde::{de::DeserializeOwned, Serialize};
@@ -256,16 +256,25 @@ fn app_trust_vectors_match_wire_bytes() {
 
 fn pin_hello_ack_samples(samples: &mut Samples) {
     const LAUNCH_OPS: [&str; 2] = [APP_LAUNCH_SUSPENDED_OP, APP_LAUNCH_SETTLED_OP];
+    const STAGED_UPGRADE_OPS: [&str; 2] = [ops::DAEMON_PREPARE_UPGRADE, ops::DAEMON_COMMIT_UPGRADE];
 
     // Pin the real native reply. Derive the other platforms' lists by changing
     // only the operations those platforms can serve.
     let mut native = hello_ack_ops();
+    // Only macOS serves the permission guide. Its operations follow the client
+    // operations; the lists derived below start without them.
+    if cfg!(target_os = "macos") {
+        let start = super::SUBC_CONTROL_OPS.len();
+        let setup: Vec<_> = native.drain(start..start + SETUP_OPS.len()).collect();
+        assert_eq!(setup, SETUP_OPS);
+    }
     let windows = cfg!(windows).then(|| native.clone());
     if cfg!(windows) {
         native.retain(|op| !LAUNCH_OPS.contains(&op.as_str()));
     }
     let mut alternate = native.clone();
-    let (supported, other) = if cfg!(any(target_os = "macos", windows, target_os = "linux")) {
+    let (mut supported, mut other) = if cfg!(any(target_os = "macos", windows, target_os = "linux"))
+    {
         alternate.retain(|op| !TRUST_OPS.contains(&op.as_str()));
         (native, alternate)
     } else {
@@ -274,12 +283,36 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         alternate.splice(end..end, TRUST_OPS.map(str::to_owned));
         (alternate, native)
     };
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        other.retain(|op| !STAGED_UPGRADE_OPS.contains(&op.as_str()));
+    } else {
+        let after_upgrade = supported
+            .iter()
+            .position(|op| op == ops::DAEMON_UPGRADE_IN_PLACE)
+            .unwrap()
+            + 1;
+        supported.splice(
+            after_upgrade..after_upgrade,
+            STAGED_UPGRADE_OPS.map(str::to_owned),
+        );
+    }
     let windows = windows.unwrap_or_else(|| {
         let mut ops = supported.clone();
+        ops.retain(|op| !STAGED_UPGRADE_OPS.contains(&op.as_str()));
         let after_confirm = ops.iter().rposition(|op| op == "operator.confirm").unwrap() + 1;
         ops.splice(after_confirm..after_confirm, LAUNCH_OPS.map(str::to_owned));
         ops
     });
+    // The trust operations end the client portion of the list.
+    let after_client_ops = supported
+        .iter()
+        .position(|op| op == TRUST_OPS[TRUST_OPS.len() - 1])
+        .unwrap()
+        + 1;
+    supported.splice(
+        after_client_ops..after_client_ops,
+        SETUP_OPS.iter().map(|op| (*op).to_owned()),
+    );
     samples.pin("hello-ack-subc-ops-macos.json", &supported);
     samples.pin("hello-ack-subc-ops-other.json", &other);
     samples.pin("hello-ack-subc-ops-windows.json", &windows);

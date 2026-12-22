@@ -54,6 +54,8 @@ struct Update {
 struct SavedStore {
     path: PathBuf,
     snapshot_time: u64,
+    #[serde(skip)]
+    module: Option<String>,
 }
 
 pub(super) struct UndoCandidate {
@@ -123,8 +125,16 @@ impl UndoCandidate {
         };
         let stores = self.stores();
         if !stores.is_empty() {
-            text.push_str("\nWrites since these store snapshots will be discarded:");
+            text.push_str("\nEverything saved after these copies were made will be lost:");
             append_stores(&mut text, &stores);
+            if stores
+                .iter()
+                .any(|store| store.module.as_deref() == Some("claustrum"))
+            {
+                // A renewed sign-in replaces its predecessor at the provider, so
+                // the one in the older copy may no longer work.
+                text.push_str("\nSign-ins renewed since then may need to be done again.");
+            }
         }
         text
     }
@@ -150,11 +160,13 @@ impl UndoCandidate {
                     Some((ChangeState::Done, snapshot_time)) => Some(SavedStore {
                         path: entry.step.target.clone(),
                         snapshot_time,
+                        module: entry.step.module.clone(),
                     }),
                     Some(_) => None,
                     None => Some(SavedStore {
                         path: entry.step.target.clone(),
                         snapshot_time: self.snapshot.began_ms,
+                        module: entry.step.module.clone(),
                     }),
                 }
             })
@@ -166,11 +178,13 @@ impl UndoCandidate {
                         ChangeAction::AbsentStore {
                             data_folder,
                             relative,
+                            module,
                             captured_ms,
                             ..
                         } if change.state == ChangeState::Done => Some(SavedStore {
                             path: data_folder.join(relative),
                             snapshot_time: *captured_ms,
+                            module: Some(module.clone()),
                         }),
                         _ => None,
                     }),

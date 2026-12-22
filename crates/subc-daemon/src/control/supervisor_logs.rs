@@ -104,7 +104,14 @@ impl ControlHandler {
             query,
             sink: ctx.egress.clone(),
         };
-        let task = tokio::spawn(stream.run().with_current_subscriber());
+        let work = ctx.egress.detached_control_work(key.1);
+        let task = tokio::spawn(
+            async move {
+                let _work = work;
+                stream.run().await;
+            }
+            .with_current_subscriber(),
+        );
         streams.insert(key, task.abort_handle());
         Ok(Vec::new())
     }

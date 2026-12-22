@@ -7085,6 +7085,9 @@ mod capability_deny;
 #[path = "real_daemon/binary_replies.rs"]
 mod binary_replies;
 
+#[path = "real_daemon/reconnect.rs"]
+mod reconnect;
+
 #[path = "real_daemon/config_gate.rs"]
 mod config_gate;
 #[path = "real_daemon/managed_scopes.rs"]

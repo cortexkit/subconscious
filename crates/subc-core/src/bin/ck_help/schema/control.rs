@@ -18,6 +18,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("config", "<command>", "plan, apply, and inspect daemon configuration changes", false, [],
         detail = "Plans only prepare a view. Apply its digest to request approval on a trusted surface."),
     command!("config status", "", "show live and approved configuration status", true, []),
+    command!("config fleet", "[<module>]", "show settings for all computers and what this computer uses", true, []),
     command!("config plan", "", "prepare a configuration change plan", true, []),
     command!("config apply", "<digest>", "request approval and apply the plan with this digest", true, []),
     command!("config revert", "<digest>", "restore approved settings files covered by a pending capture plan", true, []),

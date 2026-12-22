@@ -31,6 +31,10 @@ impl Prior {
     pub fn module_enabled(&self) -> bool {
         self.intent == Some(Intent::Module { enabled: true })
     }
+
+    pub fn module_disabled(&self) -> bool {
+        self.intent == Some(Intent::Module { enabled: false })
+    }
 }
 
 pub(in crate::setup) trait Control {

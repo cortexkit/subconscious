@@ -1,0 +1,182 @@
+use super::{busy, control_error_body_frame, unsupported, ControlHandler, Ownership, PrepareTask};
+use crate::{
+    control::upgrade_in_place::prepare_image::PrepareBoot,
+    operator_confirm::{staged_upgrade::Clock, DeclineKey, Outcome},
+    privileged_prompt::{gate_prompt_text, PrivilegedOperation},
+    router::{RouteCtx, RouterError},
+    Frame,
+};
+use std::time::Duration;
+use subc_control::DaemonPrepareUpgradeRequest;
+use subc_protocol::{
+    operator_review::{OperatorReviewEntry, OperatorReviewSection},
+    ErrorBody,
+};
+
+struct ImageCheck(Ownership);
+
+impl Drop for ImageCheck {
+    fn drop(&mut self) {
+        self.0.lock().image_check = false;
+    }
+}
+
+impl PrepareTask {
+    fn begin_image_check(&self) -> Result<ImageCheck, ErrorBody> {
+        let mut state = self.0.owner.lock();
+        if !self.0.owns(&state) || state.image_check {
+            return Err(busy("prepare_image_check"));
+        }
+        state.image_check = true;
+        Ok(ImageCheck(self.0.owner.clone()))
+    }
+}
+
+/// Only the writer and commit path can turn this result into a live grant.
+#[derive(Debug)]
+pub(crate) struct ReviewedPrepare {
+    pub(crate) request: DaemonPrepareUpgradeRequest,
+    pub(crate) boot: PrepareBoot,
+    pub(crate) expires_at_monotonic_ns: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum PrepareReview {
+    Reviewed(ReviewedPrepare),
+    Refused(Frame),
+}
+
+#[derive(Default)]
+pub(crate) struct ReviewOptions {
+    pub(crate) clock: Clock,
+    #[cfg(test)]
+    pub(crate) before_hash: Option<crate::control::upgrade_in_place::prepare_image::ImageCheckHook>,
+}
+
+impl ControlHandler {
+    /// Run under the prepare task's revocation race. This only reviews the
+    /// request; it neither installs a grant nor sends a frame to the writer.
+    pub(crate) async fn review_staged_prepare(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        task: &PrepareTask,
+        options: &ReviewOptions,
+    ) -> Result<PrepareReview, RouterError> {
+        let refuse = |body| control_error_body_frame(frame, body).map(PrepareReview::Refused);
+        let request = match self.check_staged_prepare(ctx, frame)? {
+            Ok(request) => request,
+            Err(refusal) => return refuse(refusal),
+        };
+        let Some(runtime) = &self.upgrade else {
+            return refuse(unsupported());
+        };
+        let Some(boot) = runtime.prepare_boot().await else {
+            return refuse(ErrorBody::new(
+                subc_control::upgrade_in_place::UPGRADE_IN_PLACE_UNSUPPORTED,
+                "running executable identity is unavailable",
+            ));
+        };
+        let check_path = || async {
+            boot.check_path(
+                task.begin_image_check()?,
+                #[cfg(test)]
+                options.before_hash.clone(),
+            )
+            .await
+        };
+        // The commit happens after the parent has replaced the installed file.
+        // Refuse here for everything the commit would refuse for, so nobody
+        // approves an update that can't start.
+        let blocker = || -> Result<Option<ErrorBody>, RouterError> {
+            Ok(self
+                .staged_refusal(ctx, frame, DaemonPrepareUpgradeRequest::OP)?
+                .or_else(|| runtime.blocker(self)))
+        };
+        if let Some(refusal) = blocker()? {
+            return refuse(refusal);
+        }
+        if let Err(refusal) = check_path().await {
+            return refuse(refusal);
+        }
+        let caller = self.resolve_caller(ctx.connection_id).await;
+        let digest = request.executable_sha256();
+        let description = format!(
+            "Prepare daemon update. Candidate SHA-256 (requester-supplied, not yet verified): {digest}"
+        );
+        let Some(text) = gate_prompt_text(&description, &[digest], &caller) else {
+            return Ok(PrepareReview::Refused(
+                Outcome::unavailable("prompt_text").frame(frame),
+            ));
+        };
+        let mut review = self.service_review(
+            ctx.connection_id,
+            Some(PrivilegedOperation::UpgradeInPlace),
+            &caller,
+        );
+        review.document.title = "Prepare daemon update".into();
+        review.document.sections[0].entries[0].label =
+            "Approve placement before upgrading the daemon".into();
+        review.document.sections.insert(
+            1,
+            OperatorReviewSection {
+                heading: "Candidate (not the running image)".into(),
+                entries: vec![OperatorReviewEntry {
+                    label: "Requester-supplied, not yet verified SHA-256".into(),
+                    detail: Some(digest.into()),
+                }],
+            },
+        );
+        let outcome = self
+            .forwarding
+            .operator_confirms()
+            .approve_staged_upgrade(
+                ctx,
+                frame,
+                text,
+                caller.description(),
+                DeclineKey::for_caller(&caller, ctx.connection_id),
+                review,
+                options.clock.clone(),
+            )
+            .await;
+        if outcome.code != "confirmed" {
+            return Ok(PrepareReview::Refused(outcome.frame(frame)));
+        }
+        let unavailable = |reason| {
+            Ok(PrepareReview::Refused(
+                Outcome::unavailable(reason).frame(frame),
+            ))
+        };
+        let Some(expires_at_monotonic_ns) = outcome.staged_expires_at else {
+            return unavailable("approval_clock");
+        };
+        let remaining = || {
+            let now = options.clock.now()?;
+            expires_at_monotonic_ns
+                .checked_sub(now)
+                .filter(|ns| *ns != 0)
+        };
+        let Some(ns) = remaining() else {
+            return unavailable("approval_expired");
+        };
+        match tokio::time::timeout(Duration::from_nanos(ns), check_path()).await {
+            Ok(Ok(())) => (),
+            Ok(Err(refusal)) => return refuse(refusal),
+            Err(_) => return unavailable("approval_expired"),
+        }
+        // Work may have started while the person was deciding. This is the last
+        // check before the approval is issued.
+        if let Some(refusal) = blocker()? {
+            return refuse(refusal);
+        }
+        if remaining().is_none() {
+            return unavailable("approval_expired");
+        }
+        Ok(PrepareReview::Reviewed(ReviewedPrepare {
+            request,
+            boot,
+            expires_at_monotonic_ns,
+        }))
+    }
+}

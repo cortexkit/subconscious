@@ -209,6 +209,12 @@ impl SystemUpgradeBackend {
             runner: &mut self.runner,
         };
         let previous = activation::capture(&mut recovery.control(&destination, None), module)?;
+        if let Some(module) =
+            module.filter(|_| previous.module_disabled() && previous.live.is_none())
+        {
+            self.left_stopped.insert(module.into());
+            return Ok(());
+        }
         let transaction = self
             .inventory
             .transaction()
@@ -232,6 +238,13 @@ impl SystemUpgradeBackend {
         let Some(&index) = self.journal_activations.get(target.label()) else {
             return Ok(());
         };
+        if self.module_left_stopped(target) {
+            let transaction = self
+                .inventory
+                .transaction()
+                .ok_or("upgrade target has no install transaction")?;
+            return transaction.journal().done(index);
+        }
         let path = self.target(target)?.destination.clone();
         let paths = self.runtime_paths()?;
         let platform = super::super::runtime::RuntimePlatform::current();
@@ -280,6 +293,14 @@ impl SystemUpgradeBackend {
         {
             kind.check_destination(&new_destination, &self.inventory)?;
         }
+        let notices_path = super::super::release_notices::path(
+            self.inventory
+                .manifest()
+                .parent()
+                .ok_or("installer manifest has no parent")?,
+            target.component,
+            target.label(),
+        )?;
         let transaction = self
             .inventory
             .transaction()
@@ -306,6 +327,11 @@ impl SystemUpgradeBackend {
             }
             (None, _) => transaction.replace(destination, &prepared.candidate)?,
         }
+        super::super::release_notices::place(
+            transaction,
+            &notices_path,
+            prepared.notices.as_deref(),
+        )?;
         if let Some(bundle) = &prepared.cuda_bundle {
             bundle.place(destination, &prepared.candidate, &mut self.inventory)?;
         }
@@ -435,6 +461,9 @@ impl SystemUpgradeBackend {
                     "{module} is disabled but still running; retry after it exits"
                 ));
             }
+            if prior.module_disabled() {
+                self.left_stopped.insert(module.into());
+            }
             return Ok("module was not enabled; left stopped".into());
         }
         // Write the old live image and enabled state before issuing stop. An
@@ -507,7 +536,8 @@ impl SystemUpgradeBackend {
         if self.platform != AlphaTarget::DarwinArm64 {
             return Ok(());
         }
-        self.retire_owned_bin_file("ck-subc")
+        // The daemon is still installed, now as an app bundle.
+        self.retire_owned_bin_file("ck-subc", None)
     }
 
     pub(super) fn retire_unlisted_optional_companions(
@@ -524,13 +554,17 @@ impl SystemUpgradeBackend {
                 .and_then(|entry| entry.assets.get(self.platform.label()))
                 .is_some_and(|assets| assets.contains_key(binary));
             if !listed {
-                self.retire_owned_bin_file(binary)?;
+                self.retire_owned_bin_file(binary, Some(component))?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn retire_owned_bin_file(&mut self, binary: &str) -> Result<(), String> {
+    pub(super) fn retire_owned_bin_file(
+        &mut self,
+        binary: &str,
+        component: Option<Component>,
+    ) -> Result<(), String> {
         let root = self
             .inventory
             .manifest()
@@ -554,6 +588,9 @@ impl SystemUpgradeBackend {
                         .transaction()
                         .ok_or("legacy retirement has no install transaction")?
                         .remove(&path)?;
+                }
+                if let Some(component) = component {
+                    super::super::release_notices::remove(&mut self.inventory, component, binary)?;
                 }
                 self.inventory.remove_owned_path(kind, &path);
             }
@@ -596,7 +633,9 @@ mod retirement_tests {
         backend.inventory.save().unwrap();
 
         backend.inventory.start_transaction().unwrap();
-        backend.retire_owned_bin_file("ck-synapse-opctl").unwrap();
+        backend
+            .retire_owned_bin_file("ck-synapse-opctl", Some(Component::Synapse))
+            .unwrap();
         assert!(!managed.exists());
         backend
             .inventory
@@ -682,7 +721,12 @@ mod retirement_tests {
             );
         }
         let config = root.join("subc.jsonc");
-        fs::write(&config, r#"{"version":1}"#).unwrap();
+        // Without its own data home, the undo would read this computer's real one.
+        let settings = serde_json::json!({
+            "version": 1,
+            "storage": {"backend": "sqlite", "data_home": root.join("data")},
+        });
+        fs::write(&config, settings.to_string()).unwrap();
         backend
             .inventory
             .record("configuration", &config, serde_json::Map::new());

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.8
+
+- Decode and round-trip unrecognized settings source layers in `ConfigView`. The existing `sources` map still holds known layers; `source_layers()` also reports retained unknown names.
+
 ## 0.40.7
 
 - Add negotiated operator review requests, replies and paired-device presence bodies, with validation and canonical review encoding and verification. Summary-only confirmation bodies retain their existing wire shapes.

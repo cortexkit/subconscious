@@ -50,6 +50,13 @@ Rules:
 4. **Control channel epoch.** A frame on channel 0 with a non-zero epoch is
    refused (`NonzeroEpochOnControlChannel`). Test:
    `nonzero_epoch_on_control_channel_is_rejected` (`crates/subc-protocol/src/lib.rs`).
+5. **Control channel correlation reuse.** Channel 0 has no wire generation.
+   Reuse a correlation only after the daemon has released it and you know that
+   no frame from the previous use is unread or can arrive later. `CANCEL`, a
+   timeout, and a writer flush do not establish both conditions. When in doubt,
+   use a previously unused correlation on that connection. Discard replies to
+   abandoned upgrade prepares: even a valid approval for the same digest does
+   not authorize placement for a subsequent prepare.
 
 ## 2. Frame kinds
 

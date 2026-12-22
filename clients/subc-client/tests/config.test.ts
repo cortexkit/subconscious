@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { throwerOf } from "./settle.js";
 import { ModuleConfig, configLayerBytes, type ConfigView, type ModuleConfigOptions, type ModuleConfigState } from "../src/index.js";
+import { decodeConfigView } from "../src/config.js";
 
 const sessions: ModuleConfig[] = [];
 afterEach(() => { for (const session of sessions.splice(0)) session.close(); });
@@ -404,4 +405,13 @@ test("Rust golden config.get snapshots decode exact bytes and reject corruption"
   expect(Buffer.from(configLayerBytes(layer)!).toString()).toBe('{"limit":20}\r\n');
   expect(() => configLayerBytes({ ...layer, bytes: "e30=" })).toThrow("bytes/digest");
   expect(configLayerBytes({ ...layer, bytes: undefined, digest: undefined })).toBeUndefined();
+});
+
+test("unknown layer and source names round-trip in a config view", () => {
+  const wire = readFileSync(join(import.meta.dir, "../../../crates/subc-protocol/tests/golden/config_gate/config_view_unknown_source.json"), "utf8").trimEnd();
+  const view = decodeConfigView(JSON.parse(wire));
+  expect(view.effective).toEqual({ limit: 10, mode: "shared" });
+  expect(view.layers[0]?.layer).toBe("future_site");
+  expect(view.sources).toEqual({ "/limit": "user", "/mode": "future_site" });
+  expect(JSON.stringify(view)).toBe(wire);
 });

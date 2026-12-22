@@ -89,16 +89,17 @@ mod activity_consumer_tests;
 
 mod cancellation;
 mod error;
-pub use error::ConsumerError;
+pub use error::{ConsumerError, ReconnectError};
 mod identity;
-use identity::{activity_read_body, CONSUMER_IDENTITY_CONFLICT};
+use identity::activity_read_body;
 mod reconnect;
 #[cfg(test)]
 use reconnect::is_reconnect_transient;
-mod route_open;
-use route_open::RouteOpenCapabilities;
+use reconnect::ReconnectWaiter;
 #[cfg(test)]
-use route_open::CAPABILITY_PROBE_TIMEOUT;
+mod reconnect_request_tests;
+mod route_open;
+use route_open::{ends_route_open_retries, RouteOpenCapabilities, CAPABILITY_PROBE_TIMEOUT};
 mod slots;
 use slots::*;
 mod pinned;
@@ -109,6 +110,8 @@ pub use reservation::{
 mod app_ops;
 mod operator_review;
 pub use operator_review::*;
+mod permission_setup;
+pub use permission_setup::PermissionSetupSubscription;
 mod catalog;
 use app_ops::ControlRequestKind;
 pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
@@ -771,6 +774,9 @@ impl SubscribeOptions {
 
 /// Minimal connection lifecycle signal. It is useful for logging and route-cache invalidation,
 /// but callers must not use the consumer epoch as proof that a target provider is current.
+///
+/// What to do after `Restored` is the same whether the connection was lost or
+/// [`SubcConsumer::reconnect`] replaced it; that method lists the steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     Dropped,
@@ -2230,7 +2236,9 @@ impl SubcConsumer {
     /// route opens returns [`CallError::DaemonTooOld`]; one that can open routes
     /// but lacks `route-open-expect-target/v1` returns `NotSent` with
     /// [`NotSentCause::RouteTargetPinUnsupported`]. Both compatibility refusals
-    /// are local. No refusal falls back to an unpinned open.
+    /// are local. No refusal falls back to an unpinned open. If the daemon has
+    /// not yet said what it supports, the call returns `NotSent` with
+    /// [`NotSentCause::BeforeQueue`], and the next pinned call asks it again.
     pub async fn call_with_target_pin(
         &self,
         target: RouteTarget,
@@ -3397,6 +3405,10 @@ struct Shared {
     identity_from_environment: bool,
     inner: Mutex<Inner>,
     notify: Notify,
+    /// Ends the backoff wait of a running reconnect when a caller asks to
+    /// reconnect now. Only `notify_waiters` is used, so a request made while an
+    /// attempt is dialing leaves no permit that would skip a later wait.
+    reconnect_now: Notify,
     #[cfg(test)]
     before_wait: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     close_token: CancellationToken,
@@ -3437,6 +3449,7 @@ struct Inner {
     daemon_origin_trusted: bool,
     daemon_ver: String,
     route_open_capabilities: Option<RouteOpenCapabilities>,
+    setup_ops: Option<(u64, Vec<String>)>,
     epoch: u64,
     next_corr: Option<u64>,
     writer: Option<mpsc::Sender<WriteCommand>>,
@@ -3466,6 +3479,11 @@ struct Inner {
     callbacks: Vec<Callback>,
     closed: bool,
     reconnect: ReconnectState,
+    /// Callers of [`SubcConsumer::reconnect`] whose outcome is still open.
+    reconnect_waiters: Vec<ReconnectWaiter>,
+    /// How often a caller has asked to reconnect. A running reconnect compares
+    /// it to give each request the full number of attempts.
+    reconnect_requests: u64,
     restored_token: u64,
     reader_task: Option<JoinHandle<()>>,
     writer_task: Option<JoinHandle<()>>,
@@ -3730,6 +3748,7 @@ impl Shared {
                 daemon_origin_trusted: false,
                 daemon_ver: String::new(),
                 route_open_capabilities: None,
+                setup_ops: None,
                 epoch: 1,
                 next_corr: Some(1),
                 writer: None,
@@ -3755,11 +3774,14 @@ impl Shared {
                 callbacks: Vec::new(),
                 closed: false,
                 reconnect: ReconnectState::Idle,
+                reconnect_waiters: Vec::new(),
+                reconnect_requests: 0,
                 restored_token: 0,
                 reader_task: None,
                 writer_task: None,
             }),
             notify: Notify::new(),
+            reconnect_now: Notify::new(),
             #[cfg(test)]
             before_wait: Mutex::new(None),
             close_token: CancellationToken::new(),
@@ -3880,6 +3902,13 @@ impl Shared {
                 writer_task.abort();
                 return Err(ConsumerError::Closed);
             }
+            if inner.writer.is_none() {
+                // Dropped again before these tasks were recorded, so nobody else
+                // can stop them. Do it here, or the old socket stays open.
+                reader_task.abort();
+                writer_task.abort();
+                return Ok((generation, epoch));
+            }
             inner.reader_task = Some(reader_task);
             inner.writer_task = Some(writer_task);
             let retirement_shared = Arc::clone(self);
@@ -3968,14 +3997,23 @@ impl Shared {
                     }
                     let mut guard = InlineReconnectGuard::new(Arc::clone(self), generation);
                     let result = timeout_at(deadline, self.reconnect_with_retry(generation)).await;
-                    guard.finish();
-                    return match result {
-                        Ok(Ok(())) => Ok(()),
-                        Ok(Err(err)) => Err(CallError::not_sent(err.to_string())),
-                        Err(_) => Err(CallError::not_sent(
-                            "call deadline elapsed waiting for reconnection",
-                        )),
+                    let (result, gave_up) = match result {
+                        Ok(Ok(())) => (Ok(()), None),
+                        Ok(Err(err)) => (
+                            Err(CallError::not_sent(err.to_string())),
+                            Some(ReconnectError::from(err)),
+                        ),
+                        // This call ran out of time, which says nothing about
+                        // the daemon: the reconnect is unfinished, not failed.
+                        Err(_) => (
+                            Err(CallError::not_sent(
+                                "call deadline elapsed waiting for reconnection",
+                            )),
+                            None,
+                        ),
                     };
+                    guard.finish(gave_up);
+                    return result;
                 }
             }
         }
@@ -4008,8 +4046,8 @@ impl Shared {
             };
             let shared = Arc::clone(self);
             let handle = tokio::spawn(async move {
-                let _result = shared.reconnect_with_retry(generation).await;
-                shared.finish_background_reconnect(generation);
+                let result = shared.reconnect_with_retry(generation).await;
+                shared.finish_background_reconnect(generation, result.err().map(Into::into));
             });
             inner.reconnect = ReconnectState::Background {
                 generation,
@@ -4036,45 +4074,6 @@ impl Shared {
                         ..
                     } if *active == generation
             )
-    }
-
-    fn finish_inline_reconnect(&self, generation: u64) {
-        let finished = {
-            let mut inner = self.lock_inner();
-            if matches!(
-                &inner.reconnect,
-                ReconnectState::Inline { generation: active } if *active == generation
-            ) {
-                inner.reconnect = ReconnectState::Idle;
-                true
-            } else {
-                false
-            }
-        };
-        if finished {
-            self.notify.notify_waiters();
-        }
-    }
-
-    fn finish_background_reconnect(&self, generation: u64) {
-        let completed_task = {
-            let mut inner = self.lock_inner();
-            if !matches!(
-                &inner.reconnect,
-                ReconnectState::Background { generation: active, .. } if *active == generation
-            ) {
-                None
-            } else {
-                match std::mem::replace(&mut inner.reconnect, ReconnectState::Idle) {
-                    ReconnectState::Background { task, .. } => Some(task),
-                    ReconnectState::Idle | ReconnectState::Inline { .. } => unreachable!(),
-                }
-            }
-        };
-        if completed_task.is_some() {
-            drop(completed_task);
-            self.notify.notify_waiters();
-        }
     }
 
     fn schedule_restored(self: &Arc<Self>, generation: u64, epoch: u64) {
@@ -4354,10 +4353,7 @@ impl Shared {
                 Err(CallError::NotSent(source))
                     if source
                         .downcast_ref::<NotSentSource>()
-                        .is_some_and(|source| {
-                            source.message == CONSUMER_IDENTITY_CONFLICT
-                                || source.cause == NotSentCause::RouteTargetPinUnsupported
-                        }) =>
+                        .is_some_and(ends_route_open_retries) =>
                 {
                     return Err(CallError::NotSent(source));
                 }
@@ -4904,10 +4900,7 @@ impl Shared {
             epoch,
             corr,
         };
-        let position = Arc::new(SubscriptionPosition {
-            key: Mutex::new(key),
-            stop: CancellationToken::new(),
-        });
+        let position = SubscriptionPosition::new(key);
         let retry = permit.opted_in().then(|| SubscriptionRetry {
             frame: frame.clone(),
             deadline,
@@ -4924,6 +4917,7 @@ impl Shared {
                     "connection changed before subscription registration",
                 ));
             }
+            kind.check_connection(generation)?;
             if let Some(expected) = expected_handle {
                 if inner.route_epochs.get(&expected.channel) != Some(&expected)
                     || inner.retired_routes.contains(&expected)
@@ -4937,7 +4931,7 @@ impl Shared {
             let mut entry =
                 PendingEntry::subscription(events_tx, closed_tx, ended_tx, permit, priority);
             entry.retry = retry;
-            entry.review_watch = matches!(kind, operator_review::SubscriptionKind::ReviewWatch);
+            entry.control_watch = kind.uses_control_pushes();
             inner.pending.insert(key, entry);
         }
         let mut registration = PendingRegistration::new(Arc::clone(self), key, false);
@@ -5326,7 +5320,7 @@ impl Shared {
     }
 
     fn close_sync(&self, reason: &str) {
-        let (pending, openings, routes, reader, writer, reconnect) = {
+        let (pending, openings, routes, reader, writer, reconnect, reconnect_waiters) = {
             let mut inner = self.lock_inner();
             if inner.closed {
                 return;
@@ -5369,6 +5363,7 @@ impl Shared {
                 inner.reader_task.take(),
                 inner.writer_task.take(),
                 reconnect,
+                std::mem::take(&mut inner.reconnect_waiters),
             )
         };
         for route in routes {
@@ -5398,6 +5393,9 @@ impl Shared {
         }
         settle_pending_entries(pending, reason.to_string());
         fail_openings(openings, SharedCallFailure::not_sent(reason.to_string()));
+        for waiter in reconnect_waiters {
+            waiter.settle(Err(ReconnectError::Closed));
+        }
         self.notify.notify_waiters();
     }
 
@@ -5985,8 +5983,9 @@ impl InlineReconnectGuard {
         }
     }
 
-    fn finish(&mut self) {
-        self.shared.finish_inline_reconnect(self.generation);
+    fn finish(&mut self, gave_up: Option<ReconnectError>) {
+        self.shared
+            .finish_inline_reconnect(self.generation, gave_up);
         self.finished = true;
     }
 }
@@ -5994,7 +5993,7 @@ impl InlineReconnectGuard {
 impl Drop for InlineReconnectGuard {
     fn drop(&mut self) {
         if !self.finished {
-            self.shared.finish_inline_reconnect(self.generation);
+            self.shared.finish_inline_reconnect(self.generation, None);
         }
     }
 }
@@ -6283,7 +6282,7 @@ struct PendingEntry {
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
     route_open_module: Option<String>,
     retry: Option<SubscriptionRetry>,
-    review_watch: bool,
+    control_watch: bool,
     completion: PendingCompletion,
 }
 
@@ -6319,7 +6318,7 @@ impl PendingEntry {
             route_open_reverse_requests,
             route_open_module: None,
             retry: None,
-            review_watch: false,
+            control_watch: false,
             completion: PendingCompletion::Unary(tx),
         }
     }
@@ -6339,7 +6338,7 @@ impl PendingEntry {
             route_open_reverse_requests: None,
             route_open_module: None,
             retry: None,
-            review_watch: false,
+            control_watch: false,
             completion: PendingCompletion::Subscription {
                 events,
                 closed,
@@ -8700,7 +8699,7 @@ mod tests {
             ReconnectState::Background { generation, .. } if *generation == 2
         ));
 
-        shared.finish_background_reconnect(1);
+        shared.finish_background_reconnect(1, None);
         assert!(matches!(
             &shared.lock_inner().reconnect,
             ReconnectState::Background { generation, .. } if *generation == 2

@@ -1,0 +1,1 @@
+{"outcome":"exec_started","attempt_id":"00112233445566778899aabbccddeeff","carried":["worker"],"restarting":["runner"],"refusals_tracked":7,"refusals_unconfirmed":3,"settled_in_time":false,"unacknowledged_connections":2,"unacknowledged_tasks":1,"expected":{"core_version":"0.99.0","build_git_sha":null}}

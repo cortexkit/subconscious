@@ -24,6 +24,7 @@ pub const OWN_USERS_FILE: &str = "own_users.json";
 /// `acct` = `fed_<machine id>`.
 pub const FED_ACCOUNT_FILE: &str = "fed_account.json";
 const LAST_LINKED_HUB_FILE: &str = "last_linked_hub.json";
+const LEAF_CONNECTION_FILE: &str = "leaf_connection.json";
 
 /// What `account.json` names: the machine id and `{acct}` this store last served, and
 /// the box account's identity public key (`A...`), which is the account's id on the
@@ -94,6 +95,7 @@ impl Store {
             OWN_USERS_FILE,
             FED_ACCOUNT_FILE,
             LAST_LINKED_HUB_FILE,
+            LEAF_CONNECTION_FILE,
         ] {
             let _ = fs::remove_file(self.root.join(format!("{name}.tmp")));
         }
@@ -188,6 +190,16 @@ impl Store {
             &self.root.join(LAST_LINKED_HUB_FILE),
             &json!({"fingerprint": fingerprint}),
         )
+    }
+
+    /// What the leaf connection to the hub was signed with, as the leaf area wrote it.
+    pub(crate) fn read_leaf_connection(&self) -> Result<Option<Value>, String> {
+        let path = self.root.join(LEAF_CONNECTION_FILE);
+        read_json(&path).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    pub(crate) fn write_leaf_connection(&self, connection: &Value) -> io::Result<()> {
+        write_atomic(&self.root.join(LEAF_CONNECTION_FILE), connection)
     }
 
     pub fn read_own_users(&self) -> OwnUsersFile {

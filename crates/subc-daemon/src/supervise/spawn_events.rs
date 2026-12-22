@@ -353,7 +353,9 @@ impl SpawnEventFeed {
         // the client sees each event it can keep, then the reason it was cut.
         // Cancel and connection removal drop the oneshot unsent, so they end
         // the stream with no Error.
+        let work = sink.detached_control_work(corr);
         tokio::spawn(async move {
+            let _work = work;
             while let Some(frame) = receiver.recv().await {
                 if sink.send(frame).await.is_err() {
                     return;

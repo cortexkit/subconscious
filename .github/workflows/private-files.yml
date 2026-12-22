@@ -1,7 +1,7 @@
 name: Windows private-files qualification
 on:
   push:
-    branches: [master, 'train/**']
+    branches: [master]
     paths: ['clients/private-files/**', '.github/workflows/private-files.yml', 'scripts/gate.sh']
   pull_request:
     paths: ['clients/private-files/**', '.github/workflows/private-files.yml', 'scripts/gate.sh']

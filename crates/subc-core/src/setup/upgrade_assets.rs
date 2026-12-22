@@ -97,6 +97,7 @@ pub struct PreparedUpgradeAsset {
     pub archive_sha256: String,
     pub(super) replacement_step: Option<usize>,
     pub(super) cuda_bundle: Option<super::synapse::cuda_bundle::Bundle>,
+    pub(super) notices: Option<String>,
     workspace: PathBuf,
 }
 
@@ -110,6 +111,7 @@ impl PreparedUpgradeAsset {
             archive_sha256: "00".into(),
             replacement_step: None,
             cuda_bundle: None,
+            notices: None,
         }
     }
 
@@ -259,7 +261,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     let extracted = workspace.0.join("extracted");
     let bundle = AppBundle::for_release(platform, target.binary);
     let mut cuda_bundle = None;
-    let extraction = if bundle.is_some() {
+    let extraction = if let Some(bundle) = bundle {
         #[cfg(unix)]
         file_modes::create_private_directory(&extracted).map_err(|reason| {
             UpgradeAssetError::Io {
@@ -268,14 +270,18 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             }
         })?;
         app_bundle::extract(&archive, &extracted, runner)
+            .and_then(|()| bundle.read_notices(&extracted))
     } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
-        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted).map(|prepared| {
-            cuda_bundle = Some(prepared);
-        })
+        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted).map(
+            |(prepared, notices)| {
+                cuda_bundle = Some(prepared);
+                notices
+            },
+        )
     } else {
         super::release_zip::extract(&archive, &extracted, &names.binary)
     };
-    extraction.map_err(|reason| UpgradeAssetError::Extraction {
+    let notices = extraction.map_err(|reason| UpgradeAssetError::Extraction {
         asset: names.archive.clone(),
         reason,
     })?;
@@ -291,6 +297,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         });
     }
     // The binary is executed after placement whatever mode the archive gave it.
+    // File modes aren't part of an app bundle's signature.
     file_modes::set_new_file_mode(&candidate, 0o755).map_err(|reason| {
         UpgradeAssetError::Extraction {
             asset: names.archive.clone(),
@@ -312,6 +319,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         archive_sha256: expected,
         replacement_step: None,
         cuda_bundle,
+        notices,
         workspace: workspace.hand_off(),
     })
 }
@@ -410,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_menu_asset_uses_verified_zip_and_extracts_the_bundle_executable() {
+    fn release_notices_macos_menu_asset_reads_resources_and_keeps_every_file() {
         use crate::setup::runtime::{CommandResult, CommandRunner};
 
         #[derive(Default)]
@@ -423,6 +431,19 @@ mod tests {
                 let image = Path::new(&args[3]).join("CortexKit.app/Contents/MacOS/ck-menu");
                 fs::create_dir_all(image.parent().unwrap()).unwrap();
                 fs::write(&image, "menu executable").unwrap();
+                let resources = image.parent().unwrap().parent().unwrap().join("Resources");
+                fs::create_dir(&resources).unwrap();
+                fs::write(
+                    resources.join(super::super::release_notices::NAME),
+                    "Menu licenses",
+                )
+                .unwrap();
+                fs::write(resources.join("other-resource"), [0, 1, 2, 255]).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    fs::set_permissions(&image, fs::Permissions::from_mode(0o644)).unwrap();
+                }
                 self.0 += 1;
                 Ok(CommandResult {
                     success: true,
@@ -459,6 +480,30 @@ mod tests {
             .candidate
             .ends_with("CortexKit.app/Contents/MacOS/ck-menu"));
         assert_eq!(fs::read(&prepared.candidate).unwrap(), b"menu executable");
+        assert_eq!(prepared.notices.as_deref(), Some("Menu licenses"));
+        let contents = prepared.candidate.parent().unwrap().parent().unwrap();
+        assert_eq!(
+            fs::read(contents.join("Resources/THIRD-PARTY-NOTICES.md")).unwrap(),
+            b"Menu licenses"
+        );
+        assert_eq!(
+            fs::read(contents.join("Resources/other-resource")).unwrap(),
+            [0, 1, 2, 255]
+        );
+        assert_eq!(fs::read_dir(contents.join("Resources")).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&prepared.candidate)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755,
+                "the program must be executable whatever mode the archive gave it"
+            );
+        }
         prepared.cleanup();
     }
 

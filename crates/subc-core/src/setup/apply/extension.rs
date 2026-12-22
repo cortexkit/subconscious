@@ -482,6 +482,12 @@ fn extract(file: fs::File, destination: &Path) -> Result<(), String> {
             return Err(refusal(destination, format!("unsafe ZIP entry {name:?}")));
         }
         let directory = entry.is_dir();
+        if directory && clean == super::super::release_notices::NAME {
+            return Err(refusal(
+                destination,
+                "the notices entry must be a regular file",
+            ));
+        }
         let kind = entry.unix_mode().unwrap_or(0) & 0o170000;
         if entry.is_symlink()
             || !matches!(
@@ -517,9 +523,14 @@ fn extract(file: fs::File, destination: &Path) -> Result<(), String> {
                 .by_index(index)
                 .map_err(|error| refusal(&path, error))?;
             let mut to = fs::File::create_new(&path).map_err(|error| refusal(&path, error))?;
-            io::copy(&mut from, &mut to)
-                .and_then(|_| to.sync_all())
-                .map_err(|error| refusal(&path, error))?;
+            (if name == super::super::release_notices::NAME {
+                super::super::release_notices::read_entry(from)
+                    .and_then(|text| std::io::Write::write_all(&mut to, text.as_bytes()))
+            } else {
+                io::copy(&mut from, &mut to).map(|_| ())
+            })
+            .and_then(|_| to.sync_all())
+            .map_err(|error| refusal(&path, error))?;
             install_journal::sync_parent(&path)?;
         }
     }

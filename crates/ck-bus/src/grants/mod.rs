@@ -256,15 +256,27 @@ impl Grant {
 
     /// SHA-256 of the sorted, deduplicated JWT permissions, including explicit denies.
     pub fn permission_digest(&self) -> String {
-        let canonical = serde_json::to_vec(&(
+        permission_digest(
             &self.publish,
             &self.subscribe,
             &self.publish_deny,
             &self.subscribe_deny,
-        ))
-        .expect("permission sets always encode as JSON");
-        data_encoding::HEXLOWER.encode(&Sha256::digest(canonical))
+        )
     }
+}
+
+/// SHA-256 of the four permission lists a user JWT carries. The sets are sorted and
+/// deduplicated, so the same permissions give the same digest in every build and
+/// whatever order they were written in.
+pub fn permission_digest(
+    publish: &BTreeSet<String>,
+    subscribe: &BTreeSet<String>,
+    publish_deny: &BTreeSet<String>,
+    subscribe_deny: &BTreeSet<String>,
+) -> String {
+    let canonical = serde_json::to_vec(&(publish, subscribe, publish_deny, subscribe_deny))
+        .expect("permission sets always encode as JSON");
+    data_encoding::HEXLOWER.encode(&Sha256::digest(canonical))
 }
 
 /// Derives the account names for `{acct}`, refusing a token outside the account lexicon

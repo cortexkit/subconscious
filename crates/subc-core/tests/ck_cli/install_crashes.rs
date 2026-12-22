@@ -471,6 +471,95 @@ fn release_index_publication_setup_is_idempotent_and_recovers_each_swap_boundary
     assert!(subc_jsonc::read_document(&config).unwrap().1["modules"]["subc-mcp"].is_object());
 }
 
+#[cfg(unix)]
+#[test]
+fn release_notices_recover_an_install_interrupted_after_program_placement() {
+    let fixture = SetupFixture::installed("notices-placement-crash");
+    set_setup_managed_modes(&fixture);
+    let archive = stored_zip(&[
+        ("ck-mc", b"#!/bin/sh\necho 'ck-mc ck-mc-alpha.22464bf2'\n"),
+        (
+            "THIRD-PARTY-NOTICES.md",
+            b"A license notice for this release.",
+        ),
+    ]);
+    let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
+    let root = fixture.data_home.join("cortexkit");
+    let program = root.join("bin/ck-mc");
+    let notice = root.join("licenses/mc/ck-mc.md");
+    let args = ["setup", "mc"];
+    let point = "program-placed-before-notices";
+    kill_at(
+        fixture.command(&index, &args),
+        &root.join("crash-point"),
+        point,
+    );
+    assert!(program.is_file());
+    assert!(!notice.exists());
+    assert!(root.join("installer.journal").is_file());
+
+    // Let recovery run, but prevent this invocation from installing again.
+    let recovery = fixture
+        .command(&index, &args)
+        .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")
+        .output()
+        .unwrap();
+    assert!(!recovery.status.success());
+    assert!(!program.exists());
+    assert!(!notice.exists());
+    assert!(!root.join("installer.journal").exists());
+
+    let installed = fixture.command(&index, &args).output().unwrap();
+    assert_exit(&installed, 0);
+    assert!(program.is_file());
+    assert_eq!(
+        fs::read_to_string(notice).unwrap(),
+        "A license notice for this release."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn release_notices_invalid_archives_refuse_before_placement() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    for (bytes, error) in [
+        (Some(vec![b'x'; 8 * 1024 * 1024 + 1]), "exceeds 8 MiB"),
+        (Some(vec![0xff]), "must be valid UTF-8"),
+        (None, "symlink entry"),
+    ] {
+        let fixture = SetupFixture::installed("invalid-release-notices");
+        set_setup_managed_modes(&fixture);
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("ck-mc", options).unwrap();
+        zip.write_all(b"#!/bin/sh\necho 'ck-mc ck-mc-alpha.22464bf2'\n")
+            .unwrap();
+        if let Some(bytes) = bytes {
+            zip.start_file("THIRD-PARTY-NOTICES.md", options).unwrap();
+            zip.write_all(&bytes).unwrap();
+        } else {
+            zip.add_symlink("THIRD-PARTY-NOTICES.md", "ck-mc", options)
+                .unwrap();
+        }
+        let archive = zip.finish().unwrap().into_inner();
+        let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
+        let output = fixture.command(&index, &["setup", "mc"]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            text(&output.stdout).contains(error) || text(&output.stderr).contains(error),
+            "{}\n{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        let root = fixture.data_home.join("cortexkit");
+        assert!(!root.join("bin/ck-mc").exists());
+        assert!(!root.join("licenses/mc/ck-mc.md").exists());
+    }
+}
+
 fn kill_at(mut command: Command, marker: &Path, point: &str) {
     // The installer's output goes to files, not pipes: nothing reads a pipe
     // while the installer runs, so a full pipe would block it before it reached

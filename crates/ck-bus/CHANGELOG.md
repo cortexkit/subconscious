@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.13.78
+
+- A changed leaf permission reaches the live link to the hub. Until now a link kept the
+  permissions it connected with, so after a hub upgrade another computer could miss a new
+  permission, or keep a removed one, for up to 12 hours. The leaf now compares its grant
+  with the hub's every 10 minutes and after each new hub connection, gets a new credential
+  when they differ, and reconnects once. Nothing else on the local server reconnects.
+- `ckbus.hub_status` answers a computer the hub issued a leaf credential to with
+  `leaf_grant_digest`, the digest of the permissions it would be issued now. Leaves of an
+  older hub, which does not send it, follow a changed grant at the 12-hour renewal as
+  before.
+- Renewing the leaf credential under the same permissions no longer reconnects the link.
+  It reconnects once with the renewed credential, five minutes before the hub would close
+  it for expiry.
+- A peer leaf link is replaced through a new bridge, so the old link stays up until the
+  bridge is open. Closing it first left the link down for 10 seconds or more.
+- Record what the live leaf link was signed with in `leaf_connection.json`, so a restart
+  before the reconnect still ends on the new permissions. On a computer that is its own
+  hub, the first start of this version reconnects the link once, because no record exists.
+- Health gains `fed.leaf_reconnect_pending`: why a live leaf link still has to be
+  replaced, or null.
+
 ## 0.13.77
 
 - `ck doctor` explains when a damaged account, access record, or sharing queue, or missing server files, prevents the Message Bus from working.

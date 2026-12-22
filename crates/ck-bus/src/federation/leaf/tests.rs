@@ -113,10 +113,33 @@ struct FakeIssuer {
     failures: Mutex<usize>,
     clock: Arc<AtomicI64>,
     publish: Mutex<Vec<String>>,
+    /// The grant digest the hub reports; `None` is a hub that reports none.
+    reported: Mutex<Result<Option<String>, String>>,
+    grant_checks: AtomicUsize,
+}
+
+impl FakeIssuer {
+    /// The hub's build now grants `publish`, and its status says so.
+    fn grant(&self, publish: &[&str]) {
+        let publish: Vec<String> = publish.iter().map(|s| s.to_string()).collect();
+        *self.reported.lock().unwrap() = Ok(Some(digest_of(&publish)));
+        *self.publish.lock().unwrap() = publish;
+    }
+}
+
+fn digest_of(publish: &[String]) -> String {
+    let none = Default::default();
+    crate::grants::permission_digest(&publish.iter().cloned().collect(), &none, &none, &none)
 }
 
 #[async_trait]
 impl PeerIssuer for FakeIssuer {
+    async fn hub_leaf_grant_digest(&self, hub: &str) -> Result<Option<String>, String> {
+        assert!(hub == HUB || hub == NEW_HUB);
+        self.grant_checks.fetch_add(1, Ordering::SeqCst);
+        self.reported.lock().unwrap().clone()
+    }
+
     async fn hub_leaf_issue(&self, hub: &str, leaf_nkey: &str) -> Result<String, String> {
         self.calls
             .lock()
@@ -135,9 +158,11 @@ impl PeerIssuer for FakeIssuer {
     }
 }
 
+#[derive(Default)]
 struct FakeLocalHub {
     issued: AtomicUsize,
     pin: Mutex<String>,
+    publish: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -151,23 +176,50 @@ impl LocalHub for FakeLocalHub {
 
     async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {
         self.issued.fetch_add(1, Ordering::SeqCst);
-        Ok(jwt_at(leaf_nkey, WALL_START, &[]))
+        Ok(jwt_at(leaf_nkey, WALL_START, &self.publish.lock().unwrap()))
+    }
+
+    fn leaf_grant_digest(&self) -> Option<String> {
+        Some(digest_of(&self.publish.lock().unwrap()))
     }
 }
 
+/// The local server's leaf report. Like the real server, it reports a connection only
+/// after the leaf area signed for it, which `Fixture::at` asks for.
 #[derive(Default)]
 struct FakeLinks {
     up: AtomicBool,
+    /// The connection id, which a new connection changes.
+    id: std::sync::atomic::AtomicU64,
+    signed: Mutex<Option<(u64, u16)>>,
     /// The peer address an up link reports; `None` means the default bridge port.
     peer: Mutex<Option<(String, u16)>>,
     kicks: Mutex<Vec<u64>>,
+    kick_failures: AtomicUsize,
+}
+
+impl FakeLinks {
+    fn port(&self) -> u16 {
+        self.peer.lock().unwrap().as_ref().map_or(49152, |p| p.1)
+    }
+
+    /// The server redialled: a new connection to `port`.
+    fn reconnected(&self, port: u16) {
+        self.id.fetch_add(1, Ordering::SeqCst);
+        *self.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), port));
+    }
+
+    fn connection(&self) -> (u64, u16) {
+        (7 + self.id.load(Ordering::SeqCst), self.port())
+    }
 }
 
 #[async_trait]
 impl LeafLinks for FakeLinks {
     async fn leafs(&self, account: &str) -> Result<Vec<LeafLink>, String> {
         assert_eq!(account, ACCOUNT);
-        Ok(if self.up.load(Ordering::SeqCst) {
+        let signed = *self.signed.lock().unwrap() == Some(self.connection());
+        Ok(if self.up.load(Ordering::SeqCst) && signed {
             let (ip, port) = self
                 .peer
                 .lock()
@@ -176,7 +228,7 @@ impl LeafLinks for FakeLinks {
                 .unwrap_or_else(|| ("127.0.0.1".to_string(), 49152));
             vec![LeafLink {
                 server_id: "NSERVER".to_string(),
-                id: 7,
+                id: self.connection().0,
                 ip,
                 port,
             }]
@@ -187,6 +239,11 @@ impl LeafLinks for FakeLinks {
 
     async fn kick(&self, link: &LeafLink) -> Result<(), String> {
         self.kicks.lock().unwrap().push(link.id);
+        let failures = self.kick_failures.load(Ordering::SeqCst);
+        if failures > 0 {
+            self.kick_failures.store(failures - 1, Ordering::SeqCst);
+            return Err("the server did not answer".to_string());
+        }
         Ok(())
     }
 }
@@ -250,12 +307,23 @@ impl Fixture {
     ) -> Self {
         let vault = Arc::new(KeyVault::default());
         vault.mint(&leaf_id(), KeyPair::new_user());
+        Self::with_vault(local_hub, quiet, store_dir, vault)
+    }
+
+    fn with_vault(
+        local_hub: Arc<dyn LocalHub>,
+        quiet: Arc<dyn OutboundQuiet>,
+        store_dir: tempfile::TempDir,
+        vault: Arc<KeyVault>,
+    ) -> Self {
         let clock = Arc::new(AtomicI64::new(WALL_START));
         let issuer = Arc::new(FakeIssuer {
             publish: Mutex::new(Vec::new()),
             clock: clock.clone(),
             calls: Mutex::default(),
             failures: Mutex::default(),
+            reported: Mutex::new(Ok(None)),
+            grant_checks: AtomicUsize::new(0),
         });
         let callosum = Arc::new(FakeCallosum::default());
         let links = Arc::new(FakeLinks::default());
@@ -291,7 +359,53 @@ impl Fixture {
     async fn at(&self, seconds: u64) {
         self.clock
             .store(WALL_START + seconds as i64, Ordering::SeqCst);
+        self.connect().await;
         self.area.step(self.t0 + Duration::from_secs(seconds)).await;
+    }
+
+    /// A connection the area has not signed for yet asks for its signature now.
+    async fn connect(&self) {
+        let connection = Some(self.links.connection());
+        if !self.links.up.load(Ordering::SeqCst) || *self.links.signed.lock().unwrap() == connection
+        {
+            return;
+        }
+        let Some(remote) = self.area.current().remotes.first().cloned() else {
+            return;
+        };
+        if self.area.sign(&remote.name, NONCE).await.is_ok() {
+            *self.links.signed.lock().unwrap() = connection;
+        }
+    }
+
+    /// A peer hub granting `publish`, with the leaf connected at second 1.
+    async fn linked(&self, publish: &[&str]) {
+        self.issuer.grant(publish);
+        self.area.apply_hub(peer(&[]));
+        self.at(0).await;
+        self.links.up.store(true, Ordering::SeqCst);
+        self.at(1).await;
+        assert_eq!(self.metric("fed.remote_state"), "connected_via_bridge");
+    }
+
+    fn bridges(&self) -> usize {
+        self.callosum.bridges.lock().unwrap().len()
+    }
+
+    fn kicks(&self) -> Vec<u64> {
+        self.links.kicks.lock().unwrap().clone()
+    }
+
+    fn next_bridges(&self, results: &[Result<u16, &'static str>]) {
+        self.callosum
+            .bridge_results
+            .lock()
+            .unwrap()
+            .extend(results.iter().copied());
+    }
+
+    fn urls(&self) -> Value {
+        self.remotes()[0]["urls"].clone()
     }
 
     fn leaf_nkey(&self) -> String {
@@ -491,9 +605,7 @@ async fn moving_keeps_the_old_remote_until_handoff_drains_and_the_new_hub_links(
 #[tokio::test(start_paused = true)]
 async fn a_hub_move_re_pins_at_the_two_minute_drain_bound() {
     let fixture = Fixture::new();
-    fixture.area.apply_hub(peer(&[]));
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.at(0).await;
+    fixture.linked(&[]).await;
     move_to_peer(&fixture);
     tokio::time::advance(Duration::from_secs(119)).await;
     fixture.at(119).await;
@@ -570,8 +682,8 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     assert_eq!(fixture.metric("fed.hub_state"), "not_set_up");
 
     let local = Arc::new(FakeLocalHub {
-        issued: AtomicUsize::new(0),
         pin: Mutex::new("cd".repeat(32)),
+        ..Default::default()
     });
     let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
     fixture.area.apply_hub(HubView::SelfHub {
@@ -607,8 +719,8 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
 #[tokio::test]
 async fn a_self_hub_only_reports_outage_after_its_first_link() {
     let local = Arc::new(FakeLocalHub {
-        issued: AtomicUsize::new(0),
         pin: Mutex::new(PIN.to_owned()),
+        ..Default::default()
     });
     let hub = HubView::SelfHub {
         fingerprint: HUB.to_owned(),
@@ -727,50 +839,186 @@ async fn a_failed_issue_backs_off_from_one_second_doubling() {
 }
 
 #[tokio::test]
-async fn renewal_at_half_life_kicks_the_link_once_at_a_quiet_moment() {
+async fn a_same_grant_renewal_keeps_the_link_until_shortly_before_expiry() {
     let fixture = Fixture::new();
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
-    fixture.at(0).await;
+    fixture.linked(&["ck.a"]).await;
     let first_jwt = fixture.area.sign(&name(&fixture), NONCE).await.unwrap()["jwt"].clone();
     fixture.at(HALF_LIFE - 1).await;
     assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 1);
-    assert!(fixture.links.kicks.lock().unwrap().is_empty());
 
-    // Renewal at the midpoint bounces the live connection once.
-    fixture.at(HALF_LIFE).await;
-    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
-    assert_eq!(*fixture.links.kicks.lock().unwrap(), vec![7]);
+    // Renewal at the midpoint replaces the JWT and leaves the connection alone.
+    for second in [HALF_LIFE, HALF_LIFE + 1, JWT_LIFE as u64 - 301] {
+        fixture.at(second).await;
+        assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            (fixture.bridges(), fixture.kicks()),
+            (1, vec![]),
+            "{second}"
+        );
+    }
+    assert_eq!(fixture.metric("fed.leaf_reconnect_pending"), Value::Null);
+
+    // Five minutes before the hub would close it, the connection is replaced once.
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    let expiring = JWT_LIFE as u64 - 300;
+    fixture.at(expiring).await;
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:49153"]));
+    fixture.links.reconnected(NEW_PORT);
+    for second in 1..20 {
+        fixture.at(expiring + second).await;
+    }
+    assert_eq!((fixture.bridges(), fixture.kicks()), (2, vec![]));
     let second_jwt = fixture.area.sign(&name(&fixture), NONCE).await.unwrap()["jwt"].clone();
-    assert_ne!(first_jwt, second_jwt, "the reconnect presents the new JWT");
-    fixture.at(HALF_LIFE + 1).await;
-    assert_eq!(
-        *fixture.links.kicks.lock().unwrap(),
-        vec![7],
-        "one kick only"
+    assert_ne!(
+        first_jwt, second_jwt,
+        "the reconnect presents the renewed JWT"
     );
 }
 
 #[tokio::test]
-async fn a_busy_link_is_kicked_no_later_than_an_hour_after_renewal() {
-    let fixture = Fixture::with(Arc::new(NoLocalHub), Arc::new(NeverQuiet));
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
-    fixture.at(0).await;
+async fn a_grant_change_at_the_hub_replaces_the_link_once_within_a_check_period() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let checks = || fixture.issuer.grant_checks.load(Ordering::SeqCst);
+    assert_eq!(checks(), 1, "a new connection asks at once");
+    fixture.issuer.grant(&["ck.a", "ck.b"]);
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(600).await;
+    assert_eq!((checks(), fixture.bridges()), (1, 1));
+
+    fixture.at(601).await;
+    assert_eq!(checks(), 2);
+    fixture.at(602).await;
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2, "one new JWT");
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:49153"]));
+    fixture.links.reconnected(NEW_PORT);
+    for second in 603..2_000 {
+        fixture.at(second).await;
+    }
+    assert_eq!((fixture.bridges(), fixture.kicks()), (2, vec![]));
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+}
+
+/// The order of a grant's subjects is not part of the grant.
+#[tokio::test]
+async fn a_reordered_grant_is_the_same_grant() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a", "ck.b"]).await;
+    fixture.issuer.grant(&["ck.b", "ck.a"]);
     fixture.at(HALF_LIFE).await;
-    assert!(fixture.links.kicks.lock().unwrap().is_empty());
+    fixture.at(HALF_LIFE + 1).await;
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+    assert_eq!((fixture.bridges(), fixture.kicks()), (1, vec![]));
+}
+
+#[tokio::test]
+async fn a_hub_that_reports_no_grant_is_followed_at_the_half_life_renewal() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    fixture.issuer.grant(&["ck.b"]);
+    *fixture.issuer.reported.lock().unwrap() = Ok(None);
+    for second in (2..HALF_LIFE).step_by(600) {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 1);
+    assert_eq!(fixture.bridges(), 1);
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(HALF_LIFE).await;
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:49153"]));
+}
+
+#[tokio::test]
+async fn a_reported_grant_the_new_jwt_does_not_carry_is_requested_only_once() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    *fixture.issuer.reported.lock().unwrap() = Ok(Some("other".to_string()));
+    for second in (2..HALF_LIFE).step_by(300) {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+    assert_eq!((fixture.bridges(), fixture.kicks()), (1, vec![]));
+}
+
+#[tokio::test]
+async fn an_unanswered_grant_check_backs_off_and_keeps_the_link() {
+    let fixture = Fixture::new();
+    *fixture.issuer.reported.lock().unwrap() = Err("the hub is unreachable".to_string());
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    fixture.links.up.store(true, Ordering::SeqCst);
+    let mut seen = Vec::new();
+    for second in 1..9 {
+        fixture.at(second).await;
+        seen.push(fixture.issuer.grant_checks.load(Ordering::SeqCst));
+    }
+    assert_eq!(seen, [1, 2, 2, 3, 3, 3, 3, 4]);
+    assert_eq!((fixture.bridges(), fixture.kicks()), (1, vec![]));
+}
+
+/// While the daemon is upgraded in place, this process and its link stay up, but calls to
+/// the hub computer fail for a while and callosum's hub watch opens again.
+#[tokio::test]
+async fn a_daemon_upgraded_in_place_does_not_reconnect_the_link() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    *fixture.issuer.reported.lock().unwrap() = Err("the daemon connection ended".to_string());
+    for second in 601..640 {
+        fixture.at(second).await;
+    }
+    fixture.area.apply_hub(peer(&[]));
+    fixture.issuer.grant(&["ck.a"]);
+    let generation = fixture.area.current().generation;
+    for second in 640..1_300 {
+        fixture.at(second).await;
+    }
+    assert!(fixture.issuer.grant_checks.load(Ordering::SeqCst) > 3);
+    assert_eq!((fixture.bridges(), fixture.kicks()), (1, vec![]));
+    assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 1);
+    assert_eq!(fixture.area.current().generation, generation);
+}
+
+#[tokio::test]
+async fn a_failed_replacement_bridge_keeps_the_old_link_and_backs_off() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    fixture.issuer.grant(&["ck.b"]);
+    fixture.next_bridges(&[Err("refused"), Err("refused"), Ok(NEW_PORT)]);
+    fixture.at(601).await;
+    let mut seen = Vec::new();
+    for second in 602..606 {
+        fixture.at(second).await;
+        seen.push(fixture.bridges());
+        if second < 605 {
+            assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+            assert_eq!(
+                fixture.metric("fed.leaf_reconnect_pending"),
+                "grant_changed"
+            );
+        }
+    }
+    assert_eq!(seen, [2, 3, 3, 4]);
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:49153"]));
+    assert!(fixture.kicks().is_empty());
+}
+
+#[tokio::test]
+async fn a_busy_link_is_replaced_no_later_than_an_hour_after_its_grant_changed() {
+    let fixture = Fixture::with(Arc::new(NoLocalHub), Arc::new(NeverQuiet));
+    fixture.linked(&["ck.a"]).await;
+    fixture.issuer.grant(&["ck.b"]);
+    fixture.at(HALF_LIFE).await;
     fixture.at(HALF_LIFE + 3599).await;
-    assert!(fixture.links.kicks.lock().unwrap().is_empty());
+    assert_eq!(fixture.bridges(), 1);
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
     fixture.at(HALF_LIFE + 3600).await;
-    assert_eq!(*fixture.links.kicks.lock().unwrap(), vec![7]);
+    assert_eq!(fixture.bridges(), 2);
 }
 
 #[tokio::test]
 async fn a_replaced_leaf_key_gets_a_new_jwt_at_once() {
     let fixture = Fixture::new();
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
-    fixture.at(0).await;
+    fixture.linked(&[]).await;
     let old = fixture.leaf_nkey();
     fixture.vault.mint(&leaf_id(), KeyPair::new_user());
     let new = fixture.leaf_nkey();
@@ -778,14 +1026,97 @@ async fn a_replaced_leaf_key_gets_a_new_jwt_at_once() {
     // Before the next poll a signature already shows the key moved.
     let refused = fixture.area.sign(&name(&fixture), NONCE).await.unwrap_err();
     assert_eq!(refused.code, sign_code::KEY_ROTATED);
-    fixture.at(1).await;
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(2).await;
     let calls = fixture.issuer.calls.lock().unwrap().clone();
     assert_eq!(
         calls.iter().map(|(_, key)| key.clone()).collect::<Vec<_>>(),
         vec![old, new]
     );
-    assert_eq!(*fixture.links.kicks.lock().unwrap(), vec![7]);
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:49153"]));
     fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
+}
+
+fn self_hub() -> HubView {
+    HubView::SelfHub {
+        fingerprint: HUB.to_owned(),
+        generation: Some("1".to_owned()),
+    }
+}
+
+/// A computer that is its own hub, linked to it at second 1.
+async fn linked_self_hub(local: Arc<FakeLocalHub>) -> Fixture {
+    *local.pin.lock().unwrap() = PIN.to_owned();
+    let fixture = Fixture::with(local, Arc::new(AlwaysQuiet));
+    fixture.area.apply_hub(self_hub());
+    fixture.at(0).await;
+    fixture.links.reconnected(7422);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(1).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    fixture
+}
+
+/// The next ck-bus process on the same store. The local server kept its connection, so
+/// nothing is signed for it.
+async fn restart(before: Fixture, local: Arc<FakeLocalHub>) -> Fixture {
+    let connection = before.links.connection();
+    let fixture = Fixture::with_vault(local, Arc::new(AlwaysQuiet), before.store_dir, before.vault);
+    fixture.links.id.store(connection.0 - 7, Ordering::SeqCst);
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), connection.1));
+    *fixture.links.signed.lock().unwrap() = Some(connection);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.area.apply_hub(self_hub());
+    fixture.at(0).await;
+    fixture.at(1).await;
+    fixture
+}
+
+#[tokio::test]
+async fn a_restart_reconnects_a_self_hub_link_only_when_its_grant_changed() {
+    let local = Arc::new(FakeLocalHub::default());
+    let fixture = linked_self_hub(local.clone()).await;
+    let fixture = restart(fixture, local.clone()).await;
+    assert!(fixture.kicks().is_empty(), "the same grant keeps the link");
+
+    // The upgraded ck-bus grants more, and the first process never got to reconnect.
+    *local.publish.lock().unwrap() = vec!["ck.b".to_string()];
+    let fixture = restart(fixture, local.clone()).await;
+    let old = fixture.links.connection().0;
+    assert_eq!(fixture.kicks(), [old]);
+    fixture.at(2).await;
+    assert_eq!(fixture.kicks(), [old], "a connection is closed once");
+    fixture.links.reconnected(7422);
+    fixture.at(3).await;
+    let fixture = restart(fixture, local).await;
+    assert!(
+        fixture.kicks().is_empty(),
+        "the new connection is on record"
+    );
+}
+
+#[tokio::test]
+async fn a_link_signed_by_an_older_ck_bus_is_reconnected_once() {
+    let local = Arc::new(FakeLocalHub::default());
+    let fixture = linked_self_hub(local.clone()).await;
+    // A ck-bus that keeps no record signed for the connection that is up now.
+    fixture.links.reconnected(7422);
+    let fixture = restart(fixture, local).await;
+    assert_eq!(fixture.kicks(), [fixture.links.connection().0]);
+}
+
+#[tokio::test]
+async fn a_self_hub_link_follows_its_own_grant_and_retries_a_failed_close() {
+    let local = Arc::new(FakeLocalHub::default());
+    let fixture = linked_self_hub(local.clone()).await;
+    let old = fixture.links.connection().0;
+    *local.publish.lock().unwrap() = vec!["ck.b".to_string()];
+    fixture.links.kick_failures.store(1, Ordering::SeqCst);
+    for second in 601..610 {
+        fixture.at(second).await;
+    }
+    assert_eq!(local.issued.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.kicks(), [old, old], "one failure, one success");
 }
 
 #[tokio::test]
@@ -1044,6 +1375,7 @@ async fn health_gains_fed_entries_and_keeps_everything_else() {
             "fed.hub_never_linked": true,
             "fed.remote_state": "none",
             "fed.jwt_expires_at_ms": null,
+            "fed.leaf_reconnect_pending": null,
         })
     );
 }

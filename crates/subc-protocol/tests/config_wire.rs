@@ -68,6 +68,29 @@ fn pending() -> ConfigView {
 }
 
 #[test]
+fn config_wire_unknown_source_round_trips() {
+    let wire = include_str!("golden/config_gate/config_view_unknown_source.json").trim_end();
+    let mut view: ConfigView = serde_json::from_str(wire).unwrap();
+    assert_eq!(view.layers[0].layer.as_str(), "future_site");
+    assert_eq!(view.effective["limit"], 10);
+    assert_eq!(
+        view.sources,
+        BTreeMap::from([("/limit".into(), Layer::User)])
+    );
+    let sources = view.source_layers().collect::<BTreeMap<_, _>>();
+    assert_eq!(sources["/limit"], ConfigLayer::User);
+    assert_eq!(sources["/mode"], ConfigLayer::Unknown("future_site".into()));
+    assert_eq!(serde_json::to_string(&view).unwrap(), wire);
+
+    view.sources.insert("/mode".into(), Layer::Default);
+    assert_eq!(view.source_layers().count(), 2);
+    assert_eq!(
+        serde_json::to_string(&view).unwrap(),
+        wire.replace(r#""/mode":"future_site""#, r#""/mode":"default""#)
+    );
+}
+
+#[test]
 fn config_wire_snapshots_pin_exact_bom_crlf_missing_and_empty_bytes() {
     golden(
         "config_snapshot_bom_crlf",

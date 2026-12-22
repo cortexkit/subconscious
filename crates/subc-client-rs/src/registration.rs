@@ -164,6 +164,14 @@ pub(crate) fn check_consumer_dial() -> Result<(), ConsumerError> {
     Ok(())
 }
 
+/// When this process's module must be back on the upgraded daemon, if the daemon
+/// has announced an in-place upgrade on the module's current connection. Until
+/// the module has resumed, no consumer connection can get a claim.
+pub(crate) fn announced_upgrade_deadline() -> Option<Instant> {
+    let generations = sdk_owner()?.generations.upgrade()?;
+    ModuleHandle { generations }.upgrade_deadline()
+}
+
 pub(crate) async fn consumer_dial_stopped() {
     if let Some(owner) = sdk_owner() {
         owner.consumer_dial_stop.cancelled().await;

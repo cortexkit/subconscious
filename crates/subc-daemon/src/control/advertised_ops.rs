@@ -5,6 +5,10 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "claim.present",
     ops::DAEMON_SHUTDOWN_INTENT,
     ops::DAEMON_UPGRADE_IN_PLACE,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ops::DAEMON_PREPARE_UPGRADE,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ops::DAEMON_COMMIT_UPGRADE,
     ops::ACTIVITY_RECORD,
     ops::ACTIVITY_QUERY,
     ops::ACTIVITY_SUBSCRIBE,
@@ -52,6 +56,22 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_UNTRUST,
 ];
+
+pub(super) const SETUP_OPS: &[&str] = &[
+    ops::PERMISSION_SETUP_SHOW,
+    ops::PERMISSION_SETUP_WITHDRAW,
+    ops::PERMISSION_SETUP_INVENTORY,
+    ops::PERMISSION_SETUP_RESOLVE,
+    ops::PERMISSION_SETUP_WATCH,
+];
+
+pub(super) fn setup_advertisement() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        SETUP_OPS
+    } else {
+        &[]
+    }
+}
 
 pub(super) const SUBC_HELLO_CAPABILITIES: &[&str] = &[
     subc_protocol::session::OPERATOR_CONFIRM_REVIEW_CAPABILITY,
@@ -104,3 +124,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     subc_protocol::policy_root::ROTATE_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
 ];
+
+#[cfg(test)]
+#[path = "advertised_ops_tests.rs"]
+mod tests;

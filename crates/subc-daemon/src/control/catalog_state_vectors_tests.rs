@@ -96,8 +96,11 @@ fn check_catalog_state_vectors(samples: &[(&str, &[u8])]) {
     };
     let mut sums = String::new();
     for (name, body) in samples {
-        let mut bytes = body.to_vec();
-        bytes.push(b'\n');
+        let bytes = if name.starts_with("catalog-list.") && name.ends_with(".reply.json") {
+            catalog_vector_bytes(body)
+        } else {
+            [*body, b"\n"].concat()
+        };
         writeln!(sums, "{:x}  {name}", Sha256::digest(&bytes)).unwrap();
         check(name, &bytes);
     }

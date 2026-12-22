@@ -103,6 +103,9 @@ pub use connection_describe::*;
 mod operator_review;
 pub use operator_review::*;
 
+mod permission_setup;
+pub use permission_setup::*;
+
 pub mod disk;
 
 mod scope_watch;
@@ -116,6 +119,8 @@ mod supervisor_module_control;
 pub use supervisor_module_control::*;
 mod supervisor_reads;
 pub use supervisor_reads::*;
+mod staged_upgrade;
+pub use staged_upgrade::*;
 mod stop_for_update;
 pub use stop_for_update::*;
 mod tree;
@@ -170,6 +175,8 @@ pub mod ops {
     pub const SERVER_DESCRIBE: &str = "server.describe";
     pub const DAEMON_SHUTDOWN_INTENT: &str = "daemon.shutdown_intent";
     pub const DAEMON_UPGRADE_IN_PLACE: &str = "daemon.upgrade_in_place";
+    pub const DAEMON_PREPARE_UPGRADE: &str = "daemon.prepare_upgrade";
+    pub const DAEMON_COMMIT_UPGRADE: &str = "daemon.commit_upgrade";
     pub const CATALOG_LIST: &str = "catalog.list";
     pub const CATALOG_WATCH: &str = "catalog.watch";
     pub const SCOPE_WATCH: &str = "scope.watch";
@@ -212,6 +219,11 @@ pub mod ops {
     pub const OPERATOR_REVIEW_WATCH: &str = "operator.review_watch";
     pub const OPERATOR_REVIEW_ANSWER: &str = "operator.review_answer";
     pub const OPERATOR_REVIEW_READY: &str = "operator.review_ready";
+    pub const PERMISSION_SETUP_SHOW: &str = "permission.setup_show";
+    pub const PERMISSION_SETUP_WITHDRAW: &str = "permission.setup_withdraw";
+    pub const PERMISSION_SETUP_INVENTORY: &str = "permission.setup_inventory";
+    pub const PERMISSION_SETUP_RESOLVE: &str = "permission.setup_resolve";
+    pub const PERMISSION_SETUP_WATCH: &str = "permission.setup_watch";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_WATCH: &str = "updates.watch";
 }

@@ -14,7 +14,11 @@ use crate::forwarding::CutoverTask;
 pub(crate) const MAX_QUEUED_PROJECT_WORK: usize = 8;
 
 type Job = Pin<Box<dyn Future<Output = Result<Vec<Frame>, RouterError>> + Send>>;
-type TrackedJob = (CutoverTask<Arc<ForwardingTable>>, Job);
+type TrackedJob = (
+    CutoverTask<Arc<ForwardingTable>>,
+    crate::control::staged_upgrade::ControlWork,
+    Job,
+);
 
 #[derive(Default)]
 pub(crate) struct ModuleProjectWork {
@@ -85,7 +89,7 @@ impl ModuleProjectWork {
         let (started, running) = tokio::sync::oneshot::channel();
         self.try_reserve(control, ctx, module)
             .unwrap()
-            .send(async move {
+            .send(ctx, 1, async move {
                 started.send(()).unwrap();
                 std::future::pending().await
             });
@@ -93,7 +97,7 @@ impl ModuleProjectWork {
         for _ in 0..MAX_QUEUED_PROJECT_WORK {
             self.try_reserve(control, ctx, module)
                 .unwrap()
-                .send(async { unreachable!() });
+                .send(ctx, 2, async { unreachable!() });
         }
     }
 
@@ -127,7 +131,7 @@ impl ModuleProjectWork {
                     }
                 };
                 let run = async {
-                    while let Some((_cutover, job)) = receiver.recv().await {
+                    while let Some((_cutover, _correlation, job)) = receiver.recv().await {
                         let replies = match job.await {
                             Ok(replies) => replies,
                             Err(error) => match error.to_error_frame() {
@@ -177,10 +181,16 @@ pub(super) struct ProjectWorkSlot {
 impl ProjectWorkSlot {
     pub(super) fn send(
         self,
+        ctx: &RouteCtx,
+        corr: u64,
         job: impl Future<Output = Result<Vec<Frame>, RouterError>> + Send + 'static,
     ) {
         // Count queued work as well as running work, but not the idle worker.
         let cutover = CutoverTask::new(self.forwarding, |table| &table.upgrade_refusals.tasks);
-        self.permit.send((cutover, Box::pin(job)));
+        self.permit.send((
+            cutover,
+            ctx.egress.detached_control_work(corr),
+            Box::pin(job),
+        ));
     }
 }

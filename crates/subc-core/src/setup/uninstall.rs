@@ -149,6 +149,15 @@ pub fn uninstall<R: CommandRunner>(
 
     for kind in ["managed-link", "managed-binary", "binary-placement"] {
         for path in inventory.paths_for_kind(kind) {
+            let component = (kind != "managed-link")
+                .then(|| inventory.entry_for_path(kind, &path))
+                .flatten()
+                .and_then(|row| row["component"].as_str())
+                .and_then(|label| {
+                    super::model::Component::ALL
+                        .into_iter()
+                        .find(|c| c.label() == label)
+                });
             #[cfg(unix)]
             if platform == RuntimePlatform::Macos {
                 if let Some(bundle) = super::daemon_bundle::containing_bundle(&path)
@@ -173,6 +182,11 @@ pub fn uninstall<R: CommandRunner>(
                             bundle,
                             runner,
                         )?;
+                        if let Some(component) = component {
+                            super::release_notices::remove_for_program(
+                                inventory, component, &path,
+                            )?;
+                        }
                         inventory.remove_owned_path(kind, &path);
                         report.removed.push(bundle.to_owned());
                         continue;
@@ -180,6 +194,9 @@ pub fn uninstall<R: CommandRunner>(
                 }
             }
             remove_owned_path(kind, &path, inventory, &mut report)?;
+            if let Some(component) = component.filter(|_| !inventory.owns_path(kind, &path)) {
+                super::release_notices::remove_for_program(inventory, component, &path)?;
+            }
         }
     }
 
@@ -197,10 +214,24 @@ pub(super) fn remove_desktop(
     let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
         .map_err(|error| error.to_string())?;
     let app = paths.app_install_path();
+    let app_was_owned = super::components::OWNED_BINARY_KINDS
+        .iter()
+        .any(|kind| inventory.owns_path(kind, &app));
     for path in std::iter::once(app.clone()).chain(super::desktop::helper_paths(&app)) {
         for kind in super::components::OWNED_BINARY_KINDS {
             remove_owned_path(kind, &path, inventory, report)?;
         }
+    }
+    if app_was_owned
+        && !super::components::OWNED_BINARY_KINDS
+            .iter()
+            .any(|kind| inventory.owns_path(kind, &app))
+    {
+        super::release_notices::remove(
+            inventory,
+            super::model::Component::AlfonsoDesktop,
+            cortexkit_release_index::linux::LINUX_APP_ID,
+        )?;
     }
     remove_desktop_launchers(inventory, report)
 }

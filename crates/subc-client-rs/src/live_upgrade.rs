@@ -82,6 +82,14 @@ impl Generations {
         self.metadata.latest()
     }
 
+    pub(super) fn with_current<T>(
+        &self,
+        f: impl FnOnce(&Arc<ModuleHandleShared>, &AckMetadata) -> T,
+    ) -> T {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        f(&current, self.metadata.latest())
+    }
+
     pub(super) fn install(&self, ack: &ModuleHelloAckBody, connection: ModuleHandleShared) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let installed = self
@@ -103,6 +111,10 @@ impl ModuleHandle {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         )
+    }
+
+    pub(super) fn upgrade_deadline(&self) -> Option<Instant> {
+        self.shared().lock_inner().upgrade.deadline
     }
 
     pub(super) fn announce_upgrade(&self, reconnect_by_ms: u64) -> Option<UpgradeNotice> {
@@ -645,7 +657,7 @@ impl ModuleHandleShared {
         }
     }
 
-    async fn reserve_request<'a>(
+    pub(super) async fn reserve_request<'a>(
         &self,
         writer: &'a mpsc::Sender<Frame>,
     ) -> Result<mpsc::Permit<'a, Frame>, CatalogUpdateError> {
@@ -1170,4 +1182,4 @@ pub(super) fn abort_tasks(tasks: &Mutex<Vec<tokio::task::AbortHandle>>) {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod tests;
+pub(super) mod tests;

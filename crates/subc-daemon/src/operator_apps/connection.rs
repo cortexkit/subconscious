@@ -152,7 +152,7 @@ impl Recognition {
     fn fresh_stamp(
         &self,
         arrived: Instant,
-        stamp: &Option<OperatorAppStamp>,
+        stamp: Option<&OperatorAppStamp>,
     ) -> Option<OperatorAppStamp> {
         #[cfg(not(target_os = "macos"))]
         let _ = arrived;
@@ -160,7 +160,7 @@ impl Recognition {
         if !self.progress.returned_after(arrived) {
             return None;
         }
-        stamp.clone()
+        stamp.cloned()
     }
 }
 
@@ -171,7 +171,7 @@ enum RecognitionVerdict {
     Failed(PeerIdentityError),
     Retry(Option<subc_control::ConnectionDevBuild>),
     Complete {
-        stamp: Option<OperatorAppStamp>,
+        stamp: Option<Box<OperatorAppStamp>>,
         dev_build: Option<subc_control::ConnectionDevBuild>,
     },
 }
@@ -422,13 +422,13 @@ impl ControlHandler {
                         RecognitionVerdict::Complete { stamp, dev_build } => {
                             return RecognizedPeer {
                                 fresh: if retrying && Instant::now() < active.deadline.current() {
-                                    active.fresh_stamp(arrived, stamp)
+                                    active.fresh_stamp(arrived, stamp.as_deref())
                                 } else {
                                     None
                                 },
                                 dev_build: dev_build.clone(),
                                 #[cfg(target_os = "macos")]
-                                desktop: DesktopVerification::completed(stamp.as_ref()),
+                                desktop: DesktopVerification::completed(stamp.as_deref()),
                                 #[cfg(target_os = "macos")]
                                 failure: None,
                             };
@@ -532,7 +532,7 @@ impl ControlHandler {
                                 );
                                 if let Some((stamp, observed)) = evidence.stamp {
                                     handler.record_observed_peer(connection, observed);
-                                    verified = Some(stamp.clone());
+                                    verified = Some(Box::new(stamp.clone()));
                                     // Only a release build may review daemon settings
                                     // through the trusted desktop approval channel.
                                     #[cfg(target_os = "macos")]
@@ -544,11 +544,19 @@ impl ControlHandler {
                                             .insert(connection, stamp.clone());
                                     }
                                     if stamp.delivery_enabled(&handler.operator_app_policy) {
-                                        handler
+                                        let mut stamps = handler
                                             .operator_apps
                                             .lock()
-                                            .unwrap_or_else(|p| p.into_inner())
-                                            .insert(connection, stamp);
+                                            .unwrap_or_else(|p| p.into_inner());
+                                        if stamps
+                                            .get(&connection)
+                                            .is_some_and(|current| !current.same_generation(&stamp))
+                                        {
+                                            if let Some(setup) = &handler.setup {
+                                                setup.revoke(connection);
+                                            }
+                                        }
+                                        stamps.insert(connection, stamp);
                                     }
                                 }
                             }
@@ -580,10 +588,10 @@ impl ControlHandler {
             }
             let result = match &*verdict.borrow() {
                 RecognitionVerdict::Complete { stamp, dev_build } => RecognizedPeer {
-                    fresh: recognition.fresh_stamp(arrived, stamp),
+                    fresh: recognition.fresh_stamp(arrived, stamp.as_deref()),
                     dev_build: dev_build.clone(),
                     #[cfg(target_os = "macos")]
-                    desktop: DesktopVerification::completed(stamp.as_ref()),
+                    desktop: DesktopVerification::completed(stamp.as_deref()),
                     #[cfg(target_os = "macos")]
                     failure: None,
                 },
@@ -638,6 +646,16 @@ impl ControlHandler {
     }
 
     #[cfg(target_os = "macos")]
+    pub(super) async fn recognize_setup_peer(&self, connection: ConnectionId) {
+        self.recognize_operator_peer(
+            connection,
+            Admission::Wait,
+            Instant::now() + BIND_EVIDENCE_BUDGET,
+        )
+        .await;
+    }
+
+    #[cfg(target_os = "macos")]
     fn revoked_build_diagnostic(
         &self,
         connection: ConnectionId,
@@ -678,6 +696,9 @@ impl ControlHandler {
             // Invalidate the press before closing the connection. The close ends
             // the watch and pending answer if the final frames cannot get out.
             self.revoke_review_watch(*connection);
+            if let Some(setup) = &self.setup {
+                setup.revoke_before_close(*connection);
+            }
             self.forwarding.request_connection_close(
                 *connection,
                 CloseReason::new("app_untrusted", "The desktop build's trust was removed."),
@@ -1098,8 +1119,8 @@ impl ControlHandler {
                     return None;
                 }
             }
-            return Self::cached_stamp(&self.operator_apps, connection)
-                .filter(|current| stamp.same_generation(current));
+            Self::cached_stamp(&self.operator_apps, connection)
+                .filter(|current| stamp.same_generation(current))
         }
         #[cfg(not(target_os = "macos"))]
         Some(stamp)

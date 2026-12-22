@@ -1,0 +1,1 @@
+{"version":"d2849ae4975aba428bb6a14c1159c62c8f1295b769acc742e87b902b295a2e3d","watch":true,"rows":[],"access_choices":[{"access":"folders_internet","available":false,"reason":"bubblewrap_missing"},{"access":"folders_offline","available":false,"reason":"bubblewrap_missing"},{"access":"full","available":true}]}

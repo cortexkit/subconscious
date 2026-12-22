@@ -36,6 +36,10 @@
 //! joining it. It needs only the two binaries, and the fixed hub ports 7422 (leaf) and
 //! 17422 (admin) free on loopback.
 //!
+//! Rigs 9 to 11 run the pair as a leaf against a stock hub whose grants the test changes:
+//! which connection is replaced when a leaf's permissions change, after a restart, when
+//! the hub refuses the new credential, and shortly before a credential expires.
+//!
 //! The standalone `tests/hub-module-rig` measures shared hub streams.
 
 #[allow(dead_code)] // The standalone hub-module rig uses the permission fixtures.
@@ -1225,7 +1229,8 @@ mod leaf_link {
             leaf::{
                 area::{LeafArea, LeafDeps, Timing},
                 seams::{
-                    AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, NoLocalHub, PeerIssuer,
+                    AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, LocalHub,
+                    LocalHubIdentity, NoLocalHub, PeerIssuer,
                 },
             },
             test_support::KeyVault,
@@ -1654,16 +1659,34 @@ mod leaf_link {
             } else {
                 0
             };
+        signed_leaf_jwt(
+            account,
+            leaf_nkey,
+            &format!("box-leaf-{serial}"),
+            (now, now + JWT_LIFETIME),
+            json!({"pub": {}, "sub": {}}),
+        )
+    }
+
+    /// A leaf user JWT valid for `(iat, exp)` with the `pub` and `sub` of `permissions`.
+    fn signed_leaf_jwt(
+        account: &KeyPair,
+        leaf_nkey: &str,
+        name: &str,
+        (issued_at, expires_at): (i64, i64),
+        permissions: Value,
+    ) -> String {
         let mut claims = json!({
             "jti": "",
-            "iat": now,
-            "exp": now + JWT_LIFETIME,
+            "iat": issued_at,
+            "exp": expires_at,
             "iss": account.public_key(),
-            "name": format!("box-leaf-{serial}"),
+            "name": name,
             "sub": leaf_nkey,
             "nats": {
                 "type": "user", "version": 2,
-                "pub": {}, "sub": {}, "subs": -1, "data": -1, "payload": -1,
+                "pub": permissions["pub"], "sub": permissions["sub"],
+                "subs": -1, "data": -1, "payload": -1,
             },
         });
         let digest = Sha256::digest(claims.to_string().as_bytes());
@@ -1679,6 +1702,19 @@ mod leaf_link {
         );
         let signature = account.sign(input.as_bytes()).unwrap();
         format!("{input}.{}", b64url(&signature))
+    }
+
+    /// The digest the leaf computer derives from the JWT it was issued.
+    fn jwt_grant_digest(jwt: &str) -> String {
+        use crate::federation::leaf::credential::{LeafCredential, LeafKey};
+        let claims = crate::bootstrap::account_jwt::decode_claims(jwt).unwrap();
+        let key = LeafKey {
+            nkey: claims["sub"].as_str().unwrap().to_owned(),
+            key_id: String::new(),
+        };
+        LeafCredential::accept(jwt, &key, HUB_FINGERPRINT, unix_now())
+            .unwrap()
+            .grant_digest
     }
 
     /// Callosum with one hub row and, for a peer hub, a loopback relay.
@@ -1725,6 +1761,11 @@ mod leaf_link {
             let jwt = leaf_user_jwt(&self.account, leaf_nkey, issued.len());
             issued.push(jwt.clone());
             Ok(jwt)
+        }
+
+        /// A hub whose ck-bus does not report its grant.
+        async fn hub_leaf_grant_digest(&self, _hub: &str) -> Result<Option<String>, String> {
+            Ok(None)
         }
     }
 
@@ -2254,7 +2295,8 @@ mod leaf_link {
         assert_eq!(first_link.len(), 1, "{first_link:?}");
         note(7, format!("right pin: leaf up at the hub after {took:?}"));
 
-        // Renewal at half life: a second JWT, one kick, and the reconnect signs with it.
+        // Renewal at half life: a second JWT under the same grant leaves the link alone, and
+        // the next reconnect, here after a cut, signs with it.
         leaf.wall_offset.store(60, Ordering::SeqCst);
         let issued = leaf.issued.clone();
         wait_for("the renewal", LIMIT, || {
@@ -2264,6 +2306,15 @@ mod leaf_link {
         .await;
         let renewed = leaf.issued()[1].clone();
         let signs = pair.signs.clone();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            leaf.links.leafs(&fed.public_key()).await.unwrap(),
+            first_link,
+            "a renewal under the same grant keeps the connection"
+        );
+        assert_eq!(signs.lock().unwrap().len(), 1);
+        bridge.cut();
+        bridge.restore();
         wait_for("a reconnect signed with the renewed JWT", LIMIT, || {
             let signs = signs.clone();
             let renewed = renewed.clone();
@@ -2300,7 +2351,10 @@ mod leaf_link {
             2,
             "one renewal in the window, no re-issue loop"
         );
-        note(7, "renewal: kicked once, reconnected with the renewed JWT");
+        note(
+            7,
+            "renewal: the link stayed, and the next connect used the renewed JWT",
+        );
         hub.stop().await;
     }
 
@@ -2397,6 +2451,10 @@ mod leaf_link {
                 .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
             self.issued.lock().unwrap().push(jwt.clone());
             Ok(jwt)
+        }
+
+        async fn hub_leaf_grant_digest(&self, _hub: &str) -> Result<Option<String>, String> {
+            Ok(self.hub.leaf_grant_digest(LEAF_FP))
         }
     }
 
@@ -2695,6 +2753,11 @@ mod leaf_link {
             .any(|sign| sign.jwt.as_deref() == Some(jwt.as_str())));
         assert!(hub_pair.tls_signs.load(Ordering::SeqCst) >= 1);
         assert_eq!(hub.health_metrics()["fed.hub_issued"], 1);
+        assert_eq!(
+            hub.leaf_grant_digest(LEAF_FP).as_deref(),
+            Some(jwt_grant_digest(&jwt).as_str()),
+            "the hub reports the digest of the grant it issued"
+        );
         note(
             8,
             format!("leaf up at the hub after {took:?} with the issued JWT"),
@@ -2900,5 +2963,575 @@ mod leaf_link {
             8,
             format!("removal: revoked and dropped after {took:?}, stays out, re-issue refused"),
         );
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Rig 9: a changed leaf grant reaches the live link. The hub is a stock server; the
+    // leaf is the engine pair driven by ck-bus's leaf area, whose steps the test runs
+    // itself so it can stop them at any point, as a crash would.
+    // ---------------------------------------------------------------------------------
+
+    /// The hub's ck-bus as the leaf sees it, issuing whatever grant the test sets, and
+    /// callosum's bridges to it. As the leaf's own hub it issues the same way.
+    struct ScriptedHub {
+        /// Signs the leaf JWTs. The hub refuses any signer but its own account.
+        signer: StdMutex<KeyPair>,
+        /// The subjects a leaf may publish to the hub.
+        publish: StdMutex<Vec<String>>,
+        issued: StdMutex<Vec<String>>,
+        /// When set, the real time the next JWT expires at.
+        next_expiry: StdMutex<Option<i64>>,
+        leaf_port: u16,
+        pin: String,
+        bridges: AtomicUsize,
+        bridges_down: std::sync::atomic::AtomicBool,
+    }
+
+    impl ScriptedHub {
+        fn grant(&self, publish: &[&str]) {
+            *self.publish.lock().unwrap() = publish.iter().map(|s| s.to_string()).collect();
+        }
+
+        fn issue_now(&self, leaf_nkey: &str) -> String {
+            let mut issued = self.issued.lock().unwrap();
+            let now = unix_now();
+            let expires_at = self
+                .next_expiry
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or(now + JWT_LIFETIME);
+            let jwt = signed_leaf_jwt(
+                &self.signer.lock().unwrap(),
+                leaf_nkey,
+                &format!("box-leaf-{}", issued.len()),
+                (now, expires_at),
+                json!({
+                    "pub": {"allow": *self.publish.lock().unwrap()},
+                    "sub": {"allow": ["_INBOX.>"]},
+                }),
+            );
+            issued.push(jwt.clone());
+            jwt
+        }
+
+        fn digest(&self) -> String {
+            let none = Default::default();
+            crate::grants::permission_digest(
+                &self.publish.lock().unwrap().iter().cloned().collect(),
+                &["_INBOX.>".to_string()].into(),
+                &none,
+                &none,
+            )
+        }
+
+        fn issues(&self) -> usize {
+            self.issued.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl PeerIssuer for ScriptedHub {
+        async fn hub_leaf_issue(&self, _hub: &str, leaf_nkey: &str) -> Result<String, String> {
+            Ok(self.issue_now(leaf_nkey))
+        }
+
+        async fn hub_leaf_grant_digest(&self, _hub: &str) -> Result<Option<String>, String> {
+            Ok(Some(self.digest()))
+        }
+    }
+
+    #[async_trait]
+    impl LocalHub for ScriptedHub {
+        async fn identity(&self) -> Result<LocalHubIdentity, String> {
+            Ok(LocalHubIdentity {
+                spki_sha256: self.pin.clone(),
+                leaf_port: self.leaf_port,
+            })
+        }
+
+        async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {
+            Ok(self.issue_now(leaf_nkey))
+        }
+
+        fn leaf_grant_digest(&self) -> Option<String> {
+            Some(self.digest())
+        }
+    }
+
+    #[async_trait]
+    impl Callosum for ScriptedHub {
+        async fn hub_watch(&self) -> Result<mpsc::Receiver<Vec<u8>>, String> {
+            Err("the test hands the hub row over itself".into())
+        }
+
+        async fn hub_read(&self) -> Result<Vec<u8>, String> {
+            Err("the test hands the hub row over itself".into())
+        }
+
+        /// Like callosum's, a bridge port carries one connection and then stops listening.
+        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, String> {
+            if self.bridges_down.load(Ordering::SeqCst) {
+                return Err("the hub computer is not connected".into());
+            }
+            self.bridges.fetch_add(1, Ordering::SeqCst);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let hub_port = self.leaf_port;
+            tokio::spawn(async move {
+                let Ok(Ok((mut leaf, _))) = timeout(LIMIT, listener.accept()).await else {
+                    return;
+                };
+                drop(listener);
+                if let Ok(mut hub) = TcpStream::connect(("127.0.0.1", hub_port)).await {
+                    let _ = tokio::io::copy_bidirectional(&mut leaf, &mut hub).await;
+                }
+            });
+            Ok(port)
+        }
+    }
+
+    /// One ck-bus process: a leaf area and the loop driving it. Dropping it is a crash.
+    struct BusProcess {
+        area: Arc<LeafArea>,
+        steps: JoinHandle<()>,
+    }
+
+    impl Drop for BusProcess {
+        fn drop(&mut self) {
+            self.steps.abort();
+        }
+    }
+
+    struct GrantRig {
+        root: tempfile::TempDir,
+        hub_server: Server,
+        hub: Arc<ScriptedHub>,
+        hub_account: Account,
+        fed: Account,
+        vault: Arc<KeyVault>,
+        links: Arc<SystemLinks>,
+        wall_offset: Arc<AtomicI64>,
+        self_hub: bool,
+        expiry_margin: Duration,
+    }
+
+    impl GrantRig {
+        /// A hub, and the leaf computer's engine pair linked to it under `publish`.
+        async fn start(
+            self_hub: bool,
+            expiry_margin: Duration,
+            publish: &[&str],
+            first_expiry: Option<i64>,
+        ) -> (Self, BusProcess, EnginePair) {
+            let root = tempfile::tempdir().unwrap();
+            let (cert, key, pin) = hub_certificate(&root.path().join("tls"));
+            let hub_account = Account::new("USER", true);
+            // As ck-bus configures its hub: the leaf must not learn a second address and
+            // dial past the bridge.
+            let mut hub_server = Server::configure(
+                &nats_server_bin(),
+                root.path(),
+                "hub",
+                "hub",
+                &Operator::new("HUB"),
+                &[&hub_account],
+                Resolver::Memory,
+                &format!(
+                    "leafnodes {{ listen: \"127.0.0.1:-1\", no_advertise: true, tls {{ cert_file: \"{}\", key_file: \"{}\", handshake_first: true }} }}",
+                    cert.display(),
+                    key.display()
+                ),
+            );
+            hub_server.start().await;
+            let varz: Value =
+                serde_json::from_str(&http_get(hub_server.http_port, "/varz").await.unwrap())
+                    .unwrap();
+            let hub = Arc::new(ScriptedHub {
+                signer: StdMutex::new(KeyPair::from_seed(&hub_account.kp.seed().unwrap()).unwrap()),
+                publish: StdMutex::default(),
+                issued: StdMutex::default(),
+                next_expiry: StdMutex::new(first_expiry),
+                leaf_port: u16::try_from(varz["leaf"]["port"].as_u64().unwrap()).unwrap(),
+                pin,
+                bridges: AtomicUsize::new(0),
+                bridges_down: Default::default(),
+            });
+            hub.grant(publish);
+            let operator = Operator::new("BOX");
+            let fed = Account::new("FED", true);
+            let conf = Server::configure(
+                &nats_server_bin(),
+                root.path(),
+                "box",
+                "box",
+                &operator,
+                &[&fed],
+                Resolver::Memory,
+                "",
+            )
+            .conf
+            .clone();
+            let vault = Arc::new(KeyVault::default());
+            vault.mint(
+                &RootCredential::BusLeaf.credential_id().unwrap(),
+                KeyPair::new_user(),
+            );
+            let rig = Self {
+                hub_server,
+                hub,
+                hub_account,
+                fed,
+                vault,
+                links: Arc::new(SystemLinks {
+                    url: StdMutex::new(None),
+                    creds: operator.sys_user.creds.clone(),
+                    system: tokio::sync::Mutex::new(None),
+                }),
+                // The leaf's clock starts behind, so a first JWT with a short life is
+                // neither renewed nor refused before the link is up.
+                wall_offset: Arc::new(AtomicI64::new(if first_expiry.is_some() {
+                    -3000
+                } else {
+                    0
+                })),
+                self_hub,
+                expiry_margin,
+                root,
+            };
+            let bus = rig.start_bus();
+            let pair =
+                EnginePair::start(&rig.root.path().join("pair"), &conf, bus.area.clone()).await;
+            *rig.links.url.lock().unwrap() = Some(format!("nats://127.0.0.1:{}", pair.client_port));
+            rig.wait_state(&bus, "connected").await;
+            (rig, bus, pair)
+        }
+
+        fn start_bus(&self) -> BusProcess {
+            let offset = self.wall_offset.clone();
+            let area = LeafArea::with_clock(
+                LeafDeps {
+                    callosum: self.hub.clone(),
+                    issuer: self.hub.clone(),
+                    local_hub: self.hub.clone(),
+                    vault: self.vault.clone(),
+                    links: self.links.clone(),
+                    quiet: Arc::new(AlwaysQuiet),
+                    accounts: Arc::new(FixedAccount(self.fed.public_key())),
+                    store: Store::new(self.root.path().join("pair/state")),
+                },
+                Timing {
+                    link_poll: Duration::from_millis(200),
+                    grant_check_period: Duration::from_secs(1),
+                    expiry_margin: self.expiry_margin,
+                    ..Timing::default()
+                },
+                move || unix_now() + offset.load(Ordering::SeqCst),
+            );
+            let row = json!({"hub": {
+                "source": if self.self_hub { "self" } else { "peer" },
+                "fingerprint": HUB_FINGERPRINT, "generation": "1",
+                "spki_sha256": self.hub.pin, "candidates": [],
+            }});
+            area.apply_hub(crate::federation::leaf::hub::parse_hub_body(
+                &serde_json::to_vec(&row).unwrap(),
+            ));
+            let driven = area.clone();
+            let steps = tokio::spawn(async move {
+                loop {
+                    driven.step(tokio::time::Instant::now()).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            });
+            BusProcess { area, steps }
+        }
+
+        async fn wait_state(&self, bus: &BusProcess, prefix: &str) {
+            wait_for("the remote state", LIMIT, || async {
+                bus.area.health_metrics()["fed.remote_state"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(prefix)
+            })
+            .await;
+        }
+
+        async fn link(&self) -> LeafLink {
+            let links = self.links.leafs(&self.fed.public_key()).await.unwrap();
+            assert_eq!(links.len(), 1, "{links:?}");
+            links[0].clone()
+        }
+
+        /// Waits until a connection other than `old` is up, then long enough that a second
+        /// reconnect would show, and returns the connection that stayed.
+        async fn replaced(&self, old: &LeafLink) -> LeafLink {
+            let account = self.fed.public_key();
+            wait_for("a new leaf connection", LIMIT, || async {
+                self.links
+                    .leafs(&account)
+                    .await
+                    .is_ok_and(|links| links.len() == 1 && links[0].id != old.id)
+            })
+            .await;
+            let new = self.link().await;
+            self.stays(&new).await;
+            assert_eq!(new.server_id, old.server_id, "the engine kept running");
+            new
+        }
+
+        async fn stays(&self, link: &LeafLink) {
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(self.link().await.id, link.id, "an unwanted reconnect");
+            }
+            let user = self.hub_account.public_key();
+            assert_eq!(
+                hub_leafs_bound_to(self.hub_server.http_port, &user).await,
+                1,
+                "the hub holds one connection: the old one is gone"
+            );
+        }
+
+        /// Whether a message a local client publishes on `subject` reaches the hub.
+        async fn crosses(&self, local: &async_nats::Client, subject: &str) -> bool {
+            let hub =
+                super::connect(&self.hub_server.url(), &self.hub_account.user("reader")).await;
+            let mut messages = hub.subscribe(subject.to_string()).await.unwrap();
+            hub.flush().await.unwrap();
+            for _ in 0..8 {
+                local
+                    .publish(subject.to_string(), "x".into())
+                    .await
+                    .unwrap();
+                local.flush().await.unwrap();
+                if timeout(Duration::from_millis(250), messages.next())
+                    .await
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    /// A local client's connection id and the server run it is connected to.
+    fn local_id(client: &async_nats::Client) -> (String, u64) {
+        let info = client.server_info();
+        (info.server_id, info.client_id)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs nats-server, the engine pair and openssl"]
+    async fn rig9_a_changed_grant_replaces_only_the_peer_leaf_link_and_only_once() {
+        let _serial = RIG_LOCK.lock().await;
+        let (rig, bus, pair) = GrantRig::start(
+            false,
+            Duration::from_secs(60),
+            &["fed.kept", "fed.removed"],
+            None,
+        )
+        .await;
+        let local = super::connect(
+            &format!("nats://127.0.0.1:{}", pair.client_port),
+            &rig.fed.user("local"),
+        )
+        .await;
+        let local_before = local_id(&local);
+        let first = rig.link().await;
+        assert!(rig.crosses(&local, "fed.kept").await);
+        assert!(rig.crosses(&local, "fed.removed").await);
+        assert!(!rig.crosses(&local, "fed.added").await);
+
+        // A renewal under the same grant: a new JWT, the same connection.
+        rig.wall_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
+        wait_for("the renewal", LIMIT, || async { rig.hub.issues() >= 2 }).await;
+        rig.wall_offset.store(0, Ordering::SeqCst);
+        rig.stays(&first).await;
+        let issues = rig.hub.issues();
+        assert_eq!(pair.signs().len(), 1);
+        note(9, "same-grant renewal: no reconnect");
+
+        // The hub's build grants another set: one new JWT, one reconnect.
+        rig.hub.grant(&["fed.kept", "fed.added"]);
+        let second = rig.replaced(&first).await;
+        assert_eq!((rig.hub.issues(), pair.signs().len()), (issues + 1, 2));
+        assert_eq!(rig.hub.bridges.load(Ordering::SeqCst), 2);
+        assert!(rig.crosses(&local, "fed.kept").await);
+        assert!(rig.crosses(&local, "fed.added").await);
+        assert!(!rig.crosses(&local, "fed.removed").await);
+        note(
+            9,
+            "grant change: one reconnect; the added subject passes, the removed one doesn't",
+        );
+
+        // ck-bus dies holding the new JWT, before it could reconnect.
+        rig.hub.bridges_down.store(true, Ordering::SeqCst);
+        rig.hub.grant(&["fed.kept", "fed.later"]);
+        wait_for("the pending reconnect", LIMIT, || async {
+            bus.area.health_metrics()["fed.leaf_reconnect_pending"] == "grant_changed"
+        })
+        .await;
+        assert_eq!(
+            rig.link().await.id,
+            second.id,
+            "no bridge, so the old link stays"
+        );
+        drop(bus);
+        rig.hub.bridges_down.store(false, Ordering::SeqCst);
+        let bus = rig.start_bus();
+        pair.replace_area.send(bus.area.clone()).await.unwrap();
+        let third = rig.replaced(&second).await;
+        assert_eq!(pair.signs().len(), 3);
+        assert!(rig.crosses(&local, "fed.later").await);
+        assert!(!rig.crosses(&local, "fed.added").await);
+        note(
+            9,
+            "restart before the reconnect: the next ck-bus ends on the new grant",
+        );
+
+        // A hub that refuses the new credential: each attempt needs a new bridge, and
+        // those keep their ten-second spacing. Local clients notice nothing.
+        let (bridges, signs) = (rig.hub.bridges.load(Ordering::SeqCst), pair.signs().len());
+        let own_signer =
+            std::mem::replace(&mut *rig.hub.signer.lock().unwrap(), KeyPair::new_account());
+        rig.hub.grant(&["fed.kept"]);
+        rig.wait_state(&bus, "connecting").await;
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let bridges = rig.hub.bridges.load(Ordering::SeqCst) - bridges;
+        let signs = pair.signs().len() - signs;
+        assert!((1..=3).contains(&bridges), "{bridges} bridges in 15 s");
+        assert!((1..=3).contains(&signs), "{signs} signatures in 15 s");
+        let health = bus.area.health_metrics();
+        assert_eq!(health["fed.remote_state"], "connecting");
+        assert_eq!(health["fed.hub_state"], "unreachable");
+        note(
+            9,
+            format!("refusing hub: {bridges} bridges and {signs} signatures in 15 s"),
+        );
+
+        // Accepted again at the next renewal, on the grant that was refused before.
+        *rig.hub.signer.lock().unwrap() = own_signer;
+        rig.wall_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
+        rig.wait_state(&bus, "connected").await;
+        rig.wall_offset.store(0, Ordering::SeqCst);
+        assert!(rig.crosses(&local, "fed.kept").await);
+        assert!(!rig.crosses(&local, "fed.later").await);
+        assert_ne!(rig.link().await.id, third.id);
+        assert_eq!(
+            local_id(&local),
+            local_before,
+            "the local connection never dropped"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs nats-server, the engine pair and openssl"]
+    async fn rig10_a_self_hub_follows_its_grant_across_a_ck_bus_restart() {
+        let _serial = RIG_LOCK.lock().await;
+        let (rig, bus, pair) =
+            GrantRig::start(true, Duration::from_secs(60), &["fed.old"], None).await;
+        let local = super::connect(
+            &format!("nats://127.0.0.1:{}", pair.client_port),
+            &rig.fed.user("local"),
+        )
+        .await;
+        let local_before = local_id(&local);
+        let first = rig.link().await;
+
+        // A restart under the same grant keeps the connection.
+        drop(bus);
+        let bus = rig.start_bus();
+        pair.replace_area.send(bus.area.clone()).await.unwrap();
+        rig.wait_state(&bus, "connected").await;
+        rig.stays(&first).await;
+        assert_eq!(pair.signs().len(), 1);
+
+        // The next build grants another set. Its first JWT already carries it, and only the
+        // record of the old connect shows that the live link does not.
+        drop(bus);
+        rig.hub.grant(&["fed.new"]);
+        let bus = rig.start_bus();
+        pair.replace_area.send(bus.area.clone()).await.unwrap();
+        rig.replaced(&first).await;
+        assert_eq!(pair.signs().len(), 2);
+        assert!(rig.crosses(&local, "fed.new").await);
+        assert!(!rig.crosses(&local, "fed.old").await);
+
+        // A refusing hub: nats-server redials the fixed port about once a second.
+        *rig.hub.signer.lock().unwrap() = KeyPair::new_account();
+        rig.hub.grant(&["fed.refused"]);
+        rig.wait_state(&bus, "connecting").await;
+        let signs = pair.signs().len();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let signs = pair.signs().len() - signs;
+        assert!((1..=11).contains(&signs), "{signs} signatures in 10 s");
+        assert_eq!(rig.hub.bridges.load(Ordering::SeqCst), 0);
+        assert_eq!(bus.area.health_metrics()["fed.hub_state"], "unreachable");
+        assert_eq!(
+            local_id(&local),
+            local_before,
+            "the local connection never dropped"
+        );
+        note(
+            10,
+            format!(
+                "self hub: one reconnect across a restart; {signs} signatures in 10 s of refusals"
+            ),
+        );
+    }
+
+    /// Runs a leaf whose first JWT expires after 45 s while a renewed one is held, and
+    /// answers how long the hub was without a leaf connection and how many connects were
+    /// signed. `deliberate` lets ck-bus act before the expiry; otherwise the hub's close
+    /// ends the connection.
+    async fn gap_around_expiry(self_hub: bool, deliberate: bool) -> (Duration, usize) {
+        let expires_at = unix_now() + 45;
+        let (rig, bus, pair) = GrantRig::start(
+            self_hub,
+            Duration::from_secs(20),
+            &["fed.kept"],
+            Some(expires_at),
+        )
+        .await;
+        assert!(unix_now() < expires_at - 25, "the link came up in time");
+        rig.wall_offset
+            .store(if deliberate { 0 } else { -100 }, Ordering::SeqCst);
+        wait_for("the renewal", LIMIT, || async { rig.hub.issues() >= 2 }).await;
+        let user = rig.hub_account.public_key();
+        let (mut gap, mut down_since) = (Duration::ZERO, None);
+        while unix_now() < expires_at + 25 {
+            if hub_leafs_bound_to(rig.hub_server.http_port, &user).await == 0 {
+                let since = *down_since.get_or_insert_with(std::time::Instant::now);
+                gap = gap.max(since.elapsed());
+            } else {
+                down_since = None;
+            }
+            if deliberate && unix_now() == expires_at - 2 {
+                assert_eq!(pair.signs().len(), 2, "reconnected before the expiry");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.wait_state(&bus, "connected").await;
+        (gap, pair.signs().len())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs nats-server, the engine pair and openssl"]
+    async fn rig11_an_expiring_leaf_reconnects_once_before_the_hub_closes_it() {
+        let _serial = RIG_LOCK.lock().await;
+        for self_hub in [false, true] {
+            let (left_alone, _) = gap_around_expiry(self_hub, false).await;
+            let (gap, signs) = gap_around_expiry(self_hub, true).await;
+            note(
+                11,
+                format!(
+                    "self hub {self_hub}: without a leaf for {left_alone:?} after the hub's \
+                     expiry close, {gap:?} after a deliberate reconnect"
+                ),
+            );
+            assert_eq!(signs, 2, "one deliberate reconnect");
+            assert!(gap < Duration::from_secs(4), "{gap:?}");
+        }
     }
 }

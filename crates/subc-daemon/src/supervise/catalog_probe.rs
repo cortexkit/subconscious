@@ -9,6 +9,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "macos"))]
 use tokio::process::Command;
 use tokio::time::Instant;
 
@@ -485,6 +486,7 @@ mod windows_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use tokio::process::Command;
 
     include!("catalog_probe_lifecycle_tests.rs");
 

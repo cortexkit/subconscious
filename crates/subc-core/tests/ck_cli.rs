@@ -76,6 +76,7 @@ use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, V
 
 // Only the Unix owner-socket handshake below still uses the short read.
 #[cfg(unix)]
+#[cfg(target_os = "linux")]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -4810,6 +4811,9 @@ fn setup_share_keys_help_and_misuse_do_not_need_a_daemon() {
 #[test]
 fn setup_plexus_dry_run_lists_programs_catalog_and_grants_without_agent_policy() {
     let fixture = SetupFixture::installed("ck-setup-plexus-plan");
+    // The programs for local MCP servers are offered only when the installed
+    // daemon is from the release that lists them.
+    write_fixture_daemon(&fixture.data_home.join("cortexkit/bin"), "0.17.9");
     let index = serve_signed_index(|base| {
         let (mut index, blobs) = setup_index(base, None);
         let asset = |name| fixture_asset(format!("{base}/{name}.zip"), "12".repeat(32), 100, None);
@@ -4830,6 +4834,9 @@ fn setup_plexus_dry_run_lists_programs_catalog_and_grants_without_agent_policy()
             &target,
             ["ck-plexus", "ck-plexus-admin", "ck-plexus-catalog"].map(|name| (name, asset(name))),
         );
+        for name in ["ck-mcp-stdio-adapter", "ck-sandbox-launch"] {
+            index["components"]["core"]["assets"][host_target()][name] = asset(name);
+        }
         (index, blobs)
     });
     let output = fixture
@@ -4879,7 +4886,19 @@ fn setup_plexus_dry_run_lists_programs_catalog_and_grants_without_agent_policy()
         stdout.contains("+    \"plexus\": {") && stdout.contains("\"registration_channel\": true"),
         "{stdout}"
     );
+    // The programs for local MCP servers come after Service Connections.
+    let step = |text: &str| {
+        stdout
+            .lines()
+            .position(|line| line.contains(". would ") && line.contains(text))
+            .unwrap_or_else(|| panic!("missing step {text}: {stdout}"))
+    };
+    assert!(step("check its health") < step("install the programs for local MCP servers"));
+    step("bin/ck-sandbox-launch");
+    step("bin/ck-mcp-stdio-adapter");
+    step("would add mcp-stdio-adapter to ");
     let data = fixture.data_home.join("cortexkit");
+    assert!(!data.join("bin/ck-mcp-stdio-adapter").exists());
     assert!(!data.join("bin/ck-plexus").exists());
     assert!(!data.join("plexus/catalog").exists());
     assert!(!fixture.config_home.join("cortexkit/plexus.jsonc").exists());

@@ -325,6 +325,8 @@ pub(crate) struct SpawnAuthorityRecord {
     spawn: u64,
     module_id: String,
     state: Mutex<AuthorityState>,
+    #[cfg(target_os = "macos")]
+    setup_image: std::sync::OnceLock<crate::supervise::SetupMainImage>,
 }
 
 /// Everything an attestation needs, read from a live record in one step.
@@ -412,6 +414,8 @@ impl SpawnAuthorityRecord {
             incarnation: incarnation.into(),
             spawn,
             module_id: module_id.to_owned(),
+            #[cfg(target_os = "macos")]
+            setup_image: std::sync::OnceLock::new(),
             state: Mutex::new(AuthorityState {
                 origin: CallerOrigin::Other,
                 unstamped_launch: UnstampedLaunchEvidence::default(),
@@ -432,6 +436,16 @@ impl SpawnAuthorityRecord {
                 hello: None,
             }),
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_setup_image(&self, image: crate::supervise::SetupMainImage) {
+        let _ = self.setup_image.set(image);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn setup_image(&self) -> Option<crate::supervise::SetupMainImage> {
+        self.setup_image.get().copied()
     }
 
     /// Give this record a non-hosting program origin, so tests of the mark
@@ -874,7 +888,7 @@ impl SpawnAuthorityRecord {
     }
 
     /// Whether the spawn carries the mark now.
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn first_party(&self) -> bool {
         let state = self.lock();
         state.alive && state.stage == MarkStage::Marked

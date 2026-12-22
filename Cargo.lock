@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.77"
+version = "0.13.78"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1095,6 +1095,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-sandbox"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dfa8667bee385b969f6f8bc741635b953b794aa46275d6c5413ea284a0e5958"
+dependencies = [
+ "landlock",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cortexkit-store-types"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1547,7 +1561,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1972,7 +1986,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2441,6 +2455,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "635839550ae8b90d9fd2571460a6645dc0aec070225956ca7a2831ed31d2795d"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2596,9 +2621,10 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.9.0"
+version = "0.11.0"
 dependencies = [
  "cortexkit-log",
+ "cortexkit-sandbox",
  "cortexkit-store-types",
  "cortexkit-test-support",
  "rustix",
@@ -3723,7 +3749,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4193,11 +4219,12 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.13"
+version = "0.52.14"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
  "cortexkit-test-support",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -4228,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.6"
+version = "0.52.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -4238,7 +4265,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.8"
+version = "0.25.9"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4278,6 +4305,7 @@ dependencies = [
  "subc-presence 0.2.5",
  "subc-protocol",
  "subc-transport",
+ "subc-uptime",
  "tempfile",
  "terminal_size",
  "tokio",
@@ -4291,7 +4319,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.24"
+version = "0.68.25"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4439,7 +4467,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.7"
+version = "0.40.8"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4553,7 +4581,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

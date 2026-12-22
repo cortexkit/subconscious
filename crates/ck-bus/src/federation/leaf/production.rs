@@ -30,7 +30,7 @@ pub fn peer_ckbus_module(hub_fingerprint: &str) -> String {
 /// computer to answer `bridge_ready`), and an issue crosses to the hub and its vault.
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Callosum's ops and the hub's re-exported `hub_leaf_issue`, over one client connection
+/// Callosum's ops and the hub's re-exported ck-bus ops, over one client connection
 /// to the daemon that connects on first use.
 pub struct SubcFederation {
     connection_file: PathBuf,
@@ -177,6 +177,17 @@ impl PeerIssuer for SubcFederation {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| "ckbus.hub_leaf_issue answered no jwt".to_string())
+    }
+
+    async fn hub_leaf_grant_digest(&self, hub_fingerprint: &str) -> Result<Option<String>, String> {
+        let value = self
+            .call(
+                &peer_ckbus_module(hub_fingerprint),
+                "ckbus.hub_status",
+                json!({}),
+            )
+            .await?;
+        Ok(value["leaf_grant_digest"].as_str().map(str::to_string))
     }
 }
 

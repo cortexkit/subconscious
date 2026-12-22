@@ -84,6 +84,27 @@ The following outputs are exceptions to the versioned JSON forms:
   `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
   Invalid flag combinations remain usage errors with no stdout.
 
+### Settings for all computers
+
+`ck --json config fleet [<module>]` and `ckni --json config fleet [<module>]`
+print one object without a `schema` field:
+
+```text
+{op:"config.fleet", record_status_available:bool, modules:[{module_id, settings:[
+  {pointer, value?, source, stored_record?, pending_record?}
+]}]}
+```
+
+Each setting is identified by its JSON pointer. `value` is the effective value
+from `config.show` (omitted if not set), and `source` is `all_computers`,
+`this_computer`, or `default`. A reported module with no settings for all
+computers has `settings: []`. The two record fields, when present, are state
+strings for the stored record and a newer pending record. When the service
+does not support reporting record status, the command still exits 0 and prints
+the available settings with `record_status_available: false` and no record
+fields. With `record_status_available: true`, an omitted record field means
+there was no corresponding record reported for that setting.
+
 ### In-place daemon upgrades
 
 `ck --json daemon upgrade --in-place` and `ckni --json daemon upgrade --in-place`
@@ -518,7 +539,9 @@ uses the following fields (`?` here denotes an optional key):
 
 | Finding id | Evidence fields |
 | --- | --- |
-| `install.binary_missing`, `install.signature_invalid` | `binary:string`, `path:string` |
+| `install.binary_missing` | `binary:string`, `path:string`, `component?:string` (the `ck setup` name that puts the program back) |
+| `install.binary_changed` | `binary:string`, `path:string`, `component:string` |
+| `install.signature_invalid` | `binary:string`, `path:string` |
 | `install.old_layout` | `path:string` (the legacy `ck` binary) |
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
@@ -1026,7 +1049,7 @@ that were not health-checked at the deadline without failing on their account.
 prints one object to stdout once the command has been accepted:
 
 ```text
-{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number,
+{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number, left_stopped:[string],
  updates?:[{component:string, target:string, module_id:string|null,
             from:string, to:string, reason:string|null}],
  hub_step?:{status:"completed"|"skipped"|"failed", message:string}}
@@ -1037,6 +1060,11 @@ previously recorded update. `backup_bytes` is the estimated backup size in
 whole bytes, or zero if no estimate was made. A preview can report a nonzero
 size with `backup:false`. Read the exit status for success or failure, not
 `backup`. Prompts, progress and diagnostics go to stderr, not stdout.
+
+`left_stopped` lists sorted module IDs. With `--dry-run`, it lists updated
+modules that are off now and would stay off; after an upgrade, it lists
+updated modules that were left off. It is empty when there are none or when
+you run `--check`. A temporary stop does not survive a daemon restart.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is

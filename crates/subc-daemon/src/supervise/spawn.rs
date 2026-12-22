@@ -1583,7 +1583,7 @@ impl Drop for PreparedCgroup {
 pub(crate) struct SpawnProgramBinding {
     pub(crate) path: PathBuf,
     #[cfg(not(windows))]
-    resolved: PathBuf,
+    pub(super) resolved: PathBuf,
     // Keep the inode alive if the configured name is replaced while preparation
     // is suspended, so replacement cannot pass through inode reuse.
     pub(super) _file: std::fs::File,

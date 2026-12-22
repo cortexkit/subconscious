@@ -67,6 +67,7 @@ so over a second, client connection. Test:
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
+| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
@@ -1342,7 +1343,8 @@ identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
 
 The field is absent for other connections and for stamped builds. It is not
 proof of operator identity and never appears on `route.bind`. Recognition
-never prompts; reconnect after trusting a build.
+never prompts; reconnect after trusting a build. A Rust client does that with
+`SubcConsumer::reconnect`, keeping the consumer its feeds share.
 
 These are facts at the call, not a lifetime promise. Revalidation can withdraw
 recognition, and a reconnect establishes a different connection. No request
@@ -2188,6 +2190,158 @@ These fields do not determine whether a request is safe to retry. If a client
 misses its refusal and sees the connection close during cutover, it treats the
 request's outcome as unknown.
 
+### Private staged in-place upgrade (Linux and macOS)
+
+A local parent can use `ck --subc <connection-file> daemon upgrade --in-place
+--staged-sha256 <hex>` to request review **before** placing a candidate. This is
+an unadvertised parent protocol, not an interactive CLI command or an SDK API.
+It requires exactly one explicit `--subc`; an environment default is not a
+selector. The digest is the candidate's 64 lowercase SHA-256 hex digits. A
+pre-feature serving daemon cannot supply this handshake. Moving that service to
+a version that supports the handshake needs a separate operator decision; this
+protocol does not fall back to `daemon.upgrade_in_place` or start a service.
+
+**Bind and serialize the installation.** The parent must serialize every writer
+to the installation, including legacy placement, from before starting ck through
+reconciliation. The daemon binds each approval to its connection and serializes
+commits, but it does not coordinate writes to the installation. Pin a trusted,
+stable local connection file for the intended service. Before starting ck,
+authenticate to that file's first
+loopback endpoint and check `server.describe`: the PID must match the intended
+daemon and the record, and `counters.daemon_identity` must name the intended
+startup executable and report the digest of the original installed bytes. Pin
+the full validated record (including daemon ID and ordered endpoints), the
+service identity, and the original file. Keep authentication data private. Stop
+if this binding cannot be assured.
+
+**Pipes.** ck's stdin and stdout must each be a pipe (a FIFO), and a dedicated
+one. A socket, a file or a terminal is refused before the service is contacted.
+Some runtimes, Node among them, give a child process sockets by default. With
+the wrong stdin, the parent reads the ordinary refusal line with the reason
+`staged_upgrade_requires_pipes` and sees exit 3. With the wrong stdout ck can't
+write that line, so the parent reads nothing and sees exit 5. ck prints the same
+refusal on stderr in both cases.
+
+**Approval and dispatch.** Read bounded JSON lines from stdout. On one
+authenticated connection ck checks both
+advertised operations, `daemon.prepare_upgrade` and `daemon.commit_upgrade`,
+then prepares with the candidate digest. Only a complete matching line
+`{"state":"approved","attempt_id":"A","executable_sha256":"D"}` permits
+placement. Before placing, recheck the same full record, authenticated service
+identity, original file, and ck process and pipes as far as observable. An
+attempt ID and digest do not identify an installation. If anything changes
+unexpectedly, do not place or commit. The parent alone places the candidate;
+after placement it sends the seven bytes `commit\n` once as the first stdin
+line. No shell, command, executable path, key, or token is accepted on stdin.
+
+The service refuses a prepare for everything it would refuse a commit for:
+another upgrade, a shutdown or planned restart, a settings change or open
+settings approval, a module that is starting, stopping or being replaced, and a
+module process it could not yet settle. It checks before asking anyone and again
+before issuing the approval, with the same code and `detail.reason` as a commit.
+Such a refusal changes nothing, so a later prepare can be tried once the cause
+is gone. Work that starts after the approval can still refuse the commit. The
+service checks its own startup path too: if the parent replaced the file and the
+commit was refused, the original file must be back before another prepare.
+
+The prepare request has a 300-second deadline including send. The separate
+grant lifetime starts at the winning decision, **not** at the approved line. It
+lasts five minutes of elapsed time, including time the computer spends asleep;
+`expires_at_monotonic_ns` is on the clock that counts sleep (`CLOCK_BOOTTIME` on
+Linux, `CLOCK_MONOTONIC` on macOS).
+Placement and dispatch have only the remaining time. Keep reading stdout, and
+keep stdin open: if either pipe closes while the prompt is open, ck closes its
+connection and the service withdraws the prompt, so a later answer has no
+effect. Closing one later, or losing the binding, before dispatch can prevent
+the commit. Once a send may have begun, loss of a
+pipe or connection cannot cancel it. Describe, prepare and commit each use a
+fresh correlation on the issuing connection; see the
+[control channel reuse rule](wire-contract.md#1-envelope).
+
+**Last check before the switch.** The service hashes the placed file again and
+checks that its startup path still names that file, then starts it. On macOS the
+start itself uses the path, so a program running as the same user that replaces
+the file in the instant between the check and the start could still have its
+file started. The one-call upgrade has the same tiny window. The new program
+measures its own digest before it takes over and starts cold if it isn't the
+verified one, and `server.describe` reports only the digest it measured.
+
+**Reconciliation.** ck reads at most one commit reply (120-second deadline),
+then polls read-only for up to 60 seconds when it needs completion evidence.
+It rereads only the original connection-file path and authenticates to its
+current first loopback endpoint. An `exec_started` receipt is not success.
+Success needs the exact approved attempt ID, original PID and startup path,
+the candidate digest in the live identity, the expected build if a matching
+receipt supplied one, and no blocked modules in the upgrade report. Every module
+the receipt named as carried or restarting must be in that report as resumed or
+restarted; a carried one may have been restarted instead. Modules
+that the report says resumed or restarted must also be running and live in
+`supervisor.list`. A missing module, like any incomplete evidence, is polled for
+until the deadline and then reported as unknown. A blocked module may still
+recover, so it too is reported only at the deadline. A cold failure
+needs a different PID, startup at or after the commit call, and a matching
+failed `daemon_restarted_cold` attempt. An unrelated report, even a newer
+success, is not evidence for the approved attempt.
+
+A commit error is final only when the service is certain to send it before any
+hand-over: `upgrade_not_prepared`, `upgrade_in_place_unsupported`,
+`upgrade_executable_mismatch`, `upgrade_signature_mismatch`,
+`upgrade_target_incompatible`, `config_gated`, `unsupported_control_frame`, and
+`upgrade_busy` with `detail.reason` `settings`, `module_lifecycle`,
+`retained_children` or `correlation`. `upgrade_failed` reports a hand-over that
+failed. Any other error, including `upgrade_busy` with `upgrade` or `shutdown`
+and codes ck doesn't know, is polled for instead.
+
+Expect exactly one terminal stdout line:
+`{"state":"final","phase":"…","outcome":"…","attempt_id":…,"reason":…,"detail":…,"serving":…}`.
+The ID is null before approval and is otherwise the exact approved ID. The
+reason is a nonempty diagnostic on failure and null on success. `detail` is the
+service's `detail.reason` for a refusal that had one, for example `settings`
+for `upgrade_busy`, and otherwise null.
+
+`serving` says what runs at the end. It is null on success. On every other line
+it comes from one last read-only `server.describe` on a fresh connection, judged
+by PID and executable digest together:
+
+| `serving` | Meaning |
+| --- | --- |
+| `original` | The same process as before, running the same program. |
+| `candidate` | The program that was to be installed, in the same or a new process. |
+| `other` | Anything else, including a new process running the original program. |
+| `unknown` | No service answered with its own digest within about 10 seconds, or ck stopped before it had identified the service. |
+
+**What the parent may do.** It may put the old files back only when `serving` is
+`original`. It never restarts or starts a service on its own because of an exit
+code. For any other value, stop and leave the installation to a person.
+
+| Phase / outcome | Exit | Usual `serving` | Meaning |
+| --- | ---: | --- | --- |
+| `prepare / refused` | 3 | `original` | Known preflight or explicit prepare refusal; no placement. |
+| `prepare / unknown` | 5 | `original` | No usable approval; no placement. |
+| `placement / not_sent` | 6 | `original` | Approved but no commit sent; files may have changed. |
+| `placement / unknown` | 5 | not `original` | No commit sent, but the connection was lost or its file changed after approval, and the original program isn't known to be running. The service may have been restarted into the placed file. |
+| `commit / rejected` | 7 | `original` | Refused before any hand-over; placement may have occurred. |
+| `handover / failed` | 4 | `original` | The old program couldn't hand over and kept running. |
+| `handover / failed`, reason `daemon_restarted_cold` | 4 | `candidate` | The hand-over failed after the switch, and the service then started from its startup path. The new program runs, but it didn't take over the running modules. |
+| `health / failed` | 4 | `candidate` | The new program runs, but at least one module is still blocked. |
+| `commit / unknown` | 5 | any | Dispatch possible; no conclusive matching evidence. |
+| `health / upgraded` | 0 | null | The new program serves and all its modules run. |
+
+The third column is what to expect, not a guarantee: decide by the value on the
+line. A connection that was lost after approval is `not_sent` with exit 6 only
+when the last look finds the original program still running.
+
+Exit 0 means that the new program serves and that every module it took over or
+restarted is running and registered. It doesn't mean that all modules are
+healthy: a running module can still report failing health. Check module health
+separately if the installation requires it.
+
+If the terminal line cannot be delivered, ck exits 5. Missing, truncated,
+inconsistent or unexpected output or exit means stop for reconciliation. No
+approval means no placement; no uncertainty authorizes retry, undo, launch,
+or restart. The isolated test driver in `crates/subc-core/tests/common/staged_parent.rs`
+uses private fixtures, not a deployment script.
+
 ## 5. Module requests to the daemon
 
 A module sends these on the connection it registered with `HELLO`; the same
@@ -2214,6 +2368,7 @@ to a module that lists it.
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
 | `operator.confirm` | Request | Ask the person to confirm one in-flight write, optionally with a review (section 5.1). |
 | `operator.review_ready` | Request | Read the current availability hints for operator review surfaces (section 5.1). |
+| `permission.setup_show`, `permission.setup_withdraw` | Request | On macOS, ask an attached Alfonso Desktop to help the person give this module a macOS permission, or take the request back. Refused `desktop_unavailable` when no trusted Desktop is watching; a reply never says whether the permission was given. |
 | `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
 | `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
 

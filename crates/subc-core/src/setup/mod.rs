@@ -18,6 +18,7 @@ pub(crate) mod file_modes;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;
 pub(crate) mod install_lock;
+mod local_mcp;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
@@ -34,6 +35,7 @@ mod plexus_catalog;
 pub mod presentation;
 mod prompt;
 pub(crate) mod release_index;
+mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;
@@ -83,6 +85,8 @@ pub use apply::{
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
 pub use install_journal::bootstrap_entry;
+#[doc(hidden)]
+pub use local_mcp::{damaged_programs, DamagedProgram};
 pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
     SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
@@ -104,9 +108,10 @@ pub use update_check::{
 pub use upgrade::{
     authorize_cli_upgrade, dashboard_installed_binaries, discover_cli_upgrade,
     discover_current_upgrade_targets, lock_and_discover_upgrade_targets,
-    lock_and_discover_upgrade_targets_with_catalog, observed_upgrade_targets,
-    render_execution_report, upgrade_ownership_outcomes, DaemonCatalogBuild, ManagedUpgradeTarget,
-    SystemUpgradeBackend, UpgradeDiscovery, UpgradeOutput,
+    lock_and_discover_upgrade_targets_with_catalog, module_is_switched_off,
+    observed_upgrade_targets, render_execution_report, upgrade_ownership_outcomes,
+    DaemonCatalogBuild, ManagedUpgradeTarget, SystemUpgradeBackend, UpgradeDiscovery,
+    UpgradeOutput,
 };
 // Production announces completion from inside the executor after verification;
 // only the fixture CLI's simulated apply renders the completion line directly.
@@ -326,6 +331,9 @@ fn check_removal_rescan_preview(
             !removals
                 .iter()
                 .any(|component| component.module_id() == Some(id))
+                // Removing Service Connections also removes the module that
+                // runs local MCP servers.
+                && !(id == local_mcp::MODULE && removals.contains(&Component::Plexus))
         })
     {
         return Err(text::PENDING_MODULE_CHANGES.into());

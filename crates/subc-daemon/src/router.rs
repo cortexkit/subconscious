@@ -13,6 +13,10 @@ use subc_protocol::{error_codes, ErrorBody, Flags, FrameType, Priority};
 use tokio::sync::{mpsc, Notify};
 use tracing::{debug, warn};
 
+#[cfg(any(test, target_os = "macos"))]
+#[path = "router/writer_turn.rs"]
+pub(crate) mod writer_turn;
+
 use crate::{
     control::ControlHandler,
     forwarding::{
@@ -36,6 +40,10 @@ pub struct OutboundFrame {
     pub frame: Frame,
     pub enqueued_at: std::time::Instant,
     pub(crate) flushed: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) staged_approval: Option<crate::control::staged_upgrade::delivery::QueuedApproval>,
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) writer_turn: Option<Box<writer_turn::WriterTurn>>,
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -54,6 +62,10 @@ impl OutboundFrame {
             frame,
             enqueued_at: charge.enqueued_at,
             flushed: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            staged_approval: None,
+            #[cfg(any(test, target_os = "macos"))]
+            writer_turn: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -95,6 +107,7 @@ struct EgressAccounting {
     // spends the one opportunity to present a claim after authentication.
     ingress_seen: AtomicBool,
     ingress_terminal: AtomicBool,
+    control_ownership: crate::control::staged_upgrade::Ownership,
     egress_state: std::sync::atomic::AtomicU8,
     egress_stopped: Notify,
     byte_budget: usize,
@@ -124,6 +137,7 @@ impl EgressAccounting {
         Self {
             ingress_seen: AtomicBool::new(false),
             ingress_terminal: AtomicBool::new(false),
+            control_ownership: Default::default(),
             egress_state: std::sync::atomic::AtomicU8::new(0),
             egress_stopped: Notify::new(),
             byte_budget,
@@ -406,6 +420,18 @@ const EGRESS_TERMINAL: u8 = 1;
 const EGRESS_FORWARD_FENCED: u8 = 2;
 
 impl FrameSink {
+    pub(crate) fn control_ownership(&self) -> &crate::control::staged_upgrade::Ownership {
+        &self.accounting.control_ownership
+    }
+
+    /// Keep a detached reply producer visible after the request handler returns.
+    pub(crate) fn detached_control_work(
+        &self,
+        corr: u64,
+    ) -> crate::control::staged_upgrade::ControlWork {
+        self.control_ownership().detached_work(corr)
+    }
+
     pub(crate) fn try_reserve_registration_ack(
         &self,
         template: &Frame,
@@ -419,6 +445,7 @@ impl FrameSink {
     }
 
     pub(crate) fn terminate_ingress(&self) {
+        self.control_ownership().close();
         self.accounting
             .ingress_terminal
             .store(true, Ordering::Release);
@@ -431,6 +458,7 @@ impl FrameSink {
     // Retirement fences every sink clone and reserved permit synchronously,
     // including senders already waiting for bytes or a queue slot.
     pub(crate) fn terminate_egress(&self) {
+        self.control_ownership().close();
         self.accounting
             .egress_state
             .fetch_or(EGRESS_TERMINAL, Ordering::Release);
@@ -670,6 +698,29 @@ impl FrameSink {
         frame: Frame,
         queued: impl FnOnce(),
     ) -> Result<(), RouterError> {
+        self.send_flushed_outbound(frame, queued, |_| {}).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn send_staged_approval(
+        &self,
+        frame: Frame,
+        approval: crate::control::staged_upgrade::delivery::QueuedApproval,
+    ) -> Result<(), RouterError> {
+        self.send_flushed_outbound(
+            frame,
+            || {},
+            |outbound| outbound.staged_approval = Some(approval),
+        )
+        .await
+    }
+
+    async fn send_flushed_outbound(
+        &self,
+        frame: Frame,
+        queued: impl FnOnce(),
+        configure: impl FnOnce(&mut OutboundFrame),
+    ) -> Result<(), RouterError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let charge = self
             .charge_waiting(queued_frame_bytes(&frame), EGRESS_TERMINAL)
@@ -677,6 +728,7 @@ impl FrameSink {
             .map_err(|_| RouterError::backend(0, 0, "connection writer closed"))?;
         let mut outbound = OutboundFrame::charged(frame, charge);
         outbound.flushed = Some(tx);
+        configure(&mut outbound);
         if self.send_outbound(outbound, EGRESS_TERMINAL, || {}).await? != 0 {
             return Err(RouterError::backend(0, 0, "connection egress retired"));
         }
@@ -1279,6 +1331,11 @@ impl Router {
         self.control.record_local_connection(connection);
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn close_setup_connection(&self, connection: ConnectionId) {
+        self.control.close_setup_connection(connection);
+    }
+
     pub(crate) fn record_route_opener(
         &self,
         connection: ConnectionId,
@@ -1296,6 +1353,24 @@ impl Router {
     ) -> Option<impl Send + 'static> {
         self.control
             .reserve_activity_subscription(ctx.connection_id, frame)
+    }
+
+    pub(crate) async fn prepare_staged_upgrade(
+        &self,
+        ctx: RouteCtx,
+        frame: Frame,
+        task: crate::control::staged_upgrade::PrepareTask,
+    ) -> Result<(), RouterError> {
+        self.control.prepare_staged(&ctx, frame, task).await
+    }
+
+    pub(crate) fn commit_staged_upgrade(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        taken: crate::control::staged_upgrade::TakenCommit,
+    ) -> Result<Option<Frame>, RouterError> {
+        self.control.commit_staged(ctx, frame, taken)
     }
 
     pub(crate) fn record_captured_peer(
@@ -3622,6 +3697,30 @@ mod tests {
         assert_eq!(
             sink.backlog().queued_bytes,
             crate::server::CONNECTION_EGRESS_BYTE_BUDGET
+        );
+    }
+
+    /// Every connection's task carries this future, for data frames too. The state
+    /// of the control operations must stay on the heap, made only when one runs.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_frame_in_dispatch_takes_little_memory() {
+        let (router, _sink, _rx, ctx, routes, _close) = multi_route_client(
+            "dispatch-size",
+            ConnectionId::new(94),
+            ConnectionId::new(95),
+            1,
+        )
+        .await;
+        let frame = route_frame(
+            FrameType::Request,
+            routes[0].module_channel,
+            routes[0].module_epoch,
+            101,
+        );
+        let size = std::mem::size_of_val(&router.route_for_connection(&ctx, frame));
+        assert!(
+            size <= 16 * 1024,
+            "one frame in dispatch takes {size} bytes"
         );
     }
 

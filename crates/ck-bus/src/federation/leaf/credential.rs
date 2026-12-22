@@ -1,6 +1,6 @@
 //! The leaf credential: the leaf key's public half and the hub-issued user JWT for it.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use crate::{
     bootstrap::account_jwt::decode_claims,
@@ -8,6 +8,7 @@ use crate::{
         nkey::{encode_public, NkeyRole},
         wire::VaultPublicKey,
     },
+    grants::permission_digest,
 };
 
 /// The leaf key as the vault last reported it.
@@ -40,6 +41,8 @@ pub struct LeafCredential {
     /// The hub (fingerprint) that issued it.
     pub hub: String,
     pub(crate) purge_streams: Vec<String>,
+    /// The digest of the permissions the JWT carries (`grants::permission_digest`).
+    pub grant_digest: String,
 }
 
 impl LeafCredential {
@@ -66,6 +69,20 @@ impl LeafCredential {
             "{}.STREAM.PURGE.",
             cortexkit_bus_naming::federation::HUB_API_PREFIX
         );
+        let subjects = |direction: &str, list: &str| -> BTreeSet<String> {
+            claims["nats"][direction][list]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|subject| subject.as_str().map(str::to_owned))
+                .collect()
+        };
+        let grant_digest = permission_digest(
+            &subjects("pub", "allow"),
+            &subjects("sub", "allow"),
+            &subjects("pub", "deny"),
+            &subjects("sub", "deny"),
+        );
         let mut purge_streams: Vec<_> = claims["nats"]["pub"]["allow"]
             .as_array()
             .into_iter()
@@ -81,6 +98,7 @@ impl LeafCredential {
             key_id: key.key_id.clone(),
             hub: hub.to_string(),
             purge_streams,
+            grant_digest,
         })
     }
 

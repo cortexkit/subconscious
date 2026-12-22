@@ -52,20 +52,30 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
     }
 
     fn module_enabled(&mut self, module: &str) -> Result<Option<bool>, String> {
-        let response = self.ck(&["--json", "module", "list"])?;
-        let value: Value = serde_json::from_str(&response)
-            .map_err(|error| format!("invalid authenticated module list: {error}"))?;
-        let rows = value["modules"]
-            .as_array()
-            .ok_or("authenticated module list omitted its modules")?;
-        rows.iter()
-            .find(|row| row["module_id"] == module)
+        self.module_row(module)?
             .map(|row| {
                 row["enabled"].as_bool().ok_or_else(|| {
                     format!("authenticated module list omitted whether {module} is enabled")
                 })
             })
             .transpose()
+    }
+
+    pub fn module_is_off(&mut self, module: &str) -> bool {
+        self.module_row(module)
+            .ok()
+            .flatten()
+            .is_some_and(|row| crate::setup::module_is_switched_off(&row))
+    }
+
+    fn module_row(&mut self, module: &str) -> Result<Option<Value>, String> {
+        let response = self.ck(&["--json", "module", "list"])?;
+        let value: Value = serde_json::from_str(&response)
+            .map_err(|error| format!("invalid authenticated module list: {error}"))?;
+        let rows = value["modules"]
+            .as_array()
+            .ok_or("authenticated module list omitted its modules")?;
+        Ok(rows.iter().find(|row| row["module_id"] == module).cloned())
     }
 
     fn observe(&mut self, module: Option<&str>) -> Result<Option<Observation>, String> {

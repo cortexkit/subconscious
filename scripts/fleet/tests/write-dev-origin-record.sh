@@ -20,6 +20,7 @@ trap cleanup EXIT
 umask 022
 
 export HOME="$TEST_ROOT/home" XDG_DATA_HOME="$TEST_ROOT/data home"
+export XDG_RUNTIME_DIR="$TEST_ROOT/run" XDG_CONFIG_HOME="$TEST_ROOT/config"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$HOME" "$TEST_ROOT/bin"
 export PATH="$TEST_ROOT/bin:$PATH"
@@ -51,7 +52,8 @@ import os
 from pathlib import Path
 import sys
 
-if sys.argv[1:] == ["--json", "provenance", "widget"]:
+module = os.environ.get("FIXTURE_MODULE", "widget")
+if sys.argv[1:] == ["--json", "provenance", module]:
     pid = 1234
     if marker := os.environ.get("CHANGE_PID_MARKER"):
         marker = Path(marker)
@@ -59,7 +61,7 @@ if sys.argv[1:] == ["--json", "provenance", "widget"]:
             pid = 5678
         marker.touch()
     print(json.dumps({"modules": [{
-        "module_id": "widget",
+        "module_id": module,
         "daemon_observed": {"pid": pid, "spawned_from": os.environ["PROGRAM"],
                             "running_image": {"status": os.environ.get("IMAGE_STATUS", "match")}},
         "module_declared": {"build": {"build_git_sha": os.environ["BUILD_COMMIT"]}},
@@ -72,7 +74,7 @@ else:
 STUB
 chmod +x "$TEST_ROOT/bin/ck"
 
-run_writer() { bash "$ROOT/scripts/fleet/write-dev-origin-record.sh" widget --repo "$owner" "$@"; }
+run_writer() { bash "$ROOT/scripts/fleet/write-dev-origin-record.sh" "${FIXTURE_MODULE:-widget}" --repo "$owner" "$@"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 expect_refusal() {
@@ -224,6 +226,32 @@ expect_refusal staged-not-executable \
 
 RELEASE_DAEMON=1 expect_refusal staged-stamped-release-daemon \
   'stamped daemon has no dev-placement' --staged "$staged" --write
+
+# Even when the previous proof names the same main digest and revision, a
+# standalone writer cannot carry it into a new main record without a card.
+cerebellum="$staged_dir/ck-cerebellum"
+make_program "$cerebellum" "{\"module_id\":\"cerebellum\",\"provenance\":{\"build_git_sha\":\"$BUILD_COMMIT\"}}" 'ck-cerebellum 9.9.9'
+cerebellum_digest=$(file_sha256 "$cerebellum")
+companion="$record_dir/cerebellum.companions.json"
+cerebellum_record="$record_dir/cerebellum.json"
+mkdir -p "$record_dir"
+printf 'unlisted helper\n' >"$staged_dir/ck-cerebellum-pim"
+printf 'unlisted helper\n' >"$staged_dir/ck-cerebellum-fda"
+for form in staged running; do
+  args=()
+  if [ "$form" = staged ]; then args=(--staged "$cerebellum"); fi
+  helper_digest=$(file_sha256 "$staged_dir/ck-cerebellum-pim")
+  printf '{"schema":1,"program_sha256":"%s","published_commit":"%s","companions":{"ck-cerebellum-pim":"%s","ck-cerebellum-fda":"%s"}}' \
+    "$cerebellum_digest" "$BUILD_COMMIT" "$helper_digest" "$helper_digest" >"$companion"
+  chmod 600 "$companion"
+  # The fixture also runs under macOS Bash 3, where an empty array under nounset
+  # must be expanded with a default.
+  PROGRAM="$cerebellum" FIXTURE_MODULE=cerebellum run_writer ${args[@]+"${args[@]}"} >/dev/null
+  [[ -f $companion ]] || fail "$form dry run cleared the previous companion record"
+  PROGRAM="$cerebellum" FIXTURE_MODULE=cerebellum run_writer ${args[@]+"${args[@]}"} --write >/dev/null
+  [[ -f $cerebellum_record && ! -e $companion ]] || fail "$form write carried forward unattested helpers"
+  printf 'PASS: %s write invalidates companion proof\n' "$form"
+done
 
 # Every probe saw throwaway XDG directories inside the scratch TMPDIR, never
 # the test's data home, and the writer removed them afterwards.

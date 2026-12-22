@@ -1,4 +1,4 @@
-import { rebuildStatus, requestRebuild } from "./coordinator";
+import { rebuildHealth, rebuildStatus, requestRebuild } from "./coordinator";
 import type { Env } from "./env";
 import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
@@ -35,6 +35,9 @@ export default {
     }
     if (path === "/releases/v1/index.json.sig" && request.method === "GET") {
       return serveIndex(env, "sig");
+    }
+    if (path === "/releases/v1/health") {
+      return serveHealth(request.method, env);
     }
     if (path === "/releases/v1/refusals.json" && request.method === "GET") {
       return serveRefusals(request, env);
@@ -118,6 +121,27 @@ async function serveIndex(env: Env, view: "json" | "sig"): Promise<Response> {
       "cache-control": "public, max-age=60",
       "X-CortexKit-Signature-Ed25519": loaded.sig,
     },
+  });
+}
+
+async function serveHealth(method: string, env: Env): Promise<Response> {
+  if (method !== "GET" && method !== "HEAD") {
+    return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+
+  try {
+    const snapshot = await rebuildHealth(env);
+    if (snapshot.ok) {
+      return new Response(method === "HEAD" ? null : snapshot.body, {
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=60" },
+      });
+    }
+  } catch {
+    // Coordinator exceptions are not part of the public response.
+  }
+  return new Response(method === "HEAD" ? null : '{"error":"health_unavailable"}', {
+    status: 503,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 }
 

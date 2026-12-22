@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.8"
+version = "0.25.9"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -84,7 +84,7 @@ required-features = ["bench-harness"]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
 ck-ui = { path = "../ck-ui", version = "0.9.41" }
-subc-daemon = { path = "../subc-daemon", version = "0.68.24" }
+subc-daemon = { path = "../subc-daemon", version = "0.68.25" }
 cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
@@ -105,15 +105,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.52.5" }
+subc-control = { path = "../subc-control", version = "0.52.7" }
 subc-config = { path = "../subc-config", version = "0.2.12" }
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.11" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.14" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.75" }
 subc-presence = { path = "../subc-presence", version = "0.2.5" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.6" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
+subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -124,8 +125,8 @@ tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["hostname"] }
-# Already in the tree via fs4; safe getuid without an unsafe block.
-rustix = { version = "1", default-features = false, features = ["fs", "process"] }
+# Safe descriptor and readiness operations without unsafe code in ck.
+rustix = { version = "1", default-features = false, features = ["event", "fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
@@ -139,7 +140,7 @@ portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.68.24", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.68.25", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
 subc-core = { path = ".", version = "0.25.0", features = ["test-support"] }
 vt100 = "0.15"

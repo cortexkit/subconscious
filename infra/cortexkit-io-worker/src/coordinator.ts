@@ -3,6 +3,8 @@ import { readRefusals, rebuild, type RebuildResult } from "./rebuild";
 
 export const DEBOUNCE_MS = 30_000;
 const IMMEDIATE_ALARM_DELAY_MS = 1_000;
+// The 04:00 UTC cron in wrangler.toml runs daily; allow one extra hour for a late rebuild.
+const STALE_AFTER_MS = 25 * 60 * 60 * 1_000;
 
 const PENDING_KEY = "pending";
 const LAST_REBUILD_KEY = "last_rebuild";
@@ -22,13 +24,26 @@ export interface LastRebuild {
   error?: string;
 }
 
+type FailureCode = "signing_failed" | "storage_failed" | "other";
+
+type CompletedAttempt = { started_at_ms: number } & (
+  { outcome: "ok" } | { outcome: "failed"; code: FailureCode }
+);
+
+type StoredLastRebuild = LastRebuild & {
+  health?: {
+    index_generated_at_ms?: number;
+    previous_attempt?: CompletedAttempt;
+  };
+};
+
 export interface RebuildStatus {
   pending: boolean;
   running: boolean;
   last_rebuild: LastRebuild | null;
 }
 
-type RebuildExecutor = (env: Env) => Promise<RebuildResult>;
+type RebuildExecutor = (env: Env, onPublished: (generatedAtMs: number) => void) => Promise<RebuildResult>;
 
 /**
  * GitHub gives webhook deliveries only ten seconds to receive a response, but
@@ -38,7 +53,7 @@ type RebuildExecutor = (env: Env) => Promise<RebuildResult>;
  */
 export class RebuildCoordinator {
   private running = false;
-  private rebuildExecutor: RebuildExecutor = rebuild;
+  private rebuildExecutor: RebuildExecutor = (env, onPublished) => rebuild(env, fetch, onPublished);
 
   constructor(
     private readonly state: DurableObjectState,
@@ -57,6 +72,10 @@ export class RebuildCoordinator {
     }
     if (url.pathname === "/status" && request.method === "GET") {
       return Response.json(await this.status());
+    }
+    if (url.pathname === "/health" && request.method === "GET") {
+      const lastRebuild = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
+      return Response.json(publicHealth(lastRebuild));
     }
     return new Response("not found\n", { status: 404 });
   }
@@ -103,15 +122,15 @@ export class RebuildCoordinator {
   }
 
   async status(): Promise<RebuildStatus> {
-    const [pending, lastRebuild] = await Promise.all([
+    const [pendingRecord, stored] = await Promise.all([
       this.state.storage.get<PendingRebuild>(PENDING_KEY),
-      this.state.storage.get<LastRebuild>(LAST_REBUILD_KEY),
+      this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY),
     ]);
-    return {
-      pending: pending?.queued === true,
-      running: this.running || lastRebuild?.outcome === "running",
-      last_rebuild: lastRebuild ?? null,
-    };
+    const pending = pendingRecord?.queued === true;
+    const running = this.running || stored?.outcome === "running";
+    if (!stored) return { pending, running, last_rebuild: null };
+    const { health: _health, ...lastRebuild } = stored;
+    return { pending, running, last_rebuild: lastRebuild };
   }
 
   private async claimPending(): Promise<boolean> {
@@ -131,16 +150,19 @@ export class RebuildCoordinator {
 
   private async rebuildOnce(): Promise<void> {
     const startedAt = Date.now();
+    const previous = await this.state.storage.get<StoredLastRebuild>(LAST_REBUILD_KEY);
+    let generatedAtMs = previous?.health?.index_generated_at_ms;
     await this.state.storage.put(LAST_REBUILD_KEY, {
       started_at_ms: startedAt,
       finished_at_ms: null,
       outcome: "running",
       refusal_count: null,
-    } satisfies LastRebuild);
+      health: { index_generated_at_ms: generatedAtMs, previous_attempt: completedAttempt(previous) },
+    } satisfies StoredLastRebuild);
 
     let result: RebuildResult;
     try {
-      result = await this.rebuildExecutor(this.env);
+      result = await this.rebuildExecutor(this.env, (publishedAtMs) => { generatedAtMs = publishedAtMs; });
     } catch (error) {
       result = { ok: false, error: errorMessage(error) };
       console.error(`coordinated rebuild failed: ${result.error}`);
@@ -153,15 +175,46 @@ export class RebuildCoordinator {
       console.error(`coordinated refusal count failed: ${errorMessage(error)}`);
     }
 
-    const lastRebuild: LastRebuild = {
+    const lastRebuild: StoredLastRebuild = {
       started_at_ms: startedAt,
       finished_at_ms: Date.now(),
       outcome: result.ok ? "ok" : "failed",
       refusal_count: refusalCount,
+      health: { index_generated_at_ms: generatedAtMs },
     };
     if (!result.ok) lastRebuild.error = result.error;
     await this.state.storage.put(LAST_REBUILD_KEY, lastRebuild);
   }
+}
+
+function failureCode(error: string | undefined): FailureCode {
+  switch (error) {
+    case "index_sign_failed":
+    case "index_sign_verify_failed":
+      return "signing_failed";
+    case "index_read_your_write_failed":
+      return "storage_failed";
+    default:
+      return "other";
+  }
+}
+
+function completedAttempt(lastRebuild?: StoredLastRebuild): CompletedAttempt | undefined {
+  if (!lastRebuild || lastRebuild.outcome === "running") return lastRebuild?.health?.previous_attempt;
+  const { started_at_ms, outcome } = lastRebuild;
+  return outcome === "failed" ? { started_at_ms, outcome, code: failureCode(lastRebuild.error) } : { started_at_ms, outcome };
+}
+
+function publicHealth(lastRebuild?: StoredLastRebuild) {
+  const generatedAt = lastRebuild?.health?.index_generated_at_ms;
+  const attempt = completedAttempt(lastRebuild);
+  return {
+    generated_at: generatedAt === undefined ? null : new Date(generatedAt).toISOString(),
+    last_attempt_at: attempt ? new Date(attempt.started_at_ms).toISOString() : null,
+    last_result: attempt?.outcome ?? null,
+    ...(attempt?.outcome === "failed" ? { code: attempt.code } : {}),
+    stale: generatedAt === undefined || Date.now() - generatedAt > STALE_AFTER_MS,
+  };
 }
 
 function isRebuildRequest(value: unknown): value is { reason: string; immediate?: boolean } {
@@ -199,4 +252,9 @@ export async function rebuildStatus(env: Env): Promise<RebuildStatus> {
     throw new Error(`rebuild coordinator status failed: ${response.status}`);
   }
   return (await response.json()) as RebuildStatus;
+}
+
+export function rebuildHealth(env: Env): Promise<Response> {
+  const id = env.REBUILD_COORDINATOR.idFromName("release-index");
+  return env.REBUILD_COORDINATOR.get(id).fetch("https://rebuild-coordinator/health");
 }

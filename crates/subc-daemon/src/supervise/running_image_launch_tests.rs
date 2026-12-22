@@ -479,6 +479,60 @@ async fn unstamped_image_macos_verification_failure_resumes_and_non_candidate_is
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn setup_main_witness_uses_existing_stamped_and_unstamped_acknowledgements() {
+    let Some(root) = release_test_sandbox(concat!(
+        module_path!(),
+        "::setup_main_witness_uses_existing_stamped_and_unstamped_acknowledgements"
+    )) else {
+        return;
+    };
+    let program = root.join("ck-cerebellum");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    let mut spec = image_spec(program.clone(), vec!["60".into()]);
+    spec.module_id = "cerebellum".into();
+
+    let (_rig, _owner, unstamped) = launch_rig();
+    let handle = SupervisorHandle::new();
+    handle.capture_registration_channels_for_test();
+    let stamped = Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+        .with_handle(handle)
+        .with_config_runtime(super::suspended_spawn_tests::gated_owner(
+            &root, &spec, true,
+        ));
+    for (supervisor, verified) in [(&unstamped, false), (&unstamped, true), (&stamped, true)] {
+        if verified {
+            sign(&root, &program);
+        }
+        let mut child = launch(supervisor, &spec).await;
+        let record = child.registration_spawn.as_ref().unwrap().authority.clone();
+        let before = record.capture().unwrap();
+        assert!(record.setup_image().is_none());
+        child.confirm_privacy_exec().await;
+        assert!(child.spawn_failure.is_none());
+        assert_eq!(record.setup_image().is_some(), verified);
+        if let Some(image) = record.setup_image() {
+            assert_eq!(
+                image.sha256,
+                <[u8; 32]>::from(Sha256::digest(fs::read(&program).unwrap()))
+            );
+            assert!(image.stamp == FileStamp::read(&fs::File::open(&program).unwrap()).unwrap());
+        }
+        let after = record.capture().unwrap();
+        assert_eq!(before.first_party, after.first_party);
+        assert_eq!(before.approved, after.approved);
+        assert_eq!(before.epoch, after.epoch);
+        let _ = child.start_admission_kill();
+        child.wait().await.unwrap();
+        child.release_roster();
+    }
+}
+
 #[cfg(feature = "dev-placement")]
 #[tokio::test]
 async fn dev_placement_launch_marks_without_index_and_rollback_uses_only_release() {

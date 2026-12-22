@@ -197,7 +197,7 @@ pub(super) fn observe_birth(
 
 #[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileStamp {
+pub(crate) struct FileStamp {
     pub(super) identity: subc_os::FileIdentity,
     changed: (i64, i64),
     modified: (i64, i64),
@@ -207,7 +207,7 @@ pub(super) struct FileStamp {
 
 #[cfg(unix)]
 impl FileStamp {
-    pub(super) fn read(file: &std::fs::File) -> Option<Self> {
+    pub(crate) fn read(file: &std::fs::File) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
 
         let meta = file.metadata().ok()?;
@@ -233,6 +233,32 @@ impl FileStamp {
         // before observation. Compare metadata on the held file, not its name.
         // Linux still executes the held descriptor if the path changes between samples.
         Self::read(file) == Some(self)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn setup_identity(self) -> Option<subc_control::PermissionSetupFileIdentity> {
+        Some(subc_control::PermissionSetupFileIdentity {
+            device: self.identity.device,
+            inode: self.identity.inode,
+            mtime_sec: self.modified.0,
+            mtime_nsec: u32::try_from(self.modified.1).ok()?,
+            ctime_sec: self.changed.0,
+            ctime_nsec: u32::try_from(self.changed.1).ok()?,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub(crate) struct SetupMainImage {
+    pub(crate) stamp: FileStamp,
+    pub(crate) sha256: [u8; 32],
+}
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Debug for SetupMainImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupMainImage").finish_non_exhaustive()
     }
 }
 

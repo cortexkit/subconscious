@@ -17,6 +17,7 @@ use super::{
     desktop_session::{self, DesktopSession},
     file_modes,
     inventory::Inventory,
+    local_mcp,
     model::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
         UnownedBinary,
@@ -330,7 +331,7 @@ impl ReleaseArtifactSource {
         let index = self.loaded_index()?;
         index
             .components
-            .get(component.label())
+            .get(local_mcp::release_component(component, binary).label())
             .and_then(|entry| entry.assets.get(target.label()))
             .and_then(|assets| assets.get(binary))
             .cloned()
@@ -350,6 +351,7 @@ pub(super) struct FetchedCandidate {
     pub(super) candidate: PathBuf,
     pub(super) archive_sha256: String,
     cuda_bundle: Option<cuda_bundle::Bundle>,
+    pub(super) notices: Option<String>,
 }
 
 impl Drop for FetchedCandidate {
@@ -450,17 +452,12 @@ impl ReleaseArtifactSource {
         let binary_name = platform_binary(binary);
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let asset = self.lookup_asset(component, binary)?;
-        let sequence = if bundle.is_some() {
-            static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            format!(
-                "-{}",
-                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            )
-        } else {
-            String::new()
-        };
+        // Two downloads can read the same clock value, so the counter keeps their
+        // folders apart.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = std::env::temp_dir().join(format!(
-            "ck-setup-{binary}-{}-{}{sequence}",
+            "ck-setup-{binary}-{}-{}-{sequence}",
             process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -473,6 +470,7 @@ impl ReleaseArtifactSource {
             candidate: PathBuf::new(),
             archive_sha256: String::new(),
             cuda_bundle: None,
+            notices: None,
         };
         let archive = fetched.temp.join(&archive_name);
         #[cfg(unix)]
@@ -521,15 +519,16 @@ impl ReleaseArtifactSource {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
             super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
+            fetched.notices = bundle.read_notices(&extracted)?;
             bundle.archive_executable(&extracted)
         } else if cuda_bundle::applies(component, self.target, binary) {
-            fetched.cuda_bundle = Some(
-                cuda_bundle::Bundle::extract(&archive, &extracted)
-                    .map_err(|error| format!("could not extract {archive_name}: {error}"))?,
-            );
+            let (cuda, notices) = cuda_bundle::Bundle::extract(&archive, &extracted)
+                .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
+            fetched.cuda_bundle = Some(cuda);
+            fetched.notices = notices;
             extracted.join(cuda_bundle::EXE)
         } else {
-            super::release_zip::extract(&archive, &extracted, &binary_name)
+            fetched.notices = super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
             extracted.join(&binary_name)
         };
@@ -539,6 +538,7 @@ impl ReleaseArtifactSource {
             ));
         }
         // The binary is executed after placement whatever mode the archive gave it.
+        // File modes aren't part of an app bundle's signature.
         file_modes::set_new_file_mode(&candidate, 0o755)?;
         #[cfg(target_os = "linux")]
         if component == Component::AlfonsoDesktop {
@@ -688,6 +688,14 @@ impl ReleaseArtifactSource {
         inventory: &mut Inventory,
         repair: bool,
     ) -> Result<PlacementDigests, String> {
+        let notices_path = super::release_notices::path(
+            inventory
+                .manifest()
+                .parent()
+                .ok_or("installer manifest has no parent")?,
+            component,
+            binary,
+        )?;
         if let Some(transaction) = inventory.transaction() {
             let fetched = self.take_candidate(component, binary)?;
             #[cfg(unix)]
@@ -704,12 +712,20 @@ impl ReleaseArtifactSource {
                     staged,
                     &mut self.runner,
                 )?;
+                super::release_notices::place(
+                    transaction,
+                    &notices_path,
+                    fetched.notices.as_deref(),
+                )?;
                 return Ok(PlacementDigests {
                     binary_sha256: digest_file(destination)?,
                     archive_sha256: fetched.archive_sha256.clone(),
                 });
             }
             transaction.replace(destination, &fetched.candidate)?;
+            #[cfg(feature = "test-support")]
+            super::install_journal::crash_hook("program-placed-before-notices");
+            super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
             if let Some(bundle) = &fetched.cuda_bundle {
                 if repair {
                     bundle.repair(destination, &fetched.candidate, inventory)?;
@@ -768,6 +784,7 @@ pub fn module_program(component: Component) -> Option<&'static str> {
 const SUPERVISED_MODULE_IDS: &[(&str, &str)] = &[
     // Core has supervised companions, but the daemon itself is not a module.
     ("ck-subc-mcp", "subc-mcp"),
+    (local_mcp::ADAPTER, local_mcp::MODULE),
     ("ck-bus", "ckbus"),
     ("ck-aft", "aft"),
     ("ck-mc", "magic-context"),
@@ -1118,6 +1135,9 @@ pub(super) fn removal_binary_paths(
     if component == Component::Synapse {
         paths.extend(cuda_bundle::owned_paths(binary_home, inventory)?);
     }
+    if component == Component::Plexus {
+        paths.extend(local_mcp::paths(binary_home, host_alpha_target()));
+    }
     Ok(paths)
 }
 
@@ -1300,6 +1320,7 @@ pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
                 | MENU_BINARY
         ))
         || is_optional_companion(component, binary)
+        || local_mcp::is_program(component, binary)
 }
 
 /// Whether the original binaries of `component` are on disk and inventory-owned.
@@ -1418,6 +1439,13 @@ fn upgrade_roster_for_session(
                 binary: super::plexus_catalog::ASSET,
                 module_id: None,
             });
+            for &binary in local_mcp::programs(host_alpha_target()) {
+                roster.push(UpgradeTarget {
+                    component,
+                    binary,
+                    module_id: supervised_module_id(binary),
+                });
+            }
         }
     }
 
@@ -1600,6 +1628,7 @@ fn remove_retired_optional_companions(
                 })?;
             }
         }
+        super::release_notices::remove(inventory, component, binary)?;
         for (kind, owned) in owned {
             if owned {
                 inventory.remove_owned_path(kind, &destination);
@@ -2436,6 +2465,7 @@ mod tests {
                 Component::ALL.into_iter().any(|component| {
                     AlphaTarget::ALL.into_iter().any(|target| {
                         component_binaries_for_target(component, target).contains(binary)
+                            || local_mcp::is_program(component, binary)
                     })
                 }),
                 "supervisor row {binary} -> {module_id} has no managed binary"

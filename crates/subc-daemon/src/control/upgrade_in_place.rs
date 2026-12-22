@@ -543,7 +543,9 @@ impl ControlHandler {
     ) -> Result<Vec<Frame>, RouterError> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(runtime) = &self.upgrade {
-            return runtime.start(self, ctx, frame, executable_sha256);
+            return runtime
+                .start(self, ctx, frame, &executable_sha256, None)
+                .map(|reply| reply.into_iter().collect());
         }
         let _ = (ctx, executable_sha256);
         Ok(vec![control_error_frame(
@@ -554,11 +556,15 @@ impl ControlHandler {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use unix::bounded_output;
 #[cfg(all(
     feature = "test-support",
     any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) use unix::fixture_tests::wait_at_gate;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use unix::prepare_image;
 #[cfg(all(
     feature = "test-support",
     any(target_os = "linux", target_os = "macos")
@@ -570,7 +576,7 @@ pub(crate) use unix::{witness, BootImage, Runtime, UpgradeStartup};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
-    use crate::control::config_gate::now_ms;
+    use crate::control::{config_gate::now_ms, staged_upgrade::with_attempt_id};
     use crate::{
         bootstrap::StartLock,
         child_roster::RetainedView,
@@ -607,6 +613,9 @@ mod unix {
         net::TcpListener,
         sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     };
+
+    #[path = "prepare_image.rs"]
+    pub(crate) mod prepare_image;
 
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const PROBE_LIMIT: u64 = 64 * 1024;
@@ -664,11 +673,36 @@ mod unix {
         retained: RetainedView,
         publication: std::sync::OnceLock<StartLock>,
         settings: Arc<RwLock<()>>,
+        /// Keeps a check for blockers from being mistaken for one: the check
+        /// briefly takes the supervisor's operation lock, and an upgrade
+        /// admitted at that moment would otherwise be refused as busy.
+        admitting: std::sync::Mutex<()>,
         shutdown: tokio::sync::watch::Sender<bool>,
         running: tokio::sync::watch::Sender<Option<Arc<()>>>,
         last_failure: std::sync::Mutex<Option<serde_json::Value>>,
         listeners: Vec<Weak<TcpListener>>,
         hooks: Hooks,
+        #[cfg(test)]
+        before_candidate_refusal: std::sync::Mutex<Option<AsyncTestPause>>,
+    }
+
+    /// The exclusive access one attempt keeps from admission until exec or
+    /// unwind.
+    struct Admitted<'a> {
+        locks: Vec<LockWitness>,
+        // Shutdown waits for `running` to clear, so it must not be set between
+        // the check and the moment the attempt publishes itself there.
+        shutdown: tokio::sync::watch::Ref<'a, bool>,
+        settings: OwnedRwLockWriteGuard<()>,
+        attempt: UpgradeAttempt,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Admit {
+        /// Report the first blocker and keep nothing.
+        Check,
+        /// Take exclusive access for an attempt that starts now.
+        Start,
     }
 
     impl Runtime {
@@ -710,11 +744,14 @@ mod unix {
                 retained,
                 publication: Default::default(),
                 settings: Default::default(),
+                admitting: Default::default(),
                 shutdown: Default::default(),
                 running: Default::default(),
                 last_failure: Default::default(),
                 listeners: Vec::new(),
                 hooks,
+                #[cfg(test)]
+                before_candidate_refusal: Default::default(),
             }
         }
 
@@ -737,6 +774,11 @@ mod unix {
         #[cfg(test)]
         pub(crate) async fn wait_for_idle(&self) {
             let _ = self.running.subscribe().wait_for(Option::is_none).await;
+        }
+
+        #[cfg(test)]
+        pub(in crate::control) fn pause_candidate_refusal_for_test(&self, pause: AsyncTestPause) {
+            *self.before_candidate_refusal.lock().unwrap() = Some(pause);
         }
 
         #[cfg(all(
@@ -805,62 +847,121 @@ mod unix {
             self.boot.wait_for_digest().await.is_some()
         }
 
-        pub(super) fn start(
-            self: &Arc<Self>,
+        /// The refusal an upgrade started now would get, without starting one
+        /// or keeping anything locked.
+        pub(in crate::control) fn blocker(&self, handler: &ControlHandler) -> Option<ErrorBody> {
+            self.admit(handler, Admit::Check).err()
+        }
+
+        /// Every condition of this service that refuses an upgrade, in one
+        /// place: a staged prepare asks before it prompts and before it
+        /// approves, and the upgrade itself asks when it starts. Both must give
+        /// the same answer, because by then the files have been replaced.
+        /// `Admit::Start` returns the access it took, `Admit::Check` never does.
+        fn admit(
+            &self,
             handler: &ControlHandler,
-            ctx: &RouteCtx,
-            frame: Frame,
-            expected: String,
-        ) -> Result<Vec<Frame>, RouterError> {
-            let refuse = |body| control_error_body_frame(&frame, body).map(|reply| vec![reply]);
+            purpose: Admit,
+        ) -> Result<Option<Admitted<'_>>, ErrorBody> {
+            let _serial = self.admitting.lock().unwrap_or_else(|p| p.into_inner());
             if self.boot.digest().is_none() {
-                return refuse(ErrorBody::new(
+                return Err(ErrorBody::new(
                     UPGRADE_IN_PLACE_UNSUPPORTED,
                     "running executable identity is unavailable",
                 ));
             }
-            let Ok(locks) = self.lock_witnesses() else {
-                return refuse(ErrorBody::new(
+            let locks = self.lock_witnesses().map_err(|_| {
+                ErrorBody::new(
                     UPGRADE_IN_PLACE_UNSUPPORTED,
                     "required handover lock is not held",
-                ));
+                )
+            })?;
+            let shutdown = self.shutdown.borrow();
+            if *shutdown || handler.daemon_shutdown.is_set() {
+                return Err(busy("shutdown"));
+            }
+            let settings = match purpose {
+                Admit::Start => self.settings.clone().try_write_owned().ok(),
+                Admit::Check => None,
             };
+            // Every settings guard owns a clone of this Arc. Counting them finds
+            // a holder without taking the lock, which would refuse a settings
+            // operation that arrives at the same moment.
+            let settings_free = match purpose {
+                Admit::Start => settings.is_some(),
+                Admit::Check => Arc::strong_count(&self.settings) == 1,
+            };
+            if !settings_free {
+                return Err(busy(if handler.supervisor.upgrade_active() {
+                    "upgrade"
+                } else {
+                    "settings"
+                }));
+            }
+            if handler.supervisor.restart_intent_active() {
+                return Err(busy("shutdown"));
+            }
+            if let Some(reason) = handler
+                .config_runtime
+                .as_ref()
+                .and_then(|owner| owner.upgrade_blocker())
+            {
+                return Err(busy(reason));
+            }
+            let attempt = match purpose {
+                Admit::Start => handler.supervisor.begin_upgrade().map(Some),
+                Admit::Check => handler.supervisor.check_upgrade().map(|()| None),
+            }
+            .map_err(|blocker| {
+                busy(match blocker {
+                    UpgradeBusy::Upgrade => "upgrade",
+                    UpgradeBusy::ModuleLifecycle => "module_lifecycle",
+                })
+            })?;
+            if self.retained.blocks_upgrade() {
+                return Err(busy("retained_children"));
+            }
+            Ok(settings.zip(attempt).map(|(settings, attempt)| Admitted {
+                locks,
+                shutdown,
+                settings,
+                attempt,
+            }))
+        }
+
+        pub(in crate::control) fn start(
+            self: &Arc<Self>,
+            handler: &ControlHandler,
+            ctx: &RouteCtx,
+            frame: Frame,
+            expected: &str,
+            prepared_id: Option<HexBytes<16>>,
+        ) -> Result<Option<Frame>, RouterError> {
+            let refuse = |body| upgrade_rejection(&frame, body, prepared_id).map(Some);
             let Some(checksum) = HexBytes::from_hex(expected.as_bytes()) else {
                 return refuse(ErrorBody::new(
                     UPGRADE_EXECUTABLE_MISMATCH,
                     "invalid candidate sha256",
                 ));
             };
-            let shutdown = self.shutdown.borrow();
-            if *shutdown || handler.daemon_shutdown.is_set() {
-                return refuse(busy("shutdown"));
-            }
-            let Ok(settings) = self.settings.clone().try_write_owned() else {
-                return refuse(busy(if handler.supervisor.upgrade_active() {
-                    "upgrade"
-                } else {
-                    "settings"
-                }));
+            let Admitted {
+                locks,
+                shutdown,
+                settings,
+                attempt,
+            } = match self.admit(handler, Admit::Start) {
+                Ok(admitted) => admitted.expect("starting an upgrade takes exclusive access"),
+                Err(refusal) => return refuse(refusal),
             };
-            if handler.supervisor.restart_intent_active() {
-                return refuse(busy("shutdown"));
-            }
-            if let Some(owner) = &handler.config_runtime {
-                if let Some(reason) = owner.upgrade_blocker() {
-                    return refuse(busy(reason));
-                }
-            }
-            let attempt = match handler.supervisor.begin_upgrade() {
-                Ok(attempt) => attempt,
-                Err(UpgradeBusy::Upgrade) => return refuse(busy("upgrade")),
-                Err(UpgradeBusy::ModuleLifecycle) => return refuse(busy("module_lifecycle")),
-            };
-            if self.retained.blocks_upgrade() {
-                return refuse(busy("retained_children"));
-            }
             let runtime = self.clone();
             let forwarding = handler.forwarding.clone();
             let egress = ctx.egress.clone();
+            let corr = frame.header.corr;
+            let work = if prepared_id.is_some() {
+                egress.control_ownership().detached_commit_work(corr)
+            } else {
+                egress.detached_control_work(corr)
+            };
             let identity = Arc::new(());
             self.running.send_replace(Some(identity.clone()));
             tokio::spawn(async move {
@@ -881,15 +982,35 @@ mod unix {
                     }
                 }
                 let _done = Done(&runtime.running, identity);
+                let _work = work;
                 runtime
                     .run(
-                        attempt, settings, forwarding, egress, frame, locks, checksum,
+                        attempt,
+                        settings,
+                        forwarding,
+                        egress,
+                        frame,
+                        locks,
+                        checksum,
+                        prepared_id,
                     )
                     .await;
             });
             drop(shutdown);
-            Ok(Vec::new())
+            Ok(None)
         }
+    }
+
+    fn upgrade_rejection(
+        request: &Frame,
+        body: ErrorBody,
+        prepared_id: Option<HexBytes<16>>,
+    ) -> Result<Frame, RouterError> {
+        let body = match prepared_id {
+            Some(id) => with_attempt_id(body, &id.to_string()),
+            None => body,
+        };
+        control_error_body_frame(request, body)
     }
 
     pub(crate) fn witness(role: LockRole, file: &File) -> io::Result<LockWitness> {
@@ -952,23 +1073,43 @@ mod unix {
             request: Frame,
             locks: Vec<LockWitness>,
             checksum: HexBytes<32>,
+            prepared_id: Option<HexBytes<16>>,
         ) {
             let admitted = std::time::Instant::now();
-            let candidate = match self.boot.verify(checksum, &self.hooks).await {
+            let candidate = match self
+                .boot
+                .verify(checksum, &self.hooks, prepared_id.is_some())
+                .await
+            {
                 Ok(candidate) => candidate,
                 Err(body) => {
                     drop(attempt);
                     drop(_settings);
-                    if let Ok(reply) = control_error_body_frame(&request, body) {
+                    #[cfg(test)]
+                    {
+                        let pause = self.before_candidate_refusal.lock().unwrap().take();
+                        if let Some((entered, release)) = pause {
+                            let _ = entered.send(());
+                            let _ = release.await;
+                        }
+                    }
+                    if let Ok(reply) = upgrade_rejection(&request, body, prepared_id) {
                         let _ = tokio::time::timeout(REPLY_TIMEOUT, egress.send(reply)).await;
                     }
                     return;
                 }
             };
             if *self.shutdown.borrow() {
+                if prepared_id.is_some() {
+                    drop(attempt);
+                    drop(_settings);
+                    if let Ok(reply) = upgrade_rejection(&request, busy("shutdown"), prepared_id) {
+                        let _ = tokio::time::timeout(REPLY_TIMEOUT, egress.send(reply)).await;
+                    }
+                }
                 return;
             }
-            let id = match random().map(HexBytes) {
+            let id = match prepared_id.map_or_else(|| random().map(HexBytes), Ok) {
                 Ok(id) => id,
                 Err(error) => {
                     drop(attempt);
@@ -1229,7 +1370,7 @@ mod unix {
                             &self.boot,
                             &path,
                             document,
-                            &candidate.file,
+                            &candidate,
                             &self.hooks,
                             phases,
                         )
@@ -1479,6 +1620,9 @@ mod unix {
         identity: VerifiedImage,
         build: BuildInfo,
         handover_format: u32,
+        /// The caller placed this file at the startup path under an approval,
+        /// so that path must keep naming it until exec.
+        staged: bool,
     }
 
     pub(crate) struct BootImage {
@@ -1568,6 +1712,7 @@ mod unix {
             &self,
             checksum: HexBytes<32>,
             hooks: &Hooks,
+            staged: bool,
         ) -> Result<Candidate, ErrorBody> {
             let mismatch = || {
                 ErrorBody::new(
@@ -1589,9 +1734,10 @@ mod unix {
             }
             let unchanged = || {
                 let file_matches = ImageStamp::read(&file).ok() == Some(stamp);
-                #[cfg(target_os = "macos")]
-                let file_matches = file_matches && stamp.matches_path(&self.path);
+                // A staged placement must still be at the startup pathname.
+                // The legacy Linux flow verifies and execs the open descriptor.
                 file_matches
+                    && (!(staged || cfg!(target_os = "macos")) || stamp.matches_path(&self.path))
             };
             if !unchanged() {
                 return Err(mismatch());
@@ -1658,6 +1804,7 @@ mod unix {
                 },
                 build,
                 handover_format,
+                staged,
             })
         }
     }
@@ -1707,7 +1854,6 @@ mod unix {
             file.metadata().map(Self::from_metadata)
         }
 
-        #[cfg(target_os = "macos")]
         fn matches_path(self, path: &Path) -> bool {
             fs::metadata(path).ok().map(Self::from_metadata) == Some(self)
         }
@@ -1748,7 +1894,9 @@ mod unix {
         assert_eq!(file.stream_position().unwrap(), 0, "candidate was read");
     }
 
-    async fn bounded_output(mut command: tokio::process::Command) -> io::Result<Output> {
+    pub(in crate::control) async fn bounded_output(
+        mut command: tokio::process::Command,
+    ) -> io::Result<Output> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1928,7 +2076,7 @@ mod unix {
             boot: &BootImage,
             path: &Path,
             mut document: Handover,
-            candidate: &File,
+            candidate: &Candidate,
             hooks: &Hooks,
             phases: PhaseLog,
         ) -> (Stage, io::Error) {
@@ -1992,7 +2140,7 @@ mod unix {
             let target = if self.override_path {
                 target
             } else {
-                ExecTarget::Descriptor(candidate.as_fd())
+                ExecTarget::Descriptor(candidate.file.as_fd())
             };
             let result = child_spawn::exec_with_descriptors(
                 target,
@@ -2011,7 +2159,7 @@ mod unix {
                     // The gap since the handover was synced is the wait for
                     // the fork lock plus the descriptor flag changes.
                     phases.mark("final_hash_started");
-                    let hashed = hash_candidate_after_stamp(candidate, || {
+                    let hashed = hash_candidate_after_stamp(&candidate.file, || {
                         // Pause after the first metadata sample so the fixture
                         // can verify that a change during hashing is refused.
                         #[cfg(feature = "test-support")]
@@ -2024,10 +2172,15 @@ mod unix {
                     });
                     phases.mark("final_hash_finished");
                     let (stamp, digest) = hashed?;
-                    #[cfg(target_os = "linux")]
-                    let _ = (boot, stamp);
-                    #[cfg(target_os = "macos")]
-                    if !stamp.matches_path(&boot.path) {
+                    // macOS execs the pathname. Linux execs the descriptor, but
+                    // the next service start uses the pathname: if a staged
+                    // attempt went ahead after another file was put back there,
+                    // that start would silently return to another program. An
+                    // ordinary `daemon.upgrade_in_place` on Linux doesn't
+                    // require the path to stay the same.
+                    if (candidate.staged || cfg!(target_os = "macos"))
+                        && !stamp.matches_path(&boot.path)
+                    {
                         return Err(io::Error::other("candidate pathname changed before exec"));
                     }
                     if digest != expected {

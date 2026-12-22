@@ -139,6 +139,26 @@ proof. A missing, malformed or mismatched record gives no development proof.
 Placement rollback deletes the record before restart; any release proof for
 the restored program is checked separately.
 
+For `cerebellum`, a successful standalone placement can additionally write the
+owner-only (`0600`) `cerebellum.companions.json` beside `cerebellum.json`. Its
+closed JSON schema is:
+
+- `schema`: `1`.
+- `program_sha256` and `published_commit`: the main record's 64- and 40-digit
+  lowercase hexadecimal values, respectively.
+- `companions`: an object containing exactly `ck-cerebellum-pim` and
+  `ck-cerebellum-fda`, each with a 64-digit lowercase hexadecimal SHA-256 digest.
+
+The selected, verified staging sidecar (`.sha256.postsign` takes precedence
+over `.sha256`) must list the main artifact and both helpers under their exact
+basenames. Both installed helper digests must match those rows. Finding a
+helper in the install directory is not evidence that the card listed it.
+Placement clears the previous companion record before replacing the main
+binary and publishes a new one atomically only after the standalone placement
+succeeds. Rollbacks, recorded fleet updates, and placements without a matching
+pair leave no companion record. A missing, malformed, or mismatched companion
+record gives no development proof for helpers.
+
 A module owner who deploys with their own script writes the record with
 `scripts/fleet/write-dev-origin-record.sh <module> --repo <checkout> --staged <program> --write`.
 It reads the commit from the program's own `--manifest` (or, for a program
@@ -147,7 +167,9 @@ and binds the record to that file's sha256. Call it after swapping the new
 program into the spawn path, or just before the restart, so the next spawn is
 marked. Never call it for bytes that will not be the ones started. Without
 `--staged`, the script writes the record for the module's running image, which
-takes effect only when those same bytes are next spawned.
+takes effect only when those same bytes are next spawned. This writer has no
+verified sidecar: `--write` clears any previous companion record before it
+replaces the main record, and never writes a new companion record.
 
 ## 4. Terminal journal
 

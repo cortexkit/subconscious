@@ -2,6 +2,7 @@ use std::{
     error::Error,
     fmt, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use subc_transport::{connection_file, AuthError, ConnectionFileError};
@@ -123,6 +124,48 @@ impl Error for ConsumerError {
             Self::Connect { source, .. } => Some(source),
             Self::Auth { source, .. } => Some(source),
             Self::NoEndpoint { .. } | Self::Closed => None,
+        }
+    }
+}
+
+/// Why [`super::SubcConsumer::reconnect`] did not restore the connection.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum ReconnectError {
+    /// The client stopped trying: it used all its attempts or met a failure
+    /// that retrying can't fix. Every caller that joined the reconnect gets the
+    /// same last error. The consumer stays usable: its next request, or another
+    /// `reconnect()`, tries again.
+    GaveUp { last_error: Arc<ConsumerError> },
+    /// The consumer is closed, or the module that owns it is shutting down.
+    Closed,
+}
+
+impl From<ConsumerError> for ReconnectError {
+    fn from(error: ConsumerError) -> Self {
+        match error {
+            ConsumerError::Closed => Self::Closed,
+            error => Self::GaveUp {
+                last_error: Arc::new(error),
+            },
+        }
+    }
+}
+
+impl fmt::Display for ReconnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GaveUp { last_error } => write!(f, "gave up reconnecting: {last_error}"),
+            Self::Closed => write!(f, "consumer closed"),
+        }
+    }
+}
+
+impl Error for ReconnectError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::GaveUp { last_error } => Some(last_error.as_ref()),
+            Self::Closed => None,
         }
     }
 }

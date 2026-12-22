@@ -35,8 +35,10 @@ fn manifest_is_emitted_offline_before_startup_attestation() {
         {"description":"List the MCP tools exposed by the configured child servers and return their names, descriptions, and input schemas.","kind":"query","name":"tools/list"},
         {"description":"Invoke a named tool on a configured child server and return the child's MCP result.","kind":"mutate","name":"tools/call"},
         {"description":"Read an installed MCP server entry and its digest without resolving credentials.","kind":"query","name":"mcp.server_entry"},
-        {"description":"List installed MCP server slugs, digests, and disabled flags for reserved:plexus.","kind":"query","name":"mcp.server_list"}
-    ],"role":"management_surface"}],"capabilities":{"provides":["mcp-expect-digest/v1"],"requires":[],"must_never_reach":[]},"runtime_computed":[]}"#;
+        {"description":"List installed MCP server slugs, digests, and disabled flags for reserved:plexus.","kind":"query","name":"mcp.server_list"},
+        {"description":"See the MCP servers set up on this computer, whether they run, and which folders they may change.","kind":"query","name":"connectors.list"},
+        {"description":"Be told when an MCP server on this computer changes or stops.","kind":"query","name":"connectors.watch"}
+    ],"role":"management_surface"}],"operation_delivery":{"connectors.watch":"watch"},"operation_titles":{"connectors.list":"See local MCP servers","connectors.watch":"Follow local MCP servers"},"capabilities":{"provides":["mcp-expect-digest/v1","operator-app/v1"],"requires":[],"must_never_reach":[]},"runtime_computed":[]}"#;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&normalized).unwrap(),
         {

@@ -747,7 +747,30 @@ mod unix {
     }
 
     impl SupervisorHandle {
+        /// Whether `begin_upgrade` would refuse now. It changes nothing and
+        /// keeps no lock after it returns.
+        pub(crate) fn check_upgrade(&self) -> Result<(), UpgradeBusy> {
+            self.upgrade_exclusivity().map(drop)
+        }
+
         pub(crate) fn begin_upgrade(&self) -> Result<UpgradeAttempt, UpgradeBusy> {
+            let (background, guard) = self.upgrade_exclusivity()?;
+            let key = Arc::new(());
+            self.upgrade_state.0.attempt.send_replace(Some(key.clone()));
+            drop(background);
+            Ok(UpgradeAttempt {
+                supervisor: self.clone(),
+                key,
+                _guard: guard,
+            })
+        }
+
+        /// The one list of module activity that refuses an upgrade. The caller
+        /// publishes its attempt while still holding the background count, so
+        /// no background work can start in between.
+        fn upgrade_exclusivity(
+            &self,
+        ) -> Result<(std::sync::MutexGuard<'_, usize>, OwnedMutexGuard<()>), UpgradeBusy> {
             let guard = self.operation_lock().try_lock_owned().map_err(|_| {
                 if self.upgrade_state.is_active() {
                     UpgradeBusy::Upgrade
@@ -775,14 +798,7 @@ mod unix {
             {
                 return Err(UpgradeBusy::ModuleLifecycle);
             }
-            let key = Arc::new(());
-            self.upgrade_state.0.attempt.send_replace(Some(key.clone()));
-            drop(background);
-            Ok(UpgradeAttempt {
-                supervisor: self.clone(),
-                key,
-                _guard: guard,
-            })
+            Ok((background, guard))
         }
     }
 

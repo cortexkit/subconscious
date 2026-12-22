@@ -98,6 +98,10 @@ use privacy_exec::probe_privacy_trampoline;
 pub(crate) use privacy_exec::test_privacy_trampoline;
 #[cfg(target_os = "macos")]
 use privacy_exec::PrivacyExec;
+#[cfg(any(target_os = "macos", all(test, unix, feature = "dev-placement")))]
+pub(crate) use running_image::FileStamp;
+#[cfg(target_os = "macos")]
+pub(crate) use running_image::SetupMainImage;
 
 mod actor;
 #[cfg(all(test, unix))]

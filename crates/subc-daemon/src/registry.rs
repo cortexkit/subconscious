@@ -877,6 +877,22 @@ impl Registry {
         Ok((inner.generation, modules))
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn published_nonce_registration(
+        &self,
+        module_id: &str,
+    ) -> Result<Option<ModuleRegistration>, RegistryError> {
+        let inner = self.lock_inner()?;
+        Ok(inner
+            .modules
+            .get(module_id)
+            .filter(|entry| {
+                !inner.unpublished.contains(&entry.connection_id)
+                    && inner.nonce_verified.contains(&entry.connection_id)
+            })
+            .map(|entry| entry.registration.clone()))
+    }
+
     /// Every active registration, including unpublished ones.
     ///
     /// For the capability evaluator and the capability deny census, which

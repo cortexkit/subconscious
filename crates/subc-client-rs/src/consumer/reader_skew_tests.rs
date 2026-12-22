@@ -1,4 +1,4 @@
-use super::*;
+use super::{route_open::UNANSWERED_DESCRIPTION_PAUSE, *};
 use serde_json::{json, Value};
 
 /// Reasons [`RouteCloseReason::from_wire`] decodes that the daemon sends only in a
@@ -32,7 +32,7 @@ fn frame(corr: u64, ty: FrameType, body: Value) -> Frame {
     .unwrap()
 }
 
-async fn reply(consumer: &SubcConsumer, corr: u64, body: Value) {
+pub(super) async fn reply(consumer: &SubcConsumer, corr: u64, body: Value) {
     let generation = consumer.shared.lock_inner().generation;
     assert!(
         dispatch_frame(
@@ -269,54 +269,103 @@ async fn reader_skew_close_reason_declaration_is_gated_on_each_connection_and_ev
     }
 }
 
+/// The next frame, which must be a request for `op`, and its body.
+async fn expect_op(wire: &mut mpsc::Receiver<WriteCommand>, op: &str) -> (Frame, Value) {
+    let request = tokio::time::timeout(CAPABILITY_PROBE_TIMEOUT * 2, wire.recv())
+        .await
+        .unwrap_or_else(|_| panic!("the client did not send {op}"))
+        .unwrap()
+        .frame;
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["op"], op);
+    (request, body)
+}
+
 #[tokio::test(start_paused = true)]
-async fn reader_skew_failed_describe_is_cached_and_never_costs_a_route() {
-    for failure in ["refused", "malformed", "timeout"] {
+async fn reader_skew_refused_or_malformed_describe_is_cached_and_never_costs_a_route() {
+    for failure in ["refused", "malformed"] {
         let (consumer, mut wire) = fixture();
-        for id in 1..=2 {
+        for id in 1..=3 {
             let started = Instant::now();
             let call = open(Arc::clone(&consumer), id, id == 2);
             if id == 1 {
-                let request = wire.recv().await.unwrap().frame;
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&request.body).unwrap()["op"],
-                    "server.describe"
-                );
-                match failure {
-                    "refused" => {
-                        dispatch_frame(
-                            &consumer.shared,
-                            1,
-                            frame(
-                                request.header.corr,
-                                FrameType::Error,
-                                json!({"code":"unknown_op", "message":"old daemon"}),
-                            ),
-                        )
-                        .await;
-                    }
-                    "malformed" => {
-                        reply(
-                            &consumer,
+                let (request, _) = expect_op(&mut wire, "server.describe").await;
+                if failure == "refused" {
+                    dispatch_frame(
+                        &consumer.shared,
+                        1,
+                        frame(
                             request.header.corr,
-                            json!({"op":"server.describe"}),
-                        )
-                        .await
-                    }
-                    _ => tokio::time::advance(CAPABILITY_PROBE_TIMEOUT).await,
+                            FrameType::Error,
+                            json!({"code":"unknown_op", "message":"old daemon"}),
+                        ),
+                    )
+                    .await;
+                } else {
+                    reply(
+                        &consumer,
+                        request.header.corr,
+                        json!({"op":"server.describe"}),
+                    )
+                    .await;
                 }
             }
-            let request = wire.recv().await.unwrap().frame;
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(body["op"], "route.open");
+            let (request, body) = expect_op(&mut wire, "route.open").await;
             assert!(body.get("accepts_close_reasons").is_none());
             accept(&consumer, &request, id as u16, None).await;
             call.await.unwrap().unwrap();
-            assert!(
-                started.elapsed() <= Duration::from_secs(2),
-                "probe must preserve the route's remaining budget"
-            );
+            assert_eq!(started.elapsed(), Duration::ZERO, "{failure}");
+            // Unlike silence, an unusable answer is not asked for again later.
+            tokio::time::advance(UNANSWERED_DESCRIPTION_PAUSE).await;
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reader_skew_unanswered_describe_is_asked_again_only_after_a_pause() {
+    let (consumer, mut wire) = fixture();
+    // What each open finds: the wait it pays and whether it declares close
+    // reasons. Both an ordinary and an admitted open follow the same rule.
+    let almost = UNANSWERED_DESCRIPTION_PAUSE - Duration::from_millis(1);
+    for (id, (idle, asks, answered)) in [
+        (Duration::ZERO, true, false),
+        (Duration::ZERO, false, false),
+        (almost, false, false),
+        (Duration::from_millis(1), true, false),
+        (almost, false, false),
+        (Duration::from_millis(1), true, true),
+        (UNANSWERED_DESCRIPTION_PAUSE, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tokio::time::advance(idle).await;
+        let started = Instant::now();
+        let call = open(Arc::clone(&consumer), id, id % 2 == 1);
+        if asks && answered {
+            describe(
+                &consumer,
+                &mut wire,
+                json!([ROUTE_CLOSE_REASONS_CAPABILITY]),
+            )
+            .await;
+        } else if asks {
+            expect_op(&mut wire, "server.describe").await;
+        }
+        let (request, body) = expect_op(&mut wire, "route.open").await;
+        assert_eq!(
+            body.get("accepts_close_reasons").is_some(),
+            answered,
+            "open {id}"
+        );
+        accept(&consumer, &request, id as u16 + 1, None).await;
+        call.await.unwrap().unwrap();
+        let expected = if asks && !answered {
+            CAPABILITY_PROBE_TIMEOUT
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(started.elapsed(), expected, "open {id}");
     }
 }
 

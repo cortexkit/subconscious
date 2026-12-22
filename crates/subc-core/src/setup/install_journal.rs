@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -690,6 +691,14 @@ impl Journal {
         {
             return self.commit(backend);
         }
+        // Check before quiescing: a module stopped by this recovery must not
+        // be mistaken for one that was already switched off.
+        let left_stopped: BTreeSet<_> = self
+            .state
+            .steps
+            .iter()
+            .filter_map(|step| backend.module_stop_to_preserve(step))
+            .collect();
         let mut phase = self.state.undo.or(Some(Undo::Quiesce));
         while let Some(current) = phase {
             if self.state.undo != Some(current) {
@@ -734,7 +743,9 @@ impl Journal {
                             .any(|earlier| step.same_target(earlier)),
                         Undo::Restore => false,
                     };
-                if !activation_handled_elsewhere {
+                let keep_stopped = matches!(&step.action, Action::Activation { module: Some(module), .. }
+                    if left_stopped.contains(module));
+                if !activation_handled_elsewhere && !keep_stopped {
                     backend.undo(self.id(), current, step)?;
                 }
                 self.append(Record::Undone {
@@ -747,6 +758,9 @@ impl Journal {
         self.append(Record::Close {
             outcome: Outcome::Undone,
         })?;
+        for module in left_stopped {
+            super::messages::notice(format!("{module} was left stopped."));
+        }
         self.discard(backend, Outcome::Undone).map_err(String::from)
     }
 
@@ -847,8 +861,10 @@ impl Journal {
                 )?);
             }
         }
+        let mut recording_update = false;
         if let Some(id) = self.state.id.as_deref() {
             crate::window::upgrade_recording::record(|recording| {
+                recording_update = true;
                 recording.complete_transaction(
                     id,
                     outcome == Outcome::Committed,
@@ -856,6 +872,15 @@ impl Journal {
                 )
             })
             .map_err(|error| CleanupRefusal::at(&self.path, error))?;
+        }
+        // Upgrade undo needs the original parent in order to restore a removed file.
+        if !recording_update || outcome == Outcome::Undone {
+            let root = self.path.parent().expect("journal is beside the manifest");
+            for step in &self.state.steps {
+                if matches!(step.action, Action::File(_)) {
+                    super::release_notices::prune_for_path(root, &step.target);
+                }
+            }
         }
         if !busy.is_empty() {
             let path = self.path.clone();
@@ -920,6 +945,10 @@ impl Journal {
 }
 
 pub(super) trait Recovery {
+    fn module_stop_to_preserve(&mut self, _step: &Step) -> Option<String> {
+        None
+    }
+
     fn is_applied(&mut self, step: &Step) -> Result<bool, String>;
     fn is_applied_with_mark(&mut self, step: &Step, _done: bool) -> Result<bool, String> {
         self.is_applied(step)

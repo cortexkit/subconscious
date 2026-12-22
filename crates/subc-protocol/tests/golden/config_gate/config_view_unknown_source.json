@@ -1,0 +1,1 @@
+{"generation":3,"effective":{"limit":10,"mode":"shared"},"sources":{"/limit":"user","/mode":"future_site"},"layers":[{"module_id":"sample","layer":"future_site","path":"/config/site.jsonc"}],"status":"active"}

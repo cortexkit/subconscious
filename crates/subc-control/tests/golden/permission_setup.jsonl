@@ -1,0 +1,12 @@
+{"op":"permission.setup_show","feature":"computer-use","permissions":["accessibility","screen-recording"]}
+{"op":"permission.setup_show","request_id":"r1","remaining_ms":300000}
+{"op":"permission.setup_withdraw","request_id":"r1"}
+{"op":"permission.setup_withdraw"}
+{"op":"permission.setup_watch"}
+{"op":"permission.setup_watch","requests":[{"request_id":"r1","module_id":"cerebellum","target":{"incarnation":"d1","spawn":7},"feature":"computer-use","permissions":["accessibility","screen-recording"],"remaining_ms":298000}]}
+{"op":"permission.setup_inventory"}
+{"op":"permission.setup_inventory","modules":[{"module_id":"cerebellum","target":{"incarnation":"d1","spawn":7},"rows":[{"feature":"mail","permission":"full-disk-access","program":"ck-cerebellum-fda","install_id":null}]}]}
+{"op":"permission.setup_resolve","module_id":"cerebellum","target":{"incarnation":"d1","spawn":7},"feature":"mail","permission":"full-disk-access","install_id":"i1"}
+{"op":"permission.setup_resolve","install_id":"i1","program":"ck-cerebellum-fda","path":"/example/bin/ck-cerebellum-fda","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","device":12,"inode":345,"mtime_sec":1797760000,"mtime_nsec":123456789,"ctime_sec":1797760000,"ctime_nsec":345678901}
+{"method":"permission.status","params":{"rows":[{"feature":"computer-use","permission":"accessibility"}]}}
+{"result":{"rows":[{"feature":"computer-use","permission":"accessibility","state":"granted","relaunch_required":false}]}}

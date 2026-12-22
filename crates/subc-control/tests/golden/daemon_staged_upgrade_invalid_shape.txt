@@ -1,0 +1,13 @@
+array prepare ["daemon.prepare_upgrade","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+array commit ["daemon.commit_upgrade","00112233445566778899aabbccddeeff","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+array approval ["approved","00112233445566778899aabbccddeeff","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",300000000042]
+array receipt ["exec_started","00112233445566778899aabbccddeeff",["worker"],["runner"],7,3,false,2,1,{"core_version":"0.99.0","build_git_sha":null}]
+array receipt {"outcome":"exec_started","attempt_id":"00112233445566778899aabbccddeeff","carried":["worker"],"restarting":["runner"],"refusals_tracked":7,"refusals_unconfirmed":3,"settled_in_time":false,"unacknowledged_connections":2,"unacknowledged_tasks":1,"expected":["0.99.0",null]}
+tag prepare {"op":{"daemon.prepare_upgrade":null},"executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+tag commit {"op":{"daemon.commit_upgrade":null},"attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+tag approval {"outcome":{"approved":null},"attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":300000000042}
+tag receipt {"outcome":{"exec_started":null},"attempt_id":"00112233445566778899aabbccddeeff","carried":["worker"],"restarting":["runner"],"refusals_tracked":7,"refusals_unconfirmed":3,"settled_in_time":false,"unacknowledged_connections":2,"unacknowledged_tasks":1,"expected":{"core_version":"0.99.0","build_git_sha":null}}
+duplicate prepare {"op":"daemon.prepare_upgrade","op":"daemon.prepare_upgrade","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+duplicate commit {"op":"daemon.commit_upgrade","attempt_id":"00112233445566778899aabbccddeeff","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+duplicate approval {"outcome":"approved","outcome":"approved","attempt_id":"00112233445566778899aabbccddeeff","executable_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_monotonic_ns":300000000042}
+duplicate receipt {"outcome":"exec_started","attempt_id":"00112233445566778899aabbccddeeff","carried":["worker"],"restarting":["runner"],"refusals_tracked":7,"refusals_unconfirmed":3,"settled_in_time":false,"unacknowledged_connections":2,"unacknowledged_tasks":1,"expected":{"core_version":"0.99.0","build_git_sha":null,"build_git_sha":null}}

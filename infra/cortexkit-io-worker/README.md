@@ -76,3 +76,22 @@ Daily rebuild at `0 4 * * *` (04:00 UTC), in addition to the webhook and
 `POST /releases/v1/reingest` (`Authorization: Bearer <ADMIN_TOKEN>`). All three
 sources queue the same single-flight coordinator; reingest starts immediately,
 while webhook and cron requests use a 30-second debounce.
+
+## Release index health
+
+`GET /releases/v1/health` is public and read-only. It returns JSON cached for up
+to 60 seconds. `HEAD` returns the same status and headers without a body.
+
+- `generated_at`: UTC timestamp of the last index publication confirmed by the
+  coordinator, or `null` if none has been confirmed since health tracking began.
+- `last_attempt_at` and `last_result`: start time in UTC and result (`ok` or
+  `failed`) of the latest completed rebuild. Both are `null` before any attempt
+  finishes; an in-progress rebuild does not replace the previous result.
+- `code`: present only when `last_result` is `failed`; one of `signing_failed`,
+  `storage_failed`, or `other`. No raw error details are published.
+- `stale`: `true` if `generated_at` is unknown or more than 25 hours old: the
+  daily rebuild interval plus an hour for a late rebuild.
+
+A refused component or asset does not by itself fail the index rebuild and is
+not shown here. Use the authenticated `/releases/v1/status` and
+`/releases/v1/refusals.json` routes for diagnostics.

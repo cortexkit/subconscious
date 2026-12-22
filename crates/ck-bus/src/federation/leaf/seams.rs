@@ -31,6 +31,10 @@ pub trait PeerIssuer: Send + Sync {
         hub_fingerprint: &str,
         leaf_nkey: &str,
     ) -> Result<String, String>;
+    /// `leaf_grant_digest` from `ckbus.hub_status` on the same module: the digest of the
+    /// grant the hub would issue this computer now, or `None` from a hub whose ck-bus
+    /// does not report it.
+    async fn hub_leaf_grant_digest(&self, hub_fingerprint: &str) -> Result<Option<String>, String>;
 }
 
 /// Where a self hub listens and what it presents.
@@ -47,6 +51,8 @@ pub trait LocalHub: Send + Sync {
     async fn identity(&self) -> Result<LocalHubIdentity, String>;
     /// Issues this machine's own leaf user JWT, as `hub_leaf_issue` does for a peer.
     async fn issue(&self, leaf_nkey: &str) -> Result<String, String>;
+    /// The digest of the grant `issue` would give now, or `None` while it isn't known.
+    fn leaf_grant_digest(&self) -> Option<String>;
 }
 
 /// A local hub that never answers, for the tests that run a leaf area without the hub
@@ -63,6 +69,10 @@ impl LocalHub for NoLocalHub {
 
     async fn issue(&self, _leaf_nkey: &str) -> Result<String, String> {
         Err(NO_LOCAL_HUB.to_string())
+    }
+
+    fn leaf_grant_digest(&self) -> Option<String> {
+        None
     }
 }
 

@@ -56,6 +56,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn binaries(&self) -> Result<[Binary; 2], String>;
     fn binary_present(&self, path: &Path) -> Result<bool, String>;
     fn versions(&self) -> Result<BTreeMap<String, String>, String>;
+    /// Installed programs for local MCP servers that are missing or changed.
+    fn damaged_programs(&self) -> Result<Vec<setup::DamagedProgram>, String> {
+        Ok(Vec::new())
+    }
     fn manager(&self) -> (Result<Job, String>, MarkerState);
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry>;
     fn process_start_time_ms(&self, pid: u32) -> Option<u64>;
@@ -174,6 +178,10 @@ impl DoctorHost for SystemHost {
             .into_iter()
             .map(|(binary, info)| (binary, info.version))
             .collect())
+    }
+
+    fn damaged_programs(&self) -> Result<Vec<setup::DamagedProgram>, String> {
+        setup::damaged_programs()
     }
 
     fn manager(&self) -> (Result<Job, String>, MarkerState) {

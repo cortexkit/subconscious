@@ -2,8 +2,7 @@ use super::*;
 
 #[cfg(target_os = "macos")]
 pub(super) struct PrivacyExec {
-    pub(super) content_check:
-        Option<tokio::task::JoinHandle<Result<(), crate::config_gate::GateError>>>,
+    content_check: Option<tokio::task::JoinHandle<ContentCheck>>,
     gated: bool,
     pub(super) admission_binding: Option<ProgramBindingPublication>,
     pub(super) reader: tokio::io::unix::AsyncFd<std::io::PipeReader>,
@@ -12,6 +11,7 @@ pub(super) struct PrivacyExec {
     trampoline: Option<subc_os::FileIdentity>,
     pub(super) signature: Option<Arc<subc_os::privacy_identity::SuspendedSignature>>,
     origin: Option<OriginImageCheck>,
+    setup_capture: Option<Arc<SetupCapture>>,
     pub(super) origin_publication: Option<super::running_image::ProofPublication>,
     module_id: String,
     #[cfg(test)]
@@ -23,12 +23,56 @@ pub(super) struct PrivacyExec {
 }
 
 #[cfg(target_os = "macos")]
+type ContentCheck = Result<Option<super::SetupMainImage>, crate::config_gate::GateError>;
+
+#[cfg(target_os = "macos")]
+type OriginCheck = (bool, Option<super::SetupMainImage>);
+
+#[cfg(target_os = "macos")]
+struct SetupCapture {
+    file: std::fs::File,
+    path: PathBuf,
+    image: super::SetupMainImage,
+}
+
+#[cfg(target_os = "macos")]
+impl SetupCapture {
+    fn new(binding: &SpawnProgramBinding) -> Option<Self> {
+        use super::{FileStamp, SetupMainImage};
+        use crate::spawn_authority::CapturedProgram;
+
+        let file = binding._file.try_clone().ok()?;
+        let stamp = FileStamp::read(&file)?;
+        if stamp.identity != binding.identity {
+            return None;
+        }
+        let program =
+            CapturedProgram::read(&binding.path, &binding.resolved, &file, stamp.identity).ok()?;
+        let capture = Self {
+            file,
+            path: binding.resolved.clone(),
+            image: SetupMainImage {
+                stamp,
+                sha256: program.sha256,
+            },
+        };
+        capture.unchanged().then_some(capture)
+    }
+
+    fn unchanged(&self) -> bool {
+        self.image.stamp.unchanged(&self.file)
+            && subc_os::open_regular_nofollow(&self.path)
+                .is_ok_and(|file| self.image.stamp.unchanged(&file))
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(super) struct OriginImageCheck {
     file: Arc<std::fs::File>,
     stamp: super::running_image::FileStamp,
     path: PathBuf,
     path_agreed_at_launch: bool,
-    task: Option<tokio::task::JoinHandle<bool>>,
+    task: Option<tokio::task::JoinHandle<OriginCheck>>,
     #[cfg(test)]
     pub(super) force_failure: bool,
 }
@@ -168,6 +212,14 @@ pub(super) fn privacy_command(
         .map_err(|error| failure(error.to_string()))?;
     let reader =
         tokio::io::unix::AsyncFd::new(reader).map_err(|error| failure(error.to_string()))?;
+    // Reuse the suspended acknowledgement when the launch already requires it.
+    // A missing setup witness never changes how the child is launched or admitted.
+    let setup_capture = (spec.module_id == "cerebellum"
+        && spec.protocol == ModuleProtocol::Subc
+        && spec.script.is_none()
+        && (gated || origin.is_some()))
+    .then(|| SetupCapture::new(binding).map(Arc::new))
+    .flatten();
     let mut command = Command::new(&trampoline);
     command
         .arg(if gated || origin.is_some() {
@@ -189,6 +241,7 @@ pub(super) fn privacy_command(
             trampoline: trampoline_image,
             signature,
             origin,
+            setup_capture,
             origin_publication: None,
             module_id: spec.module_id.clone(),
             #[cfg(test)]
@@ -403,7 +456,7 @@ impl SupervisedChild {
             if matches!(waited, Some(Ok(None))) {
                 self.check_suspended_origin().await;
             } else {
-                self.finish_privacy_exec(None);
+                self.finish_privacy_exec(None, None);
             }
             return;
         }
@@ -517,6 +570,7 @@ impl SupervisedChild {
             let signature = Arc::clone(pending.signature.as_ref().expect("gated signature"));
             let pid = self.pid;
             let gated = pending.gated;
+            let setup_capture = pending.setup_capture.clone();
             self.privacy_exec
                 .as_mut()
                 .expect("pending exec")
@@ -525,7 +579,7 @@ impl SupervisedChild {
                     crate::config_gate::GateError::new("program_refused", error)
                 })?;
                 if !gated {
-                    return Ok(());
+                    return Ok(None);
                 }
                 match (publication, live) {
                     (Some(publication), _) => publication.verify(),
@@ -534,11 +588,14 @@ impl SupervisedChild {
                         "config_delivery_deferred",
                         "live program witness is unavailable",
                     )),
-                }
+                }?;
+                Ok(setup_capture
+                    .filter(|capture| capture.unchanged())
+                    .map(|capture| capture.image))
             }));
             self.finish_privacy_content_check().await;
         } else {
-            self.finish_privacy_exec(cause);
+            self.finish_privacy_exec(cause, None);
         }
     }
 
@@ -574,18 +631,24 @@ impl SupervisedChild {
                 let stamp = origin.stamp;
                 let file = origin.file.clone();
                 let path = origin.path.clone();
+                let setup_capture = pending.setup_capture.clone();
                 origin.task = Some(tokio::task::spawn_blocking(move || {
-                    super::running_image::observe_birth(birth, subc_os::start_time, || {
-                        signature.verify(pid).is_ok()
-                            && stamp.unchanged(&file)
-                            && stamp.path_agrees(&path)
-                    })
+                    let verified =
+                        super::running_image::observe_birth(birth, subc_os::start_time, || {
+                            signature.verify(pid).is_ok()
+                                && stamp.unchanged(&file)
+                                && stamp.path_agrees(&path)
+                        });
+                    let setup = setup_capture
+                        .filter(|capture| verified && capture.unchanged())
+                        .map(|capture| capture.image);
+                    (verified, setup)
                 }));
                 self.finish_origin_check().await;
                 return;
             }
         }
-        self.resume_after_origin_check(false);
+        self.resume_after_origin_check(false, None);
     }
 
     #[cfg(target_os = "macos")]
@@ -596,15 +659,16 @@ impl SupervisedChild {
             .as_mut()
             .and_then(|origin| origin.task.as_mut())
             .expect("origin verification task");
-        let verified = matches!(
-            tokio::time::timeout_at(pending.deadline, task).await,
-            Ok(Ok(true))
-        );
-        self.resume_after_origin_check(verified);
+        let (verified, setup) = tokio::time::timeout_at(pending.deadline, task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        self.resume_after_origin_check(verified, setup);
     }
 
     #[cfg(target_os = "macos")]
-    fn resume_after_origin_check(&mut self, verified: bool) {
+    fn resume_after_origin_check(&mut self, verified: bool, setup: Option<super::SetupMainImage>) {
         let pending = self.privacy_exec.as_mut().expect("pending exec");
         let origin = pending.origin.as_ref().expect("suspended image proof");
         let birth = self
@@ -634,7 +698,7 @@ impl SupervisedChild {
         if let Some(publication) = publication {
             publication.finish(birth.is_some() && resumed && live);
         }
-        self.finish_privacy_exec(None);
+        self.finish_privacy_exec(None, setup.filter(|_| birth.is_some() && resumed && live));
     }
 
     #[cfg(target_os = "macos")]
@@ -647,18 +711,25 @@ impl SupervisedChild {
             .as_mut()
             .expect("pending content check")
             .await;
-        let cause = match result {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(format!("{}: {}", error.code, error.detail)),
-            Err(error) => Some(format!(
-                "config_delivery_deferred: content check stopped: {error}"
-            )),
+        let (cause, setup) = match result {
+            Ok(Ok(setup)) => (None, setup),
+            Ok(Err(error)) => (Some(format!("{}: {}", error.code, error.detail)), None),
+            Err(error) => (
+                Some(format!(
+                    "config_delivery_deferred: content check stopped: {error}"
+                )),
+                None,
+            ),
         };
-        self.finish_privacy_exec(cause);
+        self.finish_privacy_exec(cause, setup);
     }
 
     #[cfg(target_os = "macos")]
-    fn finish_privacy_exec(&mut self, mut cause: Option<String>) {
+    fn finish_privacy_exec(
+        &mut self,
+        mut cause: Option<String>,
+        setup: Option<super::SetupMainImage>,
+    ) {
         let mut pending = self.privacy_exec.take().expect("pending exec");
         if let Some(publication) = pending.origin_publication.take() {
             publication.finish(false);
@@ -693,6 +764,9 @@ impl SupervisedChild {
                 binding.reject();
             }
         } else if let Some(spawn) = &self.registration_spawn {
+            if let Some(image) = setup {
+                spawn.authority.record_setup_image(image);
+            }
             spawn.ready();
         }
         // Exec confirmation describes launch success, not roster retirement.

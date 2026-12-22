@@ -9,8 +9,9 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 import { bytesToHex } from "../src/hex";
 import type { Env } from "../src/env";
-import type { RebuildResult } from "../src/rebuild";
+import { rebuild, type LastRebuild, type RebuildResult } from "../src/rebuild";
 import worker from "../src/worker";
+import { fakeGitHub } from "./fake-github";
 import { TEST_ADMIN_TOKEN, TEST_WEBHOOK_SECRET } from "./keys";
 
 interface RebuildProbe {
@@ -21,7 +22,7 @@ interface RebuildProbe {
 
 type TestableCoordinator = {
   request(reason: string, immediate?: boolean): Promise<void>;
-  rebuildExecutor: (env: Env) => Promise<RebuildResult>;
+  rebuildExecutor: (env: Env, onPublished: (generatedAtMs: number) => void) => Promise<RebuildResult>;
   probe: RebuildProbe;
 };
 
@@ -171,5 +172,138 @@ describe("RebuildCoordinator", () => {
     expect(alarmAt!).toBeLessThan(Date.now() + 2_000);
     expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
     expect(await probe()).toEqual({ calls: 1, inFlight: 0, maxInFlight: 1 });
+  });
+});
+
+const HEALTH_URL = "https://cortexkit.io/releases/v1/health";
+
+function health(method = "GET") {
+  return worker.fetch(new Request(HEALTH_URL, { method }), testEnv());
+}
+
+async function seedLastRebuild(record: LastRebuild & { health?: { index_generated_at_ms: number } }) {
+  await runInDurableObject(coordinatorStub(), (_instance, state) => state.storage.put("last_rebuild", record));
+}
+
+async function adminStatus() {
+  return worker.fetch(new Request("https://cortexkit.io/releases/v1/status", {
+    headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
+  }), testEnv());
+}
+
+describe("release health", () => {
+  beforeEach(async () => {
+    await reset();
+  });
+
+  it("reports the confirmed publication and completed rebuild without credentials", async () => {
+    const stub = coordinatorStub();
+    await runInDurableObject(stub, (instance) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      coordinator.rebuildExecutor = (env, onPublished) => rebuild(env, fakeGitHub({
+        repos: {}, blobs: {}, capture: { apiAuth: [] },
+      }), onPublished);
+      return coordinator.request("test", true);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const index = await worker.fetch(new Request("https://cortexkit.io/releases/v1/index.json"), testEnv());
+    expect(index.status).toBe(200);
+    const { generated_at_ms } = await index.json<{ generated_at_ms: number }>();
+    const { last_rebuild } = await (await adminStatus()).json<{ last_rebuild: LastRebuild }>();
+    expect(Object.keys(last_rebuild).sort()).toEqual(["finished_at_ms", "outcome", "refusal_count", "started_at_ms"]);
+
+    const response = await health();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(response.headers.has("access-control-allow-origin")).toBe(false);
+    expect(await response.json()).toEqual({
+      generated_at: new Date(generated_at_ms).toISOString(),
+      last_attempt_at: new Date(last_rebuild.started_at_ms).toISOString(),
+      last_result: "ok",
+      stale: false,
+    });
+  });
+
+  it.each([
+    ["index_sign_failed", "signing_failed"],
+    ["index_sign_verify_failed", "signing_failed"],
+    ["index_read_your_write_failed", "storage_failed"],
+  ])("maps stored error %s to %s", async (error, code) => {
+    const generatedAt = Date.now() - 3_000;
+    const startedAt = generatedAt + 1_000;
+    await seedLastRebuild({
+      started_at_ms: startedAt, finished_at_ms: startedAt + 100, outcome: "failed", refusal_count: 0, error,
+      health: { index_generated_at_ms: generatedAt },
+    });
+
+    expect(await (await health()).json()).toEqual({
+      generated_at: new Date(generatedAt).toISOString(),
+      last_attempt_at: new Date(startedAt).toISOString(),
+      last_result: "failed",
+      code,
+      stale: false,
+    });
+  });
+
+  it("never exposes the secret or repository in an unfamiliar stored error", async () => {
+    const fakeSecret = "github_pat_TEST_DO_NOT_EXPOSE";
+    const repository = "example-org/private-release-fixture";
+    const error = `index_sign_failed: ${fakeSecret} could not access ${repository}`;
+    const startedAt = Date.now() - 1_000;
+    await seedLastRebuild({
+      started_at_ms: startedAt, finished_at_ms: startedAt + 100, outcome: "failed", refusal_count: 0, error,
+    });
+
+    const response = await health();
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).not.toContain(fakeSecret);
+    expect(body).not.toContain(repository);
+    expect(JSON.parse(body)).toEqual({
+      generated_at: null,
+      last_attempt_at: new Date(startedAt).toISOString(),
+      last_result: "failed",
+      code: "other",
+      stale: true,
+    });
+    expect(await (await adminStatus()).json()).toMatchObject({ last_rebuild: { error } });
+  });
+
+  it.each([[24.5, false], [25.5, true]])("reports an index aged %s hours as stale=%s", async (hours, stale) => {
+    const now = Date.now();
+    await seedLastRebuild({
+      started_at_ms: now - 2_000, finished_at_ms: now - 1_000, outcome: "ok", refusal_count: 0,
+      health: { index_generated_at_ms: now - hours * 60 * 60 * 1_000 },
+    });
+    expect(await (await health()).json()).toMatchObject({ last_result: "ok", stale });
+  });
+
+  it("reports no publication or attempt before the first rebuild", async () => {
+    const response = await health();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      generated_at: null,
+      last_attempt_at: null,
+      last_result: null,
+      stale: true,
+    });
+  });
+
+  it("returns the same status and headers for HEAD as for GET, with no body", async () => {
+    const get = await health();
+    const head = await health("HEAD");
+    expect(head.status).toBe(get.status);
+    expect(head.headers.get("content-type")).toBe(get.headers.get("content-type"));
+    expect(head.headers.get("cache-control")).toBe(get.headers.get("cache-control"));
+    expect(await head.text()).toBe("");
+  });
+
+  it.each(["POST", "OPTIONS"])("rejects %s without contacting the coordinator", async (method) => {
+    const response = await worker.fetch(new Request(HEALTH_URL, { method }), {} as Env);
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET, HEAD");
+    expect(await response.json()).toEqual({ error: "method_not_allowed" });
   });
 });

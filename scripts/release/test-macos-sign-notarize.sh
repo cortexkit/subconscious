@@ -25,7 +25,7 @@ finish() {
 trap finish EXIT
 
 mkdir -p "$FIXTURE_DIR/bin" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
-for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu; do
+for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
   # Signing smoke-runs a copied binary with --version before checking identities.
   cat > "$FIXTURE_DIR/source/$binary" <<EOF
 #!/bin/sh
@@ -209,8 +209,8 @@ unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-menu-darwin-arm64.zip" | grep -Fx 'Cor
 (
   cd "$FIXTURE_DIR/sign-only-dist"
   sidecars=(./*.sha256)
-  [[ "${#sidecars[@]}" -eq 9 ]]
-  shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly nine sidecars checked above
+  [[ "${#sidecars[@]}" -eq 11 ]]
+  shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly eleven sidecars checked above
 )
 rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
 
@@ -235,12 +235,12 @@ for binary in ck-subc ck-menu; do
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive.sha256")
 done
 unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
-for binary in ck-nats-server ck-nats-engine ck-bus; do
+for binary in ck-nats-server ck-nats-engine ck-bus ck-mcp-stdio-adapter ck-sandbox-launch; do
   grep -Fq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/$binary" "$FIXTURE_DIR/codesign.log"
   grep -Fq "notarytool submit $FIXTURE_DIR/dist/$binary-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"
   [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary" ]]
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
-printf 'signing fixtures passed (10 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus)\n'
+printf 'signing fixtures passed (12 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus, local MCP adapter, sandbox launcher)\n'
 bash "$SCRIPT_DIR/test-macos-daemon-bundle.sh"
 finished=1

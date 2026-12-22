@@ -249,18 +249,32 @@ pub(super) fn plan_backup_at(
     let platform = super::components::host_alpha_target();
     for found in discovered {
         let target = found.target;
-        let replaced = plan.operations.iter().any(|operation| matches!(operation, UpgradeOperation::ReplaceDestination { target: candidate } if *candidate == target));
+        let replaced = plan.operations.iter().any(|operation| match operation {
+            UpgradeOperation::ReplaceDestination { target: candidate } => *candidate == target,
+            UpgradeOperation::InstallLocalMcp { .. } => target.is_local_mcp(),
+            _ => false,
+        });
         let available = check && plan.outcomes.iter().any(|outcome| matches!(outcome, PlanOutcome::UpgradeAvailable { target: candidate, .. } if *candidate == target));
         if !replaced && !available {
             continue;
         }
         backup.names.insert(target.component.to_string());
         backup.plan_binary(found, platform)?;
+        backup.file(
+            super::release_notices::path(&backup.root, target.component, target.label())?,
+            false,
+            false,
+        );
         #[cfg(target_os = "linux")]
         if target.component == super::model::Component::AlfonsoDesktop {
             for path in super::desktop::helper_paths(&found.destination) {
                 backup.file(path, false, true);
             }
+        }
+        if target.is_local_mcp() {
+            // The adapter keeps no stores, and its settings entry may be added.
+            backup.file(config.clone(), false, false);
+            continue;
         }
         if target.is_self_replacing() {
             backup.file(super::ckni::link_path(&found.destination), false, false);
@@ -308,6 +322,15 @@ pub(super) fn plan_backup_at(
             UpgradeOperation::RefreshPlexusCatalog { .. } => {
                 backup.names.insert("Plexus".into());
                 backup.file(super::plexus_catalog::path(&backup.root), true, false);
+                backup.file(
+                    super::release_notices::path(
+                        &backup.root,
+                        super::model::Component::Plexus,
+                        super::plexus_catalog::ASSET,
+                    )?,
+                    false,
+                    false,
+                );
             }
             UpgradeOperation::RestartDaemonViaServiceManager { .. } => {
                 let platform = super::runtime::RuntimePlatform::current();
@@ -366,7 +389,12 @@ impl UpgradeBackupPlan {
         self.files
             .get_mut(&found.destination)
             .expect("planned binary")
-            .module = found.target.component.module_id().map(str::to_owned);
+            .module = if found.target.is_local_mcp() {
+            found.target.module_id()
+        } else {
+            found.target.component.module_id()
+        }
+        .map(str::to_owned);
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add opt-in loopback-only dialing and deadlines for connecting, opening routes, and unary calls in `SubcClient`. A timeout closes the connection; call timeouts distinguish a request that was not sent from one whose outcome is unknown.
 - Add `SecureEnclaveP256Signer.sign(_:keyData:context:)`, which signs with a caller-owned `LAContext` so the app can call `invalidate()` to dismiss an open Face ID or Touch ID prompt when the request it answers expires. The caller sets `localizedReason` to fixed app text (an empty reason is refused); reuse of an earlier authentication stays off, and the context is left for the caller to invalidate. The existing `sign(_:keyData:reason:)` is unchanged.
 - Add `appliedCatalog()` and an opt-in `requireCatalog` stamp on tracked management calls. A stale stamp refuses the request before writing, without running the app's pre-send check; a mutation refused at its first write attempt retains `fed_catalog_changed` as a not-sent outcome.
 - Show the first 12 hexadecimal digits of the target key when a registry name is unsafe to display in a pairing batch.

@@ -29,7 +29,7 @@ use super::{
     cert::{certificate_public_key, self_issued_certificate, spki_sha256_hex},
     conf::{url_port, with_current_paths, HubConf, HUB_ADMIN_PORT, HUB_LEAF_PORT},
     devices::{machine_id_for, parse_devices, Devices},
-    grant::leaf_permissions,
+    grant::{leaf_grant_digest, leaf_permissions},
     issue_code,
     jwt::{
         as_account_key, hub_account_claims, new_account_identity, operator_claims, sign_claims,
@@ -1137,6 +1137,19 @@ impl HubArea {
         self.issue_for(fingerprint, &box_id, leaf_nkey).await
     }
 
+    /// The digest of the leaf grant this build gives `fingerprint`, or `None` when this
+    /// computer serves no hub or has issued that computer nothing. It reads only the
+    /// record, so asking costs no vault signature and no hub request.
+    pub fn leaf_grant_digest(&self, fingerprint: &str) -> Option<String> {
+        let inner = self.inner();
+        inner.serving_fingerprint(Instant::now())?;
+        let record = inner.record.as_ref()?;
+        let issued = record.issued.get(fingerprint)?;
+        let hub = HubName::from_key_pin(&record.spki_sha256).ok()?;
+        let machine = BoxId::parse(&issued.box_id).ok()?;
+        Some(leaf_grant_digest(&machine, &hub, &issued.draining))
+    }
+
     fn ready_to_issue(&self) -> Result<(), Refusal> {
         let inner = self.inner();
         if inner.serving_fingerprint(Instant::now()).is_none() {
@@ -1194,8 +1207,8 @@ impl HubArea {
             )
             .await
             .map_err(|error| Refusal::new(issue_code::HUB_UNAVAILABLE, error))?;
-        let (publish, subscribe) =
-            leaf_permissions(&machine, &hub, &draining.remove(box_id).unwrap_or_default());
+        let draining = draining.remove(box_id).unwrap_or_default();
+        let (publish, subscribe) = leaf_permissions(&machine, &hub, &draining);
         // A key revoked at second `t` refuses every JWT issued at or before `t`, so a
         // re-paired computer's new JWT must be issued after its old cutoff.
         let now = unix_secs();
@@ -1255,6 +1268,7 @@ impl HubArea {
             leaf_nkey: leaf_nkey.to_string(),
             issued_at,
             previous_keys,
+            draining,
         };
         if previous != Some(&entry) {
             record.removed.remove(fingerprint);
@@ -1316,6 +1330,10 @@ impl LocalHub for HubArea {
         self.issue_for(&fingerprint, &box_id, leaf_nkey)
             .await
             .map_err(describe)
+    }
+
+    fn leaf_grant_digest(&self) -> Option<String> {
+        HubArea::leaf_grant_digest(self, &self.self_fingerprint()?)
     }
 }
 

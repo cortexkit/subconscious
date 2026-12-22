@@ -90,7 +90,8 @@ pub(super) fn gated_owner(
     std::fs::write(&daemon_path, serde_json::to_vec(&serde_json::json!({
         "version":1, "modules":{spec.module_id.clone():{
             "program":spec.program, "args":spec.args, "env":spec.env.iter().cloned().collect::<std::collections::BTreeMap<_,_>>(),
-            "protocol":"none", "carry_containment":spec.carry_containment
+            "protocol":spec.protocol, "registration_channel":spec.protocol == ModuleProtocol::Subc,
+            "carry_containment":spec.carry_containment
         }}
     })).unwrap()).unwrap();
     let owner = Arc::new(RuntimeOwner::new(

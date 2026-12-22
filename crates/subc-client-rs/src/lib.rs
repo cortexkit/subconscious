@@ -19,9 +19,12 @@ pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
 mod operator_app;
 mod operator_review;
+mod permission_setup;
+pub use permission_setup::*;
 #[cfg(test)]
 mod operator_review_test_support;
 mod presence_review;
+pub use consumer::PermissionSetupSubscription;
 pub use consumer::{
     OperatorReviewAnswerOutcome, OperatorReviewDecision, OperatorReviewEndReason,
     OperatorReviewSubscription, ReviewWatchEvent, VerifiedOperatorReview,
@@ -46,8 +49,8 @@ pub use consumer::{
     ConfigStatus, ConfigSubscription, ConfigThrough, ConfigWatchEvent, ConnectionFacts,
     ConnectionState, ConsumerCapabilityError, ConsumerError, ConsumerOptions, ControlPush,
     CorrelationId, Digest, HealthProbeResponse, NotSentCause, OutcomeUnknownCause,
-    PendingCallReply, PendingReply, PushEvent, RequestBody, RequestReservation, RetryBackoff,
-    ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
+    PendingCallReply, PendingReply, PushEvent, ReconnectError, RequestBody, RequestReservation,
+    RetryBackoff, ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
     ReverseRequestRegistry, RouteCloseDisposition, RouteCloseReason, RouteEndReason,
     RouteOpenTarget, RouteOpenTargetKind, RoutePollResult, RouteTargetPin, SafetyLevel,
     ScopeBindProofRefusal, ScopeSelector, ServerDescription, SpawnStreamError, SpawnSubscription,
@@ -715,6 +718,7 @@ struct ModuleHandleState {
     pending_config_calls: HashMap<u64, oneshot::Sender<Frame>>,
     pending_agent_commands: HashMap<u64, oneshot::Sender<Frame>>,
     pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
+    pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
     current_provides: Option<Vec<ProviderRole>>,
     catalog_changes: VecDeque<CatalogChange>,
     upgrade: live_upgrade::UpgradeState,
@@ -852,6 +856,7 @@ impl ModuleHandleShared {
                 pending_config_calls: HashMap::new(),
                 pending_agent_commands: HashMap::new(),
                 pending_drain_ready: HashMap::new(),
+                pending_permission_setup: HashMap::new(),
                 current_provides: None,
                 catalog_changes: VecDeque::new(),
                 upgrade: live_upgrade::UpgradeState::default(),
@@ -1623,6 +1628,14 @@ impl ModuleHandle {
         };
         if let Some(reply) = shared
             .lock_inner()
+            .pending_permission_setup
+            .remove(&frame.header.corr)
+        {
+            let _ = reply.send(frame);
+            return true;
+        }
+        if let Some(reply) = shared
+            .lock_inner()
             .pending_drain_ready
             .remove(&frame.header.corr)
         {
@@ -1862,6 +1875,7 @@ impl ModuleHandleShared {
             inner.pending_activity_records.clear();
             inner.pending_scope_served_by.clear();
             inner.pending_drain_ready.clear();
+            inner.pending_permission_setup.clear();
             inner.pending_config_calls.clear();
             inner.pending_agent_commands.clear();
             inner.pending_claim_calls.clear();

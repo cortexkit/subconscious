@@ -24,9 +24,10 @@
 //! `app.open` is not itself a privileged operation. The launch's test-build
 //! presence check is independent of the daemon's privileged-operation mode.
 
+use std::path::PathBuf;
+#[cfg(any(windows, target_os = "linux", test))]
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex, MutexGuard,
@@ -51,6 +52,7 @@ use crate::{
 };
 
 /// One live-or-recently-live launch slot. At most one entry per app exists.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) struct LaunchEntry {
     incarnation: u64,
     pid: u32,
@@ -60,25 +62,27 @@ pub(crate) struct LaunchEntry {
 
 /// Release launch and mark delivery use the platform's switches. For a test
 /// build, the person's explicit approval is the switch, and remains revocable.
+#[cfg(any(windows, target_os = "linux", test))]
 enum LaunchTrust {
     Release,
     #[cfg(any(windows, target_os = "linux"))]
     Test(Candidate),
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 impl LaunchTrust {
+    #[cfg(any(windows, target_os = "linux"))]
     fn is_test(&self) -> bool {
         match self {
             Self::Release => false,
-            #[cfg(any(windows, target_os = "linux"))]
             Self::Test(_) => true,
         }
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn is_current(&self) -> bool {
         match self {
             Self::Release => true,
-            #[cfg(any(windows, target_os = "linux"))]
             Self::Test(candidate) => candidate.approval.is_current(),
         }
     }
@@ -106,8 +110,9 @@ impl LaunchTrust {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 enum LaunchProcess {
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg(any(windows, test))]
     Platform {
         start_time: Option<u64>,
         process: subc_os::Process,
@@ -120,6 +125,7 @@ enum LaunchProcess {
     },
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 enum LaunchSlot {
     Live(LaunchEntry),
     #[cfg(target_os = "linux")]
@@ -138,6 +144,7 @@ pub(crate) enum LinuxLaunchPhase {
     Failed,
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 impl LaunchEntry {
     /// Whether the retained handle still reports this exact process alive.
     /// The stored start time must match the current observation, so a pid the
@@ -145,6 +152,7 @@ impl LaunchEntry {
     /// platforms whose handle cannot pin the incarnation by itself.
     fn is_live(&self) -> bool {
         match &self.process {
+            #[cfg(any(windows, test))]
             LaunchProcess::Platform {
                 start_time,
                 process,
@@ -164,12 +172,14 @@ impl LaunchEntry {
     /// drops the handles and reaps what already exited.
     fn reap(self) {
         match self.process {
+            #[cfg(any(windows, test))]
             LaunchProcess::Platform {
                 child: Some(mut child),
                 ..
             } => {
                 let _ = child.try_wait();
             }
+            #[cfg(any(windows, test))]
             LaunchProcess::Platform { child: None, .. } => {}
             #[cfg(target_os = "linux")]
             LaunchProcess::Linux { outcome, .. } => {
@@ -180,32 +190,55 @@ impl LaunchEntry {
 }
 
 /// The pid and incarnation of a live launch entry, for replies and stamps.
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LiveLaunch {
     pub incarnation: u64,
     pub pid: u32,
+    #[cfg(any(windows, target_os = "linux"))]
     pub test_build: bool,
 }
 
 /// One launch table for the daemon, behind one leaf lock. No other lock is
 /// taken while it is held.
 pub(crate) struct LaunchTable {
+    #[cfg(any(windows, target_os = "linux", test))]
     inner: Mutex<HashMap<String, LaunchSlot>>,
+    #[cfg(any(windows, target_os = "linux", test))]
     next_incarnation: AtomicU64,
 }
 
-/// The methods run per platform and in tests: `publish` and friends launch
-/// on Windows and Linux, while other builds only exercise them under test.
-/// (Check builds without test code would otherwise call the idle ones dead.)
-#[allow(dead_code)]
 impl LaunchTable {
     pub fn new() -> Self {
         Self {
+            #[cfg(any(windows, target_os = "linux", test))]
             inner: Mutex::new(HashMap::new()),
+            #[cfg(any(windows, target_os = "linux", test))]
             next_incarnation: AtomicU64::new(1),
         }
     }
 
+    /// Whether `incarnation` is still the live entry for `app`. A later launch
+    /// never makes an earlier incarnation live again.
+    pub fn is_live_incarnation(&self, app: &str, incarnation: u64) -> bool {
+        self.with_live_incarnation(app, incarnation, || ())
+            .is_some()
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", test)))]
+    pub(crate) fn with_live_incarnation<T>(
+        &self,
+        _app: &str,
+        _incarnation: u64,
+        _commit: impl FnOnce() -> T,
+    ) -> Option<T> {
+        // Without a launcher, no incarnation can be live.
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+impl LaunchTable {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, LaunchSlot>> {
         self.inner
             .lock()
@@ -233,6 +266,7 @@ impl LaunchTable {
         Some(LiveLaunch {
             incarnation: entry.incarnation,
             pid: entry.pid,
+            #[cfg(any(windows, target_os = "linux"))]
             test_build: entry.trust.is_test(),
         })
     }
@@ -259,17 +293,20 @@ impl LaunchTable {
 
     /// The incarnation whose entry is live for `pid`: a pipe client is
     /// eligible only when its pid is that of a live launch entry.
+    #[cfg(any(windows, test))]
     pub fn match_live_pid(&self, app: &str, pid: u32) -> Option<u64> {
         self.match_verified_pid(app, pid)
             .map(|launch| launch.incarnation)
     }
 
+    #[cfg(any(windows, test))]
     pub fn match_verified_pid(&self, app: &str, pid: u32) -> Option<LiveLaunch> {
         let mut inner = self.lock();
         let entry = Self::current_live(&mut inner, app)?;
-        (entry.pid == pid && entry.trust.allows_mark()).then(|| LiveLaunch {
+        (entry.pid == pid && entry.trust.allows_mark()).then_some(LiveLaunch {
             incarnation: entry.incarnation,
             pid,
+            #[cfg(any(windows, target_os = "linux"))]
             test_build: entry.trust.is_test(),
         })
     }
@@ -311,13 +348,6 @@ impl LaunchTable {
         })
     }
 
-    /// Whether `incarnation` is still the live entry for `app`. A later entry
-    /// for the same app never revalidates an older stamp.
-    pub fn is_live_incarnation(&self, app: &str, incarnation: u64) -> bool {
-        self.with_live_incarnation(app, incarnation, || ())
-            .is_some()
-    }
-
     /// Keep retirement and replacement excluded until the caller commits its
     /// decision. The caller already holds every other lock it needs.
     pub(crate) fn with_live_incarnation<T>(
@@ -331,6 +361,7 @@ impl LaunchTable {
         (entry.incarnation == incarnation && entry.trust.allows_mark()).then(commit)
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn is_current_test_record(&self, app: &str, incarnation: u64) -> bool {
         let mut inner = self.lock();
         Self::current_live(&mut inner, app)
@@ -395,6 +426,7 @@ impl LaunchTable {
 
     /// Forget the entry without signalling the process: the launched app
     /// survives a daemon or installed-service restart by design.
+    #[cfg(any(target_os = "linux", test))]
     pub fn retire(&self, app: &str) {
         Self::retire_locked(&mut self.lock(), app);
     }
@@ -619,6 +651,7 @@ impl AppOpenRefusal {
 /// What the ordered checks decided, before any verification or process starts.
 pub(crate) enum AppOpenDecision {
     Refuse(AppOpenRefusal),
+    #[cfg(any(windows, target_os = "linux", test))]
     AlreadyRunning {
         pid: u32,
     },
@@ -665,9 +698,12 @@ pub(crate) fn decide_app_open(
             "no compiled app named {app:?} on this platform"
         )));
     }
+    #[cfg(not(any(windows, target_os = "linux", test)))]
+    let _ = table;
+    #[cfg(any(windows, target_os = "linux", test))]
     if let Some(live) = table.live_entry(app) {
+        #[cfg(any(windows, target_os = "linux"))]
         if live.test_build && !table.is_current_test_record(app, live.incarnation) {
-            #[cfg(any(windows, target_os = "linux"))]
             return AppOpenDecision::Refuse(AppOpenRefusal::verification_failed(
                 "not_trusted: the running test build is no longer trusted; quit it before reopening the app",
             ));
@@ -791,6 +827,7 @@ impl ControlHandler {
                     refusal.message,
                 )?]);
             }
+            #[cfg(any(windows, target_os = "linux", test))]
             AppOpenDecision::AlreadyRunning { pid } => {
                 // `already_running` starts nothing and relays nothing: on
                 // Windows it calls the optional attention hook (production
@@ -921,6 +958,7 @@ struct StartedApp {
     presence: Option<LaunchPresence>,
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 impl StartedApp {
     fn new(pid: u32) -> Self {
         Self {
@@ -960,6 +998,7 @@ enum ImageRefusal {
     BelowFloor,
     InstallUnreadable,
     DigestMismatch,
+    #[cfg(any(windows, target_os = "linux"))]
     TooLarge,
     #[cfg(windows)]
     CopyFailed,
@@ -986,6 +1025,7 @@ impl ImageRefusal {
             Self::DigestMismatch => {
                 "digest_mismatch: installed app does not match the signed executable digest"
             }
+            #[cfg(any(windows, target_os = "linux"))]
             Self::TooLarge => "too_large: app executable is larger than the 1 GiB launch limit",
             #[cfg(windows)]
             Self::CopyFailed => {

@@ -34,6 +34,7 @@ struct Work {
     fence: Arc<CommitFence>,
     arrival: DeclarationArrival,
     _permit: OwnedSemaphorePermit,
+    _correlation: crate::control::staged_upgrade::ControlWork,
 }
 
 impl Queues {
@@ -157,6 +158,7 @@ impl Queues {
             fence,
             arrival,
             _permit: permit,
+            _correlation: ctx.egress.detached_control_work(corr),
         });
         if let Err(error) = sent {
             queue.losses.mark(&error.into_inner().batch.started);

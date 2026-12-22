@@ -1020,7 +1020,7 @@ async fn run_with_config_inner(
                         image.clone(),
                         binary.core_version.clone(),
                         binary.build_git_sha.clone(),
-                        resume.as_ref().map(resume::Resume::verified_digest),
+                        resume.as_ref().map(resume::Resume::measured_digest),
                         &hooks,
                     )
                     .await;

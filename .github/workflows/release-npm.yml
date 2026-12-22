@@ -12,8 +12,6 @@ name: Release npm
 # which matches `*-v*` and would fail on a non-existent crate of that name.
 on:
   push:
-    branches:
-      - "train/**"
     tags:
       - "subc-client@*"
       - "store@*"

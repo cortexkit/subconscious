@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.32
+
+- Automations can act on every computer. `flow_scope_authority_owners` now has the default `["basal"]`, the automations module. Before, the default was empty and `ck setup` didn't set it, so on a newly installed computer the service refused every automation's rights. An explicit list still replaces the default.
+
 ## 0.68.31
 
 - `catalog.list` says whether the list is complete, in the new member `catalog_complete`. It is `true` when every module in the settings that speaks the service's protocol is listed, and `false` while the service starts, and while settings are read again and modules are added or removed. A program can now tell a module that isn't set up on this computer from one that isn't listed yet. When the value changes, the catalog generation rises and `catalog.watch` reports it.

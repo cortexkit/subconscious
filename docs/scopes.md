@@ -132,7 +132,7 @@ owner may carry `kind`, `parent`, `child_owners`, `carriers`, `expires_at_ms`,
 gated attribute from an unlisted owner is refused per record by name
 (`scope_attribute_not_permitted`). `expires_at_ms` is not gated by either list.
 
-The daemon config key `flow_scope_authority_owners` (default empty) grants a narrower
+The daemon config key `flow_scope_authority_owners` (default `["basal"]`) grants a narrower
 authority. A module may appear in at most one of that list and `scope_authority_owners`;
 config load refuses an overlap with a message naming the module. For a flow-scope owner,
 a record that sets any gated attribute must carry `flow_id` and have kind `head` or

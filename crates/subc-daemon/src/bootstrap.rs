@@ -329,7 +329,7 @@ impl BootstrapConfig {
             storage_config: None,
             admission_facts: AdmissionFactsConfig::default(),
             scope_authority_owners: daemon_config::default_scope_authority_owners(),
-            flow_scope_authority_owners: Vec::new(),
+            flow_scope_authority_owners: daemon_config::default_flow_scope_authority_owners(),
             federated_scope_owner: daemon_config::default_federated_scope_owner(),
             privileged_operator_prompt: daemon_config::PrivilegedOperatorPrompt::default(),
             activity_config: daemon_config::ActivityConfig::default(),
@@ -531,7 +531,7 @@ impl BootstrapConfig {
         let flow_scope_authority_owners = daemon_config
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -637,7 +637,7 @@ impl BootstrapConfig {
         let flow_scope_authority_owners = daemon_config
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -3423,7 +3423,10 @@ mod tests {
             config.scope_authority_owners,
             daemon_config::default_scope_authority_owners()
         );
-        assert!(config.flow_scope_authority_owners.is_empty());
+        assert_eq!(
+            config.flow_scope_authority_owners,
+            daemon_config::default_flow_scope_authority_owners()
+        );
         assert!(config.reserved_capabilities.is_empty());
         assert_eq!(
             config.privileged_operator_prompt,

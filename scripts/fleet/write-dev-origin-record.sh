@@ -2,6 +2,8 @@
 # Usage: write-dev-origin-record.sh <module-id> --repo <owner-checkout> [--staged <program>] [--write]
 # Check a development module's program and preview its record. Only --write
 # installs the record; no form places a program or restarts the module.
+# This command has no verified placement card. Replacing the main record
+# clears any previous development companion proof without writing a new one.
 #
 # Without --staged, the record is for the module's running image: the commit
 # and spawn path come from `ck provenance`, so a record written after a fresh

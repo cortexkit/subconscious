@@ -1,4 +1,4 @@
-use super::{control_error_frame, control_flags, ControlHandler};
+use super::{advertised_ops::SETUP_OPS, control_error_frame, control_flags, ControlHandler};
 use crate::operator_apps::COMPILED_APP;
 use crate::operator_confirm::Outcome;
 use serde::{de::DeserializeOwned, Serialize};
@@ -261,6 +261,13 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
     // Pin the real native reply. Derive the other platforms' lists by changing
     // only the operations those platforms can serve.
     let mut native = hello_ack_ops();
+    // Only macOS serves the permission guide. Its operations follow the client
+    // operations; the lists derived below start without them.
+    if cfg!(target_os = "macos") {
+        let start = super::SUBC_CONTROL_OPS.len();
+        let setup: Vec<_> = native.drain(start..start + SETUP_OPS.len()).collect();
+        assert_eq!(setup, SETUP_OPS);
+    }
     let windows = cfg!(windows).then(|| native.clone());
     if cfg!(windows) {
         native.retain(|op| !LAUNCH_OPS.contains(&op.as_str()));
@@ -296,6 +303,16 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         ops.splice(after_confirm..after_confirm, LAUNCH_OPS.map(str::to_owned));
         ops
     });
+    // The trust operations end the client portion of the list.
+    let after_client_ops = supported
+        .iter()
+        .position(|op| op == TRUST_OPS[TRUST_OPS.len() - 1])
+        .unwrap()
+        + 1;
+    supported.splice(
+        after_client_ops..after_client_ops,
+        SETUP_OPS.iter().map(|op| (*op).to_owned()),
+    );
     samples.pin("hello-ack-subc-ops-macos.json", &supported);
     samples.pin("hello-ack-subc-ops-other.json", &other);
     samples.pin("hello-ack-subc-ops-windows.json", &windows);

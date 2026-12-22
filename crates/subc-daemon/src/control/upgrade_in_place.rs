@@ -556,6 +556,8 @@ impl ControlHandler {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use unix::bounded_output;
 #[cfg(all(
     feature = "test-support",
     any(target_os = "linux", target_os = "macos")
@@ -1812,7 +1814,9 @@ mod unix {
         assert_eq!(file.stream_position().unwrap(), 0, "candidate was read");
     }
 
-    async fn bounded_output(mut command: tokio::process::Command) -> io::Result<Output> {
+    pub(in crate::control) async fn bounded_output(
+        mut command: tokio::process::Command,
+    ) -> io::Result<Output> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

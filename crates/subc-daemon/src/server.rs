@@ -991,6 +991,8 @@ where
         spawn.retire_registration_channel();
     }
     drop(delivery_guard);
+    #[cfg(any(test, target_os = "macos"))]
+    router.close_setup_connection(connection_id);
     // Every in-flight route.open must have FINISHED before `connection` drops,
     // because that drop runs the forwarding cleanup for this id, and cleanup is
     // also where the id's closing mark is lifted. Dropping a JoinSet only
@@ -1863,6 +1865,10 @@ where
     let charge = outbound.charge;
     if let Some(charge) = &charge {
         charge.taken_by_writer();
+    }
+    #[cfg(any(test, target_os = "macos"))]
+    if let Some(turn) = outbound.writer_turn {
+        return turn.write(writer).await;
     }
     let frame = outbound.frame;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2786,6 +2792,7 @@ mod tests {
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
+            writer_turn: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -2846,6 +2853,7 @@ mod tests {
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
+            writer_turn: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -2876,6 +2884,7 @@ mod tests {
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
+            writer_turn: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")

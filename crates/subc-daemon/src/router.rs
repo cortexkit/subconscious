@@ -13,6 +13,10 @@ use subc_protocol::{error_codes, ErrorBody, Flags, FrameType, Priority};
 use tokio::sync::{mpsc, Notify};
 use tracing::{debug, warn};
 
+#[cfg(any(test, target_os = "macos"))]
+#[path = "router/writer_turn.rs"]
+pub(crate) mod writer_turn;
+
 use crate::{
     control::ControlHandler,
     forwarding::{
@@ -38,6 +42,8 @@ pub struct OutboundFrame {
     pub(crate) flushed: Option<tokio::sync::oneshot::Sender<()>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) staged_approval: Option<crate::control::staged_upgrade::delivery::QueuedApproval>,
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) writer_turn: Option<Box<writer_turn::WriterTurn>>,
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -58,6 +64,8 @@ impl OutboundFrame {
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
+            #[cfg(any(test, target_os = "macos"))]
+            writer_turn: None,
             #[cfg(all(
                 feature = "test-support",
                 any(target_os = "linux", target_os = "macos")
@@ -1321,6 +1329,11 @@ impl Router {
 
     pub(crate) fn record_local_connection(&self, connection: ConnectionId) {
         self.control.record_local_connection(connection);
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn close_setup_connection(&self, connection: ConnectionId) {
+        self.control.close_setup_connection(connection);
     }
 
     pub(crate) fn record_route_opener(

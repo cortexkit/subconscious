@@ -3,6 +3,8 @@
 ## 0.68.25
 
 - Add staged in-place upgrades on Linux and macOS: `prepare` asks the operator before anything is replaced, and `commit` uses that approval once, on the connection that received it, after checking the placed program. An expired, revoked or undelivered approval can't be used. Both requests are Direct-only. The one-call upgrade is unchanged.
+- Add the macOS permission guide. A module can ask an attached Alfonso Desktop to help a person give it a macOS permission, and Desktop can watch those requests, list the programs that need a permission and look up the installed copy of one. All five `permission.setup_*` operations are served on macOS only. They accept a need only from a current first-party module and answer only a freshly checked local Alfonso Desktop. The daemon never gives or records a permission itself.
+- An installed program is offered only while the running module, the installed files and their signatures agree with the current release record, or with the development placement record on a development build. Each helper program needs its own record. A program without that proof stays in the list without an installation ID.
 
 ## 0.68.24
 

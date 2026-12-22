@@ -1,9 +1,20 @@
 fn catalog_vector_bytes(body: &[u8]) -> Vec<u8> {
-    let mut bytes = if cfg!(any(target_os = "linux", target_os = "macos")) {
+    let mut bytes = if cfg!(target_os = "linux") {
         body.to_vec()
+    } else if cfg!(target_os = "macos") {
+        // The shared pin records Linux bytes. Only macOS serves the permission
+        // guide, after every other op, so verify and remove just that tail.
+        let tail: String = super::advertised_ops::SETUP_OPS
+            .iter()
+            .map(|op| format!(",\"{op}\""))
+            .collect::<String>()
+            + "]}";
+        let body = std::str::from_utf8(body).unwrap();
+        let common = body.strip_suffix(&tail).expect("permission guide ops");
+        [common.as_bytes(), b"]}"].concat()
     } else {
-        // The shared pin records Linux/macOS bytes. Verify the native reply
-        // omits both staged ops, then restore just that platform difference.
+        // The shared pin records Linux bytes. Verify the native reply omits
+        // both staged ops, then restore just that platform difference.
         const BASE: &str = r#""daemon.upgrade_in_place","activity.record""#;
         const SUPPORTED: &str =
             r#""daemon.upgrade_in_place","daemon.prepare_upgrade","daemon.commit_upgrade","activity.record""#;

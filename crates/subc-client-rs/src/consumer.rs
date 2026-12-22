@@ -99,9 +99,7 @@ use reconnect::ReconnectWaiter;
 #[cfg(test)]
 mod reconnect_request_tests;
 mod route_open;
-use route_open::RouteOpenCapabilities;
-#[cfg(test)]
-use route_open::CAPABILITY_PROBE_TIMEOUT;
+use route_open::{RouteOpenCapabilities, CAPABILITY_PROBE_TIMEOUT};
 mod slots;
 use slots::*;
 mod pinned;
@@ -112,6 +110,8 @@ pub use reservation::{
 mod app_ops;
 mod operator_review;
 pub use operator_review::*;
+mod permission_setup;
+pub use permission_setup::PermissionSetupSubscription;
 mod catalog;
 use app_ops::ControlRequestKind;
 pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
@@ -3447,6 +3447,7 @@ struct Inner {
     daemon_origin_trusted: bool,
     daemon_ver: String,
     route_open_capabilities: Option<RouteOpenCapabilities>,
+    setup_ops: Option<(u64, Vec<String>)>,
     epoch: u64,
     next_corr: Option<u64>,
     writer: Option<mpsc::Sender<WriteCommand>>,
@@ -3745,6 +3746,7 @@ impl Shared {
                 daemon_origin_trusted: false,
                 daemon_ver: String::new(),
                 route_open_capabilities: None,
+                setup_ops: None,
                 epoch: 1,
                 next_corr: Some(1),
                 writer: None,
@@ -4899,10 +4901,7 @@ impl Shared {
             epoch,
             corr,
         };
-        let position = Arc::new(SubscriptionPosition {
-            key: Mutex::new(key),
-            stop: CancellationToken::new(),
-        });
+        let position = SubscriptionPosition::new(key);
         let retry = permit.opted_in().then(|| SubscriptionRetry {
             frame: frame.clone(),
             deadline,
@@ -4919,6 +4918,7 @@ impl Shared {
                     "connection changed before subscription registration",
                 ));
             }
+            kind.check_connection(generation)?;
             if let Some(expected) = expected_handle {
                 if inner.route_epochs.get(&expected.channel) != Some(&expected)
                     || inner.retired_routes.contains(&expected)
@@ -4932,7 +4932,7 @@ impl Shared {
             let mut entry =
                 PendingEntry::subscription(events_tx, closed_tx, ended_tx, permit, priority);
             entry.retry = retry;
-            entry.review_watch = matches!(kind, operator_review::SubscriptionKind::ReviewWatch);
+            entry.control_watch = kind.uses_control_pushes();
             inner.pending.insert(key, entry);
         }
         let mut registration = PendingRegistration::new(Arc::clone(self), key, false);
@@ -6283,7 +6283,7 @@ struct PendingEntry {
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
     route_open_module: Option<String>,
     retry: Option<SubscriptionRetry>,
-    review_watch: bool,
+    control_watch: bool,
     completion: PendingCompletion,
 }
 
@@ -6319,7 +6319,7 @@ impl PendingEntry {
             route_open_reverse_requests,
             route_open_module: None,
             retry: None,
-            review_watch: false,
+            control_watch: false,
             completion: PendingCompletion::Unary(tx),
         }
     }
@@ -6339,7 +6339,7 @@ impl PendingEntry {
             route_open_reverse_requests: None,
             route_open_module: None,
             retry: None,
-            review_watch: false,
+            control_watch: false,
             completion: PendingCompletion::Subscription {
                 events,
                 closed,

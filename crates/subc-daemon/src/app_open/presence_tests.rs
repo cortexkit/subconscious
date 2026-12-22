@@ -313,15 +313,16 @@ impl std::io::Write for AuditLog {
 }
 
 impl AuditLog {
-    fn collect(&self) -> tracing::subscriber::DefaultGuard {
+    fn install_in_child(&self) {
         let sink = self.clone();
-        tracing::subscriber::set_default(
+        tracing::subscriber::set_global_default(
             tracing_subscriber::fmt()
                 .without_time()
                 .with_ansi(false)
                 .with_writer(move || sink.clone())
                 .finish(),
         )
+        .expect("install the subprocess audit collector");
     }
 
     fn assert_refused_once(&self, reason: &str) {
@@ -343,10 +344,96 @@ impl AuditLog {
     }
 }
 
+const AUDIT_CASE_ENV: &str = "SUBC_TEST_APP_OPEN_AUDIT_CASE";
+
+async fn isolated_audit(case: &str) {
+    // The audit callsite caches interest process-wide. A thread-local
+    // collector can miss an event if another test reaches the callsite first.
+    assert!(
+        std::env::var_os(AUDIT_CASE_ENV).is_none(),
+        "audit fixture recursion"
+    );
+    let root = ScratchDir::new("app-open-audit");
+    let (_, test) = concat!(module_path!(), "::isolated_audit_child")
+        .split_once("::")
+        .unwrap();
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", test, "--nocapture"])
+        .env(AUDIT_CASE_ENV, case)
+        .current_dir(root.path())
+        .kill_on_drop(true);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_STATE_HOME",
+    ] {
+        let path = root.join(key);
+        std::fs::create_dir(&path).unwrap();
+        command.env(key, path);
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        subc_os::child_spawn::tokio_output(&mut command),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("audit fixture {case} did not finish"))
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "audit fixture {case} ({test}):\n{stdout}{stderr}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "subprocess fixture; installs a process-global audit collector"]
+async fn isolated_audit_child() {
+    let case = std::env::var(AUDIT_CASE_ENV).expect("select an app.open audit fixture");
+    let log = AuditLog::default();
+    log.install_in_child();
+    match case.as_str() {
+        "shared-decline" => shared_decline(&log).await,
+        "backoff" => backoff(&log).await,
+        "unavailable" => unavailable(&log).await,
+        _ => panic!("unknown app.open audit fixture: {case}"),
+    }
+}
+
+fn emit_audit_on_other_thread() {
+    std::thread::spawn(|| {
+        use crate::operator_confirm::{audit, Outcome};
+
+        audit(
+            "audit-fixture",
+            "",
+            "",
+            &Outcome::declined("person"),
+            Duration::ZERO,
+            Duration::ZERO,
+            false,
+            None,
+        );
+    })
+    .join()
+    .unwrap();
+}
+
 #[tokio::test]
 async fn test_build_concurrent_opens_share_decline_and_later_open_retries_the_same_process() {
-    let log = AuditLog::default();
-    let _capture = log.collect();
+    isolated_audit("shared-decline").await;
+}
+
+async fn shared_decline(log: &AuditLog) {
+    // Force the first audit to come from a thread with no thread-local
+    // subscriber, before either app.open can reach the same callsite.
+    emit_audit_on_other_thread();
     let f = Fixture::new();
     let (provider, mut events) = fake(&f.handler, ProviderResult::Declined);
     let first = f.open_until_prompt(&mut events).await;
@@ -501,8 +588,10 @@ async fn test_build_approval_is_not_loaded_after_a_restart() {
 
 #[tokio::test]
 async fn test_build_fourth_open_reports_backoff_without_prompting() {
-    let log = AuditLog::default();
-    let _capture = log.collect();
+    isolated_audit("backoff").await;
+}
+
+async fn backoff(log: &AuditLog) {
     let f = Fixture::new();
     let (provider, mut events) = fake(&f.handler, ProviderResult::Declined);
     provider.release();
@@ -524,8 +613,10 @@ async fn test_build_fourth_open_reports_backoff_without_prompting() {
 
 #[tokio::test]
 async fn test_build_unavailable_presence_leaves_no_mark() {
-    let log = AuditLog::default();
-    let _capture = log.collect();
+    isolated_audit("unavailable").await;
+}
+
+async fn unavailable(log: &AuditLog) {
     let f = Fixture::new();
     let (provider, mut events) = fake(&f.handler, ProviderResult::Unavailable);
     provider.release();

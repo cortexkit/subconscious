@@ -67,6 +67,7 @@ so over a second, client connection. Test:
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
+| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
@@ -2295,6 +2296,7 @@ to a module that lists it.
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
 | `operator.confirm` | Request | Ask the person to confirm one in-flight write, optionally with a review (section 5.1). |
 | `operator.review_ready` | Request | Read the current availability hints for operator review surfaces (section 5.1). |
+| `permission.setup_show`, `permission.setup_withdraw` | Request | On macOS, ask an attached Alfonso Desktop to help the person give this module a macOS permission, or take the request back. Refused `desktop_unavailable` when no trusted Desktop is watching; a reply never says whether the permission was given. |
 | `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
 | `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
 

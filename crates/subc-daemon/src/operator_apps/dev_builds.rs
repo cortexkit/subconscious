@@ -28,6 +28,7 @@ pub(crate) struct TrustedBuilds {
     pub(crate) approval: tokio::sync::Mutex<()>,
     pub(crate) scan_slots: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>>,
     revocations: AtomicU64,
+    publication: Mutex<()>,
     #[cfg(test)]
     memory: Option<Mutex<Vec<TrustedAppBuild>>>,
     #[cfg(test)]
@@ -66,6 +67,17 @@ impl TrustedBuilds {
 
     pub(crate) fn revocation_revision(&self) -> u64 {
         self.revocations.load(Ordering::Acquire)
+    }
+
+    /// Do not let a revision change cross the final setup writer handoff.
+    /// This lock never covers Keychain I/O, including the revocation write.
+    pub(crate) fn with_revocation_revision<T>(
+        &self,
+        revision: u64,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        (self.revocation_revision() == revision).then(publish)
     }
 
     pub(crate) fn list(&self) -> Result<Vec<TrustedAppBuild>, &'static str> {
@@ -120,6 +132,7 @@ impl TrustedBuilds {
         self.save(&entries)?;
         state.entries = Some(entries);
         state.approvals.remove(cdhash);
+        let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
         self.revocations.fetch_add(1, Ordering::AcqRel);
         Ok(true)
     }

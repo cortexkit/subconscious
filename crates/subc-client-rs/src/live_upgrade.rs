@@ -82,6 +82,14 @@ impl Generations {
         self.metadata.latest()
     }
 
+    pub(super) fn with_current<T>(
+        &self,
+        f: impl FnOnce(&Arc<ModuleHandleShared>, &AckMetadata) -> T,
+    ) -> T {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        f(&current, self.metadata.latest())
+    }
+
     pub(super) fn install(&self, ack: &ModuleHelloAckBody, connection: ModuleHandleShared) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let installed = self
@@ -649,7 +657,7 @@ impl ModuleHandleShared {
         }
     }
 
-    async fn reserve_request<'a>(
+    pub(super) async fn reserve_request<'a>(
         &self,
         writer: &'a mpsc::Sender<Frame>,
     ) -> Result<mpsc::Permit<'a, Frame>, CatalogUpdateError> {

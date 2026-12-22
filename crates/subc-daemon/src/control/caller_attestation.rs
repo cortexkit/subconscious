@@ -161,6 +161,8 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
             }
             return;
         };
+        #[cfg(any(test, target_os = "macos"))]
+        self.0.refresh_setup_issuer();
         match published {
             Ok((closed, alive)) => {
                 let handler = self.0.clone();
@@ -344,6 +346,8 @@ impl ControlHandler {
         alive: bool,
         planned_exit: bool,
     ) {
+        #[cfg(any(test, target_os = "macos"))]
+        self.refresh_setup_issuer();
         self.refresh_authority_catalog(record);
         let reason = if alive {
             RouteCloseReason::AuthorityChanged

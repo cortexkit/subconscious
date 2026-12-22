@@ -30,7 +30,7 @@ messages and details are those sent by the daemon.
 | `app-untrust-selector.json` | Windows/Linux request to revoke a digest prefix. |
 | `app-trusted-launch-check-request.json` | Check whether a Windows/Linux app could launch without opening it. |
 | `app-trusted-launch-check-reply.json` | The trusted list with a daemon launch diagnostic. |
-| `hello-ack-subc-ops-macos.json` | macOS and Linux advertise `app.trust`, `app.trusted`, and `app.untrust`. |
+| `hello-ack-subc-ops-macos.json` | macOS advertises `app.trust`, `app.trusted`, `app.untrust` and the five `permission.setup_*` operations. Linux advertises the same list without the `permission.setup_*` operations. |
 | `hello-ack-subc-ops-windows.json` | Windows advertises the trust operations and the two suspended launch operations. |
 | `hello-ack-subc-ops-other.json` | Unsupported platforms advertise none of the three trust operations. |
 

@@ -103,6 +103,9 @@ pub use connection_describe::*;
 mod operator_review;
 pub use operator_review::*;
 
+mod permission_setup;
+pub use permission_setup::*;
+
 pub mod disk;
 
 mod scope_watch;
@@ -216,6 +219,11 @@ pub mod ops {
     pub const OPERATOR_REVIEW_WATCH: &str = "operator.review_watch";
     pub const OPERATOR_REVIEW_ANSWER: &str = "operator.review_answer";
     pub const OPERATOR_REVIEW_READY: &str = "operator.review_ready";
+    pub const PERMISSION_SETUP_SHOW: &str = "permission.setup_show";
+    pub const PERMISSION_SETUP_WITHDRAW: &str = "permission.setup_withdraw";
+    pub const PERMISSION_SETUP_INVENTORY: &str = "permission.setup_inventory";
+    pub const PERMISSION_SETUP_RESOLVE: &str = "permission.setup_resolve";
+    pub const PERMISSION_SETUP_WATCH: &str = "permission.setup_watch";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_WATCH: &str = "updates.watch";
 }

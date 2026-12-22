@@ -13,16 +13,41 @@ pub(super) enum SubscriptionKind {
     Ordinary,
     ActivityRead,
     ReviewWatch,
+    SetupWatch(u64),
+}
+
+impl SubscriptionKind {
+    pub(super) fn check_connection(&self, generation: u64) -> Result<(), CallError> {
+        match *self {
+            Self::SetupWatch(expected) => {
+                super::permission_setup::check_generation(expected, generation)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn uses_control_pushes(&self) -> bool {
+        matches!(self, Self::ReviewWatch | Self::SetupWatch(_))
+    }
+}
+
+impl SubscriptionPosition {
+    pub(super) fn new(key: PendingKey) -> Arc<Self> {
+        Arc::new(Self {
+            key: Mutex::new(key),
+            stop: CancellationToken::new(),
+        })
+    }
 }
 
 impl Shared {
     pub(super) fn route_control_push(&self, key: PendingKey, body: Vec<u8>) {
-        let review_watch = self
+        let control_watch = self
             .lock_inner()
             .pending
             .get(&key)
-            .is_some_and(|entry| entry.review_watch);
-        if review_watch {
+            .is_some_and(|entry| entry.control_watch);
+        if control_watch {
             self.route_stream_data(key, body);
         } else {
             self.control_push(&body);

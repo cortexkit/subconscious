@@ -57,6 +57,22 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     ops::APP_UNTRUST,
 ];
 
+pub(super) const SETUP_OPS: &[&str] = &[
+    ops::PERMISSION_SETUP_SHOW,
+    ops::PERMISSION_SETUP_WITHDRAW,
+    ops::PERMISSION_SETUP_INVENTORY,
+    ops::PERMISSION_SETUP_RESOLVE,
+    ops::PERMISSION_SETUP_WATCH,
+];
+
+pub(super) fn setup_advertisement() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        SETUP_OPS
+    } else {
+        &[]
+    }
+}
+
 pub(super) const SUBC_HELLO_CAPABILITIES: &[&str] = &[
     subc_protocol::session::OPERATOR_CONFIRM_REVIEW_CAPABILITY,
     ops::APP_CONFIRM_APPROVE_REVIEW,

@@ -173,6 +173,7 @@ pub(crate) mod claims;
 mod config_advertisement_tests;
 mod config_gate;
 mod operator_review;
+mod permission_setup;
 #[cfg(all(test, unix))]
 pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
 pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};
@@ -349,6 +350,8 @@ pub struct ControlHandler {
     pub(crate) operator_apps:
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
     review_connections: Arc<Mutex<operator_review::ReviewConnections>>,
+    #[cfg(any(test, target_os = "macos"))]
+    setup: Option<Arc<permission_setup::Service>>,
     /// One launch entry per app, behind a leaf lock: no other lock is taken
     /// while it is held. Entries are memory-only, so a daemon or
     /// installed-service restart drops them and a relaunched daemon never
@@ -604,6 +607,8 @@ impl ControlHandler {
             test_operator_app_harness: None,
             operator_apps: Arc::new(Mutex::new(HashMap::new())),
             review_connections: Arc::default(),
+            #[cfg(any(test, target_os = "macos"))]
+            setup: permission_setup::Service::native(),
             launch_table: std::sync::Arc::new(crate::app_open::LaunchTable::new()),
             app_open_launch_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
@@ -1083,6 +1088,16 @@ impl ControlHandler {
         if ctx.egress.ingress_terminal() {
             return Ok(Vec::new());
         }
+        let request_op = (frame.header.ty == FrameType::Request)
+            .then(|| serde_json::from_slice::<ControlOpProbe>(&frame.body).ok())
+            .flatten();
+        if let Some(replies) = self.dispatch_setup(
+            ctx,
+            &frame,
+            request_op.as_ref().map(|probe| probe.op.as_str()),
+        ) {
+            return replies;
+        }
         #[cfg(test)]
         self.claims.record_dispatch(frame.header.corr);
         let claim_binding = self.claims.binding(ctx.connection_id);
@@ -1128,7 +1143,7 @@ impl ControlHandler {
                 return result;
             }
             if registered && frame.header.ty == FrameType::Request {
-                let probe = serde_json::from_slice::<ControlOpProbe>(&frame.body).ok();
+                let probe = request_op.as_ref();
                 let allowed = probe.as_ref().is_some_and(|probe| {
                     matches!(
                         probe.op.as_str(),
@@ -1335,7 +1350,7 @@ impl ControlHandler {
             FrameType::Request => {
                 // This additive operation is not part of the existing exhaustive
                 // module-control enum. Probe the op before decoding that enum.
-                let op = serde_json::from_slice::<ControlOpProbe>(&frame.body).ok();
+                let op = request_op;
                 if let Some(probe) = &op {
                     self.record_control_usage(ctx.connection_id, &probe.op);
                 }
@@ -1741,6 +1756,8 @@ impl ControlHandler {
         self.close_config_settings_subscriptions(connection_id);
         self.close_scope_subscriptions(connection_id);
         self.close_review_control(connection_id);
+        #[cfg(any(test, target_os = "macos"))]
+        self.close_setup_connection(connection_id);
         #[cfg(test)]
         self.pause_cleanup_for_test(0);
         if let Some(spawn) = self.supervisor.registration_spawn(connection_id) {
@@ -2542,6 +2559,8 @@ impl ControlHandler {
 
     fn handle_goodbye(&self, connection_id: ConnectionId) -> Result<Vec<Frame>, RouterError> {
         debug!(connection_id = connection_id.get(), "handling GOODBYE");
+        #[cfg(any(test, target_os = "macos"))]
+        self.close_setup_connection(connection_id);
         // GOODBYE ends the connection's logical session even when its socket
         // stays open. Use disconnect teardown so verdicts, client notices and
         // scope authority are released at the same lifecycle boundary.

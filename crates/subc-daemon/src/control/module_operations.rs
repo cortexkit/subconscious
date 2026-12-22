@@ -2174,6 +2174,7 @@ impl ControlHandler {
 fn module_subc_ops() -> Vec<String> {
     SUBC_CONTROL_OPS
         .iter()
+        .chain(advertised_ops::setup_advertisement())
         .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
         .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter())
         .map(|op| (*op).to_string())

@@ -4,6 +4,7 @@
 
 - Add standalone channel-zero bodies and op names for `daemon.prepare_upgrade` and `daemon.commit_upgrade`. Send them only on a Direct connection to a daemon that advertises both. The prepare reply carries a connection-bound attempt id and a host-monotonic expiry; the commit reply is an `exec_started` receipt, not completion. The exhaustive control enums and `daemon.upgrade_in_place` wire contract are unchanged.
 - Use `invalid_control_body` for malformed staged bodies and `upgrade_not_prepared` when a commit has no matching usable approval. On a well-formed commit rejection, `detail.attempt_id` names the submitted attempt, not any other approval.
+- Add standalone bodies for the five `permission.setup_*` control operations and the `permission.status` management call. They refuse unknown and repeated fields. Existing control enums and `route.open` decoding are unchanged.
 
 ## 0.52.6
 

@@ -787,6 +787,17 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
         ops::DAEMON_PREPARE_UPGRADE,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ops::DAEMON_COMMIT_UPGRADE,
+        // The permission guide is served on macOS only.
+        #[cfg(target_os = "macos")]
+        ops::PERMISSION_SETUP_SHOW,
+        #[cfg(target_os = "macos")]
+        ops::PERMISSION_SETUP_WITHDRAW,
+        #[cfg(target_os = "macos")]
+        ops::PERMISSION_SETUP_INVENTORY,
+        #[cfg(target_os = "macos")]
+        ops::PERMISSION_SETUP_RESOLVE,
+        #[cfg(target_os = "macos")]
+        ops::PERMISSION_SETUP_WATCH,
         ops::SERVER_DESCRIBE,
         ops::CATALOG_LIST,
         ops::CATALOG_WATCH,

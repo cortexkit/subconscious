@@ -20,14 +20,7 @@ pub fn run(
     desktop_bootstrap_preflight(&root).map_err(Failure::NoChange)?;
     let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
-        if let Some(refusal) = desktop::first_install_refusal()
-            .map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?
-        {
-            return Err(Failure::NoChange(BootstrapError::new(
-                BootstrapErrorClass::OtherApp,
-                refusal,
-            )));
-        }
+        refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;
     }
     let installed = place_desktop_bootstrap(&root, &prepared)?;
     let metadata = prepared.metadata();
@@ -36,6 +29,14 @@ pub fn run(
     let preserve_test_source = metadata.preserve_test_source;
     prepared.close().map_err(Failure::Partial)?;
     launch(&installed, args, &executable_sha256, preserve_test_source)
+}
+
+fn refuse_other_app(found: Result<Option<String>, String>) -> Result<(), BootstrapError> {
+    match found {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(BootstrapError::new(BootstrapErrorClass::OtherApp, refusal)),
+        Err(error) => Err(BootstrapError::unavailable(error)),
+    }
 }
 
 /// Hand a Continue over to the installed `ck`, which may be newer than this

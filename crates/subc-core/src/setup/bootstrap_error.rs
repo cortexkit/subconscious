@@ -167,17 +167,10 @@ pub(in crate::setup) fn disk_full_error() -> io::Error {
 }
 
 fn is_disk_full(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    const FULL_CODES: &[i32] = &[112, 39]; // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const FULL_CODES: &[i32] = &[28, 122]; // ENOSPC, EDQUOT
-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-    const FULL_CODES: &[i32] = &[28, 69]; // ENOSPC, EDQUOT
-    #[cfg(not(any(unix, windows)))]
-    const FULL_CODES: &[i32] = &[];
-    error
-        .raw_os_error()
-        .is_some_and(|code| FULL_CODES.contains(&code))
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
 }
 
 #[cfg(test)]
@@ -240,6 +233,29 @@ mod tests {
                 fs::read_to_string(vectors.join(filename)).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn a_full_disk_is_found_below_other_errors() {
+        #[derive(Debug)]
+        struct Wrapped(Box<dyn Error + 'static>);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("could not place a file")
+            }
+        }
+        impl Error for Wrapped {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&*self.0)
+            }
+        }
+
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        let error = Wrapped(Box::new(Wrapped(Box::new(full))));
+        assert_eq!(
+            BootstrapError::from_cause("detail", &error).code(),
+            "no_space"
+        );
     }
 
     #[test]

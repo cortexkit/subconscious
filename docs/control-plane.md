@@ -1495,6 +1495,7 @@ The path names an `.app`, and `ck app untrust` takes a full cdhash on macOS.
 | Request | Response |
 | --- | --- |
 | `{"op":"app.trust","path":"/absolute/path/Alfonso.app"}` | `{"op":"app.trust","entry":{...}}` |
+| `{"op":"app.trust","path":"/absolute/path/Alfonso.app","expected_cdhash":"<40 hex>"}` | Trusts only the build with that code hash. |
 | `{"op":"app.trusted"}` | `{"op":"app.trusted","entries":[...]}` |
 | `{"op":"app.untrust","cdhash":"<40 hex characters>"}` | `{"op":"app.untrust","removed":true}` (false if absent) |
 
@@ -1510,17 +1511,38 @@ sealed bundle. It refuses `get-task-allow`, `disable-library-validation`, and
 `allow-dyld-environment-variables` entitlements even when set to false. Nested
 code must match the cdhash in its parent's seal. Use single-architecture nested
 executables and frameworks with one version so the seal can pin all of them.
+
+On macOS, `expected_cdhash` is the full code hash that `connection.describe`
+reported for the untrusted build. It has exactly 40 hexadecimal characters.
+Uppercase is accepted and converted to lowercase. Any other value is refused
+`invalid_control_body`. After validating the bundle, the daemon compares this
+member with the hash it computed. A difference is refused `build_changed`, with
+`detail: {"cdhash":"<hash found>"}`. The daemon shows no prompt and stores
+nothing. This check comes before the already-trusted shortcut, so a different
+build at the path cannot succeed merely because that build is already trusted.
+The same in-memory entry then goes to the prompt and the trust store. The bundle
+is not read again. The successful reply's `entry.cdhash` is the hash that was
+trusted.
+
+Without `expected_cdhash`, the request bytes and behavior are unchanged.
+`ck app trust` does not send the member. Older macOS daemons ignore this unknown
+member and approve the build at the path without comparing its hash. Send it
+only when `HELLO_ACK.subc_capabilities` contains
+`app-trust-expected-cdhash/v1`. That capability is advertised on macOS only.
+
 Only a new eligible build asks you to verify it's you. Approval pins the cdhash, not
 the path. The build at `path` need not be the caller: the CLI can request
-trust too. The Verify it's you prompt names the app bundle path, requesting program
-and executable path, version, build time and first 16 hex digits of the code
-hash. It says "Only approve a build you just built or installed."
-An approval does not upgrade already-open connections. Their
-`connection.describe` still reports `dev_build.status: "untrusted"`; reconnect
-to receive the stamp. Any owner-local program can untrust a build without a
-prompt: removal can deny access, never grant it. The daemon closes all open
-connections stamped for the removed cdhash, ending their routes. When the
-build reconnects, `connection.describe` reports it as untrusted.
+trust too. An untrusted copy of Alfonso can ask for trust over its owner-local
+connection; its `connection.describe` reports `dev_build.status: "untrusted"`
+both before approval and on that same connection afterwards. The Verify it's
+you prompt names the app bundle path, requesting program and executable path,
+version, build time and first 16 hex digits of the code hash. It says "Only
+approve a build you just built or installed." An approval does not upgrade
+already-open connections. Reconnect to receive the stamp. Any owner-local
+program can untrust a build without a prompt: removal can deny access, never
+grant it. The daemon closes all open connections stamped for the removed
+cdhash, ending their routes. When the build reconnects,
+`connection.describe` reports it as untrusted.
 
 The daemon stores up to 64 builds in its own data-protection keychain access
 group. One entitled daemon per user writes the list. An unsigned daemon, or
@@ -1539,6 +1561,10 @@ what the file reports about itself, read from its path, so they describe the
 build without proving it.
 A changed file requires a new approval. New approvals do not
 mark a process that was started directly: reopen with `ck app open alfonso-desktop`.
+
+On Windows and Linux, `app.trust` ignores `expected_cdhash`, as the checksum
+request form ignores other members it does not use. No hash comparison is added
+on those platforms.
 
 On the first open of each trusted path and checksum after the daemon starts,
 the daemon verifies the launched image and asks you to verify it's you through Windows Hello or
@@ -2947,6 +2973,7 @@ only in `server.describe`.
 | `scope-bind-proof/v2` | Bind proofs are required only from non-attested openers; reserved modules are exempt. Advertised alongside v1. |
 | `scope-replace-if-idle/v1` | Scope records may request atomic idle-only epoch/proof replacement; scoped opens may hold connection presence across route closures. |
 | `activity-ledger/v1` | The `activity.*` ops exist. |
+| `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |

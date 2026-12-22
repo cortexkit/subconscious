@@ -1,4 +1,7 @@
-use super::{advertised_ops::SETUP_OPS, control_error_frame, control_flags, ControlHandler};
+use super::{
+    advertised_ops::SETUP_OPS, control_error_body_frame, control_error_frame, control_flags,
+    ControlHandler,
+};
 use crate::operator_apps::COMPILED_APP;
 use crate::operator_confirm::Outcome;
 use serde::{de::DeserializeOwned, Serialize};
@@ -98,15 +101,24 @@ impl Samples {
 }
 
 pub(super) fn hello_ack_ops() -> Vec<String> {
+    let reply = hello_ack();
+    let ops = decode_sample::<ModuleHelloAckBody>("HELLO_ACK", &reply.body).subc_ops;
+    let raw: serde_json::Value = decode_sample("HELLO_ACK", &reply.body);
+    assert_eq!(raw["subc_ops"], serde_json::to_value(&ops).unwrap());
+    ops
+}
+
+fn hello_ack_capabilities() -> Vec<String> {
+    decode_sample::<ModuleHelloAckBody>("HELLO_ACK", &hello_ack().body).subc_capabilities
+}
+
+fn hello_ack() -> Frame {
     let hello = Frame::build(FrameType::Hello, control_flags(), 0, 0, 7, vec![]).unwrap();
     let reply = ControlHandler::default()
         .build_hello_ack(&hello, PROTOCOL_VERSION, "probe")
         .unwrap();
     assert_eq!(reply.header.ty, FrameType::HelloAck);
-    let ops = decode_sample::<ModuleHelloAckBody>("HELLO_ACK", &reply.body).subc_ops;
-    let raw: serde_json::Value = decode_sample("HELLO_ACK", &reply.body);
-    assert_eq!(raw["subc_ops"], serde_json::to_value(&ops).unwrap());
-    ops
+    reply
 }
 
 fn pin_describe_samples(samples: &mut Samples) {
@@ -156,6 +168,11 @@ fn pin_describe_samples(samples: &mut Samples) {
 fn pin_trust_samples(samples: &mut Samples) {
     let trust = AppTrustRequest::new("/absolute/path/Alfonso.app".into());
     samples.pin("app-trust-request.json", &trust);
+    samples.pin(
+        "app-trust-request-expected-cdhash.json",
+        &AppTrustRequest::new("/absolute/path/Alfonso.app".into())
+            .with_expected_cdhash(FIXTURE_HASH.into()),
+    );
 
     let reply = AppTrustReply::new(TrustedAppBuild::new(
         "dev.cortexkit.alfonso".into(),
@@ -204,6 +221,19 @@ fn pin_trust_samples(samples: &mut Samples) {
         let frame = control_error_frame(&request, code, message).unwrap();
         samples.pin_error_frame(name, frame);
     }
+
+    samples.pin_error_frame(
+        "app-trust-build-changed.json",
+        control_error_body_frame(
+            &request,
+            ErrorBody::new(
+                "build_changed",
+                "The app at this path is not the build you asked to trust. Check the build and try again.",
+            )
+            .with_detail(serde_json::json!({"cdhash": FIXTURE_HASH})),
+        )
+        .unwrap(),
+    );
 
     for (name, outcome) in [
         (
@@ -257,6 +287,17 @@ fn app_trust_vectors_match_wire_bytes() {
     let mut incomplete = ConnectionDescribeReply::new(true, None);
     incomplete.check_incomplete = true;
     Samples::default().pin("connection-describe-check-incomplete.json", &incomplete);
+}
+
+#[test]
+fn app_trust_expected_cdhash_capability_matches_platform() {
+    let capabilities = hello_ack_capabilities();
+    assert_eq!(
+        capabilities
+            .iter()
+            .any(|capability| capability == subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY),
+        cfg!(target_os = "macos")
+    );
 }
 
 fn pin_hello_ack_samples(samples: &mut Samples) {
@@ -321,4 +362,26 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
     samples.pin("hello-ack-subc-ops-macos.json", &supported);
     samples.pin("hello-ack-subc-ops-other.json", &other);
     samples.pin("hello-ack-subc-ops-windows.json", &windows);
+
+    let native = hello_ack_capabilities();
+    let without_expected: Vec<_> = native
+        .iter()
+        .filter(|capability| {
+            capability.as_str() != subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY
+        })
+        .cloned()
+        .collect();
+    let mut macos = without_expected.clone();
+    macos.push(subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into());
+    if cfg!(target_os = "macos") {
+        assert_eq!(native, macos);
+    } else {
+        assert_eq!(native, without_expected);
+    }
+    samples.pin("hello-ack-subc-capabilities-macos.json", &macos);
+    samples.pin("hello-ack-subc-capabilities-other.json", &without_expected);
+    samples.pin(
+        "hello-ack-subc-capabilities-windows.json",
+        &without_expected,
+    );
 }

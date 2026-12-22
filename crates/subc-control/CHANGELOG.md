@@ -3,6 +3,7 @@
 ## 0.52.8
 
 - `connection.describe` can say when the daemon has not finished checking the caller's identity.
+- Add optional `expected_cdhash` to `AppTrustRequest`, its builder, and the `app-trust-expected-cdhash/v1` capability name. Requests without the member keep their existing bytes.
 
 ## 0.52.7
 

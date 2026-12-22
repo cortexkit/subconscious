@@ -1,0 +1,7 @@
+{
+  "code": "build_changed",
+  "message": "The app at this path is not the build you asked to trust. Check the build and try again.",
+  "detail": {
+    "cdhash": "0123456789abcdef0123456789abcdef01234567"
+  }
+}

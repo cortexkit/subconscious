@@ -100,51 +100,72 @@ macro_rules! app_op {
     };
 }
 
-macro_rules! app_build_op {
-    ($tag:ident, $op:literal, $request:ident { $($r:ident: $rt:ty),* },
-     $reply:ident<$T:ident>, $field:ident, $legacy:ty, $checksum:ty, $payload:ty) => {
-        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-        enum $tag {
-            #[serde(rename = $op)]
-            Op,
-        }
+/// macOS daemons with this capability compare `app.trust.expected_cdhash`
+/// with the bundle before prompting or returning an already-trusted build.
+pub const APP_TRUST_EXPECTED_CDHASH_CAPABILITY: &str = "app-trust-expected-cdhash/v1";
 
-        #[non_exhaustive]
-        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-        pub struct $request {
-            op: $tag,
-            $(pub $r: $rt,)*
-        }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+enum TrustOp {
+    #[serde(rename = "app.trust")]
+    Op,
+}
 
-        impl $request {
-            pub fn new($($r: $rt),*) -> Self {
-                Self { op: $tag::Op, $($r,)* }
-            }
-        }
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppTrustRequest {
+    op: TrustOp,
+    pub path: String,
+    /// The full code hash reported for the macOS build the person chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cdhash: Option<String>,
+}
 
+impl AppTrustRequest {
+    pub fn new(path: String) -> Self {
+        Self {
+            op: TrustOp::Op,
+            path,
+            expected_cdhash: None,
+        }
+    }
+
+    /// Require a macOS daemon to approve only the build with this code hash.
+    /// Send this member only when the daemon advertises
+    /// [`APP_TRUST_EXPECTED_CDHASH_CAPABILITY`].
+    pub fn with_expected_cdhash(mut self, expected_cdhash: String) -> Self {
+        self.expected_cdhash = Some(expected_cdhash);
+        self
+    }
+}
+
+macro_rules! app_build_reply {
+    ($reply:ident<$T:ident>, $field:ident, $legacy:ty, $checksum:ty, $payload:ty) => {
         #[non_exhaustive]
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
         pub struct $reply<$T = TrustedAppBuild> {
-            op: $tag,
+            op: TrustOp,
             pub $field: $payload,
         }
 
         impl $reply {
             pub fn new($field: $legacy) -> Self {
-                Self { op: $tag::Op, $field }
+                Self {
+                    op: TrustOp::Op,
+                    $field,
+                }
             }
 
             pub fn checksums($field: $checksum) -> $reply<ChecksumAppBuild> {
-                $reply { op: $tag::Op, $field }
+                $reply {
+                    op: TrustOp::Op,
+                    $field,
+                }
             }
         }
-    }
+    };
 }
 
-app_build_op!(
-    TrustOp,
-    "app.trust",
-    AppTrustRequest { path: String },
+app_build_reply!(
     AppTrustReply<T>,
     entry,
     TrustedAppBuild,
@@ -270,6 +291,17 @@ mod tests {
             to_value(AppTrustRequest::new("/Test.app".into())).unwrap(),
             json!({"op":"app.trust", "path":"/Test.app"})
         );
+        assert_eq!(
+            to_value(
+                AppTrustRequest::new("/Test.app".into()).with_expected_cdhash("ab".repeat(20))
+            )
+            .unwrap(),
+            json!({"op":"app.trust", "path":"/Test.app", "expected_cdhash":"ab".repeat(20)})
+        );
+        assert!(serde_json::from_value::<AppTrustRequest>(json!({
+            "op":"app.trust", "path":"/Test.app", "older_daemon_ignores_this":true
+        }))
+        .is_ok());
         assert_eq!(
             to_value(AppTrustedRequest::new()).unwrap(),
             json!({"op":"app.trusted"})

@@ -3,9 +3,10 @@
 These JSON samples show the channel-0 wire format for recognizing and trusting
 macOS, Windows and Linux development builds. The Rust test serializes the real wire types and
 checks that every sample decodes with those same types. Frame headers are not
-included. The HELLO_ACK samples contain the `subc_ops` array, not the full
-acknowledgment. Build metadata, paths, and the pid are fixtures; the refusal
-messages and details are those sent by the daemon.
+included. The HELLO_ACK samples contain only the named `subc_ops` or
+`subc_capabilities` array, not the full acknowledgment. Build metadata, paths,
+and the pid are fixtures; the refusal messages and details are those sent by
+the daemon.
 
 | File | What it shows |
 | --- | --- |
@@ -17,6 +18,8 @@ messages and details are those sent by the daemon.
 | `connection-describe-neither.json` | Neither member is present, as for another app or on Windows and Linux. |
 | `route-open-operator-carrier-required.json` | An untrusted desktop build cannot open a module route. Channel-0 `connection.describe` remains available. |
 | `app-trust-request.json` | The request to trust the build at an absolute app bundle path. |
+| `app-trust-request-expected-cdhash.json` | A macOS request that approves only the build with the given code hash. |
+| `app-trust-build-changed.json` | `build_changed`: the bundle hash differs from `expected_cdhash`. `detail.cdhash` is the hash the daemon found. No prompt is shown and nothing is stored. |
 | `app-trust-added.json` | Success after approval and addition to the trust list. |
 | `app-trust-already-trusted.json` | Success for a build already on the list. No prompt was shown; the reply has the same shape. |
 | `app-trust-busy.json` | `app_trust_busy`: another trust request is in progress. |
@@ -33,8 +36,14 @@ messages and details are those sent by the daemon.
 | `hello-ack-subc-ops-macos.json` | macOS advertises `app.trust`, `app.trusted`, `app.untrust` and the five `permission.setup_*` operations. Linux advertises the same list without the `permission.setup_*` operations. |
 | `hello-ack-subc-ops-windows.json` | Windows advertises the trust operations and the two suspended launch operations. |
 | `hello-ack-subc-ops-other.json` | Unsupported platforms advertise none of the three trust operations. |
+| `hello-ack-subc-capabilities-macos.json` | macOS advertises `app-trust-expected-cdhash/v1`. |
+| `hello-ack-subc-capabilities-windows.json` | Windows does not advertise `app-trust-expected-cdhash/v1`. |
+| `hello-ack-subc-capabilities-other.json` | Linux and unsupported platforms do not advertise `app-trust-expected-cdhash/v1`. |
 
 Do not offer the trust button if HELLO_ACK does not advertise `app.trust`.
+On macOS, send `expected_cdhash` only if HELLO_ACK advertises
+`app-trust-expected-cdhash/v1`. Older daemons ignore the member and would trust
+whatever build is at the path. Windows and Linux ignore the member.
 Treat any unknown `dev_build.status` as not trusted. The `detail.reason` lists
 are open: log unknown reasons and still handle the refusal by its code.
 
@@ -49,7 +58,7 @@ Regenerate from the repository root (then inspect the diff):
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::app_trust_vectors::app_trust_vectors_match_wire_bytes
 ```
 
-Without `UPDATE_GOLDEN`, the same test byte-compares all 24 JSON samples and
+Without `UPDATE_GOLDEN`, the same test byte-compares all 29 JSON samples and
 `SHA256SUMS`. On macOS, `app_trust_vectors_match_macos_daemon` also checks the
 refusals and the macOS operation list against the daemon's replies. The
 checksum file covers the samples in filename order. To check it independently,

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sign, notarize, and package the darwin-arm64 subconscious release archives.
 # Use --sign-only to package signed rehearsal archives without notarization.
+# <source-dir>/notices/ must already hold what third_party_notices.py generated.
 set -euo pipefail
 
 SOURCE_DIR="${1:?usage: $0 <source-dir> <dist-dir>}"
@@ -60,10 +61,10 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   [[ -f "$binary_path" ]] || fail "missing release binary: ${binary_path}"
 
   if [[ "$binary" == ck-subc ]]; then
-    "$SCRIPT_DIR/macos-daemon-bundle.sh" "$binary_path" "$MACOS_DAEMON_PROFILE_PATH" "$identity" "$SOURCE_DIR"
+    "$SCRIPT_DIR/macos-daemon-bundle.sh" "$binary_path" "$MACOS_DAEMON_PROFILE_PATH" "$identity" "$SOURCE_DIR" "$SOURCE_DIR/notices/$binary/THIRD-PARTY-NOTICES.md"
     binary_path="$SOURCE_DIR/$bundle"
   elif [[ "$binary" == ck-menu ]]; then
-    "$SCRIPT_DIR/macos-menu-bundle.sh" "$binary_path" "$SOURCE_DIR"
+    "$SCRIPT_DIR/macos-menu-bundle.sh" "$binary_path" "$SOURCE_DIR" "$SOURCE_DIR/notices/$binary/THIRD-PARTY-NOTICES.md"
     binary_path="$SOURCE_DIR/$bundle"
     codesign --force --options runtime --timestamp --sign "$identity" "$binary_path"
   elif [[ "$binary" == ck-script-runner-bun ]]; then

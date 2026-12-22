@@ -1,0 +1,3 @@
+# License texts are exact copies. Line endings must not change on a Windows checkout,
+# because the release compares them with the originals byte for byte.
+texts/** -text

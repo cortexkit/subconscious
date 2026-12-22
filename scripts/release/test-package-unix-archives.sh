@@ -18,6 +18,8 @@ trap finish EXIT
 mkdir -p "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
 binaries=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch)
 for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
+  mkdir -p "$FIXTURE_DIR/source/notices/$binary"
+  printf '%s notices\n' "$binary" > "$FIXTURE_DIR/source/notices/$binary/THIRD-PARTY-NOTICES.md"
   [[ "$binary" == ck ]] && continue
   printf '%s fixture\n' "$binary" > "$FIXTURE_DIR/source/$binary"
 done
@@ -39,6 +41,14 @@ fi
 [[ ! -e "$FIXTURE_DIR/dist/ck-linux-x64.zip" ]]
 
 write_ck_fixture off
+mv "$FIXTURE_DIR/source/notices/ck-bus" "$FIXTURE_DIR/ck-bus-notices"
+if "${SCRIPT_DIR}/package-unix-archives.sh" linux x64 "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" 2>"$FIXTURE_DIR/error"; then
+  echo "packager accepted a binary without third-party notices" >&2
+  exit 1
+fi
+grep -Fq 'refusing to package ck-bus: missing third-party notices' "$FIXTURE_DIR/error"
+[[ ! -e "$FIXTURE_DIR/dist/ck-bus-linux-x64.zip" ]]
+mv "$FIXTURE_DIR/ck-bus-notices" "$FIXTURE_DIR/source/notices/ck-bus"
 "${SCRIPT_DIR}/package-unix-archives.sh" linux x64 "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
 
 for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
@@ -46,7 +56,8 @@ for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
   archive_path="$FIXTURE_DIR/dist/$archive_name"
   sidecar_path="${archive_path}.sha256"
 
-  [[ "$(unzip -Z1 "$archive_path")" == "$binary" ]]
+  [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
+  [[ "$(unzip -p "$archive_path" THIRD-PARTY-NOTICES.md)" == "$binary notices" ]]
   [[ "$(wc -l < "$sidecar_path" | tr -d ' ')" == "1" ]]
   grep -Eq "^[[:xdigit:]]{64}  ${archive_name}$" "$sidecar_path"
   (
@@ -54,10 +65,11 @@ for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
     shasum -a 256 -c "${archive_name}.sha256"
   )
 done
-printf 'Unix package fixtures passed (11 archives and sidecars, test-support refusal)\n'
+printf 'Unix package fixtures passed (11 archives and sidecars, test-support and missing-notices refusals)\n'
 if command -v ditto >/dev/null; then
   bundle="$FIXTURE_DIR/source/Subconscious.app"
-  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"
+  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/_CodeSignature"
+  cp "$FIXTURE_DIR/source/notices/ck-subc/THIRD-PARTY-NOTICES.md" "$bundle/Contents/Resources/"
   cp "$FIXTURE_DIR/source/ck-subc" "$bundle/Contents/MacOS/ck-subc"
   printf 'info fixture\n' > "$bundle/Contents/Info.plist"
   printf 'profile fixture\n' > "$bundle/Contents/embedded.provisionprofile"
@@ -66,6 +78,7 @@ if command -v ditto >/dev/null; then
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/_CodeSignature"
   cp "$FIXTURE_DIR/source/ck-menu" "$bundle/Contents/MacOS/ck-menu"
   printf 'menu info fixture\n' > "$bundle/Contents/Info.plist"
+  cp "$FIXTURE_DIR/source/notices/ck-menu/THIRD-PARTY-NOTICES.md" "$bundle/Contents/Resources/"
   printf 'icon fixture\n' > "$bundle/Contents/Resources/CortexKit.icns"
   printf 'menu seal fixture\n' > "$bundle/Contents/_CodeSignature/CodeResources"
   "${SCRIPT_DIR}/package-unix-archives.sh" darwin arm64 "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
@@ -76,6 +89,7 @@ if command -v ditto >/dev/null; then
       unzip -Z1 "$archive_path" > "$FIXTURE_DIR/entries"
       grep -Fxq 'Subconscious.app/Contents/MacOS/ck-subc' "$FIXTURE_DIR/entries"
       grep -Fxq 'Subconscious.app/Contents/embedded.provisionprofile' "$FIXTURE_DIR/entries"
+      grep -Fxq 'Subconscious.app/Contents/Resources/THIRD-PARTY-NOTICES.md' "$FIXTURE_DIR/entries"
       grep -Fxq 'Subconscious.app/Contents/_CodeSignature/CodeResources' "$FIXTURE_DIR/entries"
       if grep -Fxq ck-subc "$FIXTURE_DIR/entries"; then
         echo 'darwin daemon archive included the bare binary' >&2; exit 1
@@ -85,12 +99,13 @@ if command -v ditto >/dev/null; then
       grep -Fxq 'CortexKit.app/Contents/MacOS/ck-menu' "$FIXTURE_DIR/entries"
       grep -Fxq 'CortexKit.app/Contents/Info.plist' "$FIXTURE_DIR/entries"
       grep -Fxq 'CortexKit.app/Contents/Resources/CortexKit.icns' "$FIXTURE_DIR/entries"
+      grep -Fxq 'CortexKit.app/Contents/Resources/THIRD-PARTY-NOTICES.md' "$FIXTURE_DIR/entries"
       grep -Fxq 'CortexKit.app/Contents/_CodeSignature/CodeResources' "$FIXTURE_DIR/entries"
       if grep -Fxq ck-menu "$FIXTURE_DIR/entries"; then
         echo 'darwin menu archive included the bare binary' >&2; exit 1
       fi
     else
-      [[ "$(unzip -Z1 "$archive_path")" == "$binary" ]]
+      [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
     fi
     (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive_name.sha256")
   done

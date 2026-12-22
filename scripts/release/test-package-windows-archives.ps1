@@ -33,6 +33,12 @@ fn main() {
         Copy-Item -LiteralPath (Join-Path $source 'ck.exe') -Destination (Join-Path $source "$binary.exe")
     }
 
+    foreach ($binary in (@('ck') + $companions)) {
+        $folder = Join-Path $source "notices/$binary"
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        "$binary notices" | Set-Content -LiteralPath (Join-Path $folder 'THIRD-PARTY-NOTICES.md') -Encoding ascii
+    }
+
     foreach ($arch in @('x64', 'arm64')) {
         & "$PSScriptRoot/package-windows-archives.ps1" -SourceDirectory $source -DistDirectory $dist -Arch $arch
         foreach ($binary in (@('ck') + $companions)) {
@@ -40,8 +46,10 @@ fn main() {
             $path = Join-Path $dist $archiveName
             $zip = [IO.Compression.ZipFile]::OpenRead($path)
             try {
-                if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne "$binary.exe") {
-                    throw "$archiveName must contain only $binary.exe at the root"
+                $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+                if ($entries.Count -ne 2 -or $entries -cnotcontains "$binary.exe" -or
+                    $entries -cnotcontains 'THIRD-PARTY-NOTICES.md') {
+                    throw "$archiveName must contain only $binary.exe and its notices at the root"
                 }
             } finally {
                 $zip.Dispose()
@@ -57,6 +65,22 @@ fn main() {
         }
         Write-Output "Windows package fixtures passed for ${arch}: 10 archives and sidecars"
     }
+
+    $withoutNotices = Join-Path $scratch 'archives without notices'
+    $notices = Join-Path $source 'notices/ck-bus/THIRD-PARTY-NOTICES.md'
+    Remove-Item -LiteralPath $notices
+    $rejected = $false
+    try {
+        & "$PSScriptRoot/package-windows-archives.ps1" -SourceDirectory $source -DistDirectory $withoutNotices -Arch x64
+    } catch {
+        if ($_.Exception.Message -notlike 'Refusing to package ck-bus: missing third-party notices:*') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or (Test-Path -LiteralPath $withoutNotices)) {
+        throw 'A program without third-party notices must stop packaging before any archive is written'
+    }
+    'ck-bus notices' | Set-Content -LiteralPath $notices -Encoding ascii
+    Write-Output 'Windows package fixture passed: rejected a program without third-party notices'
 
     # Replace a companion rather than ck to test the whole package inventory.
     Copy-Item -LiteralPath (Join-Path $scratch 'dynamic-crt.exe') -Destination (Join-Path $source 'ck-script-runner-bun.exe') -Force

@@ -2,18 +2,20 @@
 # Assemble the menu bundle before codesigning seals its resources.
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-  echo "Usage: $0 <ck-menu> <out-dir>" >&2
+if [[ $# != 3 ]]; then
+  echo "Usage: $0 <ck-menu> <out-dir> <third-party notices>" >&2
   exit 2
 fi
 binary=$1
 out_dir=$2
+notices=$3
 bundle="$out_dir/CortexKit.app"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 icon="$root/crates/ck-menu/assets/running-light.png"
 
 fail() { echo "$*" >&2; exit 1; }
 [[ -f "$binary" && -x "$binary" ]] || fail "menu binary is not executable: $binary"
+[[ -s "$notices" ]] || fail "missing third-party notices: $notices"
 [[ ! -e "$bundle" && ! -L "$bundle" ]] || fail "refusing to overwrite existing bundle: $bundle"
 version=$("$binary" --version)
 
@@ -33,6 +35,7 @@ trap cleanup EXIT
 contents="$scratch/CortexKit.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp -p "$binary" "$contents/MacOS/ck-menu"
+cp "$notices" "$contents/Resources/THIRD-PARTY-NOTICES.md"
 
 python3 - "$version" "$contents/Info.plist" <<'PY'
 import plistlib

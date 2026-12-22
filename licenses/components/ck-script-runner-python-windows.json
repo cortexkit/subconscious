@@ -1,0 +1,72 @@
+[
+  {
+    "name": "bzip2",
+    "version": "1.0.8",
+    "license": "bzip2-1.0.6",
+    "source": "https://github.com/python/cpython-source-deps/archive/bzip2-1.0.8.tar.gz",
+    "text_file": "texts/python/bzip2-1.0.8.txt"
+  },
+  {
+    "name": "CPython",
+    "version": "3.13.18",
+    "license": "Python-2.0",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/cpython.txt"
+  },
+  {
+    "name": "CPython incorporated software",
+    "version": "3.13.18",
+    "license": "Python-2.0",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/cpython-incorporated-software.txt"
+  },
+  {
+    "name": "Expat in CPython",
+    "version": "2.9.0",
+    "license": "MIT",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/expat-2.9.0.txt"
+  },
+  {
+    "name": "HACL* cryptography in CPython",
+    "version": "3.13.18",
+    "license": "MIT",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/hacl-cryptography-in-cpython.txt"
+  },
+  {
+    "name": "liblzma",
+    "version": "5.2.5",
+    "license": "LicenseRef-XZ-Utils-Public-Domain",
+    "source": "https://github.com/python/cpython-source-deps/archive/xz-5.2.5.tar.gz",
+    "text_file": "texts/python/liblzma-5.2.5.txt"
+  },
+  {
+    "name": "mpdecimal",
+    "version": "4.0.0",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/python/cpython-source-deps/archive/mpdecimal-4.0.0.tar.gz",
+    "text_file": "texts/python/mpdecimal-4.0.0.txt"
+  },
+  {
+    "name": "OpenSSL",
+    "version": "3.5.9",
+    "license": "Apache-2.0",
+    "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+    "text_file": "texts/python/openssl-3.5.9.txt"
+  },
+  {
+    "name": "SQLite",
+    "version": "3.50.4",
+    "license": "blessing",
+    "source": "https://github.com/python/cpython-source-deps/archive/sqlite-3.50.4.0.tar.gz",
+    "text_file": "texts/python/sqlite-3.50.4.txt"
+  },
+  {
+    "name": "zlib",
+    "version": "1.3.1",
+    "license": "Zlib",
+    "source": "https://github.com/python/cpython-source-deps/archive/zlib-1.3.1.tar.gz",
+    "text_file": "texts/python/zlib-1.3.1.txt"
+  }
+]

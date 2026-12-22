@@ -334,6 +334,10 @@ jobs:
         if: ${{ matrix.os == 'ubuntu' }}
         run: bash scripts/gate.sh fast file-size
 
+      - name: Check the license notices of release archives
+        if: ${{ matrix.os == 'ubuntu' }}
+        run: bash scripts/gate.sh fast notices
+
       - name: Format check
         run: bash scripts/gate.sh fast fmt
 

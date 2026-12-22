@@ -1,0 +1,156 @@
+[
+  {
+    "name": "Go standard library",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (PATENTS)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-patents-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/crypto/LICENSE)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-crypto-license-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/crypto/PATENTS)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-crypto-patents-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/net/LICENSE)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-net-license-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/net/PATENTS)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-net-patents-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/text/LICENSE)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-text-license-1.26.4.txt"
+  },
+  {
+    "name": "Go standard library (src/vendor/golang.org/x/text/PATENTS)",
+    "version": "1.26.4",
+    "license": "BSD-3-Clause",
+    "source": "https://go.dev/dl/go1.26.4.src.tar.gz",
+    "text_file": "texts/nats-engine/go-standard-library-src-vendor-golang.org-x-text-patents-1.26.4.txt"
+  },
+  {
+    "name": "github.com/antithesishq/antithesis-sdk-go",
+    "version": "v0.9.0-default-no-op",
+    "license": "MIT",
+    "source": "https://proxy.golang.org/github.com/antithesishq/antithesis-sdk-go/@v/v0.9.0-default-no-op.zip",
+    "text_file": "texts/nats-engine/github.com-antithesishq-antithesis-sdk-go-v0.9.0-default-no-op.txt"
+  },
+  {
+    "name": "github.com/klauspost/compress",
+    "version": "v1.20.4",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/github.com/klauspost/compress/@v/v1.20.4.zip",
+    "text_file": "texts/nats-engine/github.com-klauspost-compress-v1.20.4.txt"
+  },
+  {
+    "name": "github.com/klauspost/compress (s2/LICENSE)",
+    "version": "v1.20.4",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/github.com/klauspost/compress/@v/v1.20.4.zip",
+    "text_file": "texts/nats-engine/github.com-klauspost-compress-s2-license-v1.20.4.txt"
+  },
+  {
+    "name": "github.com/minio/highwayhash",
+    "version": "v1.0.4",
+    "license": "Apache-2.0",
+    "source": "https://proxy.golang.org/github.com/minio/highwayhash/@v/v1.0.4.zip",
+    "text_file": "texts/nats-engine/github.com-minio-highwayhash-v1.0.4.txt"
+  },
+  {
+    "name": "github.com/nats-io/jwt/v2",
+    "version": "v2.8.3",
+    "license": "Apache-2.0",
+    "source": "https://proxy.golang.org/github.com/nats-io/jwt/v2/@v/v2.8.3.zip",
+    "text_file": "texts/nats-engine/github.com-nats-io-jwt-v2-v2.8.3.txt"
+  },
+  {
+    "name": "github.com/nats-io/nats-server/v2",
+    "version": "v2.15.3",
+    "license": "Apache-2.0",
+    "source": "https://proxy.golang.org/github.com/nats-io/nats-server/v2/@v/v2.15.3.zip",
+    "text_file": "texts/nats-engine/github.com-nats-io-nats-server-v2-v2.15.3.txt"
+  },
+  {
+    "name": "github.com/nats-io/nkeys",
+    "version": "v0.4.17",
+    "license": "Apache-2.0",
+    "source": "https://proxy.golang.org/github.com/nats-io/nkeys/@v/v0.4.17.zip",
+    "text_file": "texts/nats-engine/github.com-nats-io-nkeys-v0.4.17.txt"
+  },
+  {
+    "name": "github.com/nats-io/nuid",
+    "version": "v1.0.1",
+    "license": "Apache-2.0",
+    "source": "https://proxy.golang.org/github.com/nats-io/nuid/@v/v1.0.1.zip",
+    "text_file": "texts/nats-engine/github.com-nats-io-nuid-v1.0.1.txt"
+  },
+  {
+    "name": "golang.org/x/crypto",
+    "version": "v0.58.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.58.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-crypto-v0.58.0.txt"
+  },
+  {
+    "name": "golang.org/x/crypto (PATENTS)",
+    "version": "v0.58.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.58.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-crypto-patents-v0.58.0.txt"
+  },
+  {
+    "name": "golang.org/x/sys",
+    "version": "v0.50.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.50.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-sys-v0.50.0.txt"
+  },
+  {
+    "name": "golang.org/x/sys (PATENTS)",
+    "version": "v0.50.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.50.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-sys-patents-v0.50.0.txt"
+  },
+  {
+    "name": "golang.org/x/time",
+    "version": "v0.16.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/time/@v/v0.16.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-time-v0.16.0.txt"
+  },
+  {
+    "name": "golang.org/x/time (PATENTS)",
+    "version": "v0.16.0",
+    "license": "BSD-3-Clause",
+    "source": "https://proxy.golang.org/golang.org/x/time/@v/v0.16.0.zip",
+    "text_file": "texts/nats-engine/golang.org-x-time-patents-v0.16.0.txt"
+  }
+]

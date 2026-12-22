@@ -37,6 +37,8 @@ fi
 printf '%s\n' '$binary 1.2.3'
 EOF
   chmod +x "$FIXTURE_DIR/source/$binary"
+  mkdir -p "$FIXTURE_DIR/source/notices/$binary"
+  printf '%s notices\n' "$binary" > "$FIXTURE_DIR/source/notices/$binary/THIRD-PARTY-NOTICES.md"
 done
 
 cat > "$FIXTURE_DIR/bin/security" <<'EOF'
@@ -232,13 +234,14 @@ for binary in ck-subc ck-menu; do
     echo "$binary transport zip was stapled instead of the bundle" >&2; exit 1
   fi
   [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/ticket")" == 'stapled ticket fixture' ]]
+  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md")" == "$binary notices" ]]
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive.sha256")
 done
 unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
 for binary in ck-nats-server ck-nats-engine ck-bus ck-mcp-stdio-adapter ck-sandbox-launch; do
   grep -Fq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/$binary" "$FIXTURE_DIR/codesign.log"
   grep -Fq "notarytool submit $FIXTURE_DIR/dist/$binary-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"
-  [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary" ]]
+  [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
 printf 'signing fixtures passed (12 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus, local MCP adapter, sandbox launcher)\n'

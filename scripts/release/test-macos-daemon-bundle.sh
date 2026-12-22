@@ -49,6 +49,7 @@ if [ "$1" = -d ] && [ "${CK_TEST_UNENTITLED:-}" != 1 ]; then
 fi
 EOF
 chmod +x "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/bin/"*
+printf 'daemon notices\n' > "$FIXTURE_DIR/notices.md"
 export PATH="$FIXTURE_DIR/bin:$PATH"
 python3 - "$FIXTURE_DIR" <<'PY'
 import plistlib
@@ -68,7 +69,7 @@ CK_TEST_CERT_SHA1=$(< "$FIXTURE_DIR/certificate-sha1")
 export CK_TEST_CERT_SHA1
 
 test_certificate_mismatch() {
-  if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-certificate" 'Developer ID fixture' "$FIXTURE_DIR/cert-mismatch" > "$FIXTURE_DIR/error" 2>&1; then
+  if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-certificate" 'Developer ID fixture' "$FIXTURE_DIR/cert-mismatch" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
     echo 'FAIL certificate_mismatch: signer not covered by profile was accepted' >&2; return 1
   fi
   grep -Fq 'signing certificate is not authorized by the daemon profile' "$FIXTURE_DIR/error"
@@ -76,7 +77,7 @@ test_certificate_mismatch() {
   echo 'PASS certificate_mismatch'
 }
 test_profile_refusal_cleanup() {
-  if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-profile" 'Developer ID fixture' "$FIXTURE_DIR/refused-output" > "$FIXTURE_DIR/error" 2>&1; then
+  if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-profile" 'Developer ID fixture' "$FIXTURE_DIR/refused-output" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
     echo 'FAIL profile_refusal_cleanup: wrong profile was accepted' >&2; return 1
   fi
   if [[ -e "$FIXTURE_DIR/refused-output" ]]; then
@@ -96,7 +97,7 @@ fi
 test_certificate_mismatch
 test_profile_refusal_cleanup
 
-"$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/profile" 'Developer ID fixture' "$FIXTURE_DIR/good"
+"$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/profile" 'Developer ID fixture' "$FIXTURE_DIR/good" "$FIXTURE_DIR/notices.md"
 python3 - "$FIXTURE_DIR" <<'PY'
 import plistlib
 import sys
@@ -117,41 +118,47 @@ assert plistlib.loads((contents / "Info.plist").read_bytes()) == {
     "LSUIElement": True,
     "LSMinimumSystemVersion": "13.4",
 }
+assert (contents / "Resources/THIRD-PARTY-NOTICES.md").read_text() == "daemon notices\n"
 log = (root / "sign.log").read_text()
 assert "--options runtime" in log and "--timestamp --entitlements" in log
 assert "--verify --strict --deep" in log
 PY
 rm "$CK_TEST_BUNDLE_LOG"
-if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-profile" 'Developer ID fixture' "$FIXTURE_DIR/wrong" > "$FIXTURE_DIR/error" 2>&1; then
+if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/wrong-profile" 'Developer ID fixture' "$FIXTURE_DIR/wrong" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
   echo 'wrong application-identifier profile was accepted' >&2; exit 1
 fi
 grep -Fq 'refusing daemon profile: application-identifier' "$FIXTURE_DIR/error"
 [[ ! -e "$CK_TEST_BUNDLE_LOG" && ! -e "$FIXTURE_DIR/wrong/Subconscious.app" ]]
 
-if CK_TEST_WRONG_ENTITLEMENTS=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/profile" 'Developer ID fixture' "$FIXTURE_DIR/mismatch" > "$FIXTURE_DIR/error" 2>&1; then
+if CK_TEST_WRONG_ENTITLEMENTS=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/profile" 'Developer ID fixture' "$FIXTURE_DIR/mismatch" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
   echo 'mismatched signed entitlements were accepted' >&2; exit 1
 fi
 grep -Fq 'signed entitlements differ' "$FIXTURE_DIR/error"
 [[ ! -e "$FIXTURE_DIR/mismatch/Subconscious.app" ]]
 
-if CK_TEST_NO_BUILD_VERSION=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/no-build" > "$FIXTURE_DIR/error" 2>&1; then
+if CK_TEST_NO_BUILD_VERSION=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/no-build" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
   echo 'missing Mach-O build version was accepted' >&2; exit 1
 fi
 grep -Fq 'vtool found no LC_BUILD_VERSION' "$FIXTURE_DIR/error"
 [[ ! -e "$FIXTURE_DIR/no-build/Subconscious.app" ]]
 
-CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alpha"
+CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alpha" "$FIXTURE_DIR/notices.md"
 [[ ! -e "$FIXTURE_DIR/alpha/Subconscious.app/Contents/embedded.provisionprofile" ]]
 [[ -f "$FIXTURE_DIR/alpha/Subconscious.app/Contents/MacOS/ck-subc" ]]
-if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alternate-key" 'Developer ID fixture' "$FIXTURE_DIR/alternate-output" > "$FIXTURE_DIR/error" 2>&1; then
+if "$SCRIPT_DIR/macos-daemon-bundle.sh" "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alternate-key" 'Developer ID fixture' "$FIXTURE_DIR/alternate-output" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
   echo 'wrong application-identifier alias profile was accepted' >&2; exit 1
 fi
 grep -Fq "application-identifier is '5R5846NBPW.io.example.other'" "$FIXTURE_DIR/error"
 [[ ! -e "$FIXTURE_DIR/alternate-output" ]]
-if CK_TEST_SMOKE_FAILURE=1 CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/smoke-failed" > "$FIXTURE_DIR/error" 2>&1; then
+if CK_TEST_SMOKE_FAILURE=1 CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/smoke-failed" "$FIXTURE_DIR/notices.md" > "$FIXTURE_DIR/error" 2>&1; then
   echo 'bundle whose executable refuses launch was accepted' >&2; exit 1
 fi
 grep -Fq 'bundled daemon refuses to run' "$FIXTURE_DIR/error"
 [[ ! -e "$FIXTURE_DIR/smoke-failed" ]]
-printf 'Daemon bundle fixtures passed (9 checks: structure, profile, entitlements, minos, alpha, certificate, cleanup, app-id alias, smoke)\n'
+if "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/no-notices" "$FIXTURE_DIR/missing.md" > "$FIXTURE_DIR/error" 2>&1; then
+  echo 'daemon bundle without third-party notices was accepted' >&2; exit 1
+fi
+grep -Fq 'missing third-party notices' "$FIXTURE_DIR/error"
+[[ ! -e "$FIXTURE_DIR/no-notices" ]]
+printf 'Daemon bundle fixtures passed (10 checks: structure, notices, profile, entitlements, minos, alpha, certificate, cleanup, app-id alias, smoke)\n'
 finished=1

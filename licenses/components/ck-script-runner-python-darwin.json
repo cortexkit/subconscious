@@ -1,0 +1,79 @@
+[
+  {
+    "name": "bzip2",
+    "version": "1.0.8",
+    "license": "bzip2-1.0.6",
+    "source": "https://astral-sh.github.io/mirror/files/bzip2-1.0.8.tar.gz",
+    "text_file": "texts/python/bzip2-1.0.8.txt"
+  },
+  {
+    "name": "CPython",
+    "version": "3.13.18",
+    "license": "Python-2.0",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/cpython.txt"
+  },
+  {
+    "name": "CPython incorporated software",
+    "version": "3.13.18",
+    "license": "Python-2.0",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/cpython-incorporated-software.txt"
+  },
+  {
+    "name": "Expat",
+    "version": "2.10.0",
+    "license": "MIT",
+    "source": "https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz",
+    "text_file": "texts/python/expat-2.10.0.txt"
+  },
+  {
+    "name": "HACL* cryptography in CPython",
+    "version": "3.13.18",
+    "license": "MIT",
+    "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "text_file": "texts/python/hacl-cryptography-in-cpython.txt"
+  },
+  {
+    "name": "liblzma",
+    "version": "5.8.4",
+    "license": "0BSD",
+    "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+    "text_file": "texts/python/liblzma-5.8.4.txt"
+  },
+  {
+    "name": "liblzma 0BSD text",
+    "version": "5.8.4",
+    "license": "0BSD",
+    "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+    "text_file": "texts/python/liblzma-0bsd-5.8.4.txt"
+  },
+  {
+    "name": "libuuid",
+    "version": "1.0.3",
+    "license": "BSD-3-Clause",
+    "source": "https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz",
+    "text_file": "texts/python/libuuid.txt"
+  },
+  {
+    "name": "mpdecimal",
+    "version": "4.0.0",
+    "license": "BSD-2-Clause",
+    "source": "https://astral-sh.github.io/mirror/files/mpdecimal-4.0.0.tar.gz",
+    "text_file": "texts/python/mpdecimal-4.0.0.txt"
+  },
+  {
+    "name": "OpenSSL",
+    "version": "3.5.9",
+    "license": "Apache-2.0",
+    "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+    "text_file": "texts/python/openssl-3.5.9.txt"
+  },
+  {
+    "name": "SQLite",
+    "version": "3.53.1",
+    "license": "blessing",
+    "source": "https://www.sqlite.org/2026/sqlite-autoconf-3530100.tar.gz",
+    "text_file": "texts/python/sqlite-3.53.1.txt"
+  }
+]

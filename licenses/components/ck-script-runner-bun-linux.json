@@ -1,0 +1,1588 @@
+[
+  {
+    "name": "@angular/compiler (port, as bundled in Prettier 3.9.9)",
+    "version": "22.0.6",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-angular-compiler.txt"
+  },
+  {
+    "name": "@babel/generator (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "8.0.6",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/@babel/generator/v/8.0.6",
+    "text_file": "texts/bun/npm-babel-generator-8.0.6.txt"
+  },
+  {
+    "name": "@eslint-community/eslint-utils (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "4.10.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/@eslint-community/eslint-utils/v/4.10.1",
+    "text_file": "texts/bun/npm-eslint-community-eslint-utils-4.10.1.txt"
+  },
+  {
+    "name": "@eslint-community/regexpp",
+    "version": "4.12.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/@eslint-community/regexpp/v/4.12.2",
+    "text_file": "texts/bun/npm-eslint-community-regexpp-4.12.2.txt"
+  },
+  {
+    "name": "@eslint/compat (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "2.1.0",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@eslint/compat/v/2.1.0",
+    "text_file": "texts/bun/npm-eslint-compat-2.1.0.txt"
+  },
+  {
+    "name": "@eslint/config-array (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "0.23.5",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@eslint/config-array/v/0.23.5",
+    "text_file": "texts/bun/npm-eslint-config-array-0.23.5.txt"
+  },
+  {
+    "name": "@eslint/config-helpers (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "0.7.0",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@eslint/config-helpers/v/0.7.0",
+    "text_file": "texts/bun/npm-eslint-config-helpers-0.7.0.txt"
+  },
+  {
+    "name": "@eslint/eslintrc (Bun names no version, so this is the oldest one ESLint 9.39.5 accepts)",
+    "version": "3.3.6",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/@eslint/eslintrc/v/3.3.6",
+    "text_file": "texts/bun/npm-eslint-eslintrc-3.3.6.txt"
+  },
+  {
+    "name": "@eslint/plugin-kit (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "0.7.3",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@eslint/plugin-kit/v/0.7.3",
+    "text_file": "texts/bun/npm-eslint-plugin-kit-0.7.3.txt"
+  },
+  {
+    "name": "@glimmer/syntax (port, as bundled in Prettier 3.9.9)",
+    "version": "0.95.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-glimmer-syntax.txt"
+  },
+  {
+    "name": "@handlebars/parser (port, as bundled in Prettier 3.9.9)",
+    "version": "2.2.2",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/@handlebars/parser/v/2.2.2",
+    "text_file": "texts/spdx/ISC.txt",
+    "declared_at": "https://www.npmjs.com/package/@handlebars/parser/v/2.2.2"
+  },
+  {
+    "name": "@trivago and @ianvs import sorting plugins for Prettier (port)",
+    "version": "1.4.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/format/sort-imports",
+    "text_file": "texts/bun/trivago-and-ianvs-import-sorting-plugins-for-prettier-port.txt"
+  },
+  {
+    "name": "abort-controller",
+    "version": "3.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/abort-controller/v/3.0.0",
+    "text_file": "texts/bun/npm-abort-controller-3.0.0.txt"
+  },
+  {
+    "name": "acorn (in Bun's REPL, from Node.js 26.3.0)",
+    "version": "26.3.0",
+    "license": "MIT",
+    "source": "https://github.com/nodejs/node/tree/v26.3.0/deps/acorn/acorn",
+    "text_file": "texts/bun/acorn-in-bun-s-repl-from-node.js-26.3.0.txt"
+  },
+  {
+    "name": "acorn (port, as bundled in Prettier 3.9.9)",
+    "version": "8.17.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-acorn.txt"
+  },
+  {
+    "name": "acorn-walk (in Bun's REPL, from Node.js 26.3.0)",
+    "version": "26.3.0",
+    "license": "MIT",
+    "source": "https://github.com/nodejs/node/tree/v26.3.0/deps/acorn/acorn-walk",
+    "text_file": "texts/bun/acorn-walk-in-bun-s-repl-from-node.js-26.3.0.txt"
+  },
+  {
+    "name": "ajv (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "6.15.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/ajv/v/6.15.0",
+    "text_file": "texts/bun/npm-ajv-6.15.0.txt"
+  },
+  {
+    "name": "angular-estree-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "15.5.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-angular-estree-parser.txt"
+  },
+  {
+    "name": "angular-html-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "10.12.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-angular-html-parser.txt"
+  },
+  {
+    "name": "aria-query (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "5.3.1",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/aria-query/v/5.3.1",
+    "text_file": "texts/bun/npm-aria-query-5.3.1.txt"
+  },
+  {
+    "name": "asn1.js",
+    "version": "4.10.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/asn1.js/v/4.10.1",
+    "text_file": "texts/bun/npm-asn1.js-4.10.1.txt"
+  },
+  {
+    "name": "assert",
+    "version": "2.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/assert/v/2.1.0",
+    "text_file": "texts/bun/npm-assert-2.1.0.txt"
+  },
+  {
+    "name": "available-typed-arrays",
+    "version": "1.0.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/available-typed-arrays/v/1.0.7",
+    "text_file": "texts/bun/npm-available-typed-arrays-1.0.7.txt"
+  },
+  {
+    "name": "base64-js",
+    "version": "1.5.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/base64-js/v/1.5.1",
+    "text_file": "texts/bun/npm-base64-js-1.5.1.txt"
+  },
+  {
+    "name": "bn.js",
+    "version": "4.12.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/bn.js/v/4.12.2",
+    "text_file": "texts/bun/npm-bn.js-4.12.2.txt"
+  },
+  {
+    "name": "bn.js",
+    "version": "5.2.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/bn.js/v/5.2.2",
+    "text_file": "texts/bun/npm-bn.js-5.2.2.txt"
+  },
+  {
+    "name": "BoringSSL",
+    "version": "41bf9b59c2eb",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/boringssl/tree/41bf9b59c2ebf277a7aa427e1ecad5cc80dd4d4f",
+    "text_file": "texts/bun/boringssl.txt"
+  },
+  {
+    "name": "brorand",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/brorand/v/1.1.0",
+    "text_file": "texts/bun/npm-brorand-1.1.0.txt"
+  },
+  {
+    "name": "Brotli",
+    "version": "1.2.1",
+    "license": "MIT",
+    "source": "https://github.com/google/brotli/tree/db24a98aed38a16de78cc05ca15cdd8dc2a0d92d",
+    "text_file": "texts/bun/brotli.txt"
+  },
+  {
+    "name": "browserify-aes",
+    "version": "1.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/browserify-aes/v/1.2.0",
+    "text_file": "texts/bun/npm-browserify-aes-1.2.0.txt"
+  },
+  {
+    "name": "browserify-cipher",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/browserify-cipher/v/1.0.1",
+    "text_file": "texts/bun/npm-browserify-cipher-1.0.1.txt"
+  },
+  {
+    "name": "browserify-des",
+    "version": "1.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/browserify-des/v/1.0.2",
+    "text_file": "texts/bun/npm-browserify-des-1.0.2.txt"
+  },
+  {
+    "name": "browserify-rsa",
+    "version": "4.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/browserify-rsa/v/4.1.1",
+    "text_file": "texts/bun/npm-browserify-rsa-4.1.1.txt"
+  },
+  {
+    "name": "browserify-sign",
+    "version": "4.2.5",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/browserify-sign/v/4.2.5",
+    "text_file": "texts/bun/npm-browserify-sign-4.2.5.txt"
+  },
+  {
+    "name": "browserify-zlib",
+    "version": "0.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/browserify-zlib/v/0.2.0",
+    "text_file": "texts/bun/npm-browserify-zlib-0.2.0.txt"
+  },
+  {
+    "name": "buffer",
+    "version": "5.0.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/buffer/v/5.0.5",
+    "text_file": "texts/bun/npm-buffer-5.0.5.txt"
+  },
+  {
+    "name": "buffer",
+    "version": "6.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/buffer/v/6.0.3",
+    "text_file": "texts/bun/npm-buffer-6.0.3.txt"
+  },
+  {
+    "name": "buffer-xor",
+    "version": "1.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/buffer-xor/v/1.0.3",
+    "text_file": "texts/bun/npm-buffer-xor-1.0.3.txt"
+  },
+  {
+    "name": "builtin-status-codes",
+    "version": "3.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/builtin-status-codes/v/3.0.0",
+    "text_file": "texts/bun/npm-builtin-status-codes-3.0.0.txt"
+  },
+  {
+    "name": "Bun's list of included software",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30",
+    "text_file": "texts/bun/bun-s-list-of-included-software.txt"
+  },
+  {
+    "name": "Bun's own code",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30",
+    "text_file": "texts/spdx/MIT.txt",
+    "declared_at": "https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md"
+  },
+  {
+    "name": "c-ares",
+    "version": "c7a3138dcfe3",
+    "license": "MIT",
+    "source": "https://github.com/c-ares/c-ares/tree/c7a3138dcfe3bb0eaaf10c0c24c36dc66dc790ab",
+    "text_file": "texts/bun/c-ares.txt"
+  },
+  {
+    "name": "call-bind",
+    "version": "1.0.8",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/call-bind/v/1.0.8",
+    "text_file": "texts/bun/npm-call-bind-1.0.8.txt"
+  },
+  {
+    "name": "call-bind-apply-helpers",
+    "version": "1.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/call-bind-apply-helpers/v/1.0.2",
+    "text_file": "texts/bun/npm-call-bind-apply-helpers-1.0.2.txt"
+  },
+  {
+    "name": "call-bound",
+    "version": "1.0.4",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/call-bound/v/1.0.4",
+    "text_file": "texts/bun/npm-call-bound-1.0.4.txt"
+  },
+  {
+    "name": "cipher-base",
+    "version": "1.0.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/cipher-base/v/1.0.7",
+    "text_file": "texts/bun/npm-cipher-base-1.0.7.txt"
+  },
+  {
+    "name": "core-util-is",
+    "version": "1.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/core-util-is/v/1.0.3",
+    "text_file": "texts/bun/npm-core-util-is-1.0.3.txt"
+  },
+  {
+    "name": "create-ecdh",
+    "version": "4.0.4",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/create-ecdh/v/4.0.4",
+    "text_file": "texts/bun/npm-create-ecdh-4.0.4.txt"
+  },
+  {
+    "name": "create-hash",
+    "version": "1.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/create-hash/v/1.2.0",
+    "text_file": "texts/bun/npm-create-hash-1.2.0.txt"
+  },
+  {
+    "name": "create-hmac",
+    "version": "1.1.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/create-hmac/v/1.1.7",
+    "text_file": "texts/bun/npm-create-hmac-1.1.7.txt"
+  },
+  {
+    "name": "crypto-browserify",
+    "version": "3.12.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/crypto-browserify/v/3.12.1",
+    "text_file": "texts/bun/npm-crypto-browserify-3.12.1.txt"
+  },
+  {
+    "name": "define-data-property",
+    "version": "1.1.4",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/define-data-property/v/1.1.4",
+    "text_file": "texts/bun/npm-define-data-property-1.1.4.txt"
+  },
+  {
+    "name": "define-properties",
+    "version": "1.2.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/define-properties/v/1.2.1",
+    "text_file": "texts/bun/npm-define-properties-1.2.1.txt"
+  },
+  {
+    "name": "des.js",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/des.js/v/1.1.0",
+    "text_file": "texts/bun/npm-des.js-1.1.0.txt"
+  },
+  {
+    "name": "diffie-hellman",
+    "version": "5.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/diffie-hellman/v/5.0.3",
+    "text_file": "texts/bun/npm-diffie-hellman-5.0.3.txt"
+  },
+  {
+    "name": "domain-browser",
+    "version": "4.23.0",
+    "license": "Artistic-2.0",
+    "source": "https://www.npmjs.com/package/domain-browser/v/4.23.0",
+    "text_file": "texts/bun/npm-domain-browser-4.23.0.txt"
+  },
+  {
+    "name": "Dragonbox in WebKit WTF",
+    "version": "d6375c72affe",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/dragonbox-in-webkit-wtf.txt"
+  },
+  {
+    "name": "dunder-proto",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/dunder-proto/v/1.0.1",
+    "text_file": "texts/bun/npm-dunder-proto-1.0.1.txt"
+  },
+  {
+    "name": "editorconfig-without-wasm (port, as bundled in Prettier 3.9.9)",
+    "version": "0.0.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-editorconfig-without-wasm.txt"
+  },
+  {
+    "name": "elliptic",
+    "version": "6.6.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/elliptic/v/6.6.1",
+    "text_file": "texts/bun/npm-elliptic-6.6.1.txt"
+  },
+  {
+    "name": "emoji-regex (port, as bundled in Prettier 3.9.9)",
+    "version": "10.6.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-emoji-regex.txt"
+  },
+  {
+    "name": "es-define-property",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/es-define-property/v/1.0.1",
+    "text_file": "texts/bun/npm-es-define-property-1.0.1.txt"
+  },
+  {
+    "name": "es-errors",
+    "version": "1.3.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/es-errors/v/1.3.0",
+    "text_file": "texts/bun/npm-es-errors-1.3.0.txt"
+  },
+  {
+    "name": "es-object-atoms",
+    "version": "1.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/es-object-atoms/v/1.1.1",
+    "text_file": "texts/bun/npm-es-object-atoms-1.1.1.txt"
+  },
+  {
+    "name": "eslint (port)",
+    "version": "10.12.0",
+    "license": "MIT",
+    "source": "https://github.com/eslint/eslint/tree/v10.12.0",
+    "text_file": "texts/bun/eslint-port.txt"
+  },
+  {
+    "name": "eslint-plugin-es-x (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "7.8.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/eslint-plugin-es-x/v/7.8.0",
+    "text_file": "texts/bun/npm-eslint-plugin-es-x-7.8.0.txt"
+  },
+  {
+    "name": "eslint-plugin-import (port)",
+    "version": "2.32.0",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/eslint-plugin-import-port.txt"
+  },
+  {
+    "name": "eslint-plugin-n (port)",
+    "version": "18.4.1",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/eslint-plugin-n-port.txt"
+  },
+  {
+    "name": "eslint-plugin-prettier (port)",
+    "version": "5.5.6",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/eslint-plugin-prettier-port.txt"
+  },
+  {
+    "name": "eslint-plugin-react (port)",
+    "version": "7.37.5",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/eslint-plugin-react-port.txt"
+  },
+  {
+    "name": "eslint-plugin-react-hooks",
+    "version": "7.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/eslint-plugin-react-hooks/v/7.1.1",
+    "text_file": "texts/bun/npm-eslint-plugin-react-hooks-7.1.1.txt"
+  },
+  {
+    "name": "espree",
+    "version": "11.2.0",
+    "license": "BSD-2-Clause",
+    "source": "https://www.npmjs.com/package/espree/v/11.2.0",
+    "text_file": "texts/bun/npm-espree-11.2.0.txt"
+  },
+  {
+    "name": "esquery (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "1.7.0",
+    "license": "BSD-3-Clause",
+    "source": "https://www.npmjs.com/package/esquery/v/1.7.0",
+    "text_file": "texts/bun/npm-esquery-1.7.0.txt"
+  },
+  {
+    "name": "event-target-shim",
+    "version": "5.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/event-target-shim/v/5.0.1",
+    "text_file": "texts/bun/npm-event-target-shim-5.0.1.txt"
+  },
+  {
+    "name": "events",
+    "version": "3.3.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/events/v/3.3.0",
+    "text_file": "texts/bun/npm-events-3.3.0.txt"
+  },
+  {
+    "name": "evp_bytestokey",
+    "version": "1.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/evp_bytestokey/v/1.0.3",
+    "text_file": "texts/bun/npm-evp_bytestokey-1.0.3.txt"
+  },
+  {
+    "name": "fast-diff",
+    "version": "1.3.0",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/fast-diff/v/1.3.0",
+    "text_file": "texts/bun/npm-fast-diff-1.3.0.txt"
+  },
+  {
+    "name": "for-each",
+    "version": "0.3.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/for-each/v/0.3.5",
+    "text_file": "texts/bun/npm-for-each-0.3.5.txt"
+  },
+  {
+    "name": "function-bind",
+    "version": "1.1.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/function-bind/v/1.1.2",
+    "text_file": "texts/bun/npm-function-bind-1.1.2.txt"
+  },
+  {
+    "name": "generator-function",
+    "version": "2.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/generator-function/v/2.0.1",
+    "text_file": "texts/bun/npm-generator-function-2.0.1.txt"
+  },
+  {
+    "name": "get-east-asian-width (port, as bundled in Prettier 3.9.9)",
+    "version": "1.6.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-get-east-asian-width.txt"
+  },
+  {
+    "name": "get-intrinsic",
+    "version": "1.3.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/get-intrinsic/v/1.3.0",
+    "text_file": "texts/bun/npm-get-intrinsic-1.3.0.txt"
+  },
+  {
+    "name": "get-proto",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/get-proto/v/1.0.1",
+    "text_file": "texts/bun/npm-get-proto-1.0.1.txt"
+  },
+  {
+    "name": "glob-parent (port, as bundled in Prettier 3.9.9)",
+    "version": "5.1.2",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-glob-parent.txt"
+  },
+  {
+    "name": "globals",
+    "version": "16.5.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/globals/v/16.5.0",
+    "text_file": "texts/bun/npm-globals-16.5.0.txt"
+  },
+  {
+    "name": "gopd",
+    "version": "1.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/gopd/v/1.2.0",
+    "text_file": "texts/bun/npm-gopd-1.2.0.txt"
+  },
+  {
+    "name": "graphql-js (port, as bundled in Prettier 3.9.9)",
+    "version": "17.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-graphql-js.txt"
+  },
+  {
+    "name": "has-property-descriptors",
+    "version": "1.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/has-property-descriptors/v/1.0.2",
+    "text_file": "texts/bun/npm-has-property-descriptors-1.0.2.txt"
+  },
+  {
+    "name": "has-symbols",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/has-symbols/v/1.1.0",
+    "text_file": "texts/bun/npm-has-symbols-1.1.0.txt"
+  },
+  {
+    "name": "has-tostringtag",
+    "version": "1.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/has-tostringtag/v/1.0.2",
+    "text_file": "texts/bun/npm-has-tostringtag-1.0.2.txt"
+  },
+  {
+    "name": "hash-base",
+    "version": "3.0.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/hash-base/v/3.0.5",
+    "text_file": "texts/bun/npm-hash-base-3.0.5.txt"
+  },
+  {
+    "name": "hash-base",
+    "version": "3.1.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/hash-base/v/3.1.2",
+    "text_file": "texts/bun/npm-hash-base-3.1.2.txt"
+  },
+  {
+    "name": "hash.js",
+    "version": "1.1.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/hash.js/v/1.1.7",
+    "text_file": "texts/bun/npm-hash.js-1.1.7.txt"
+  },
+  {
+    "name": "hasown",
+    "version": "2.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/hasown/v/2.0.2",
+    "text_file": "texts/bun/npm-hasown-2.0.2.txt"
+  },
+  {
+    "name": "HdrHistogram_c",
+    "version": "18c7a324383d",
+    "license": "CC0-1.0",
+    "source": "https://github.com/HdrHistogram/HdrHistogram_c/tree/18c7a324383dded1451d15621cd018b0048057d0",
+    "text_file": "texts/bun/hdrhistogram_c.txt"
+  },
+  {
+    "name": "HdrHistogram_c (license choice)",
+    "version": "18c7a324383d",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/HdrHistogram/HdrHistogram_c/tree/18c7a324383dded1451d15621cd018b0048057d0",
+    "text_file": "texts/bun/hdrhistogram_c-license-choice.txt"
+  },
+  {
+    "name": "Highway",
+    "version": "2607d3b5b011",
+    "license": "Apache-2.0",
+    "source": "https://github.com/google/highway/tree/2607d3b5b0113992fe84d3848859eae13b3b52c1",
+    "text_file": "texts/bun/highway.txt"
+  },
+  {
+    "name": "hmac-drbg",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/hmac-drbg/v/1.0.1",
+    "text_file": "texts/bun/npm-hmac-drbg-1.0.1.txt"
+  },
+  {
+    "name": "https-browserify",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/https-browserify/v/1.0.0",
+    "text_file": "texts/bun/npm-https-browserify-1.0.0.txt"
+  },
+  {
+    "name": "ICU",
+    "version": "78.3",
+    "license": "Unicode-3.0",
+    "source": "https://github.com/unicode-org/icu/tree/release-78.3",
+    "text_file": "texts/bun/icu.txt"
+  },
+  {
+    "name": "ieee754",
+    "version": "1.2.1",
+    "license": "BSD-3-Clause",
+    "source": "https://www.npmjs.com/package/ieee754/v/1.2.1",
+    "text_file": "texts/bun/npm-ieee754-1.2.1.txt"
+  },
+  {
+    "name": "ignore (port, as bundled in Prettier 3.9.9)",
+    "version": "7.0.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-ignore.txt"
+  },
+  {
+    "name": "inherits",
+    "version": "2.0.4",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/inherits/v/2.0.4",
+    "text_file": "texts/bun/npm-inherits-2.0.4.txt"
+  },
+  {
+    "name": "is-arguments",
+    "version": "1.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-arguments/v/1.2.0",
+    "text_file": "texts/bun/npm-is-arguments-1.2.0.txt"
+  },
+  {
+    "name": "is-callable",
+    "version": "1.2.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-callable/v/1.2.7",
+    "text_file": "texts/bun/npm-is-callable-1.2.7.txt"
+  },
+  {
+    "name": "is-core-module",
+    "version": "2.17.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-core-module/v/2.17.0",
+    "text_file": "texts/bun/npm-is-core-module-2.17.0.txt"
+  },
+  {
+    "name": "is-extglob (port, as bundled in Prettier 3.9.9)",
+    "version": "2.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-is-extglob.txt"
+  },
+  {
+    "name": "is-generator-function",
+    "version": "1.1.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-generator-function/v/1.1.2",
+    "text_file": "texts/bun/npm-is-generator-function-1.1.2.txt"
+  },
+  {
+    "name": "is-glob (port, as bundled in Prettier 3.9.9)",
+    "version": "4.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-is-glob.txt"
+  },
+  {
+    "name": "is-nan",
+    "version": "1.3.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-nan/v/1.3.2",
+    "text_file": "texts/bun/npm-is-nan-1.3.2.txt"
+  },
+  {
+    "name": "is-regex",
+    "version": "1.2.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-regex/v/1.2.1",
+    "text_file": "texts/bun/npm-is-regex-1.2.1.txt"
+  },
+  {
+    "name": "is-typed-array",
+    "version": "1.1.15",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/is-typed-array/v/1.1.15",
+    "text_file": "texts/bun/npm-is-typed-array-1.1.15.txt"
+  },
+  {
+    "name": "isarray",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/isarray/v/1.0.0",
+    "text_file": "texts/bun/npm-isarray-1.0.0.txt"
+  },
+  {
+    "name": "isarray",
+    "version": "2.0.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/isarray/v/2.0.5",
+    "text_file": "texts/bun/npm-isarray-2.0.5.txt"
+  },
+  {
+    "name": "JavaScriptCore (WebKit)",
+    "version": "d6375c72affe",
+    "license": "LGPL-2.0-or-later",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/javascriptcore-webkit.txt"
+  },
+  {
+    "name": "jest-docblock (port, as bundled in Prettier 3.9.9)",
+    "version": "30.4.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-jest-docblock.txt"
+  },
+  {
+    "name": "jsx-ast-utils (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "3.3.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/jsx-ast-utils/v/3.3.5",
+    "text_file": "texts/bun/npm-jsx-ast-utils-3.3.5.txt"
+  },
+  {
+    "name": "levn (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "0.4.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/levn/v/0.4.1",
+    "text_file": "texts/bun/npm-levn-0.4.1.txt"
+  },
+  {
+    "name": "LGPL parts of the Bun runtime: their source and how to replace them",
+    "version": "1.4.4",
+    "license": "LGPL-2.1-or-later",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30",
+    "text_file": "notes/bun-lgpl.txt"
+  },
+  {
+    "name": "libarchive",
+    "version": "3.8.9",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/libarchive/libarchive/tree/27cbc7827172698143e440801fc0ba39ccb4f1f5",
+    "text_file": "texts/bun/libarchive.txt"
+  },
+  {
+    "name": "libc++ parts of WebKit WTF",
+    "version": "d6375c72affe",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/libc-parts-of-webkit-wtf.txt"
+  },
+  {
+    "name": "libdeflate",
+    "version": "92e6a0db9fa8",
+    "license": "MIT",
+    "source": "https://github.com/ebiggers/libdeflate/tree/92e6a0db9fa848d742f9eb286c92afc60f2c3dda",
+    "text_file": "texts/bun/libdeflate.txt"
+  },
+  {
+    "name": "libjpeg-turbo",
+    "version": "3.2.0",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/tree/c85e6b905bf237038faa936dab160ebfc5da0344",
+    "text_file": "texts/bun/libjpeg-turbo.txt"
+  },
+  {
+    "name": "libjpeg-turbo parts from the Independent JPEG Group",
+    "version": "3.2.0",
+    "license": "IJG",
+    "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/tree/c85e6b905bf237038faa936dab160ebfc5da0344",
+    "text_file": "texts/bun/libjpeg-turbo-parts-from-the-independent-jpeg-group.txt"
+  },
+  {
+    "name": "libspng",
+    "version": "0.7.4",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/randy408/libspng/tree/fb768002d4288590083a476af628e51c3f1d47cd",
+    "text_file": "texts/bun/libspng.txt"
+  },
+  {
+    "name": "libwebp",
+    "version": "1.6.0",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/webmproject/libwebp/tree/v1.6.0",
+    "text_file": "texts/bun/libwebp.txt"
+  },
+  {
+    "name": "libwebp patent grant",
+    "version": "1.6.0",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/webmproject/libwebp/tree/v1.6.0",
+    "text_file": "texts/bun/libwebp-patent-grant.txt"
+  },
+  {
+    "name": "LLVM libc++abi thread exit fallback",
+    "version": "19.1.0",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "source": "https://github.com/llvm/llvm-project/tree/llvmorg-19.1.0/libcxxabi",
+    "text_file": "texts/bun/llvm-libc-abi-thread-exit-fallback.txt"
+  },
+  {
+    "name": "LLVM parts of WebKit WTF",
+    "version": "d6375c72affe",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/llvm-parts-of-webkit-wtf.txt"
+  },
+  {
+    "name": "lol-html",
+    "version": "725ce499aa9b",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/oven-sh/lol-html/tree/725ce499aa9b71e38b7a2d0a9fbb6d7294a4079e",
+    "text_file": "texts/bun/lol-html.txt"
+  },
+  {
+    "name": "ls-hpack",
+    "version": "cf0f70dd10b3",
+    "license": "MIT",
+    "source": "https://github.com/litespeedtech/ls-hpack/tree/cf0f70dd10b352194c97448eb5d00b4aa484f531",
+    "text_file": "texts/bun/ls-hpack.txt"
+  },
+  {
+    "name": "ls-qpack",
+    "version": "91567706c41c",
+    "license": "MIT",
+    "source": "https://github.com/litespeedtech/ls-qpack/tree/91567706c41c0d97ab8dc576873ecd472d7869fa",
+    "text_file": "texts/bun/ls-qpack.txt"
+  },
+  {
+    "name": "lsquic",
+    "version": "f812ceb9529e",
+    "license": "MIT",
+    "source": "https://github.com/litespeedtech/lsquic/tree/f812ceb9529e26717df78c6064a2ff648b949f3e",
+    "text_file": "texts/bun/lsquic.txt"
+  },
+  {
+    "name": "lsquic parts from Chromium proto-quic",
+    "version": "f812ceb9529e",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/litespeedtech/lsquic/tree/f812ceb9529e26717df78c6064a2ff648b949f3e",
+    "text_file": "texts/bun/lsquic-parts-from-chromium-proto-quic.txt"
+  },
+  {
+    "name": "math-intrinsics",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/math-intrinsics/v/1.1.0",
+    "text_file": "texts/bun/npm-math-intrinsics-1.1.0.txt"
+  },
+  {
+    "name": "md5.js",
+    "version": "1.3.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/md5.js/v/1.3.5",
+    "text_file": "texts/bun/npm-md5.js-1.3.5.txt"
+  },
+  {
+    "name": "micromark (port, as bundled in Prettier 3.9.9)",
+    "version": "4.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-micromark.txt"
+  },
+  {
+    "name": "miller-rabin",
+    "version": "4.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/miller-rabin/v/4.0.1",
+    "text_file": "texts/bun/npm-miller-rabin-4.0.1.txt"
+  },
+  {
+    "name": "mimalloc",
+    "version": "92ef6587c57b",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/mimalloc/tree/92ef6587c57b262f6e6abf513f7776a2f8d12aeb",
+    "text_file": "texts/bun/mimalloc.txt"
+  },
+  {
+    "name": "minimalistic-assert",
+    "version": "1.0.1",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/minimalistic-assert/v/1.0.1",
+    "text_file": "texts/bun/npm-minimalistic-assert-1.0.1.txt"
+  },
+  {
+    "name": "minimalistic-crypto-utils",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/minimalistic-crypto-utils/v/1.0.1",
+    "text_file": "texts/bun/npm-minimalistic-crypto-utils-1.0.1.txt"
+  },
+  {
+    "name": "narrow-emojis (port, as bundled in Prettier 3.9.9)",
+    "version": "0.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-narrow-emojis.txt"
+  },
+  {
+    "name": "natural-compare (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "1.4.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/natural-compare/v/1.4.0",
+    "text_file": "texts/spdx/MIT.txt",
+    "declared_at": "https://github.com/litejs/natural-compare-lite/blob/v1.4.0/README.md"
+  },
+  {
+    "name": "Node.js path module in Bun",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/node-fallbacks/path.js",
+    "text_file": "texts/bun/node.js-path-module-in-bun.txt"
+  },
+  {
+    "name": "Node.js url module in Bun",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/node-fallbacks/url.js",
+    "text_file": "texts/bun/node.js-url-module-in-bun.txt"
+  },
+  {
+    "name": "object-is",
+    "version": "1.1.6",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/object-is/v/1.1.6",
+    "text_file": "texts/bun/npm-object-is-1.1.6.txt"
+  },
+  {
+    "name": "object-keys",
+    "version": "1.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/object-keys/v/1.1.1",
+    "text_file": "texts/bun/npm-object-keys-1.1.1.txt"
+  },
+  {
+    "name": "object.assign",
+    "version": "4.1.7",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/object.assign/v/4.1.7",
+    "text_file": "texts/bun/npm-object.assign-4.1.7.txt"
+  },
+  {
+    "name": "optionator (Bun names no version, so this is the one typescript-eslint 8.71.1 uses)",
+    "version": "0.9.4",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/optionator/v/0.9.4",
+    "text_file": "texts/bun/npm-optionator-0.9.4.txt"
+  },
+  {
+    "name": "oxc (port)",
+    "version": "1.87.0",
+    "license": "MIT",
+    "source": "https://github.com/oxc-project/oxc/tree/2bd08ebe8f36fcf1954a675ffdeb4c6d0129f609",
+    "text_file": "texts/bun/oxc-port.txt"
+  },
+  {
+    "name": "oxc third-party licenses (Biome, esbuild, Next.js and the ESLint plugins oxlint ports)",
+    "version": "1.87.0",
+    "license": "MIT",
+    "source": "https://github.com/oxc-project/oxc/tree/2bd08ebe8f36fcf1954a675ffdeb4c6d0129f609",
+    "text_file": "texts/bun/oxc-third-party-licenses-biome-esbuild-next.js-and-the-eslint-plugins-oxlint-ports.txt"
+  },
+  {
+    "name": "oxc-toml crate (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "0.14.6",
+    "license": "MIT",
+    "source": "https://crates.io/crates/oxc-toml/0.14.6",
+    "text_file": "texts/bun/crate-oxc-toml-0.14.6.txt"
+  },
+  {
+    "name": "oxfmt (port)",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/format/tailwind",
+    "text_file": "texts/bun/oxfmt-port.txt"
+  },
+  {
+    "name": "pako",
+    "version": "1.0.11",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/pako/v/1.0.11",
+    "text_file": "texts/bun/npm-pako-1.0.11.txt"
+  },
+  {
+    "name": "pako",
+    "version": "1.0.11",
+    "license": "Zlib",
+    "source": "https://www.npmjs.com/package/pako/v/1.0.11",
+    "text_file": "texts/bun/npm-pako-1.0.11.txt"
+  },
+  {
+    "name": "parse-asn1",
+    "version": "5.1.9",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/parse-asn1/v/5.1.9",
+    "text_file": "texts/bun/npm-parse-asn1-5.1.9.txt"
+  },
+  {
+    "name": "pbkdf2",
+    "version": "3.1.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/pbkdf2/v/3.1.5",
+    "text_file": "texts/bun/npm-pbkdf2-3.1.5.txt"
+  },
+  {
+    "name": "picohttpparser",
+    "version": "f4d94b48b31e",
+    "license": "MIT",
+    "source": "https://github.com/h2o/picohttpparser/tree/f4d94b48b31e0abae029ebeafcfd9ca0680ede58",
+    "text_file": "texts/bun/picohttpparser.txt"
+  },
+  {
+    "name": "possible-typed-array-names",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/possible-typed-array-names/v/1.1.0",
+    "text_file": "texts/bun/npm-possible-typed-array-names-1.1.0.txt"
+  },
+  {
+    "name": "postcss (port, as bundled in Prettier 3.9.9)",
+    "version": "8.5.16",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-postcss.txt"
+  },
+  {
+    "name": "postcss-less (port, as bundled in Prettier 3.9.9)",
+    "version": "6.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-postcss-less.txt"
+  },
+  {
+    "name": "postcss-media-query-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "0.2.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/postcss-media-query-parser/v/0.2.3",
+    "text_file": "texts/spdx/MIT.txt",
+    "declared_at": "https://www.npmjs.com/package/postcss-media-query-parser/v/0.2.3"
+  },
+  {
+    "name": "postcss-scss (port, as bundled in Prettier 3.9.9)",
+    "version": "4.0.9",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-postcss-scss.txt"
+  },
+  {
+    "name": "postcss-selector-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "2.2.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-postcss-selector-parser.txt"
+  },
+  {
+    "name": "postcss-values-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "2.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-postcss-values-parser.txt"
+  },
+  {
+    "name": "prettier",
+    "version": "3.9.9",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/npm-prettier-3.9.9.txt"
+  },
+  {
+    "name": "prettier-linter-helpers (Bun names no version, so this is the one eslint-plugin-prettier 5.5.6 uses)",
+    "version": "1.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier-linter-helpers/v/1.0.1",
+    "text_file": "texts/bun/npm-prettier-linter-helpers-1.0.1.txt"
+  },
+  {
+    "name": "prettier-plugin-svelte (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "4.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier-plugin-svelte/v/4.1.1",
+    "text_file": "texts/bun/npm-prettier-plugin-svelte-4.1.1.txt"
+  },
+  {
+    "name": "prettier-plugin-tailwindcss (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "0.0.0-insiders.19faf8b",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier-plugin-tailwindcss/v/0.0.0-insiders.19faf8b",
+    "text_file": "texts/bun/npm-prettier-plugin-tailwindcss-0.0.0-insiders.19faf8b.txt"
+  },
+  {
+    "name": "process",
+    "version": "0.11.10",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/process/v/0.11.10",
+    "text_file": "texts/bun/npm-process-0.11.10.txt"
+  },
+  {
+    "name": "process-nextick-args",
+    "version": "2.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/process-nextick-args/v/2.0.1",
+    "text_file": "texts/bun/npm-process-nextick-args-2.0.1.txt"
+  },
+  {
+    "name": "public-encrypt",
+    "version": "4.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/public-encrypt/v/4.0.3",
+    "text_file": "texts/bun/npm-public-encrypt-4.0.3.txt"
+  },
+  {
+    "name": "punycode",
+    "version": "2.3.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/punycode/v/2.3.1",
+    "text_file": "texts/bun/npm-punycode-2.3.1.txt"
+  },
+  {
+    "name": "querystring-es3",
+    "version": "1.0.0-0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/querystring-es3/v/1.0.0-0",
+    "text_file": "texts/bun/npm-querystring-es3-1.0.0-0.txt"
+  },
+  {
+    "name": "randombytes",
+    "version": "2.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/randombytes/v/2.1.0",
+    "text_file": "texts/bun/npm-randombytes-2.1.0.txt"
+  },
+  {
+    "name": "randomfill",
+    "version": "1.0.4",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/randomfill/v/1.0.4",
+    "text_file": "texts/bun/npm-randomfill-1.0.4.txt"
+  },
+  {
+    "name": "react-refresh",
+    "version": "0.17.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/react-refresh/v/0.17.0",
+    "text_file": "texts/bun/npm-react-refresh-0.17.0.txt"
+  },
+  {
+    "name": "readable-stream",
+    "version": "2.3.8",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/readable-stream/v/2.3.8",
+    "text_file": "texts/bun/npm-readable-stream-2.3.8.txt"
+  },
+  {
+    "name": "readable-stream",
+    "version": "3.6.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/readable-stream/v/3.6.2",
+    "text_file": "texts/bun/npm-readable-stream-3.6.2.txt"
+  },
+  {
+    "name": "readable-stream",
+    "version": "4.7.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/readable-stream/v/4.7.0",
+    "text_file": "texts/bun/npm-readable-stream-4.7.0.txt"
+  },
+  {
+    "name": "ripemd160",
+    "version": "2.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/ripemd160/v/2.0.3",
+    "text_file": "texts/bun/npm-ripemd160-2.0.3.txt"
+  },
+  {
+    "name": "rust-argon2",
+    "version": "3.0.0",
+    "license": "MIT",
+    "source": "https://github.com/sru-systems/rust-argon2/tree/ed81866f163f0c7026aa6fd8388adf37242eb32a",
+    "text_file": "texts/bun/rust-argon2.txt"
+  },
+  {
+    "name": "safe-buffer",
+    "version": "5.1.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/safe-buffer/v/5.1.2",
+    "text_file": "texts/bun/npm-safe-buffer-5.1.2.txt"
+  },
+  {
+    "name": "safe-buffer",
+    "version": "5.2.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/safe-buffer/v/5.2.1",
+    "text_file": "texts/bun/npm-safe-buffer-5.2.1.txt"
+  },
+  {
+    "name": "safe-regex-test",
+    "version": "1.1.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/safe-regex-test/v/1.1.0",
+    "text_file": "texts/bun/npm-safe-regex-test-1.1.0.txt"
+  },
+  {
+    "name": "set-function-length",
+    "version": "1.2.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/set-function-length/v/1.2.2",
+    "text_file": "texts/bun/npm-set-function-length-1.2.2.txt"
+  },
+  {
+    "name": "sha.js",
+    "version": "2.4.12",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/sha.js/v/2.4.12",
+    "text_file": "texts/bun/npm-sha.js-2.4.12.txt"
+  },
+  {
+    "name": "sha.js",
+    "version": "2.4.12",
+    "license": "BSD-3-Clause",
+    "source": "https://www.npmjs.com/package/sha.js/v/2.4.12",
+    "text_file": "texts/bun/npm-sha.js-2.4.12.txt"
+  },
+  {
+    "name": "SIMDe in WebKit WTF",
+    "version": "d6375c72affe",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/simde-in-webkit-wtf.txt"
+  },
+  {
+    "name": "simdutf",
+    "version": "9.0.0",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5/Source/WTF/wtf/simdutf",
+    "text_file": "texts/bun/simdutf.txt"
+  },
+  {
+    "name": "simple-html-tokenizer (port, as bundled in Prettier 3.9.9)",
+    "version": "0.5.11",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-simple-html-tokenizer.txt"
+  },
+  {
+    "name": "sort-package-json crate (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://crates.io/crates/sort-package-json/1.0.0",
+    "text_file": "texts/bun/crate-sort-package-json-1.0.0.txt"
+  },
+  {
+    "name": "SQLite",
+    "version": "3.53.4",
+    "license": "blessing",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/jsc/bindings/sqlite",
+    "text_file": "texts/bun/sqlite.txt"
+  },
+  {
+    "name": "stream-http",
+    "version": "3.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/stream-http/v/3.2.0",
+    "text_file": "texts/bun/npm-stream-http-3.2.0.txt"
+  },
+  {
+    "name": "string_decoder",
+    "version": "1.1.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/string_decoder/v/1.1.1",
+    "text_file": "texts/bun/npm-string_decoder-1.1.1.txt"
+  },
+  {
+    "name": "string_decoder",
+    "version": "1.3.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/string_decoder/v/1.3.0",
+    "text_file": "texts/bun/npm-string_decoder-1.3.0.txt"
+  },
+  {
+    "name": "svelte (Bun names no version, so this is the one oxc 1.87.0 uses)",
+    "version": "5.57.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/svelte/v/5.57.1",
+    "text_file": "texts/bun/npm-svelte-5.57.1.txt"
+  },
+  {
+    "name": "TigerBeetle IO code",
+    "version": "532c8b70b914",
+    "license": "Apache-2.0",
+    "source": "https://github.com/tigerbeetle/tigerbeetle/tree/532c8b70b9142c17e07737ab6d3da68d7500cbca",
+    "text_file": "texts/bun/tigerbeetle-io-code.txt"
+  },
+  {
+    "name": "TinyCC",
+    "version": "05f0fafaa3be",
+    "license": "LGPL-2.0-or-later",
+    "source": "https://github.com/oven-sh/tinycc/tree/05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
+    "text_file": "texts/bun/tinycc.txt"
+  },
+  {
+    "name": "to-buffer",
+    "version": "1.2.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/to-buffer/v/1.2.2",
+    "text_file": "texts/bun/npm-to-buffer-1.2.2.txt"
+  },
+  {
+    "name": "ts-api-utils",
+    "version": "2.5.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/ts-api-utils/v/2.5.0",
+    "text_file": "texts/bun/npm-ts-api-utils-2.5.0.txt"
+  },
+  {
+    "name": "tsgolint (port)",
+    "version": "24b18b48c47b",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/tsgolint-port.txt"
+  },
+  {
+    "name": "typed-array-buffer",
+    "version": "1.0.3",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/typed-array-buffer/v/1.0.3",
+    "text_file": "texts/bun/npm-typed-array-buffer-1.0.3.txt"
+  },
+  {
+    "name": "typescript (Bun names no version, so this is the one Prettier 3.9.9 uses)",
+    "version": "6.0.3",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/typescript/v/6.0.3",
+    "text_file": "texts/bun/npm-typescript-6.0.3.txt"
+  },
+  {
+    "name": "typescript (in the script runner itself)",
+    "version": "5.9.3",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/typescript/v/5.9.3",
+    "text_file": "texts/bun/npm-typescript-in-the-script-runner-itself-5.9.3.txt"
+  },
+  {
+    "name": "typescript ThirdPartyNoticeText.txt",
+    "version": "5.9.3",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/typescript/v/5.9.3",
+    "text_file": "texts/bun/npm-typescript-thirdpartynoticetext.txt-5.9.3.txt"
+  },
+  {
+    "name": "typescript ThirdPartyNoticeText.txt (Bun names no version, so this is the one Prettier 3.9.9 uses)",
+    "version": "6.0.3",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/typescript/v/6.0.3",
+    "text_file": "texts/bun/npm-typescript-thirdpartynoticetext.txt-6.0.3.txt"
+  },
+  {
+    "name": "typescript-eslint (port)",
+    "version": "8.71.1",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
+    "text_file": "texts/bun/typescript-eslint-port.txt"
+  },
+  {
+    "name": "typescript-go (type checker port)",
+    "version": "1.4.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/check/typescript-go",
+    "text_file": "texts/bun/typescript-go-type-checker-port.txt"
+  },
+  {
+    "name": "typescript-go notices",
+    "version": "1.4.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/check/typescript-go",
+    "text_file": "texts/bun/typescript-go-notices.txt"
+  },
+  {
+    "name": "uSockets (Bun fork)",
+    "version": "1.4.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/packages/bun-usockets",
+    "text_file": "texts/bun/usockets-bun-fork.txt"
+  },
+  {
+    "name": "util",
+    "version": "0.12.5",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/util/v/0.12.5",
+    "text_file": "texts/bun/npm-util-0.12.5.txt"
+  },
+  {
+    "name": "util-deprecate",
+    "version": "1.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/util-deprecate/v/1.0.2",
+    "text_file": "texts/bun/npm-util-deprecate-1.0.2.txt"
+  },
+  {
+    "name": "uucode (data derived from it; Bun names no version, so this is the license from Bun 1.3.10, which still contained uucode)",
+    "version": "Bun 1.3.10",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/bun-v1.3.10/src/deps/uucode",
+    "text_file": "texts/bun/uucode-data-derived-from-it-bun-names-no-version-so-this-is-the-license-from-bun-1.3.10-which-still-contained-uucode.txt"
+  },
+  {
+    "name": "uWebSockets (Bun fork)",
+    "version": "1.4.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/packages/bun-uws",
+    "text_file": "texts/bun/uwebsockets-bun-fork.txt"
+  },
+  {
+    "name": "V8 (error messages)",
+    "version": "14.6.202.34",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/v8/v8/tree/14.6.202.34",
+    "text_file": "texts/bun/v8-error-messages.txt"
+  },
+  {
+    "name": "WebCore files from WebKit",
+    "version": "d6375c72affe",
+    "license": "LGPL-2.0-or-later",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/webcore-files-from-webkit.txt"
+  },
+  {
+    "name": "WebKit files under Apple's license",
+    "version": "d6375c72affe",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/webkit-files-under-apple-s-license.txt"
+  },
+  {
+    "name": "WebKit files under LGPL 2.1",
+    "version": "d6375c72affe",
+    "license": "LGPL-2.1-or-later",
+    "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "text_file": "texts/bun/webkit-files-under-lgpl-2.1.txt"
+  },
+  {
+    "name": "which-typed-array",
+    "version": "1.1.19",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/which-typed-array/v/1.1.19",
+    "text_file": "texts/bun/npm-which-typed-array-1.1.19.txt"
+  },
+  {
+    "name": "xtend",
+    "version": "4.0.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/xtend/v/4.0.2",
+    "text_file": "texts/bun/npm-xtend-4.0.2.txt"
+  },
+  {
+    "name": "yaml (port, as bundled in Prettier 3.9.9)",
+    "version": "2.9.0",
+    "license": "ISC",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-yaml.txt"
+  },
+  {
+    "name": "yaml-unist-parser (port, as bundled in Prettier 3.9.9)",
+    "version": "3.2.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/prettier/v/3.9.9",
+    "text_file": "texts/bun/prettier-yaml-unist-parser.txt"
+  },
+  {
+    "name": "zig-clap (in Bun)",
+    "version": "1.4.4",
+    "license": "MIT",
+    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/clap",
+    "text_file": "texts/bun/zig-clap-in-bun.txt"
+  },
+  {
+    "name": "zlib-ng",
+    "version": "2.3.3",
+    "license": "Zlib",
+    "source": "https://github.com/zlib-ng/zlib-ng/tree/12731092979c6d07f42da27da673a9f6c7b13586",
+    "text_file": "texts/bun/zlib-ng.txt"
+  },
+  {
+    "name": "Zstandard",
+    "version": "f8745da6ff1a",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/facebook/zstd/tree/f8745da6ff1ad1e7bab384bd1f9d742439278e99",
+    "text_file": "texts/bun/zstandard.txt"
+  }
+]

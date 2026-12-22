@@ -25,6 +25,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # PIN: the cortexkit/commons commit whose shared step writes and checks the
+  # THIRD-PARTY-NOTICES.md in every archive. This is the only place that names it.
+  # It must be a reviewed commit that is public, or every release job stops here.
+  NOTICES_STEP_COMMIT: 0dfc90269ba7eb5000c0c49d58b354fdb6fc5bf6
 
 jobs:
   # A tag names a release only when its `<name>` is not a test-vector folder.
@@ -164,6 +168,11 @@ jobs:
           GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
         run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/${{ matrix.target }}/release/ck-nats-engine
 
+      - name: Check that every Go module in the NATS engine has its license recorded
+        run: >-
+          bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
+          check linux ${{ matrix.arch }} target/${{ matrix.target }}/release/ck-nats-engine
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
@@ -188,8 +197,23 @@ jobs:
               done
             '
 
+      - name: Fetch the pinned third-party notices step
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/commons
+          ref: ${{ env.NOTICES_STEP_COMMIT }}
+          path: target/third-party-notices
+          sparse-checkout: .github/actions/third-party-notices
+          persist-credentials: false
+
+      - name: Generate the third-party notices of every archive
+        run: python scripts/release/third_party_notices.py generate linux ${{ matrix.arch }} target/${{ matrix.target }}/release/notices
+
       - name: Package convention-named archives and digest sidecars
         run: bash scripts/release/package-unix-archives.sh linux ${{ matrix.arch }} target/${{ matrix.target }}/release dist
+
+      - name: Check the third-party notices inside every finished archive
+        run: python scripts/release/third_party_notices.py check linux ${{ matrix.arch }} dist
 
       - name: Upload release archives
         if: github.event_name == 'push'
@@ -281,6 +305,12 @@ jobs:
           GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
         run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh ${{ matrix.source }}/ck-nats-engine.exe
 
+      - name: Check that every Go module in the NATS engine has its license recorded
+        shell: bash
+        run: >-
+          bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
+          check windows ${{ matrix.arch }} ${{ matrix.source }}/ck-nats-engine.exe
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
@@ -320,6 +350,19 @@ jobs:
           if [ -e /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/link.coreutils.exe; fi
           CK_PYTHON_HOST="$(command -v python)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }}
 
+      - name: Fetch the pinned third-party notices step
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/commons
+          ref: ${{ env.NOTICES_STEP_COMMIT }}
+          path: target/third-party-notices
+          sparse-checkout: .github/actions/third-party-notices
+          persist-credentials: false
+
+      - name: Generate the third-party notices of every archive
+        shell: bash
+        run: python scripts/release/third_party_notices.py generate windows ${{ matrix.arch }} ${{ matrix.source }}/notices
+
       # Alpha deliberately ships these native Windows binaries unsigned. This is
       # an accepted alpha limitation, not a fallback to a development certificate.
       - name: Package unsigned convention-named archives and digest sidecars
@@ -329,6 +372,10 @@ jobs:
           python scripts/release/check_windows_imports.py clients/subc-client/native/subc-registration-win32-${{ matrix.arch }}.node
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/release/package-windows-archives.ps1 -SourceDirectory ${{ matrix.source }} -DistDirectory dist -Arch ${{ matrix.arch }}
+
+      - name: Check the third-party notices inside every finished archive
+        shell: bash
+        run: python scripts/release/third_party_notices.py check windows ${{ matrix.arch }} dist
 
       - name: Package test-support ck separately from release archives
         if: github.event_name == 'workflow_dispatch'
@@ -390,6 +437,9 @@ jobs:
         with:
           persist-credentials: ${{ github.event_name == 'push' }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
 
       - name: Build release binaries
         run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
@@ -399,6 +449,24 @@ jobs:
           GOOS: darwin
           GOARCH: arm64
         run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/release/ck-nats-engine
+
+      - name: Check that every Go module in the NATS engine has its license recorded
+        run: >-
+          bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
+          check darwin arm64 target/release/ck-nats-engine
+
+      - name: Fetch the pinned third-party notices step
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/commons
+          ref: ${{ env.NOTICES_STEP_COMMIT }}
+          path: target/third-party-notices
+          sparse-checkout: .github/actions/third-party-notices
+          persist-credentials: false
+
+      # Before signing: the apps carry this file, so their signatures must cover it.
+      - name: Generate the third-party notices of every archive
+        run: python scripts/release/third_party_notices.py generate darwin arm64 target/release/notices
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -426,9 +494,9 @@ jobs:
               codesign --force --options runtime --sign - --identifier "$bin" --entitlements clients/script-runner/entitlements.plist "target/release/$bin"
               codesign -d --entitlements :- "target/release/$bin" 2>/dev/null | python3 scripts/release/check-runner-entitlements.py
             elif [ "$bin" = ck-subc ]; then
-              bash scripts/release/macos-daemon-bundle.sh --unentitled "target/release/$bin" target/release
+              bash scripts/release/macos-daemon-bundle.sh --unentitled "target/release/$bin" target/release "target/release/notices/$bin/THIRD-PARTY-NOTICES.md"
             elif [ "$bin" = ck-menu ]; then
-              bash scripts/release/macos-menu-bundle.sh "target/release/$bin" target/release
+              bash scripts/release/macos-menu-bundle.sh "target/release/$bin" target/release "target/release/notices/$bin/THIRD-PARTY-NOTICES.md"
               codesign --force --options runtime --sign - target/release/CortexKit.app
             elif [ "$bin" = ck-script-runner-python ]; then
               codesign --force --options runtime --sign - --identifier "$bin" "target/release/$bin"
@@ -439,6 +507,7 @@ jobs:
             fi
           done
           bash scripts/release/package-unix-archives.sh darwin arm64 target/release dist
+          python scripts/release/third_party_notices.py check darwin arm64 dist
           ls -la dist/
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
@@ -533,6 +602,10 @@ jobs:
           else
             DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist
           fi
+
+      - name: Check the third-party notices inside every finished archive
+        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
+        run: python scripts/release/third_party_notices.py check darwin arm64 dist
 
       - name: Upload release archives
         if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED != 'true'

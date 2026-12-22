@@ -6,12 +6,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENTITLEMENTS="$SCRIPT_DIR/macos/daemon.entitlements"
 usage() {
   cat <<'HELP'
-Usage: macos-daemon-bundle.sh <ck-subc> <profile> <signing identity> <out dir>
-       macos-daemon-bundle.sh --unentitled <ck-subc> <out dir>
+Usage: macos-daemon-bundle.sh <ck-subc> <profile> <signing identity> <out dir> <notices>
+       macos-daemon-bundle.sh --unentitled <ck-subc> <out dir> <notices>
 
 Build Subconscious.app, sign with hardened runtime and a timestamp, and
 verify its signature and exact entitlements. The profile must authorize
 5R5846NBPW.io.cortexkit.daemon. The output bundle must not already exist.
+<notices> is the THIRD-PARTY-NOTICES.md of ck-subc. It goes into the bundle before
+signing, so the signature covers it.
 
 --unentitled creates an ad hoc signed alpha/test bundle without a provisioning
 profile or entitlements. It cannot access the daemon's keychain group; an
@@ -26,19 +28,22 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   usage
   exit 0
 elif [[ "${1:-}" == --unentitled ]]; then
-  [[ $# == 3 ]] || { usage >&2; exit 2; }
+  [[ $# == 4 ]] || { usage >&2; exit 2; }
   unentitled=1
   binary=$2
   identity=-
   out_dir=$3
+  notices=$4
 else
-  [[ $# == 4 ]] || { usage >&2; exit 2; }
+  [[ $# == 5 ]] || { usage >&2; exit 2; }
   binary=$1
   profile=$2
   identity=$3
   out_dir=$4
+  notices=$5
 fi
 [[ -x "$binary" && -f "$binary" ]] || fail "daemon binary is not executable: $binary"
+[[ -s "$notices" ]] || fail "missing third-party notices: $notices"
 bundle="$out_dir/Subconscious.app"
 [[ ! -e "$bundle" ]] || fail "refusing to overwrite existing bundle: $bundle"
 created_out=0
@@ -101,7 +106,8 @@ fi
 
 version_output=$("$binary" --version)
 vtool -show-build "$binary" > "$scratch/build-version"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp "$notices" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md"
 cp -p "$binary" "$bundle/Contents/MacOS/ck-subc"
 python3 - "$version_output" "$scratch/build-version" "$bundle/Contents/Info.plist" <<'PY'
 import plistlib

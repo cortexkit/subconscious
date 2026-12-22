@@ -2,6 +2,7 @@
 name = "ck-script-transport"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 description = "Receives the approved script from the subconscious daemon and checks the runner's launch environment."
 

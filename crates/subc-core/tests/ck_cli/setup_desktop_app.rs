@@ -8,6 +8,17 @@ mod first_app;
 
 pub(super) const APP: &str = "alfonso-desktop";
 pub(super) const APP_VERSION: &str = "1.2.3";
+#[cfg(not(target_os = "macos"))]
+const ICON_BYTES: &[u8] = b"Alfonso release icon fixture";
+
+#[cfg(not(target_os = "macos"))]
+fn icon_path(fixture: &SetupFixture) -> PathBuf {
+    fixture.data_home.join("Alfonso").join(if cfg!(windows) {
+        "app-icon.ico"
+    } else {
+        "app-icon.png"
+    })
+}
 
 /// The menu entry setup writes on Windows and Linux; macOS needs none.
 fn menu_entry(home: &Path) -> Option<PathBuf> {
@@ -68,6 +79,14 @@ fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
     if let Some(main) = main {
         files[0].1 = main.to_vec();
     }
+    files.push((
+        if cfg!(windows) {
+            "Alfonso.ico"
+        } else {
+            "alfonso.png"
+        },
+        ICON_BYTES.to_vec(),
+    ));
     let entries = files
         .iter()
         .map(|(name, bytes)| (*name, bytes.as_slice()))
@@ -245,6 +264,11 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     assert_exit(&run(&fixture, &index, &["setup", APP]), 0);
     assert_placed(&fixture);
     let placed = snapshot(&app_folder(&fixture));
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(fs::read(icon_path(&fixture)).unwrap(), ICON_BYTES);
+        fs::write(icon_path(&fixture), b"person's icon").unwrap();
+    }
 
     // An intact app is not downloaded or replaced again.
     let downloads = || {
@@ -265,6 +289,8 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
         assert_eq!(snapshot(&app_folder(&fixture)), placed, "{name}");
         assert_placed(&fixture);
     }
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(fs::read(icon_path(&fixture)).unwrap(), b"person's icon");
 
     if !cfg!(target_os = "linux") {
         let output = run(&fixture, &index, &["upgrade", "--check"]);
@@ -289,6 +315,8 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
         .unwrap();
     assert_exit(&removed, 0);
     assert_absent(&fixture);
+    #[cfg(not(target_os = "macos"))]
+    assert!(!icon_path(&fixture).parent().unwrap().exists());
 }
 
 #[test]
@@ -401,4 +429,71 @@ fn setup_desktop_app_start_menu_entry_opens_the_launcher() {
         .output()
         .unwrap();
     assert_exit(&opened, 101);
+}
+
+#[cfg(windows)]
+#[test]
+fn setup_desktop_app_shell_reads_the_icon_location() {
+    let fixture = SetupFixture::installed("desktop-app-shell-icon");
+    let index = app_index();
+    assert_exit(&run(&fixture, &index, &["setup", APP]), 0);
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+[ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+class ShellLink {}
+
+[ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellLinkW {
+    // Unused slots still precede GetIconLocation in the native vtable.
+    void GetPath();
+    void GetIDList();
+    void SetIDList();
+    void GetDescription();
+    void SetDescription();
+    void GetWorkingDirectory();
+    void SetWorkingDirectory();
+    void GetArguments();
+    void SetArguments();
+    void GetHotkey();
+    void SetHotkey();
+    void GetShowCmd();
+    void SetShowCmd();
+    void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,
+                         int capacity, out int index);
+}
+
+public static class ReadShellLink {
+    public static string Icon(string filename) {
+        object link = new ShellLink();
+        ((IPersistFile)link).Load(filename, 0);
+        var path = new StringBuilder(1024);
+        int index;
+        ((IShellLinkW)link).GetIconLocation(path, path.Capacity, out index);
+        return index + "|" + path;
+    }
+}
+'@
+[ReadShellLink]::Icon($env:ALFONSO_ENTRY)
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("ALFONSO_ENTRY", menu_entry(&fixture.home).unwrap())
+        .env("LOCALAPPDATA", &fixture.data_home)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let actual = text(&output.stdout);
+    println!("IShellLinkW::GetIconLocation returned {}", actual.trim());
+    assert!(
+        actual.trim() == r"0|%LOCALAPPDATA%\Alfonso\app-icon.ico"
+            || actual.trim() == format!("0|{}", icon_path(&fixture).display()),
+        "{actual}"
+    );
 }

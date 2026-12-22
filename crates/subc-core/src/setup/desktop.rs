@@ -31,6 +31,8 @@ mod bundle;
 mod shortcut;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 #[cfg(unix)]
 pub(super) use bundle::{remove_bundle, verify_bundle};
@@ -79,6 +81,15 @@ const HELPERS: [Helper; 2] = if cfg!(windows) {
 /// The main program's file name at the root of the Linux and Windows archives.
 pub(super) const PROGRAM: &str = if cfg!(windows) { "Alfonso.exe" } else { APP_ID };
 
+#[cfg(not(target_os = "macos"))]
+const ARCHIVE_ICON: &str = if cfg!(windows) {
+    "Alfonso.ico"
+} else {
+    "alfonso.png"
+};
+#[cfg(windows)]
+const SHORTCUT_ICON: &str = r"%LOCALAPPDATA%\Alfonso\app-icon.ico";
+
 /// The fixed places setup uses for the app on this computer.
 pub(super) struct Place {
     /// The main program. The install manifest records the app under this path.
@@ -86,6 +97,8 @@ pub(super) struct Place {
     /// The entry in the Start menu or the desktop's application list.
     #[cfg(not(target_os = "macos"))]
     entry: PathBuf,
+    #[cfg(not(target_os = "macos"))]
+    icon: PathBuf,
     #[cfg(target_os = "linux")]
     ck: PathBuf,
 }
@@ -99,7 +112,7 @@ pub(super) fn main_program(target: AlphaTarget) -> &'static str {
     }
 }
 
-/// Whether setup places the archive's root entry `name` on Linux or Windows.
+/// Whether `name` is placed inside the Linux or Windows app folder.
 pub(super) fn is_program(target: AlphaTarget, name: &str) -> bool {
     let helpers = match target {
         AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => &WINDOWS_HELPERS,
@@ -116,6 +129,10 @@ impl Place {
         Ok(Self {
             app: paths.app_install_path(),
             entry: paths.launcher_path(),
+            icon: paths
+                .data_directory()
+                .with_file_name("Alfonso")
+                .join("app-icon.png"),
             ck: paths.ck_path(),
         })
     }
@@ -136,14 +153,13 @@ impl Place {
                 .filter(|path| path.is_absolute())
                 .ok_or_else(|| format!("{name} is unavailable for the Alfonso app"))
         };
+        let local = folder("LOCALAPPDATA")?;
         Ok(Self {
-            app: folder("LOCALAPPDATA")?
-                .join("Programs")
-                .join("Alfonso")
-                .join(PROGRAM),
+            app: local.join("Programs").join("Alfonso").join(PROGRAM),
             entry: folder("APPDATA")?
                 .join(r"Microsoft\Windows\Start Menu\Programs")
                 .join("Alfonso.lnk"),
+            icon: local.join("Alfonso").join("app-icon.ico"),
         })
     }
 
@@ -164,18 +180,60 @@ impl Place {
     }
 
     #[cfg(target_os = "linux")]
-    fn entry_contents(&self) -> Result<Vec<u8>, String> {
-        launcher(&self.ck).map(String::into_bytes)
+    fn entry_contents(&self, legacy: bool, icon: bool) -> Result<Vec<u8>, String> {
+        launcher(&self.ck, legacy, icon.then_some(self.icon.as_path())).map(String::into_bytes)
     }
 
     #[cfg(windows)]
-    fn entry_contents(&self) -> Result<Vec<u8>, String> {
+    fn entry_contents(&self, _legacy: bool, icon: bool) -> Result<Vec<u8>, String> {
         // The variable keeps the shortcut plain ASCII whatever the person's
         // user name is. It names the same folder as `from_env`.
         Ok(shortcut::to_program(
             r"%LOCALAPPDATA%\Programs\Alfonso",
             HELPERS[0].name,
+            icon.then_some(SHORTCUT_ICON),
         ))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn recognizes_entry(&self, bytes: &[u8]) -> Result<bool, String> {
+        // The icon may have appeared or disappeared since setup wrote the
+        // entry. Match the exact bytes of all forms setup has written.
+        for (legacy, icon) in [(true, false), (false, false), (false, true)] {
+            if self.entry_contents(legacy, icon)? == bytes {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn remove_menu_icon(
+        &self,
+        entry: &Path,
+        inventory: &mut Inventory,
+    ) -> Result<Option<PathBuf>, String> {
+        if entry != self.entry {
+            return Ok(None);
+        }
+        let icon = &self.icon;
+        match fs::symlink_metadata(icon) {
+            Ok(info) if info.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                prune_icon_parent(icon);
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("could not inspect {}: {error}", icon.display())),
+        }
+        if let Some(transaction) = inventory.transaction() {
+            files::place_local(transaction.journal(), icon, files::Content::Absent)?;
+        } else {
+            fs::remove_file(icon)
+                .map_err(|error| format!("could not remove {}: {error}", icon.display()))?;
+            prune_icon_parent(icon);
+        }
+        Ok(Some(icon.clone()))
     }
 
     /// Something setup didn't install that is in the way of the app, if any.
@@ -200,9 +258,11 @@ impl Place {
         #[cfg(not(target_os = "macos"))]
         if !inventory.is_some_and(|inventory| inventory.owns_path(LAUNCHER_KIND, &self.entry))
             && in_the_way(&self.entry)?
-            && fs::read(&self.entry).ok() != Some(self.entry_contents()?)
         {
-            return Ok(Some(self.entry.clone()));
+            match fs::read(&self.entry) {
+                Ok(bytes) if self.recognizes_entry(&bytes)? => {}
+                _ => return Ok(Some(self.entry.clone())),
+            }
         }
         Ok(None)
     }
@@ -338,8 +398,12 @@ pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     for entry in fs::read_dir(candidate.with_file_name("")).map_err(|error| error.to_string())? {
-        let name = entry.map_err(|error| error.to_string())?.file_name();
-        if name != PROGRAM && !HELPERS.iter().any(|helper| name == helper.name) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        if name != PROGRAM
+            && !HELPERS.iter().any(|helper| name == helper.name)
+            && !(name == ARCHIVE_ICON && entry.path().is_file())
+        {
             return Err(format!(
                 "the Alfonso Desktop archive has an unexpected entry {}",
                 name.to_string_lossy()
@@ -421,7 +485,17 @@ pub(super) fn install(
         )?;
         placed = Some(fetched);
     }
-    finish(&place, source.loaded_index()?, platform, !kept, inventory)?;
+    let index = source.loaded_index()?;
+    if !kept {
+        verify_digest(app, index, platform)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    place_menu(
+        &place,
+        inventory,
+        placed.as_ref().map(|fetched| fetched.candidate.as_path()),
+    )?;
+    transaction(inventory)?.finish_desktop();
     Ok(placed)
 }
 
@@ -505,7 +579,8 @@ fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Resu
     Ok(())
 }
 
-pub(super) fn finish(
+#[cfg(target_os = "linux")]
+pub(super) fn finish_upgrade(
     place: &Place,
     index: &SignedIndex,
     platform: AlphaTarget,
@@ -514,15 +589,15 @@ pub(super) fn finish(
 ) -> Result<(), String> {
     if placed {
         verify_digest(&place.app, index, platform)?;
+    } else {
+        place_menu(place, inventory, None)?;
     }
-    #[cfg(not(target_os = "macos"))]
-    write_entry(place, inventory)?;
     transaction(inventory)?.finish_desktop();
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn launcher(ck: &Path) -> Result<String, String> {
+fn launcher(ck: &Path, legacy: bool, icon: Option<&Path>) -> Result<String, String> {
     let path = ck
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))
@@ -542,25 +617,69 @@ fn launcher(ck: &Path) -> Result<String, String> {
             _ => quoted.push(ch),
         }
     }
-    Ok(format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{quoted}\" app open {APP_ID}\nTerminal=false\n"))
+    let name = if legacy { "Alfonso Desktop" } else { "Alfonso" };
+    let mut entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\" app open {APP_ID}\nTerminal=false\n");
+    if let Some(icon) = icon.and_then(icon_string) {
+        entry.push_str("Icon=");
+        entry.push_str(&icon);
+        entry.push('\n');
+    }
+    Ok(entry)
+}
+
+#[cfg(target_os = "linux")]
+fn icon_string(icon: &Path) -> Option<String> {
+    let path = icon.to_str().filter(|_| icon.is_absolute())?;
+    let mut escaped = String::new();
+    // Icon is a desktop-entry string, not an Exec argument.
+    for ch in path.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            ' ' => escaped.push_str("\\s"),
+            other if other.is_control() => return None,
+            other => escaped.push(other),
+        }
+    }
+    Some(escaped)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_entry(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
+pub(super) fn place_menu(
+    place: &Place,
+    inventory: &mut Inventory,
+    candidate: Option<&Path>,
+) -> Result<(), String> {
     let path = &place.entry;
-    let entry = place.entry_contents()?;
     if !inventory.owns_path(LAUNCHER_KIND, path)
         && files::digest(path)?.is_some()
-        && fs::read(path).map_err(|error| error.to_string())? != entry
+        && !place.recognizes_entry(&fs::read(path).map_err(|error| error.to_string())?)?
     {
         return Err(format!(
             "Alfonso Desktop launcher already exists without inventory ownership: {}",
             path.display()
         ));
     }
-    // The entry sits in the system's applications menu, outside the
-    // CortexKit data folder that `ck upgrade --undo` restores. This install
-    // transaction restores it on failure; a later upgrade undo does not.
+    let icon = match place_icon(place, inventory, candidate)? {
+        Ok(icon) => icon,
+        Err(error) => {
+            let line = format!(
+                "could not use Alfonso's icon at {}: {error}",
+                place.icon.display()
+            );
+            if super::presentation::is_listening() {
+                super::presentation::log(line);
+            } else {
+                eprintln!("{line}");
+            }
+            false
+        }
+    };
+    let entry = place.entry_contents(false, icon)?;
+    // The menu entry and its icon sit outside the CortexKit data folder.
+    // This transaction restores them on failure; later upgrade undo does not.
     files::place_local(
         transaction(inventory)?.journal(),
         path,
@@ -568,6 +687,57 @@ fn write_entry(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
     )?;
     inventory.record(LAUNCHER_KIND, path, Map::new());
     Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn place_icon(
+    place: &Place,
+    inventory: &mut Inventory,
+    candidate: Option<&Path>,
+) -> Result<Result<bool, String>, String> {
+    let target = &place.icon;
+    if let Some(source) = candidate.map(|app| app.with_file_name(ARCHIVE_ICON)) {
+        match fs::symlink_metadata(target) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::read(&source) {
+                Ok(bytes) => {
+                    if let Err(error) = files::create_only_local(
+                        transaction(inventory)?.journal(),
+                        target,
+                        &bytes,
+                        0o600,
+                    )? {
+                        return Ok(Err(error));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Ok(Err(format!("{}: {error}", source.display()))),
+            },
+            Err(error) => return Ok(Err(error.to_string())),
+        }
+    }
+    match fs::metadata(target) {
+        #[cfg(target_os = "linux")]
+        Ok(info) if info.is_file() && icon_string(target).is_none() => Ok(Err(
+            "the desktop entry needs an absolute UTF-8 icon path".into(),
+        )),
+        Ok(info) => Ok(Ok(info.is_file())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Ok(false)),
+        Err(error) => Ok(Err(error.to_string())),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn prune_removed_icon_parent(path: &Path) {
+    if Place::from_env().is_ok_and(|place| place.icon == path) {
+        prune_icon_parent(path);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn prune_icon_parent(icon: &Path) {
+    // The app keeps logs and other data here. Never remove the tree.
+    let _ = fs::remove_dir(icon.parent().expect("Alfonso icon has a parent"));
 }
 
 #[cfg(test)]

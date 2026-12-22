@@ -2,7 +2,8 @@
 
 ## 0.25.13
 
-- On a clean macOS install, background-activity notices and System Settings > Login Items identify both CortexKit start entries as "CortexKit" instead of the signing certificate holder's personal name. Existing entries keep working and are not restarted just to add that association.
+- On macOS, "Background items added" and Login Items show CortexKit for both of our entries, not the name of the certificate's holder. Entries that exist already stay as they are.
+- The Linux app menu lists **Alfonso**. On Linux and Windows, setup uses Alfonso's icon when the download includes one and keeps the icon you choose in the app on later installs and updates.
 
 ## 0.25.12
 

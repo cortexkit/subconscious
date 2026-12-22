@@ -78,6 +78,44 @@ fn create_only_with(
     if metadata(target)?.is_some() {
         return Ok(false);
     }
+    let step = describe_create_only(journal, target, bytes)?;
+    let index = journal.prepare(step)?;
+    let parent = target.parent().expect("described a target with a parent");
+    super::super::file_modes::ensure_private_parents(parent)?;
+    let created = publish_create_only(journal, index, bytes, mode, before_link)?;
+    journal.done(index)?;
+    Ok(created)
+}
+
+/// A menu icon is optional and, like the menu entry, is outside upgrade undo.
+/// Keep publication errors separate from journal errors: the former must not
+/// prevent the app from installing, but the latter can prevent safe recovery.
+#[cfg(not(target_os = "macos"))]
+pub(in crate::setup) fn create_only_local(
+    journal: &mut Journal,
+    target: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<Result<(), String>, String> {
+    match metadata(target) {
+        Ok(Some(_)) => return Ok(Ok(())),
+        Ok(None) => {}
+        Err(error) => return Ok(Err(error)),
+    }
+    let step = describe_create_only(journal, target, bytes)?;
+    let parent = target.parent().expect("described a target with a parent");
+    if let Err(error) = super::super::file_modes::ensure_private_parents(parent) {
+        return Ok(Err(error));
+    }
+    let index = journal.prepare_local(step)?;
+    let published = publish_create_only(journal, index, bytes, mode, || ());
+    // Recovery can keep going even if nothing was written: a create-only
+    // step never replays over a destination and undoes only its own link.
+    journal.done(index)?;
+    Ok(published.map(|_| ()))
+}
+
+fn describe_create_only(journal: &Journal, target: &Path, bytes: &[u8]) -> Result<Step, String> {
     let parent = target
         .parent()
         .ok_or_else(|| refusal(target, "file has no parent directory"))?;
@@ -87,32 +125,42 @@ fn create_only_with(
         journal.next_index(),
         CREATE_ONLY_SUFFIX
     ));
-    let witness = stage.join("next");
-    let index = journal.prepare(Step {
+    Ok(Step {
         target: target.to_owned(),
         action: Action::File(FileStep {
             before: None,
             after: Some(format!("{:x}", Sha256::digest(bytes))),
             previous: None,
-            staged: Some(witness.clone()),
-            staging_directory: stage.clone(),
+            staged: Some(stage.join("next")),
+            staging_directory: stage,
         }),
-    })?;
-    super::super::file_modes::ensure_private_parents(parent)?;
-    create_stage(journal.id(), &stage)?;
-    create_bytes(&witness, bytes, mode, true)?;
-    sync_parent(&witness)?;
+    })
+}
+
+fn publish_create_only(
+    journal: &Journal,
+    index: usize,
+    bytes: &[u8],
+    mode: u32,
+    before_link: impl FnOnce(),
+) -> Result<bool, String> {
+    let step = journal.step(index);
+    let target = &step.target;
+    let file = step.action.file().expect("prepared a create-only step");
+    let stage = &file.staging_directory;
+    let witness = file.staged.as_ref().expect("prepared a staged witness");
+    create_stage(journal.id(), stage)?;
+    create_bytes(witness, bytes, mode, true)?;
+    sync_parent(witness)?;
     before_link();
-    let created = match fs::hard_link(&witness, target) {
+    match fs::hard_link(witness, target) {
         Ok(()) => {
             sync_parent(target)?;
-            true
+            Ok(true)
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-        Err(error) => return Err(refusal(target, error)),
-    };
-    journal.done(index)?;
-    Ok(created)
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(refusal(target, error)),
+    }
 }
 
 // The staging name distinguishes this create-only use of the File action.

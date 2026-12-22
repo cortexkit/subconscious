@@ -922,6 +922,16 @@ impl Journal {
             retired::leave(self, &busy).map_err(|error| CleanupRefusal::at(&path, error))?;
             return Ok(outcome);
         }
+        #[cfg(not(target_os = "macos"))]
+        if outcome == Outcome::Committed {
+            for step in &self.state.steps {
+                if matches!(&step.action, Action::File(file) if file.after.is_none()) {
+                    // The icon's removal stage had to stay until the commit.
+                    // Only now can the icon's folder be empty.
+                    super::desktop::prune_removed_icon_parent(&step.target);
+                }
+            }
+        }
         drop(self.file);
         fs::remove_file(&self.path).map_err(|error| CleanupRefusal::at(&self.path, error))?;
         sync_parent(&self.path).map_err(|error| CleanupRefusal::at(&self.path, error))?;

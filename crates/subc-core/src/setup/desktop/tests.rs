@@ -89,6 +89,9 @@ fn release(
         )
         .unwrap();
         write!(zip, "PDF helper for {version}").unwrap();
+        zip.start_file("alfonso.png", SimpleFileOptions::default())
+            .unwrap();
+        write!(zip, "icon for {version}").unwrap();
     }
     zip.finish().unwrap();
     let now = SystemTime::now()
@@ -331,6 +334,117 @@ fn desktop_still_requires_the_page_view_helper() {
     );
 }
 
+fn menu_fixture(root: &Path) -> (Place, Inventory, PathBuf) {
+    let place = Place {
+        app: root.join("app/alfonso-desktop"),
+        entry: root.join("applications/alfonso.desktop"),
+        icon: root.join("Alfonso/app-icon.png"),
+        ck: root.join("cortexkit/cmd/ck"),
+    };
+    fs::create_dir(place.entry.parent().unwrap()).unwrap();
+    let candidate = root.join("alfonso-desktop");
+    fs::write(candidate.with_file_name("alfonso.png"), b"default icon").unwrap();
+    (
+        place,
+        Inventory::empty(root.join("inventory.json"), "test"),
+        candidate,
+    )
+}
+
+#[test]
+fn desktop_unowned_legacy_entry_is_recognized_but_edit_is_not() {
+    let root = ScratchDir::new("desktop-legacy-entry");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let legacy = format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{}\" app open alfonso-desktop\nTerminal=false\n", place.ck.display());
+    fs::write(&place.entry, &legacy).unwrap();
+    assert_eq!(place.occupied(None).unwrap(), None);
+    inventory.start_transaction().unwrap();
+    place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
+    assert!(fs::read_to_string(&place.entry)
+        .unwrap()
+        .contains("\nName=Alfonso\n"));
+    inventory
+        .undo_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&place.entry).unwrap(), legacy);
+    assert!(!place.icon.exists());
+
+    let edited = legacy.replace("Terminal=false", "Terminal=true");
+    fs::write(&place.entry, &edited).unwrap();
+    assert_eq!(place.occupied(None).unwrap(), Some(place.entry.clone()));
+    assert!(place_menu(&place, &mut inventory, Some(&candidate))
+        .unwrap_err()
+        .contains("without inventory ownership"));
+    assert_eq!(fs::read_to_string(&place.entry).unwrap(), edited);
+    assert!(!place.icon.exists());
+}
+
+#[test]
+fn desktop_icon_failure_does_not_prevent_writing_the_entry() {
+    let root = ScratchDir::new("desktop-icon-write-failure");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    fs::write(place.icon.parent().unwrap(), b"not a directory").unwrap();
+    inventory.start_transaction().unwrap();
+    place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
+    assert!(!fs::read_to_string(&place.entry).unwrap().contains("Icon="));
+    inventory
+        .commit_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+        .unwrap();
+    assert_eq!(
+        fs::read(place.icon.parent().unwrap()).unwrap(),
+        b"not a directory"
+    );
+}
+
+#[test]
+fn desktop_icon_undo_leaves_preexisting_and_replacement_files() {
+    let root = ScratchDir::new("desktop-icon-undo");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    fs::create_dir(place.icon.parent().unwrap()).unwrap();
+    for preexisting in [true, false] {
+        if preexisting {
+            fs::write(&place.icon, b"my icon").unwrap();
+        }
+        inventory.start_transaction().unwrap();
+        place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
+        if preexisting {
+            assert_eq!(fs::read(&place.icon).unwrap(), b"my icon");
+        } else {
+            assert_eq!(fs::read(&place.icon).unwrap(), b"default icon");
+            // Even the same bytes from another inode aren't ours to undo.
+            let replacement = place.icon.with_file_name("replacement.png");
+            fs::write(&replacement, b"default icon").unwrap();
+            fs::rename(replacement, &place.icon).unwrap();
+        }
+        inventory
+            .undo_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+            .unwrap();
+        assert!(!place.entry.exists());
+        assert_eq!(
+            fs::read(&place.icon).unwrap(),
+            if preexisting {
+                b"my icon".as_slice()
+            } else {
+                b"default icon"
+            }
+        );
+        fs::remove_file(&place.icon).unwrap();
+    }
+}
+
+#[test]
+fn desktop_icon_is_a_string_not_an_exec_argument() {
+    let text = launcher(
+        Path::new("/bin/ck"),
+        false,
+        Some(Path::new("/a b\\c\t\r\n$%\"/icon.png")),
+    )
+    .unwrap();
+    assert!(text
+        .lines()
+        .any(|line| line == r#"Icon=/a\sb\\c\t\r\n$%"/icon.png"#));
+}
+
 #[test]
 fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     const CHILD: &str = "CK_DESKTOP_TRANSACTION_TEST_CHILD";
@@ -354,7 +468,9 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"));
+        print!("{stdout}");
         return;
     }
     let paths = LinuxPaths::from_env().unwrap();
@@ -362,6 +478,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let page_view = app.with_file_name(PAGE_VIEW_HELPER);
     let pdf = app.with_file_name(PDF_HELPER);
     let data = paths.data_directory();
+    let icon_dir = data.with_file_name("Alfonso");
+    let icon = icon_dir.join("app-icon.png");
     fs::create_dir_all(paths.ck_path().parent().unwrap()).unwrap();
     fs::write(paths.ck_path(), b"bootstrapped ck fixture").unwrap();
     let guard = ScratchDir::new("desktop-releases");
@@ -379,6 +497,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             .contains("executable_sha256"));
         assert!(!app.exists() && !page_view.exists() && !pdf.exists());
         assert!(!paths.launcher_path().exists());
+        assert!(!icon.exists());
         assert!(!current_path(&root).exists() && !manifest.exists());
         fs::write(&app, test_app(&marker, "0.1.0")).unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
@@ -400,6 +519,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         );
         assert!(!app.exists() && !page_view.exists() && !pdf.exists());
         assert!(!paths.launcher_path().exists());
+        assert!(!icon.exists(), "{stage} left the new icon behind");
         assert!(!current_path(&root).exists() && !manifest.exists());
     }
     setup(&paths, v1.clone()).unwrap();
@@ -407,6 +527,20 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_helper(&manifest, &page_view, b"helper for 1.0.0");
     assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
     let launcher = fs::read_to_string(paths.launcher_path()).unwrap();
+    assert_eq!(fs::read(&icon).unwrap(), b"icon for 1.0.0");
+    assert_eq!(
+        fs::metadata(&icon).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&icon_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(launcher.lines().any(|line| line == "Name=Alfonso"));
+    assert!(launcher
+        .lines()
+        .any(|line| line == format!("Icon={}", icon.display().to_string().replace(' ', "\\s"))));
+    println!("{launcher}");
     assert_eq!(
         launcher.lines().find(|line| line.starts_with("Exec=")),
         Some(
@@ -448,11 +582,13 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let old_inventory = fs::read(&manifest).unwrap();
     let old_launcher = b"old launcher bytes";
     fs::write(paths.launcher_path(), old_launcher).unwrap();
+    fs::remove_file(&icon).unwrap();
     let assert_restored = || {
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
         assert_helper(&manifest, &page_view, b"helper for 1.0.0");
         assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read(paths.launcher_path()).unwrap(), old_launcher);
+        assert!(!icon.exists());
         assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
         assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
         assert_pair(&paths, &v1);
@@ -479,7 +615,9 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_pair(&paths, &v2);
     assert_helper(&manifest, &page_view, b"helper for 2.0.0");
     assert_helper(&manifest, &pdf, b"PDF helper for 2.0.0");
+    assert_eq!(fs::read(&icon).unwrap(), b"icon for 2.0.0");
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
+    fs::write(&icon, b"my own icon").unwrap();
     #[cfg(feature = "test-support")]
     let hold = {
         for _ in 0..5 {
@@ -511,6 +649,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
         assert_pair(&paths, &v1);
+        assert_eq!(fs::read(&icon).unwrap(), b"my own icon");
         let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
         staged_upgrade(&paths, v2.clone(), false).unwrap();
         assert_pair(&paths, &v2);
@@ -545,6 +684,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !page_view.exists() && !pdf.exists());
     assert!(!paths.launcher_path().exists());
+    assert!(!icon_dir.exists());
     assert_eq!(
         current_generation(&root).unwrap(),
         current,
@@ -552,6 +692,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     );
     assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
     setup(&paths, v2.clone()).unwrap();
+    let log = icon_dir.join("app.log");
+    fs::write(&log, b"log to retain").unwrap();
     let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
     inventory.start_transaction().unwrap();
     super::super::uninstall::uninstall(
@@ -568,6 +710,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !page_view.exists() && !pdf.exists());
     assert!(!paths.launcher_path().exists());
+    assert!(!icon.exists());
+    assert_eq!(fs::read(&log).unwrap(), b"log to retain");
     super::super::index_publication::remove_after_uninstall(&manifest).unwrap();
     assert!(!root.exists());
 
@@ -585,6 +729,10 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_eq!(unowned[0].path, app);
     assert_eq!(unowned[0].version, None);
     setup(&paths, legacy.clone()).unwrap();
+    assert!(!icon.exists());
+    assert!(!fs::read_to_string(paths.launcher_path())
+        .unwrap()
+        .contains("Icon="));
     assert_pair(&paths, &legacy);
     assert_helper(&manifest, &page_view, b"helper for 0.9.0");
     let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();

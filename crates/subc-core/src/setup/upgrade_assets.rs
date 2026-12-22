@@ -296,14 +296,13 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             reason: format!("archive did not contain {} at its root", names.binary),
         });
     }
-    if bundle.is_some() {
-        AppBundle::validate_executable(&candidate)
-    } else {
-        file_modes::set_new_file_mode(&candidate, 0o755)
-    }
-    .map_err(|reason| UpgradeAssetError::Extraction {
-        asset: names.archive.clone(),
-        reason,
+    // The binary is executed after placement whatever mode the archive gave it.
+    // File modes aren't part of an app bundle's signature.
+    file_modes::set_new_file_mode(&candidate, 0o755).map_err(|reason| {
+        UpgradeAssetError::Extraction {
+            asset: names.archive.clone(),
+            reason,
+        }
     })?;
     #[cfg(target_os = "linux")]
     if target.component == super::model::Component::AlfonsoDesktop {
@@ -419,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn release_notices_macos_menu_asset_reads_resources_without_changing_the_bundle() {
+    fn release_notices_macos_menu_asset_reads_resources_and_keeps_every_file() {
         use crate::setup::runtime::{CommandResult, CommandRunner};
 
         #[derive(Default)]
@@ -443,7 +442,7 @@ mod tests {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt as _;
-                    fs::set_permissions(&image, fs::Permissions::from_mode(0o700)).unwrap();
+                    fs::set_permissions(&image, fs::Permissions::from_mode(0o644)).unwrap();
                 }
                 self.0 += 1;
                 Ok(CommandResult {
@@ -501,7 +500,8 @@ mod tests {
                     .permissions()
                     .mode()
                     & 0o777,
-                0o700
+                0o755,
+                "the program must be executable whatever mode the archive gave it"
             );
         }
         prepared.cleanup();

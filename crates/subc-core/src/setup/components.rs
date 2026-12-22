@@ -537,11 +537,9 @@ impl ReleaseArtifactSource {
                 "{archive_name} did not contain {binary_name} at its archive root"
             ));
         }
-        if bundle.is_some() {
-            AppBundle::validate_executable(&candidate)?;
-        } else {
-            file_modes::set_new_file_mode(&candidate, 0o755)?;
-        }
+        // The binary is executed after placement whatever mode the archive gave it.
+        // File modes aren't part of an app bundle's signature.
+        file_modes::set_new_file_mode(&candidate, 0o755)?;
         #[cfg(target_os = "linux")]
         if component == Component::AlfonsoDesktop {
             super::desktop::validate_helpers(&candidate)?;

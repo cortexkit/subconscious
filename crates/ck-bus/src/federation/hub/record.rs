@@ -12,6 +12,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use cortexkit_bus_naming::federation::HubName;
 use serde_json::{json, Map, Value};
 
 use crate::bootstrap::store::{read_json_with, write_atomic};
@@ -27,6 +28,9 @@ pub struct Issued {
     pub issued_at: i64,
     /// The last issue time of each earlier key whose JWT may still be live.
     pub previous_keys: BTreeMap<String, i64>,
+    /// The previous hub names whose inbox still held messages at the last issue. The
+    /// grant of that issue includes them, so they are kept to derive the same grant.
+    pub draining: Vec<HubName>,
 }
 
 /// A computer the hub stopped serving.
@@ -108,6 +112,7 @@ pub fn to_json(record: &HubRecord) -> Value {
                     "leaf_nkey": issued.leaf_nkey,
                     "issued_at": issued.issued_at,
                     "previous_keys": issued.previous_keys,
+                    "draining": issued.draining.iter().map(HubName::as_str).collect::<Vec<_>>(),
                 }),
             )
         })
@@ -177,6 +182,15 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
                     })
                     .transpose()?
                     .unwrap_or_default(),
+                draining: entry["draining"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|name| {
+                        HubName::parse(name.as_str().unwrap_or_default())
+                            .map_err(|error| format!("{fingerprint}: draining: {error}"))
+                    })
+                    .collect::<Result<_, _>>()?,
             },
         );
     }
@@ -245,6 +259,7 @@ mod tests {
                 leaf_nkey: "UKEY".into(),
                 issued_at: 5,
                 previous_keys: BTreeMap::from([("UOLDER".to_string(), 3)]),
+                draining: vec![HubName::from_key_pin(&"cd".repeat(32)).unwrap()],
             },
         );
         assert!(matches!(read(dir.path()), RecordFile::Absent));

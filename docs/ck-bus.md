@@ -546,7 +546,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     old link does not count during a move. `state` is the same as `fed.hub_state`.
     A local command can read it as a `Direct` caller. A peer computer can read it
     through `reserved:callosum` when the daemon stamps the route's harness with a
-    `fed-computer:` prefix to identify a forwarded computer call.
+    `fed-computer:` prefix to identify a forwarded computer call. When a hub answers a
+    computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the
+    digest of the permissions that computer would be issued now. Only that computer gets
+    it. It is absent when this computer serves no hub, and from a ck-bus before 0.13.78.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user
@@ -946,6 +949,34 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   `connecting` means the remote is published but no live link is confirmed.
   `connected_via_bridge` means a live link to the current bridge port; `connected`
   applies only to a self hub.
+- Changed leaf permissions. The hub's ck-bus signs a leaf JWT for 24 hours, and its build
+  decides the grant. The hub server applies the permissions a connection presented when it
+  connected, and keeps them until that connection ends.
+  - The leaf's ck-bus asks for a new JWT at half its life. It also asks the hub's
+    `ckbus.hub_status` for `leaf_grant_digest` after each new hub connection and every
+    10 minutes, and gets a new JWT at once when the digest differs from that of the JWT it
+    holds. A hub that reports no digest is followed at the half-life renewal. The digest
+    is `grants::permission_digest`, the one that decides when module credentials are
+    replaced.
+  - ck-bus records what the last leaf connect was signed with (key id, grant digest,
+    expiry) and the local server's id for the connection it opened, in
+    `leaf_connection.json`. When the live link's grant or key differs from the current
+    JWT's, ck-bus reconnects the leaf once. The record outlives a restart, so a ck-bus that
+    stopped between getting the JWT and reconnecting finishes the job at its next start. A
+    live link that no record describes is reconnected once.
+  - A renewal under the same grant does not reconnect. The hub closes a connection when
+    its JWT expires, so the leaf reconnects with the renewed JWT five minutes before that.
+  - To reconnect through a peer hub, ck-bus opens a new bridge and publishes its port. The
+    engine then closes the old connection and dials the new one, and if no bridge can be
+    opened the old connection stays up. A self hub keeps its port, so ck-bus asks the
+    local server to close that one connection, which redials after a second. The engine
+    process, its listeners and the local modules' connections are not touched.
+  - A hub that refuses the new JWT sees no faster retries than for any other failed link:
+    a peer link gets a new bridge after its 10-second grace period, and a self hub's
+    listener is redialed about once a second. `fed.remote_state` reads `connecting` and
+    `fed.hub_state` `unreachable` meanwhile. `fed.leaf_reconnect_pending` names why a
+    live link still has to be replaced (`grant_changed`, `key_changed`, `expiring` or
+    `unknown_credential`), and is null otherwise.
 - Hub and accounts. A self-hosted hub (the default) or the hosted hub (opt-in) holds
   one account per user. The leaf binds the federation account into it. Routing from a
   per-machine federation account into a per-user hub account is `nats-federation-rig`.

@@ -159,7 +159,10 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
     ))
 }
 
-fn status(leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
+/// The local hub link, plus `leaf_grant_digest` for a paired computer this hub issued a
+/// leaf credential to: what its permissions would be in a credential issued now. Only
+/// that computer is told, and only about itself.
+fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
     let admitted = caller.is_some_and(|caller| {
         matches!(caller.principal, Some(Principal::Direct))
             || (reserved(caller.principal.as_ref(), CALLOSUM_MODULE)
@@ -172,7 +175,13 @@ fn status(leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
             "a direct caller or a paired computer through reserved:callosum",
         );
     }
-    Some(answer_json(leaf.hub_status().to_json()))
+    let mut status = leaf.hub_status().to_json();
+    if let Some(digest) =
+        forwarded_computer(caller).and_then(|computer| area.leaf_grant_digest(&computer))
+    {
+        status["leaf_grant_digest"] = json!(digest);
+    }
+    Some(answer_json(status))
 }
 
 /// Answers the hub ops that reply once, or `None` for any other request.
@@ -187,7 +196,7 @@ pub async fn query(
     let not_admitted = |who: &str| refuse(caller, method, who);
     let params = &request["params"];
     match method {
-        HUB_STATUS_OP => status(leaf, caller),
+        HUB_STATUS_OP => status(area, leaf, caller),
         HUB_TLS_SIGN_OP => {
             if !reserved(principal, HUB_SERVER_MODULE) {
                 return not_admitted("reserved:nats-hub");

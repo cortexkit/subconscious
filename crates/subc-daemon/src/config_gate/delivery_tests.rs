@@ -2714,10 +2714,12 @@ async fn config_delivery_supervisor_pre_hello_crash_defers_respawn_without_spend
     );
     std::fs::write(rig.path.join("b.seen"), b"keep running").unwrap();
     let other = supervisor.spawn(supervised_spec(&rig, "b")).unwrap();
-    assert_eq!(
-        other.state().unwrap(),
-        crate::supervise::ModuleState::Running
-    );
+    // The waiting module checks its fence again all the time. A first start that
+    // meets such a check is put off and tried again, so wait for it.
+    wait_for_supervised_stage(&other, "another module starts while one waits", || {
+        other.state().unwrap() == crate::supervise::ModuleState::Running
+    })
+    .await;
     assert!(owner.delivery_exit_fence("a").unwrap().is_some());
     let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
     wait_for_replacement_spawn(&handle, &module, fenced.spawn_generation).await;

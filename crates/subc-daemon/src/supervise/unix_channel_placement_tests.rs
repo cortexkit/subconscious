@@ -2,6 +2,8 @@ use super::*;
 use cortexkit_test_support::ScratchDir;
 use std::io::Read;
 
+const CHILD_START: Duration = Duration::from_secs(45);
+
 fn spec(scratch: &ScratchDir) -> ModuleSpec {
     ModuleSpec {
         script: None,
@@ -82,12 +84,15 @@ async fn probe() {
     #[cfg(target_os = "macos")]
     child.confirm_privacy_exec().await;
     let mut peer = child.registration_channel.take().expect("daemon endpoint");
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // The first Python start on a fresh hosted Mac can take longer than ten seconds. The
+    // child stays alive for a minute after it closed its end, so the end of the stream
+    // still comes from that close and not from its exit.
+    peer.set_read_timeout(Some(CHILD_START)).unwrap();
     let mut bytes = Vec::new();
     peer.read_to_end(&mut bytes)
-        .expect("daemon must close its copy of the child's endpoint after spawn");
+        .expect("the child sends and closes its end, and the daemon kept no copy of it");
     assert_eq!(bytes, b"channel-at-four");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + CHILD_START;
     while !scratch.join("result.json").exists() {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -324,6 +324,13 @@
     "text_file": "texts/bun/npm-cipher-base-1.0.7.txt"
   },
   {
+    "name": "constants-browserify (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/constants-browserify/v/1.0.0",
+    "text_file": "texts/bun/npm-constants-browserify-1.0.0.txt"
+  },
+  {
     "name": "core-util-is",
     "version": "1.0.3",
     "license": "MIT",
@@ -378,6 +385,13 @@
     "license": "MIT",
     "source": "https://www.npmjs.com/package/des.js/v/1.1.0",
     "text_file": "texts/bun/npm-des.js-1.1.0.txt"
+  },
+  {
+    "name": "diff-match-patch (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "62f2e689f498",
+    "license": "Apache-2.0",
+    "source": "https://github.com/google/diff-match-patch/tree/62f2e689f498f9c92dbc588c58750addec9b1654",
+    "text_file": "texts/bun/diff-match-patch-62f2e689f498.txt"
   },
   {
     "name": "diffie-hellman",
@@ -581,6 +595,13 @@
     "license": "MIT",
     "source": "https://www.npmjs.com/package/get-proto/v/1.0.1",
     "text_file": "texts/bun/npm-get-proto-1.0.1.txt"
+  },
+  {
+    "name": "git-hooks-list (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "4.3.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/git-hooks-list/v/4.3.1",
+    "text_file": "texts/bun/npm-git-hooks-list-4.3.1.txt"
   },
   {
     "name": "glob-parent (port, as bundled in Prettier 3.9.9)",
@@ -804,7 +825,9 @@
     "version": "d6375c72affe",
     "license": "LGPL-2.0-or-later",
     "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
-    "text_file": "texts/bun/javascriptcore-webkit.txt"
+    "text_file": "texts/bun/javascriptcore-webkit.txt",
+    "public_source": "https://github.com/cortexkit/subconscious",
+    "rebuild": "notes/bun-lgpl.txt"
   },
   {
     "name": "jest-docblock (port, as bundled in Prettier 3.9.9)",
@@ -828,18 +851,18 @@
     "text_file": "texts/bun/npm-levn-0.4.1.txt"
   },
   {
-    "name": "LGPL parts of the Bun runtime: their source and how to replace them",
-    "version": "1.4.4",
-    "license": "LGPL-2.1-or-later",
-    "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30",
-    "text_file": "notes/bun-lgpl.txt"
-  },
-  {
     "name": "libarchive",
     "version": "3.8.9",
     "license": "BSD-2-Clause",
     "source": "https://github.com/libarchive/libarchive/tree/27cbc7827172698143e440801fc0ba39ccb4f1f5",
     "text_file": "texts/bun/libarchive.txt"
+  },
+  {
+    "name": "libbase64 (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "096abd8427f8",
+    "license": "BSD-2-Clause",
+    "source": "https://github.com/aklomp/base64/tree/096abd8427f802643a700abd0c578b682d8c64b2",
+    "text_file": "texts/bun/libbase64-096abd8427f8.txt"
   },
   {
     "name": "libc++ parts of WebKit WTF",
@@ -1044,6 +1067,13 @@
     "license": "MIT",
     "source": "https://www.npmjs.com/package/optionator/v/0.9.4",
     "text_file": "texts/bun/npm-optionator-0.9.4.txt"
+  },
+  {
+    "name": "os-browserify (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "0.3.0",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/os-browserify/v/0.3.0",
+    "text_file": "texts/bun/npm-os-browserify-0.3.0.txt"
   },
   {
     "name": "oxc (port)",
@@ -1348,6 +1378,13 @@
     "text_file": "texts/bun/crate-sort-package-json-1.0.0.txt"
   },
   {
+    "name": "sort-package-json npm package (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "4.2.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/sort-package-json/v/4.2.1",
+    "text_file": "texts/bun/npm-sort-package-json-4.2.1.txt"
+  },
+  {
     "name": "SQLite",
     "version": "3.53.4",
     "license": "blessing",
@@ -1390,11 +1427,20 @@
     "text_file": "texts/bun/tigerbeetle-io-code.txt"
   },
   {
+    "name": "timers-browserify (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "2.0.12",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/timers-browserify/v/2.0.12",
+    "text_file": "texts/bun/npm-timers-browserify-2.0.12.txt"
+  },
+  {
     "name": "TinyCC",
     "version": "05f0fafaa3be",
     "license": "LGPL-2.0-or-later",
     "source": "https://github.com/oven-sh/tinycc/tree/05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
-    "text_file": "texts/bun/tinycc.txt"
+    "text_file": "texts/bun/tinycc.txt",
+    "public_source": "https://github.com/cortexkit/subconscious",
+    "rebuild": "notes/bun-lgpl.txt"
   },
   {
     "name": "to-buffer",
@@ -1416,6 +1462,13 @@
     "license": "MIT",
     "source": "https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30/test/cli/lint/conformance/licenses",
     "text_file": "texts/bun/tsgolint-port.txt"
+  },
+  {
+    "name": "tty-browserify (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "0.0.1",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/tty-browserify/v/0.0.1",
+    "text_file": "texts/bun/npm-tty-browserify-0.0.1.txt"
   },
   {
     "name": "typed-array-buffer",
@@ -1516,11 +1569,20 @@
     "text_file": "texts/bun/v8-error-messages.txt"
   },
   {
+    "name": "vm-browserify (Bun names no version and its source has no copy, so this is the newest one on 22 December 2026)",
+    "version": "1.1.2",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/vm-browserify/v/1.1.2",
+    "text_file": "texts/bun/npm-vm-browserify-1.1.2.txt"
+  },
+  {
     "name": "WebCore files from WebKit",
     "version": "d6375c72affe",
     "license": "LGPL-2.0-or-later",
     "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
-    "text_file": "texts/bun/webcore-files-from-webkit.txt"
+    "text_file": "texts/bun/webcore-files-from-webkit.txt",
+    "public_source": "https://github.com/cortexkit/subconscious",
+    "rebuild": "notes/bun-lgpl.txt"
   },
   {
     "name": "WebKit files under Apple's license",
@@ -1534,7 +1596,9 @@
     "version": "d6375c72affe",
     "license": "LGPL-2.1-or-later",
     "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
-    "text_file": "texts/bun/webkit-files-under-lgpl-2.1.txt"
+    "text_file": "texts/bun/webkit-files-under-lgpl-2.1.txt",
+    "public_source": "https://github.com/cortexkit/subconscious",
+    "rebuild": "notes/bun-lgpl.txt"
   },
   {
     "name": "which-typed-array",

@@ -25,7 +25,8 @@ The file has two sources:
 Each list entry has a `name`, `version`, `license` (one identifier from the
 [SPDX license list](https://spdx.org/licenses/), such as `MIT`), `source` (where that
 exact version can be downloaded) and `text_file` (relative to this folder). A part
-under two licenses has two entries. If the source names its license but contains no text,
+under two licenses has two entries. A library under the LGPL also needs `public_source`
+and `rebuild`, as the README of the shared step describes. If the source names its license but contains no text,
 use SPDX's standard text and link to that statement in `declared_at`. If the text is from
 another version than the one we ship, or the version isn't known, `name` says so. If a license file covers several licenses, `license`
 names the main one and the text shows all of them.
@@ -73,11 +74,13 @@ release tag. `scripts/build/deps/*.ts` there pins the commit of each linked libr
 publishes the licenses of the parsers it bundles. SQLite is linked only on Linux and
 Windows, and libuv only on Windows. Bun names no version for some tools it ports. Use the
 version that a project at a commit named by Bun has in its lockfile, and say so in `name`.
-Put any part that still has no text in `release-holds.json`.
+For the few parts without even that, use the text of the newest version and say that in
+`name`. Put any part that still has no text in `release-holds.json`.
 
 **npm packages in the Bun runner.** `bun build --compile` puts every package that
 `clients/script-runner/src` imports into the program. Record its license files too.
 
-JavaScriptCore, WebKit and TinyCC are under the LGPL. `notes/bun-lgpl.txt` tells people
-where their exact source is and how to use a changed copy. Update its commits together
-with Bun.
+JavaScriptCore, WebKit and TinyCC are under the LGPL. The owner of the product decided to
+ship them. `notes/bun-lgpl.txt` tells people where their exact source is and how to use a
+changed copy. Their entries name it in `rebuild`, and the shared step refuses them without
+it. Update its commits together with Bun.

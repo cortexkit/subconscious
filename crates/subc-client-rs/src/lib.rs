@@ -1491,53 +1491,8 @@ impl ModuleHandle {
                 }
             }
             FrameType::Error => match serde_json::from_slice::<ErrorBody>(&reply.body) {
-                Ok(body) => Err(match body.code.as_str() {
-                    error_codes::OPERATOR_DECLINED => {
-                        let detail = body.detail.as_ref();
-                        if detail
-                            .and_then(|detail| detail.get("reason"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("backoff")
-                        {
-                            OperatorConfirmError::Backoff {
-                                retry_after_ms: detail
-                                    .and_then(|detail| detail.get("retry_after_ms"))
-                                    .and_then(serde_json::Value::as_u64),
-                            }
-                        } else {
-                            OperatorConfirmError::Declined
-                        }
-                    }
-                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match body
-                        .detail
-                        .as_ref()
-                        .and_then(|detail| detail.get("reason"))
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        Some("unsupported_platform") => {
-                            OperatorConfirmError::PresenceUnsupportedPlatform
-                        }
-                        Some("timeout") => OperatorConfirmError::PresenceTimedOut,
-                        Some("operator_prompt_setup_required") => {
-                            OperatorConfirmError::PresenceSetupRequired
-                        }
-                        Some("module_limit" | "queue_full" | "provider_stuck") => {
-                            OperatorConfirmError::PresenceBusy
-                        }
-                        Some("app_only") => OperatorConfirmError::PresenceAppOnly,
-                        Some("no_key") => OperatorConfirmError::PresenceNoKey,
-                        Some("not_connected") => OperatorConfirmError::PresenceNotConnected,
-                        Some("timed_out") => OperatorConfirmError::PresenceTimedOut,
-                        Some("withdrawn") => OperatorConfirmError::PresenceWithdrawn,
-                        _ => OperatorConfirmError::PresenceUnavailable,
-                    },
-                    error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
-                    error_codes::OPERATOR_REQUEST_NOT_PERMITTED | "not_registered" => {
-                        OperatorConfirmError::NotPermitted
-                    }
-                    "unsupported_control_frame" => OperatorConfirmError::Unsupported,
-                    _ => OperatorConfirmError::PresenceUnavailable,
-                }),
+                Ok(body) => Err(classify_operator_confirm_error(&body)
+                    .unwrap_or(OperatorConfirmError::PresenceUnavailable)),
                 Err(_) => Err(OperatorConfirmError::ConnectionLost),
             },
             _ => Err(OperatorConfirmError::ConnectionLost),
@@ -1944,6 +1899,53 @@ impl ModuleHandleShared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+fn classify_operator_confirm_error(body: &ErrorBody) -> Option<OperatorConfirmError> {
+    let error = match body.code.as_str() {
+        error_codes::OPERATOR_DECLINED => {
+            let detail = body.detail.as_ref();
+            if detail
+                .and_then(|detail| detail.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("backoff")
+            {
+                OperatorConfirmError::Backoff {
+                    retry_after_ms: detail
+                        .and_then(|detail| detail.get("retry_after_ms"))
+                        .and_then(serde_json::Value::as_u64),
+                }
+            } else {
+                OperatorConfirmError::Declined
+            }
+        }
+        error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match body
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("reason"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("unsupported_platform") => OperatorConfirmError::PresenceUnsupportedPlatform,
+            Some("timeout") => OperatorConfirmError::PresenceTimedOut,
+            Some("operator_prompt_setup_required") => OperatorConfirmError::PresenceSetupRequired,
+            Some("module_limit" | "queue_full" | "provider_stuck") => {
+                OperatorConfirmError::PresenceBusy
+            }
+            Some("app_only") => OperatorConfirmError::PresenceAppOnly,
+            Some("no_key") => OperatorConfirmError::PresenceNoKey,
+            Some("not_connected") => OperatorConfirmError::PresenceNotConnected,
+            Some("timed_out") => OperatorConfirmError::PresenceTimedOut,
+            Some("withdrawn") => OperatorConfirmError::PresenceWithdrawn,
+            _ => OperatorConfirmError::PresenceUnavailable,
+        },
+        error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
+        error_codes::OPERATOR_REQUEST_NOT_PERMITTED | "not_registered" => {
+            OperatorConfirmError::NotPermitted
+        }
+        "unsupported_control_frame" => OperatorConfirmError::Unsupported,
+        _ => return None,
+    };
+    Some(error)
 }
 
 fn next_module_control_corr(inner: &mut ModuleHandleState) -> Option<u64> {

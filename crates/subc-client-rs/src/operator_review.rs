@@ -21,13 +21,24 @@ pub struct OperatorReviewConfirmation {
 }
 
 /// A review was not confirmed. No variant authorizes a fallback or a write.
+/// A person's refusal of the review is
+/// `NotConfirmed(OperatorConfirmError::Declined)`. A `Backoff` instead records
+/// an earlier decline that kept this review from being shown; the other variants
+/// do not report a person saying no.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OperatorReviewError {
-    /// The SDK could not send or did not receive a usable confirmation.
+    /// The SDK could not send or receive a usable confirmation, or the daemon
+    /// returned a refusal shared with [`ModuleHandle::confirm_operator`].
     NotConfirmed(OperatorConfirmError),
-    /// The daemon refused the review. Only the code and a structural path are retained.
+    /// The daemon refused the review document itself or returned an unknown code.
+    /// Only the code and a schema path limited to known fields and numeric array
+    /// indexes are retained; this is not a person's refusal.
     Refused { code: String, path: Option<String> },
+    /// No Desktop or paired device that could show the review was available.
+    /// The daemon answered `operator_presence_unavailable` with `detail.reason`
+    /// `review_unsupported`; nobody declined the review.
+    NoReviewSurface,
 }
 
 impl fmt::Display for OperatorReviewError {
@@ -35,6 +46,7 @@ impl fmt::Display for OperatorReviewError {
         match self {
             Self::NotConfirmed(error) => error.fmt(f),
             Self::Refused { code, .. } => write!(f, "operator review refused: {code}"),
+            Self::NoReviewSurface => f.write_str("no operator review surface is available"),
         }
     }
 }
@@ -58,9 +70,11 @@ impl ModuleHandle {
     /// `operation` names the manifest operation, when applicable. This uses the
     /// same deadline and withdrawal on drop as [`Self::confirm_operator`].
     ///
-    /// [`OperatorReviewError`] distinguishes daemon refusals from local failures,
-    /// including a reply without both binding fields. The SDK never retries or
-    /// sends a summary-only request in place of a review.
+    /// [`OperatorReviewError`] distinguishes review-document refusals and unknown
+    /// codes from the same daemon failures returned by [`Self::confirm_operator`],
+    /// including a person's decline. A reply without both binding fields and local
+    /// send or receive failures are also errors. The SDK never retries or sends a
+    /// summary-only request in place of a review.
     pub async fn confirm_operator_review(
         &self,
         review: OperatorReview,
@@ -141,16 +155,30 @@ fn decode_confirmation(reply: Frame) -> Result<OperatorReviewConfirmation, Opera
         }
         FrameType::Error => {
             let body: ErrorBody = serde_json::from_slice(&reply.body).map_err(|_| invalid)?;
-            Err(OperatorReviewError::Refused {
-                code: body.code,
-                path: body
+            let reason = body
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.get("reason"))
+                .and_then(serde_json::Value::as_str);
+            if body.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE
+                && reason == Some("review_unsupported")
+            {
+                Err(OperatorReviewError::NoReviewSurface)
+            } else if let Some(error) = classify_operator_confirm_error(&body) {
+                Err(OperatorReviewError::NotConfirmed(error))
+            } else {
+                let path = body
                     .detail
                     .as_ref()
                     .and_then(|detail| detail.get("path"))
                     .and_then(serde_json::Value::as_str)
                     .filter(|path| structural_path(path))
-                    .map(str::to_owned),
-            })
+                    .map(str::to_owned);
+                Err(OperatorReviewError::Refused {
+                    code: body.code,
+                    path,
+                })
+            }
         }
         _ => Err(invalid.into()),
     }

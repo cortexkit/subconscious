@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.16
+
+- Change `confirm_operator_review` daemon-refusal mapping: codes shared with `confirm_operator` now return `OperatorReviewError::NotConfirmed` with the same `OperatorConfirmError`, including a person's decline, a recent-decline back-off and a timeout. `operator_presence_unavailable` with reason `review_unsupported` returns the new `NoReviewSurface`. Review-document refusals and unknown codes remain `Refused { code, path }`. No module on any master branch calls this API yet, so this mapping correction intentionally ships as a patch release.
+
 ## 0.52.15
 
 - Add `ModuleHandle::trust_keys_get(refresh)` behind the new `key-list` feature, which is off by default. It returns the daemon's stored signed list of CortexKit signing keys, or asks the daemon to refresh it first. `TrustKeysError` keeps the daemon's error code. A daemon that doesn't advertise `trust.keys_get` gets no request, and the call returns `Unsupported`.

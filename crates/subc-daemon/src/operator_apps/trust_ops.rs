@@ -179,11 +179,15 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .get(&ctx.connection_id)
             .cloned();
+        let lane = crate::peer_identity_lane::PeerIdentityLane::native();
+        #[cfg(test)]
+        let lane = self
+            .operator_app_policy
+            .test_lane
+            .as_deref()
+            .unwrap_or(lane);
         let caller = CallerIdentity::from_lookup_result(match capture {
-            Some(capture) => crate::peer_identity_lane::PeerIdentityLane::native()
-                .run(move || capture.local_caller())
-                .await
-                .flatten(),
+            Some(capture) => lane.run(move || capture.local_caller()).await.flatten(),
             None => None,
         });
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);

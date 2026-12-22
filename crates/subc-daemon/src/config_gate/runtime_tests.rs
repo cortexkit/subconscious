@@ -456,6 +456,13 @@ async fn config_admission_windows_keeps_covered_file_write_exclusion_until_hello
     );
 }
 
+/// The module's status once it reports a pid.
+///
+/// On macOS a module starts through a small launcher in the same process. The
+/// supervisor counts the spawn at once, but its status leaves the pid out until
+/// the launcher has been replaced by the module's own program. A test that reads
+/// the pid straight from `status()` after a spawn passes on Linux, which has no
+/// launcher, and finds none on macOS.
 #[cfg(unix)]
 async fn reported_status(
     module: &crate::supervise::SupervisedModule,
@@ -636,7 +643,8 @@ impl Rig {
         let root =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/scratch");
         std::fs::create_dir_all(&root).unwrap();
-        #[cfg(windows)]
+        // The owner refuses a folder reached through a symlink, and a build
+        // folder can be one when it lives on another disk.
         let root = std::fs::canonicalize(root).unwrap();
         let path = root.join(format!(
             "subc-owner-{}-{}",

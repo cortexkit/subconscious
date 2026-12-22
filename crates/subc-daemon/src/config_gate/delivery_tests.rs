@@ -3666,12 +3666,12 @@ async fn config_delivery_approved_restart_preserves_the_crash_ring_and_its_warmu
     .await;
     let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
     wait_for_replacement_spawn(&handle, &module, first_generation).await;
-    let before_approval = module.status().unwrap();
+    let before_approval = reported_status(&module).await;
     assert_eq!(before_approval.restart_count, 1);
     approve_kinds(&rig, &owner, &[subc_config::ApplyKind::ModuleRestart]);
     owner.notify_delivery_changed();
     wait_for_replacement_spawn(&handle, &module, before_approval.spawn_generation).await;
-    let replacement = module.status().unwrap();
+    let replacement = reported_status(&module).await;
     assert_ne!(replacement.pid, before_approval.pid);
     assert_eq!(
         replacement.restart_count, 1,
@@ -3688,7 +3688,7 @@ async fn config_delivery_approved_restart_preserves_the_crash_ring_and_its_warmu
         .unwrap()
         .success());
     wait_for_replacement_spawn(&handle, &module, replacement.spawn_generation).await;
-    let recovered = module.status().unwrap();
+    let recovered = reported_status(&module).await;
     assert_ne!(recovered.pid, replacement.pid);
     assert_eq!(
         recovered.restart_count, 2,
@@ -4246,6 +4246,13 @@ async fn restart_after_busy_swap_warmup(candidate_exits_first: bool) {
             .with_config_runtime(owner.clone()),
     );
     let module = supervisor.spawn(spec.clone()).unwrap();
+    // The second line of this log is taken for the candidate's pid below. A
+    // program writes its line some time after its spawn, so let the incumbent
+    // write first.
+    wait_for_supervised_stage(&module, "incumbent program starts", || {
+        std::fs::read_to_string(rig.path.join("a.launches")).is_ok_and(|text| text.ends_with('\n'))
+    })
+    .await;
     let mut manifest = subc_protocol::manifest::ModuleManifest::builder("a", "1.0.0").build();
     manifest.ready = Some(true);
     registry

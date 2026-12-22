@@ -277,6 +277,9 @@ impl Fixture {
             ));
         std::fs::create_dir_all(path.join("store")).unwrap();
         std::fs::create_dir_all(path.join("cortexkit")).unwrap();
+        // The owner refuses a folder reached through a symlink, and a build
+        // folder can be one when it lives on another disk.
+        let path = std::fs::canonicalize(path).unwrap();
         std::fs::copy(
             if development_module {
                 crate::config_gate::program::native_fixture_for_test()

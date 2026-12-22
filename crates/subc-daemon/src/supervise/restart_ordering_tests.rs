@@ -165,28 +165,31 @@ async fn restart_queued_behind_restart_does_not_kill_its_replacement() {
     restart_before_publication(2).await;
 }
 
+/// The status of the running child at `generation` or later, once it reports a
+/// pid. On macOS the status leaves the pid out until the module's own program
+/// has replaced the launcher that started it.
+async fn running_child(module: &SupervisedModule, generation: u64) -> ModuleStatus {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let status = module.status().unwrap();
+            if status.spawn_generation >= generation
+                && status.state == ModuleState::Running
+                && status.pid.is_some()
+            {
+                return status;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no running child at generation {generation} or later"))
+}
+
 #[tokio::test]
 async fn manual_restart_merges_only_before_health_replacement_spawns() {
     use subc_protocol::{manifest::Concurrency, session::ModuleControlResponse};
 
     const MARGIN: Duration = Duration::from_secs(10);
-    async fn running_child(module: &SupervisedModule, generation: u64) -> ModuleStatus {
-        timeout(MARGIN, async {
-            loop {
-                let status = module.status().unwrap();
-                if status.spawn_generation >= generation
-                    && status.state == ModuleState::Running
-                    && status.pid.is_some()
-                {
-                    return status;
-                }
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("no running child at generation {generation} or later"))
-    }
-
     for queue_during_drain in [true, false] {
         let home = cortexkit_test_support::ScratchDir::new("restart-behind-health");
         let spec = serving_spec(home.path(), ModuleProtocol::Subc);
@@ -845,7 +848,7 @@ mod accepting_drain {
                 policy,
             )
             .unwrap();
-        let before = module.status().unwrap();
+        let before = running_child(&module, 1).await;
         let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
         let restart = tokio::spawn({
             let module = module.clone();
@@ -880,19 +883,7 @@ mod accepting_drain {
             .unwrap()
             .unwrap()
             .unwrap();
-        let after = timeout(Duration::from_secs(10), async {
-            loop {
-                let status = module.status().unwrap();
-                if status.spawn_generation > before.spawn_generation
-                    && status.state == ModuleState::Running
-                {
-                    break status;
-                }
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let after = running_child(&module, before.spawn_generation + 1).await;
         assert_eq!(after.spawn_generation, before.spawn_generation + 1);
         assert_ne!(after.pid, before.pid);
         module.stop().await.unwrap();

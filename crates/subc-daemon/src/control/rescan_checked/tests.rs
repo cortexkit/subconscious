@@ -398,7 +398,19 @@ async fn rescan_drain_only_change_sets_the_next_restart_accepting_budget() {
     rig.write(&doc(json!({"worker": worker})));
     assert_eq!(rig.apply_file().await.added, ["worker"]);
     let module = handle.get("worker").unwrap();
-    let before = module.status().unwrap();
+    // On macOS the status leaves the pid out until the module's own program has
+    // replaced the launcher that started it.
+    let before = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = module.status().unwrap();
+            if status.pid.is_some() {
+                break status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the child must report its pid");
     assert_eq!(before.drain_timeout, Duration::ZERO);
     let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
 

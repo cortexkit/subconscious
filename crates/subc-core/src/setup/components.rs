@@ -452,17 +452,12 @@ impl ReleaseArtifactSource {
         let binary_name = platform_binary(binary);
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let asset = self.lookup_asset(component, binary)?;
-        let sequence = if bundle.is_some() {
-            static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            format!(
-                "-{}",
-                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            )
-        } else {
-            String::new()
-        };
+        // Two downloads can read the same clock value, so the counter keeps their
+        // folders apart.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = std::env::temp_dir().join(format!(
-            "ck-setup-{binary}-{}-{}{sequence}",
+            "ck-setup-{binary}-{}-{}-{sequence}",
             process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

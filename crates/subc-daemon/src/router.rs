@@ -3700,6 +3700,30 @@ mod tests {
         );
     }
 
+    /// Every connection's task carries this future, for data frames too. The state
+    /// of the control operations must stay on the heap, made only when one runs.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_frame_in_dispatch_takes_little_memory() {
+        let (router, _sink, _rx, ctx, routes, _close) = multi_route_client(
+            "dispatch-size",
+            ConnectionId::new(94),
+            ConnectionId::new(95),
+            1,
+        )
+        .await;
+        let frame = route_frame(
+            FrameType::Request,
+            routes[0].module_channel,
+            routes[0].module_epoch,
+            101,
+        );
+        let size = std::mem::size_of_val(&router.route_for_connection(&ctx, frame));
+        assert!(
+            size <= 16 * 1024,
+            "one frame in dispatch takes {size} bytes"
+        );
+    }
+
     async fn assert_full_client_burst_survives(ty: FrameType, oversized: bool) {
         let (router, sink, mut rx, ctx, routes, mut close) = multi_route_client(
             "draining-burst",

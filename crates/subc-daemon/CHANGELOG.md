@@ -7,6 +7,7 @@
 - An installed program is offered only while the running module, the installed files and their signatures agree with the current release record, or with the development placement record on a development build. Each helper program needs its own record. A program without that proof stays in the list without an installation ID.
 - `prepare` refuses for everything `commit` would refuse for (another upgrade, a shutdown, settings work, a module that is starting or stopping, a module not yet settled), before it asks anyone and again before it issues the approval. An approval's five minutes include time the computer spends asleep. On Linux, a staged upgrade stops before the switch if the startup path no longer names the verified file.
 - A daemon resumed by an in-place upgrade reports the executable digest it measured itself.
+- A frame in dispatch takes about 11 KB instead of 43 KB, because the state of a control request moved to the heap.
 
 ## 0.68.24
 

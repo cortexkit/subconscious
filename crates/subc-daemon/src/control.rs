@@ -1654,9 +1654,16 @@ impl ControlHandler {
                 if let Some(delay) = self.control_dispatch_delay {
                     tokio::time::sleep(delay).await;
                 }
-                let result = self
-                    .handle_client_control_request(ctx, frame, request, &mut route_open_timings)
-                    .await;
+                // On the heap: this future has a branch for every client operation. Kept
+                // inline, each caller up to the connection's task would carry its size
+                // for every frame, data frames included.
+                let result = Box::pin(self.handle_client_control_request(
+                    ctx,
+                    frame,
+                    request,
+                    &mut route_open_timings,
+                ))
+                .await;
                 if let Some(timings) = route_open_timings.as_mut() {
                     timings.finish();
                 }

@@ -96,10 +96,10 @@ pub mod linux_app_child;
 mod retained_file;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod retained_replace;
-#[cfg(windows)]
-pub use durable_replace::durable_move_to_new_name;
 #[cfg(feature = "test-support")]
 pub use durable_replace::durable_replace_with_rename_hook;
+#[cfg(windows)]
+pub use durable_replace::{durable_move_to_new_name, windows_long_path};
 pub use durable_replace::{durable_replace, DurableReplaceError};
 #[cfg(any(unix, windows))]
 pub use retained_file::{

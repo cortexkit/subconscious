@@ -267,9 +267,8 @@ jobs:
   # cortexkit-paths-backed canonicalization must behave identically across
   # platforms; Windows is the load-bearing leg because the cfg(windows) paths
   # and verbatim-path canonicalization cannot be exercised by local
-  # macOS/Linux development. macOS is intentionally NOT in CI: it is the
-  # development platform (continuously exercised by local cargo test + clippy)
-  # and macOS-vs-Linux divergence risk is low (both POSIX).
+  # macOS/Linux development. macOS is not in this matrix: only the daemon's
+  # library tests run there, in test-macos-daemon-lib below.
   #
   # GitHub-hosted test runners. Start the unpartitioned checks independently:
   # none consumes output from a nextest partition.
@@ -750,10 +749,31 @@ jobs:
       suite: daemon
       partitions: '["slice:1/2", "slice:2/2"]'
 
+  # The daemon starts, checks and reports modules differently on macOS: through
+  # a launcher that the module's own program then replaces, with code signature
+  # checks, and with /tmp and /var being symlinks. Tests written on Linux can
+  # fail there every time without anyone noticing, so its library tests run here.
+  # The script also builds the helper programs these tests start.
+  test-macos-daemon-lib:
+    name: Test (macos daemon library)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Daemon library tests
+        run: scripts/test-daemon-lib.sh --nextest
+
   test-verdict:
     name: Test verdict
     if: ${{ always() }}
-    needs: [test-checks, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon]
+    needs: [test-checks, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

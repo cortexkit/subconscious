@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.78
+
+- Refusing a path because of a symlink no longer says that its last part is the symlink; it can be any folder in the path.
+- Add `windows_long_path`, which gives a path the form that Win32 calls with the old length limit accept, without looking at the file system.
+
 ## 0.1.77
 
 - On Windows, `PrivateExecutableCopy::is_image_of` confirms the started program with the kernel's own record of its image, using the held file rather than the reported path.

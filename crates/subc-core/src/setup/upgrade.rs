@@ -2656,12 +2656,7 @@ pub fn binary_version(path: &Path) -> Result<String, String> {
         .output()
         .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
     if !output.status.success() {
-        return Err(format!(
-            "refusal: {} --version exited {}: {}",
-            path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(super::components::version_probe_failed(path, &output));
     }
     version_from_output(&output.stdout)
 }

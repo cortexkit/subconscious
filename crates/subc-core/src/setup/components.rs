@@ -1766,19 +1766,76 @@ pub(super) fn format_mebibytes(bytes: u64) -> String {
 }
 
 pub(super) fn display_home_path(path: &Path) -> String {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return path.display().to_string();
+    // Windows sets USERPROFILE; HOME exists there only in shells such as Git Bash.
+    let home = std::env::var_os("HOME")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("USERPROFILE"))
+                .flatten()
+        })
+        .map(PathBuf::from);
+    display_path_from(path, home.as_deref())
+}
+
+fn display_path_from(path: &Path, home: Option<&Path>) -> String {
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(relative) if relative.as_os_str().is_empty() => "~".to_string(),
+        Some(relative) => format!("~/{}", relative.display()),
+        None => path.display().to_string(),
     };
-    match path.strip_prefix(&home) {
-        Ok(relative) if relative.as_os_str().is_empty() => "~".to_string(),
-        // Settings paths are joined from fixed "dir/file" pieces, so on Windows
-        // the part under the home folder can mix both separators; show it with
-        // Windows' own after "~".
-        Ok(relative) if cfg!(windows) => {
-            format!("~\\{}", relative.display().to_string().replace('/', "\\"))
+    // Settings paths are joined from fixed "dir/file" pieces, so a Windows path can
+    // mix both separators. Show it with Windows' own.
+    let windows_path = shown.starts_with('~')
+        || matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        );
+    if cfg!(windows) && windows_path {
+        shown.replace('/', "\\")
+    } else {
+        shown
+    }
+}
+
+#[cfg(test)]
+mod display_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_shown_from_the_home_folder_with_the_systems_own_separator() {
+        #[cfg(not(windows))]
+        let cases = [
+            (
+                "/home/a/.config/cortexkit/subc.jsonc",
+                Some("/home/a"),
+                "~/.config/cortexkit/subc.jsonc",
+            ),
+            ("/home/a", Some("/home/a"), "~"),
+            ("/home/ab/x", Some("/home/a"), "/home/ab/x"),
+            ("/srv/x", None, "/srv/x"),
+        ];
+        #[cfg(windows)]
+        let cases = [
+            (
+                r"C:\Users\a\AppData\Roaming\cortexkit/subc.jsonc",
+                Some(r"C:\Users\a"),
+                r"~\AppData\Roaming\cortexkit\subc.jsonc",
+            ),
+            (r"C:\Users\a", Some(r"C:\Users\a"), "~"),
+            (
+                r"D:\data\cortexkit/subc.jsonc",
+                Some(r"C:\Users\a"),
+                r"D:\data\cortexkit\subc.jsonc",
+            ),
+            (r"D:\x/y", None, r"D:\x\y"),
+            ("bin/ck", Some(r"C:\Users\a"), "bin/ck"),
+        ];
+        for (path, home, shown) in cases {
+            assert_eq!(
+                display_path_from(Path::new(path), home.map(Path::new)),
+                shown
+            );
         }
-        Ok(relative) => format!("~/{}", relative.display()),
-        Err(_) => path.display().to_string(),
     }
 }
 
@@ -1798,6 +1855,30 @@ pub enum Acceptance {
     DigestOnly,
 }
 
+/// Why `<program> --version` failed, for the person who runs setup.
+pub(super) fn version_probe_failed(path: &Path, output: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&output.stderr);
+    let why = output
+        .status
+        .code()
+        .filter(|_| cfg!(windows))
+        .and_then(windows_start_failure)
+        .map(|reason| format!("couldn't start: {reason} ({})", output.status))
+        .unwrap_or_else(|| format!("--version exited {}: {}", output.status, said.trim()));
+    format!("refusal: {} {why}", path.display())
+}
+
+/// Windows ends a program that it can't load with one of these codes, without
+/// a word on the program's own output.
+fn windows_start_failure(code: i32) -> Option<&'static str> {
+    match code as u32 {
+        0xC000_0135 => Some("a DLL it needs is missing on this computer"),
+        0xC000_0139 => Some("a DLL on this computer is too old for it"),
+        0xC000_007B => Some("it or one of its DLLs is damaged or for another processor"),
+        _ => None,
+    }
+}
+
 /// Runs the placed binary before configuration and checks its `--version`
 /// line against what the release lets it prove. Prevents a release that
 /// carries the wrong binary from becoming a supervised module, and pays the
@@ -1809,12 +1890,7 @@ fn verify_acceptance(path: &Path, acceptance: &Acceptance) -> Result<(), String>
     let output = run_probe_tolerating_text_busy(path, "--version", ProbeSubject::PlacedBySetup)
         .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
     if !output.status.success() {
-        return Err(format!(
-            "refusal: {} --version exited {}: {}",
-            path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(version_probe_failed(path, &output));
     }
     let reported = String::from_utf8_lossy(&output.stdout);
     check_reported(&reported, acceptance).map_err(|reason| {
@@ -1985,6 +2061,33 @@ pub(super) fn platform_binary(binary: &str) -> String {
 mod tests {
     use super::*;
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn a_program_that_cannot_start_says_why() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let failed = |status| {
+            let output = std::process::Output {
+                status: std::process::ExitStatus::from_raw(status),
+                stdout: Vec::new(),
+                stderr: b"no library\n".to_vec(),
+            };
+            version_probe_failed(Path::new("ck-example"), &output)
+        };
+        // The raw status of exit code 127 is shifted on Unix.
+        let text = failed(if cfg!(windows) { 127 } else { 127 << 8 });
+        assert!(text.ends_with(": no library"), "{text}");
+        assert!(windows_start_failure(127).is_none());
+        #[cfg(windows)]
+        assert_eq!(
+            failed(0xC000_0135),
+            "refusal: ck-example couldn't start: a DLL it needs is missing on this computer (exit code: 0xc0000135)"
+        );
+        #[cfg(not(windows))]
+        assert!(windows_start_failure(0xC000_0135_u32 as i32).is_some());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

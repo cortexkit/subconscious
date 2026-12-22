@@ -324,10 +324,22 @@ mod tests {
         }
     }
 
+    /// The scratch folder with every symlink in its path resolved. Reading a
+    /// script refuses a symlink anywhere in its path, and the scratch folder can
+    /// be under macOS's `/tmp` or `/var`, which are symlinks. Windows keeps the
+    /// path as it is, because resolving it there also changes its spelling.
+    fn real_path(scratch: &Path) -> PathBuf {
+        if cfg!(windows) {
+            scratch.to_path_buf()
+        } else {
+            std::fs::canonicalize(scratch).unwrap()
+        }
+    }
+
     #[test]
     fn script_content_header_has_fixed_independent_bytes() {
         let root = cortexkit_test_support::ScratchDir::new("script-header");
-        let path = root.join("bundle.js");
+        let path = real_path(&root).join("bundle.js");
         std::fs::write(&path, b"abc").unwrap();
         let script = ScriptBytes::read(&path).unwrap();
         let hex = script
@@ -351,7 +363,7 @@ mod tests {
     #[test]
     fn script_runtime_is_part_of_content_and_launch_identity() {
         let root = cortexkit_test_support::ScratchDir::new("script-runtime-identity");
-        let path = root.join("bundle");
+        let path = real_path(&root).join("bundle");
         std::fs::write(&path, b"abc").unwrap();
         let content = ScriptBytes::read(&path).unwrap();
         let bun = ScriptEntry::new(ScriptRuntime::Bun, path.clone());
@@ -372,7 +384,7 @@ mod tests {
     #[test]
     fn script_content_refuses_more_than_32_mib() {
         let root = cortexkit_test_support::ScratchDir::new("script-size");
-        let path = root.join("bundle.js");
+        let path = real_path(&root).join("bundle.js");
         // Close the write handle before each read: the read opens the file
         // without write sharing, so Windows refuses it while a writer is open.
         std::fs::File::create(&path)
@@ -396,10 +408,13 @@ mod tests {
     #[test]
     fn script_content_refuses_symlinks_in_leaf_and_ancestor() {
         let root = cortexkit_test_support::ScratchDir::new("script-nofollow");
+        let root = real_path(&root);
         let directory = root.join("real");
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("bundle.js");
         std::fs::write(&path, b"code").unwrap();
+        // Without this the refusals below could come from the scratch path.
+        assert!(ScriptBytes::read(&path).is_ok());
         let link = root.join("link");
         std::os::unix::fs::symlink(&directory, &link).unwrap();
         assert!(ScriptBytes::read(&link.join("bundle.js")).is_err());

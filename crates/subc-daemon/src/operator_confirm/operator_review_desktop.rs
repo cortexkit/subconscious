@@ -274,7 +274,16 @@ impl Daemon {
     }
 
     fn stamp(&self) -> OperatorAppStamp {
-        OperatorAppStamp::fixture("alfonso-desktop", std::process::id())
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut stamp = OperatorAppStamp::fixture("alfonso-desktop", std::process::id());
+        // macOS checks the connected process's code signature again before it
+        // tells a connection about its rights. These connections come from the
+        // test program, which has no such signature, so let the stamp stand.
+        #[cfg(target_os = "macos")]
+        {
+            stamp.delivery_fixture = true;
+        }
+        stamp
     }
 
     async fn register(&mut self, id: &str, capabilities: Option<Vec<String>>) -> Peer {

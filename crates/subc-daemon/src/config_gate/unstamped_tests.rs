@@ -272,7 +272,7 @@ mod supervision {
     async fn config_gate_unstamped_restart_drains_coalesces_and_preserves_crash_budget() {
         let mut rig = RestartRig::new("mark-first-exit23");
         wait_for_replacement_spawn(&rig.handle, &rig.module, 1).await;
-        let incumbent = rig.module.status().unwrap();
+        let incumbent = reported_status(&rig.module).await;
         assert_eq!(incumbent.spawn_generation, 2);
         assert_eq!(incumbent.restart_count, 1, "the first child really crashed");
         let mut incumbent_frames = rig.register(INCUMBENT, false);
@@ -327,7 +327,7 @@ mod supervision {
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
 
         wait_for_replacement_spawn(&rig.handle, &rig.module, incumbent.spawn_generation).await;
-        let replacement = rig.module.status().unwrap();
+        let replacement = reported_status(&rig.module).await;
         assert_eq!(replacement.spawn_generation, incumbent.spawn_generation + 1);
         assert_eq!(
             replacement.restart_count, incumbent.restart_count,

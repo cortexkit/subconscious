@@ -76,6 +76,15 @@ fn main() {
             log(&args[2], "started\n");
             sleep_forever();
         }
+        // Hides its program file from its parent, as a program with secrets does.
+        #[cfg(target_os = "linux")]
+        "hide-sleep" => {
+            use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+            wait_for(&args[1]);
+            set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
+            log(&args[2], "hidden\n");
+            sleep_forever();
+        }
         "pid-sleep" => {
             log(&args[2], &format!("{}\n", std::process::id()));
             sleep_forever();

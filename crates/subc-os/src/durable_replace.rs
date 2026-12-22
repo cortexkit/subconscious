@@ -91,8 +91,8 @@ fn durable_replace_impl(
         // Use the same spelling for the source handle, the move, and any
         // inspection after an error. A path rejected here was never moved.
         let from =
-            windows_rename_path(from).map_err(|error| DurableReplaceError::new(error, false))?;
-        let to = windows_rename_path(to).map_err(|error| DurableReplaceError::new(error, false))?;
+            windows_long_path(from).map_err(|error| DurableReplaceError::new(error, false))?;
+        let to = windows_long_path(to).map_err(|error| DurableReplaceError::new(error, false))?;
         windows_replace_with_operation(
             &from,
             &to,
@@ -213,8 +213,14 @@ fn windows_wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(result)
 }
 
+/// Prepare an absolute path for Win32 APIs with the legacy path-length limit.
+///
+/// This conversion is lexical; it does not look up filesystem entries. Short
+/// ordinary paths keep their ordinary absolute form, and explicit namespace
+/// paths pass through unchanged. Ambiguous names that would change meaning
+/// under the verbatim prefix are refused.
 #[cfg(windows)]
-fn windows_rename_path(path: &Path) -> io::Result<std::path::PathBuf> {
+pub fn windows_long_path(path: &Path) -> io::Result<std::path::PathBuf> {
     use std::{
         ffi::OsString,
         os::windows::ffi::{OsStrExt, OsStringExt},
@@ -238,7 +244,7 @@ fn windows_rename_path(path: &Path) -> io::Result<std::path::PathBuf> {
     // way as std's Windows file APIs, without looking up filesystem entries.
     let absolute = std::path::absolute(path)?;
     let bytes = absolute.as_os_str().as_encoded_bytes();
-    let ambiguous = || io::Error::new(io::ErrorKind::InvalidInput, "ambiguous Windows rename path");
+    let ambiguous = || io::Error::new(io::ErrorKind::InvalidInput, "ambiguous Windows path");
     let tail = match (absolute.components().next(), bytes) {
         (Some(Component::Prefix(prefix)), [_, b':', b'\\', tail @ ..])
             if matches!(prefix.kind(), Prefix::Disk(_)) =>
@@ -356,8 +362,8 @@ fn windows_move_file_ex(from: &Path, to: &Path, replace: bool) -> io::Result<()>
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
-    let from = windows_wide(&windows_rename_path(from)?)?;
-    let to = windows_wide(&windows_rename_path(to)?)?;
+    let from = windows_wide(&windows_long_path(from)?)?;
+    let to = windows_wide(&windows_long_path(to)?)?;
     // SAFETY: Both paths are NUL-terminated and live through the call. There
     // are no borrowed handles. WRITE_THROUGH returns only once the move is
     // flushed; Windows has no directory fsync. Failure is never retried using
@@ -518,7 +524,7 @@ mod tests {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 
         assert_eq!(
-            windows_rename_path(Path::new("C:/folder/absent/../file")).unwrap(),
+            windows_long_path(Path::new("C:/folder/absent/../file")).unwrap(),
             Path::new(r"C:\folder\file")
         );
         let component = "p".repeat(150);
@@ -530,7 +536,7 @@ mod tests {
             .join("file");
         let expected = crate::windows_acl::wide(&absolute).unwrap();
         assert_eq!(
-            windows_rename_path(Path::new(&relative)).unwrap(),
+            windows_long_path(Path::new(&relative)).unwrap(),
             PathBuf::from(OsString::from_wide(&expected[..expected.len() - 1]))
         );
         for (root, extended) in [
@@ -538,7 +544,7 @@ mod tests {
             ("//server/share/", r"\\?\UNC\server\share\"),
         ] {
             assert_eq!(
-                windows_rename_path(Path::new(&format!("{root}{relative}"))).unwrap(),
+                windows_long_path(Path::new(&format!("{root}{relative}"))).unwrap(),
                 PathBuf::from(format!(r"{extended}{component}\{component}\file"))
             );
         }
@@ -555,7 +561,7 @@ mod tests {
         ] {
             let path = Path::new(spelling);
             assert_eq!(
-                windows_rename_path(path).unwrap().as_os_str(),
+                windows_long_path(path).unwrap().as_os_str(),
                 path.as_os_str()
             );
         }
@@ -567,7 +573,7 @@ mod tests {
             r"\\server",
         ] {
             assert_eq!(
-                windows_rename_path(Path::new(spelling)).unwrap_err().kind(),
+                windows_long_path(Path::new(spelling)).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput,
                 "{spelling:?}"
             );
@@ -576,7 +582,7 @@ mod tests {
         for tail in [r"literal. \file", "file:stream"] {
             let path = format!(r"C:\{component}\{component}\{tail}");
             assert_eq!(
-                windows_rename_path(Path::new(&path)).unwrap_err().kind(),
+                windows_long_path(Path::new(&path)).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
         }

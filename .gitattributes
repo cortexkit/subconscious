@@ -1,3 +1,9 @@
+# Every text file has LF line ends in every checkout, also on Windows. Programs embed
+# files with include_str!, and a release build for Windows once shipped programs whose
+# embedded doctor-manifest.json had CRLF, which the doctor library refuses. The tests
+# hadn't noticed, because their checkout kept the line ends and the release's didn't.
+* text=auto eol=lf
+
 # Golden vectors and conformance fixtures are CONTENT, not text: several suites
 # byte-compare them against generator output or producer-recorded digests, and
 # git's checkout EOL normalization on Windows rewrites LF to CRLF, failing those

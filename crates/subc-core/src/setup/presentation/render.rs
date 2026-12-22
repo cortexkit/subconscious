@@ -1151,13 +1151,25 @@ mod tests {
         renderer.check().unwrap();
     }
 
-    fn normalized(renderer: &TerminalRenderer<Vec<u8>>) -> String {
-        String::from_utf8(renderer.output().clone())
-            .unwrap()
+    /// The goldens show paths the way macOS and Linux do; Windows shows the same
+    /// paths with its own separator.
+    fn golden_paths(shown: &str, log: &Path) -> String {
+        shown
             .replace(
-                &crate::setup::components::display_home_path(renderer.log.path()),
+                &crate::setup::components::display_home_path(log),
                 "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
             )
+            .replace(
+                r"~\.config\cortexkit\subc.jsonc",
+                "~/.config/cortexkit/subc.jsonc",
+            )
+    }
+
+    fn normalized(renderer: &TerminalRenderer<Vec<u8>>) -> String {
+        golden_paths(
+            &String::from_utf8(renderer.output().clone()).unwrap(),
+            renderer.log.path(),
+        )
     }
 
     fn choose_checklist_fixture() -> Checklist {
@@ -1346,11 +1358,7 @@ mod tests {
             "TTY output must redraw live lines"
         );
         assert!(output.contains("⠋"), "working parts use a spinner");
-        let mut final_screen = renderer.final_screen();
-        final_screen = final_screen.replace(
-            &crate::setup::components::display_home_path(renderer.log.path()),
-            "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
-        );
+        let final_screen = golden_paths(&renderer.final_screen(), renderer.log.path());
         assert_eq!(
             final_screen,
             include_str!("../../../tests/golden/setup/install-tty.txt")
@@ -1468,6 +1476,23 @@ mod tests {
         assert!(output.contains("Details: "), "{output}");
         let log = std::fs::read_to_string(renderer.log.path()).unwrap();
         assert!(log.contains(&detail), "{log}");
+    }
+
+    #[test]
+    fn a_closed_keyring_says_how_to_open_it() {
+        let hint = super::super::keyring_hint;
+        // The lines `run_auth_bootstrap` returns when `ck-auth` can't use the key store.
+        let detail = "ck auth bootstrap failed with exit status: 4\nhint: for a key file instead";
+        let (terminal, app) = hint(detail).unwrap();
+        assert!(terminal.contains("Log out, log in with your password, then run ck setup again."));
+        assert!(app.contains("Log out, log in with your password, then try again."));
+        // Another failure, or a key file the person chose, isn't about the keyring.
+        assert!(hint("ck auth bootstrap failed with exit status: 40\nhint: x").is_none());
+        assert!(hint("ck auth bootstrap failed with exit status: 4").is_none());
+        assert_eq!(
+            super::super::plain_failure(detail).0 == terminal,
+            cfg!(target_os = "linux")
+        );
     }
 
     #[test]

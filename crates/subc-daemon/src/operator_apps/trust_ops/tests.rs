@@ -32,6 +32,12 @@ impl OperatorProvider for Presence {
 fn handler(result: ProviderResult) -> (ControlHandler, Arc<Presence>) {
     let mut handler = ControlHandler::default();
     handler.operator_app_policy.trusted_builds = Arc::new(TrustedBuilds::memory_for_tests());
+    // Process checks go through one small queue for the whole program and are
+    // skipped when it is full. The other tests running in this program can fill
+    // it, and the prompt then can't name the requester, so use a queue of our own.
+    handler.operator_app_policy.test_lane = Some(Arc::new(
+        crate::peer_identity_lane::PeerIdentityLane::start(),
+    ));
     let provider = Arc::new(Presence {
         result,
         prompts: Mutex::default(),

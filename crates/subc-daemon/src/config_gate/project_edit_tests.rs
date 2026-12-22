@@ -706,7 +706,7 @@ async fn stalled_project_write_keeps_upgrade_out_after_waiter_expires() {
         .start_registered_configured_async(registered, None, true)
         .await
         .unwrap();
-    let pid = child.status().unwrap().pid.unwrap();
+    let pid = super::super::reported_pid(&child).await;
     tokio::time::timeout(Duration::from_secs(5), waiter_done)
         .await
         .unwrap()

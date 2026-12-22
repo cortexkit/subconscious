@@ -197,6 +197,9 @@ jobs:
               done
             '
 
+      - name: Check that the built programs answer ck doctor
+        run: python3 scripts/release/check_doctor_manifests.py target/${{ matrix.target }}/release
+
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5
         with:
@@ -340,6 +343,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $menu -cne $expected) {
               throw "Menu reported '$menu', expected '$expected'"
           }
+          python -B scripts/release/check_doctor_manifests.py ${{ matrix.source }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build pinned static Python runner
         shell: bash
         run: |
@@ -454,6 +459,9 @@ jobs:
         run: >-
           bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
           check darwin arm64 target/release/ck-nats-engine
+
+      - name: Check that the built programs answer ck doctor
+        run: python3 scripts/release/check_doctor_manifests.py target/release
 
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5

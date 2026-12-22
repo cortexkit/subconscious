@@ -12,18 +12,24 @@
 # helper next to the test binary, then runs it.
 #
 # Usage, from the repository root:
-#   scripts/test-daemon-lib.sh [--features LIST] [-- TEST-BINARY-ARGS...]
+#   scripts/test-daemon-lib.sh [--features LIST] [--nextest] [-- ARGS...]
 # Default features: test-support (add dev-desktop-approval on branches that
-# have it). Everything after `--` goes to the test binary, for example
+# have it). Without --nextest, everything after `--` goes to the test binary, for
+# example
 #   scripts/test-daemon-lib.sh -- --exact supervise::tests::some_test
 #   scripts/test-daemon-lib.sh -- --test-threads=8
+# With --nextest, cargo-nextest runs the tests, each in a process of its own, as
+# CI does. One test that aborts then doesn't hide the tests after it. Everything
+# after `--` goes to `cargo nextest run`.
 # On macOS, use a target directory on the internal disk: native fixtures
 # refuse to run from an external volume.
 set -euo pipefail
 FEATURES=test-support
+NEXTEST=
 while [ $# -gt 0 ]; do
   case "$1" in
     --features) FEATURES=$2; shift 2 ;;
+    --nextest) NEXTEST=1; shift ;;
     --) shift; break ;;
     *) echo "unknown argument: $1 (test-binary arguments go after --)" >&2; exit 64 ;;
   esac
@@ -68,4 +74,8 @@ printf '%s\n' "$helpers" | awk '{print $3}' | while read -r helper; do
     cp "$helper" "$tmp" && mv -f "$tmp" "$dest"
   done
 done
+if [ -n "$NEXTEST" ]; then
+  exec cargo nextest run --locked --profile ci -p subc-daemon --lib --features "$FEATURES" \
+    --no-fail-fast --status-level fail --final-status-level fail "$@"
+fi
 exec "$test_binary" "$@"

@@ -24,9 +24,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - name: Keep checkout line endings on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
@@ -136,9 +133,6 @@ jobs:
       matrix:
         partition: ${{ fromJSON(inputs.partitions) }}
     steps:
-      - name: Keep checkout line endings on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2

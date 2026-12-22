@@ -160,6 +160,7 @@ mod platform {
     use std::{
         ffi::OsString,
         io,
+        os::windows::ffi::OsStrExt as _,
         path::Path,
         process::{Command, Stdio},
     };
@@ -168,7 +169,13 @@ mod platform {
 
     impl InstalledCommand {
         pub(super) fn new(path: &Path, args: &[OsString], preserve: bool) -> io::Result<Self> {
-            let mut command = Command::new(path);
+            // CreateProcessW needs the verbatim spelling once the path and its
+            // terminating NUL no longer fit in MAX_PATH.
+            const MAX_PATH: usize = 260;
+            let extended = (path.as_os_str().encode_wide().count() >= MAX_PATH)
+                .then(|| subc_os::windows_long_path(path))
+                .transpose()?;
+            let mut command = Command::new(extended.as_deref().unwrap_or(path));
             command
                 .args(args)
                 .stdin(Stdio::inherit())

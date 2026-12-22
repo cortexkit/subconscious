@@ -242,3 +242,66 @@ async fn config_spawn_macos_unset_path_capture_matches_default_path_execution() 
     );
     assert_eq!(binding.identity, system_program, "capture must use the same default search path as exec when PATH is unset, not bind the cwd decoy");
 }
+
+/// The credential vault hides its program file. A settings review must still
+/// recognize it, or none of its settings can be changed on Linux.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_start() {
+    use super::program_binding::hidden_image;
+
+    let root = Scratch::new("hidden-image");
+    let (go, log) = (root.join("go"), root.join("log"));
+    let program = crate::config_gate::program::native_fixture_for_test();
+    let mut spec = spec(program.clone(), vec![]);
+    spec.args = vec![
+        "hide-sleep".into(),
+        go.display().to_string(),
+        log.display().to_string(),
+    ];
+    let handle = SupervisorHandle::default();
+    let supervisor = Supervisor::new_for_test(Arc::default(), RestartPolicy::default())
+        .with_handle(handle.clone());
+    let module = supervisor.spawn(spec).unwrap();
+    let status = module.status().unwrap();
+    let (pid, start_time) = (status.pid.unwrap(), status.process_start_time.unwrap());
+    handle
+        .check_review_running_image("binding-probe", None, false)
+        .expect("a readable program is recognized");
+    assert_eq!(
+        hidden_image(&module, pid, start_time),
+        None,
+        "the image at the start counts only while the file is hidden"
+    );
+
+    std::fs::write(&go, "").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !log.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the program must hide its file");
+    let (_, access) = subc_os::Process::open(pid)
+        .unwrap()
+        .unwrap()
+        .observe_with_executable_access()
+        .unwrap();
+    if !rustix::process::geteuid().is_root() {
+        assert_eq!(access, subc_os::ExecutableAccess::PermissionDenied);
+        assert_eq!(hidden_image(&module, pid, start_time + 1), None);
+    }
+    handle
+        .check_review_running_image("binding-probe", None, false)
+        .expect("the hidden program is the one the daemon started");
+    let other = subc_os::file_identity(&std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(
+        handle
+            .check_review_running_image("binding-probe", Some(other), false)
+            .unwrap_err()
+            .code,
+        "program_refused",
+        "another program is still refused"
+    );
+    module.stop().await.unwrap();
+}

@@ -334,7 +334,9 @@ mod script_origin_tests {
     #[test]
     fn script_admission_never_inherits_runner_development_origin_or_mark() {
         let root = cortexkit_test_support::ScratchDir::new("script-origin");
-        let path = root.join("bundle.js");
+        // A script is refused when any folder in its path is a symlink, and the
+        // scratch folder can be under macOS's /tmp or /var, which are symlinks.
+        let path = std::fs::canonicalize(&root).unwrap().join("bundle.js");
         std::fs::write(&path, b"abc").unwrap();
         let spec = ModuleSpec {
             script: Some(crate::ScriptEntry::new(crate::ScriptRuntime::Bun, path)),

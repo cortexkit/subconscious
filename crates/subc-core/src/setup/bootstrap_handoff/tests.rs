@@ -85,3 +85,26 @@ fn changed_or_nonregular_destination_is_left_alone_without_execution_guidance() 
     assert_refused();
     assert!(path.is_dir());
 }
+
+#[cfg(windows)]
+#[test]
+fn launches_verified_executable_beyond_legacy_windows_path_limit() {
+    use std::{
+        os::windows::ffi::OsStrExt as _,
+        path::{Component, Prefix},
+    };
+
+    let fixture = ScratchDir::new("bootstrap-long-launch");
+    let path = fixture.join("x".repeat(245)).join("ck.exe");
+    assert!(
+        matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..)))
+    );
+    assert!(path.as_os_str().encode_wide().count() > 260);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::copy(env::current_exe().unwrap(), &path).unwrap();
+    let digest = files::digest(&path).unwrap().unwrap();
+    // Run the copied test executable without executing any tests in the child.
+    let args = ["--list", "--exact", "unused"].map(OsString::from).into();
+    assert_eq!(launch(&path, args, &digest, false).unwrap(), 0);
+}

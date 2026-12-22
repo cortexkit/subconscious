@@ -12,6 +12,9 @@ use subc_control::{AppUntrustRequest, TrustedAppBuild};
 #[cfg(target_os = "macos")]
 use subc_os::local_peer::{check_dev_app_bundle, AppBundleError};
 
+/// How long the trust prompt waits to learn which program asks.
+#[cfg(target_os = "macos")]
+const REQUESTER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const DENIED: &str = "Only an owner-local connection can manage trusted app builds.";
 
 #[derive(Debug)]
@@ -179,10 +182,24 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .get(&ctx.connection_id)
             .cloned();
+        let lane = crate::peer_identity_lane::PeerIdentityLane::native();
+        #[cfg(test)]
+        let lane = self
+            .operator_app_policy
+            .test_lane
+            .as_deref()
+            .unwrap_or(lane);
         let caller = CallerIdentity::from_lookup_result(match capture {
-            Some(capture) => crate::peer_identity_lane::PeerIdentityLane::native()
-                .run(move || capture.local_caller())
+            // A person reads the answer in the prompt, so wait for a busy check
+            // instead of showing "Unknown local program".
+            Some(capture) => lane
+                .run_with_admission(
+                    std::time::Instant::now() + REQUESTER_WAIT,
+                    crate::operator_apps::Admission::Wait,
+                    move || capture.local_caller(),
+                )
                 .await
+                .ok()
                 .flatten(),
             None => None,
         });

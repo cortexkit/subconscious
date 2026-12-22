@@ -7,6 +7,7 @@
 //! can't stop a program that runs as the same person from changing the app later.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read as _, Seek as _},
     path::{Path, PathBuf},
@@ -258,18 +259,24 @@ pub fn answer(result: &Result<(), Refusal>) -> serde_json::Value {
 }
 
 fn answer_on(result: &Result<(), Refusal>, system: &str) -> serde_json::Value {
-    let mut answer = serde_json::json!({
-        "schema": "ck.app.open_after_setup/v1",
-        "opened": result.is_ok(),
-    });
+    // Sorted, so the bytes are the same whether or not another crate in the
+    // build turns on serde_json's `preserve_order`.
+    let mut answer = BTreeMap::from([
+        ("schema", "ck.app.open_after_setup/v1".into()),
+        ("opened", serde_json::Value::from(result.is_ok())),
+    ]);
     if let Err(refusal) = result {
-        answer["reason"] = refusal.reason().into();
-        answer["sentence"] = refusal.sentence_on(system).into();
+        answer.insert("reason", refusal.reason().into());
+        answer.insert("sentence", refusal.sentence_on(system).into());
         if let Refusal::FilesDiffer(paths) = refusal {
-            answer["files"] = paths.as_slice().into();
+            answer.insert("files", paths.as_slice().into());
         }
     }
     answer
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// Which Alfonso runs now.

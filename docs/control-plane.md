@@ -1079,9 +1079,10 @@ them immediately as an Execute rescan would. It cancels proposals, keeps store
 history and notifies opted-in modules whose served file view changed. See
 [`operating-the-daemon.md`](operating-the-daemon.md#integrity-and-platform-limits)
 for integrity modes, recovery and the stopped-daemon, data-home relocation,
-keychain deletion, old-binary and program-identity platform gaps. Release builds
-currently cannot approve a stamp; development approval does not enable release
-surfaces.
+keychain deletion, old-binary and program-identity platform gaps. In a release
+daemon build, a trusted desktop release can approve both stamp and unstamp;
+development and test desktop builds cannot. The separate development-approval
+switch does not enable release surfaces.
 
 ### Fleet-wide settings
 

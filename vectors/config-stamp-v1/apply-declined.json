@@ -1,0 +1,10 @@
+{
+  "reply": {
+    "code": "approval_declined",
+    "message": "approval was declined or unanswered"
+  },
+  "request": {
+    "digest": "sha256:0a139b1c92dc2f20e91d7bc0dcc2db023c72729474779ca63472774518e6e3a1",
+    "op": "config.apply"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "reply": {
+    "code": "path_invalid",
+    "message": "configuration input must be a regular non-symlink file"
+  },
+  "request": {
+    "op": "config.stamp"
+  }
+}

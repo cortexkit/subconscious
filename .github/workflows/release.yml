@@ -28,7 +28,7 @@ env:
   # PIN: the cortexkit/commons commit whose shared step writes and checks the
   # THIRD-PARTY-NOTICES.md in every archive. This is the only place that names it.
   # It must be a reviewed commit that is public, or every release job stops here.
-  NOTICES_STEP_COMMIT: 0dfc90269ba7eb5000c0c49d58b354fdb6fc5bf6
+  NOTICES_STEP_COMMIT: f5cf3d994733f2c5c22744f3824184742fe48f63
 
 jobs:
   # A tag names a release only when its `<name>` is not a test-vector folder.

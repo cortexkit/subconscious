@@ -1,14 +1,1 @@
-{
-  "ck-script-runner-bun": [
-    "the LGPL parts of Bun (JavaScriptCore, WebKit and TinyCC): the owner of the product hasn't decided yet whether to ship them",
-    "constants-browserify: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "diff-match-patch: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "git-hooks-list: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "libbase64: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "os-browserify: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "sort-package-json (npm): Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "timers-browserify: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "tty-browserify: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy",
-    "vm-browserify: Bun's LICENSE.md names it, but Bun 1.4.4 records no version and contains no copy"
-  ]
-}
+{}

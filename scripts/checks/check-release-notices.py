@@ -25,7 +25,7 @@ from pathlib import Path
 GO_LICENSES = "ck-nats-engine-"
 ENTRY_FIELDS = {"name", "version", "license", "source", "text_file"}
 # Only for a source that names its license without containing the text.
-OPTIONAL_FIELDS = {"declared_at"}
+OPTIONAL_FIELDS = {"declared_at", "public_source", "rebuild"}
 
 
 def load_archives(root):
@@ -233,10 +233,14 @@ def list_problems(root, notices, lists):
             if not complete or not all(entry.values()):
                 problems.append(f"licenses/components/{name}: incomplete entry {entry.get('name')}")
                 continue
-            path = licenses / entry["text_file"]
-            used.add(path)
-            if not path.is_file() or not path.read_bytes().strip():
-                problems.append(f"licenses/components/{name}: no text in {entry['text_file']}")
+            if entry["license"].startswith("LGPL") and not {"public_source", "rebuild"} <= set(entry):
+                problems.append(f"licenses/components/{name}: {entry['name']} needs public_source and rebuild")
+            for field in ("text_file", "rebuild"):
+                if field in entry:
+                    path = licenses / entry[field]
+                    used.add(path)
+                    if not path.is_file() or not path.read_bytes().strip():
+                        problems.append(f"licenses/components/{name}: no text in {entry[field]}")
     for folder in ("texts", "notes"):
         for path in sorted((licenses / folder).rglob("*")):
             if path.is_file() and path not in used:

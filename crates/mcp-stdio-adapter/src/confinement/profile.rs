@@ -187,6 +187,8 @@ impl Confinement {
                 "Listeners",
                 Vec::new(),
             ));
+        // An app that macOS opens on request runs outside the sandbox.
+        rules.deny_app_launch = true;
         let envelope = rules.with_profile(&profile);
         serde_json::to_vec(&envelope).map_err(|_| Refusal::SandboxFailed("profile_invalid"))
     }
@@ -249,7 +251,11 @@ impl Confinement {
             check_mask_and_deferred_links: true,
             ..LinuxMountPolicy::default()
         });
-        serde_json::to_vec(&profile).map_err(|_| Refusal::SandboxFailed("profile_invalid"))
+        // The person's session services would start a program outside the sandbox.
+        let mut rules = cortexkit_sandbox::SandboxOptionalRules::default();
+        rules.deny_app_launch = true;
+        let envelope = rules.with_profile(&profile);
+        serde_json::to_vec(&envelope).map_err(|_| Refusal::SandboxFailed("profile_invalid"))
     }
 }
 

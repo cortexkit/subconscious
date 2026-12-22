@@ -5,6 +5,7 @@
 - Add `connectors.list` and `connectors.watch`: the configured servers as rows of the app's Connectors page, with each server's status, Access, settings location and vault ids, plus the Access choices this computer can enforce. Reading never starts a server. Rows never carry a command, an argument or an environment value.
 - Only the desktop app, a paired phone and `reserved:cingulate` can read them. The build feature `dev-connectors-direct` (off by default) also admits plain local programs.
 - A server that ends by itself between calls is noticed at once instead of at the next call or idle stop. How such an exit counts toward the start attempt budget is unchanged.
+- A server with limited Access can't ask the system to start another program for it: apps, links and Apple events on macOS, the session bus and the user's systemd on Linux. Such a program would run without the limits.
 - The CortexKit release and `ck setup` install the adapter with Service Connections. On macOS and Linux they also install `ck-sandbox-launch` beside it, so servers with limited Access start without extra steps. This crate now builds that program.
 
 ## 0.10.0

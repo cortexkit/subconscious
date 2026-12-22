@@ -369,6 +369,8 @@ async fn the_profile_names_the_writable_places_and_switches_the_network() {
         assert_eq!(profile["cache_roots"], json!([real("home/.npm")]));
         assert_eq!(profile["temp_dir"], real("data/servers/fixture/tmp"));
         assert!(profile.get("writable_files").is_none());
+        // An app that the system starts on request would run without the sandbox.
+        assert_eq!(sent["rules"]["deny_app_launch"], true, "{sent}");
         // Refusing is the default, and the serialized default is explicit.
         assert_eq!(profile["landlock_fallback"], "refuse");
     }

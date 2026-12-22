@@ -270,7 +270,10 @@ async fn run() {
         fs::write(root.join(format!("{id}.nonce")), nonce.value()).unwrap();
     }
     let manifest = ModuleManifest::builder(&id, "1.0.0");
-    let manifest = if upgrade_fixture.as_deref() == Some("release-carry") {
+    let manifest = if matches!(
+        upgrade_fixture.as_deref(),
+        Some("release-carry" | "own-code")
+    ) {
         manifest.hosts_third_party_code(false).ready(true)
     } else {
         manifest

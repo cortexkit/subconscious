@@ -5,6 +5,7 @@ mod host;
 #[cfg(target_os = "linux")]
 mod linux_app;
 mod module_checks;
+mod placement_checks;
 mod program_checks;
 mod program_fixes;
 mod report;

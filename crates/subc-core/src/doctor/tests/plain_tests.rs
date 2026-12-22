@@ -436,3 +436,36 @@ fn doctor_plain_puts_back_local_mcp_programs_with_the_setup_command_of_their_par
         );
     }
 }
+
+#[test]
+fn doctor_plain_unrecognized_module_says_what_to_do_for_each_reader() {
+    let row = |summary: &str, remedy: Option<&str>| {
+        Finding::new(
+            "module.not_recognized",
+            Layer::Module,
+            Severity::Warning,
+            summary,
+            json!({"remedy": remedy, "program_sha256": "ab".repeat(32)}),
+        )
+        .for_module("insula")
+    };
+    let report = report(
+        true,
+        vec![
+            row("The JSON sentence", Some("ck setup insula")),
+            row(
+                "Usage Limits runs a build without a matching placement record. Write one with scripts/fleet/write-dev-origin-record.sh before the next start.",
+                None,
+            ),
+        ],
+        &[],
+    );
+    let output = String::from_utf8(render(&report, None, true)).unwrap();
+    assert!(
+        output.contains(
+            "  ! Usage Limits isn't running the version that CortexKit installed. Some of its functions may be refused.\n      Run: ck setup insula\n  ! Usage Limits runs a build without a matching placement record. Write one with scripts/fleet/write-dev-origin-record.sh before the next start.\n\n"
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("abab"), "{output}");
+}

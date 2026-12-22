@@ -13,9 +13,10 @@ use std::{
 };
 
 use subc_client_rs::{
-    CallOptions, ConnectionState, ConsumerOptions, SubcConsumer, SupervisorListResponse,
+    CallOptions, ConfigModulesResponse, ConnectionState, ConsumerOptions, SubcConsumer,
+    SupervisorListResponse,
 };
-use subc_control::{StderrTail, SupervisorHealthReport, TerminalHistory};
+use subc_control::{CatalogEntry, StderrTail, SupervisorHealthReport, TerminalHistory};
 use subc_daemon::daemon_config;
 use subc_os::{host::DiskSpace, ResourceUsage};
 use subc_protocol::{BindIdentity, RouteTarget};
@@ -75,6 +76,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
+    /// The program that the settings name for `module`, if they give its full path.
+    fn module_program(&self, _module: &str) -> Option<PathBuf> {
+        None
+    }
     fn describe(
         &self,
         path: Option<&Path>,
@@ -102,17 +107,13 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>>;
-    fn config_modules(
-        &self,
-        _deadline: Instant,
-    ) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
-        Ok(Vec::new())
+    fn config_modules(&self, _deadline: Instant) -> RpcResult<ConfigModulesResponse> {
+        Err(RpcError::Failed("unsupported".into()))
     }
-    /// The names modules declare for people (`display_name` in the module
-    /// catalog), keyed by module id. Modules that declare none are absent.
-    /// A daemon that can't answer leaves every name to the built-in fallback.
-    fn display_names(&self, _deadline: Instant) -> RpcResult<BTreeMap<String, String>> {
-        Ok(BTreeMap::new())
+    /// The module catalog. It carries the names modules declare for people and
+    /// whether the daemon recognises each running program.
+    fn catalog(&self, _deadline: Instant) -> RpcResult<Vec<CatalogEntry>> {
+        Ok(Vec::new())
     }
     fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
@@ -292,6 +293,16 @@ impl DoctorHost for SystemHost {
             .flat_map(|config| config.modules)
             .map(|module| module.module_id)
             .collect())
+    }
+
+    fn module_program(&self, module: &str) -> Option<PathBuf> {
+        daemon_config::load(daemon_config::default_config_path())
+            .ok()??
+            .modules
+            .into_iter()
+            .find(|entry| entry.module_id == module)
+            .map(|entry| entry.program)
+            .filter(|program| program.is_absolute())
     }
 
     fn describe(
@@ -535,10 +546,7 @@ impl DoctorDaemon for SystemDaemon {
         })
     }
 
-    fn config_modules(
-        &self,
-        deadline: Instant,
-    ) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
+    fn config_modules(&self, deadline: Instant) -> RpcResult<ConfigModulesResponse> {
         // Settings reads check that the caller has the daemon owner's user ID.
         // Only the local socket or pipe provides that identity, not TCP.
         let path = self.connection_file.clone();
@@ -550,21 +558,13 @@ impl DoctorDaemon for SystemDaemon {
             local
                 .config_modules()
                 .await
-                .map(|response| response.modules)
                 .map_err(|error| error.to_string())
         })
     }
 
-    fn display_names(&self, deadline: Instant) -> RpcResult<BTreeMap<String, String>> {
+    fn catalog(&self, deadline: Instant) -> RpcResult<Vec<CatalogEntry>> {
         self.request(deadline, |consumer| async move {
-            let catalog = consumer.catalog_list().await?;
-            Ok::<_, subc_client_rs::CallError>(
-                catalog
-                    .modules
-                    .into_iter()
-                    .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
-                    .collect(),
-            )
+            consumer.catalog_list().await.map(|catalog| catalog.modules)
         })
     }
 

@@ -100,6 +100,7 @@ pub use apply::{
 pub use bootstrap_error::{BootstrapError, BootstrapErrorClass};
 #[doc(hidden)]
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
+pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};

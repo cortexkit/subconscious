@@ -564,6 +564,7 @@ uses the following fields (`?` here denotes an optional key):
 | `module.failed`, `module.unresponsive`, `module.starting`, `module.restarting`, `module.draining`, `module.unknown_state` | `state:string`, `tail:Tail` |
 | `module.unhealthy`, `module.degraded` | `state:string`, `health:string`, `last_probe_ms:number`, `detail:string\|null`, `consecutive_failures:number\|null`, `last_action:JSON`, `tail:Tail` |
 | `module.not_serving` | `state:string`, `last_exit:ExitRecord\|null`, `tail:Tail` |
+| `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 
 `Manager` is `running`, `loaded`, `not_loaded` or `unknown`. `Marker` is

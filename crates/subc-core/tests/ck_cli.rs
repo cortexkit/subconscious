@@ -877,6 +877,70 @@ async fn doctor_unstamped_daemon_answers_without_daemon_or_module_errors() {
     );
 }
 
+/// A test program is neither a signed release nor a recorded placement, so a
+/// real daemon doesn't recognise it.
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_warns_about_a_running_module_the_daemon_does_not_recognize() {
+    let state = unique_temp_dir("ck-doctor-unrecognized");
+    // Only a daemon with a settings store ever recognises a program.
+    let daemon = common::kit::Kit::boot_with_config_gate(
+        "ck-doctor-unrecognized",
+        &[(
+            "insula",
+            json!({
+                "program": env!("CARGO_BIN_EXE_channel-module-rs"),
+                "enabled": true,
+                "registration_channel": true,
+                "health": {"cadence_ms": 100},
+                "env": {
+                    "CHANNEL_MODULE_ROOT": state.path(),
+                    "CHANNEL_MODULE_UPGRADE_FIXTURE": "own-code",
+                },
+            }),
+        )],
+    );
+    let rig = DoctorRig::new();
+    let connection = daemon.connection();
+    let warning = || async {
+        let mut command = rig.command();
+        command
+            .env("XDG_RUNTIME_DIR", connection.parent().unwrap())
+            .args(["doctor", "--json"]);
+        let output = doctor_output(command, Duration::from_secs(20)).await;
+        let document = doctor_document(&output, 1);
+        let row = doctor_findings(&document)
+            .iter()
+            .find(|row| row["id"] == "module.not_recognized")
+            .cloned();
+        row.ok_or(document)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let ordinary = loop {
+        // The daemon reports the module only after its first health check.
+        match warning().await {
+            Ok(row) => break row,
+            Err(document) => {
+                assert!(std::time::Instant::now() < deadline, "{document:#}");
+            }
+        }
+    };
+    assert_eq!(ordinary["severity"], "warning");
+    assert_eq!(ordinary["owner"], "insula");
+    assert_eq!(ordinary["evidence"]["remedy"], "ck setup insula");
+
+    fs::create_dir_all(rig.root.join("data/cortexkit/run/dev-origin")).unwrap();
+    let developer = warning().await.expect("the module still runs");
+    assert!(
+        developer["summary"]
+            .as_str()
+            .unwrap()
+            .contains("without a matching placement record"),
+        "{developer}"
+    );
+    assert!(developer["evidence"]["remedy"].is_null());
+}
+
 #[tokio::test]
 async fn doctor_report_has_the_stdout_document_and_full_log_tails() {
     let rig = DoctorRig::new();

@@ -140,6 +140,18 @@ impl Component {
         subc_daemon::cortexkit_modules::display_name(id)
     }
 
+    /// The `ck setup` name of the component that installs `module`, when setup installs it.
+    pub fn setup_name(module: &str) -> Option<&'static str> {
+        // Service Connections installs the module that runs local MCP servers.
+        if module == "mcp-stdio-adapter" {
+            return Some(Self::Plexus.label());
+        }
+        Self::ALL
+            .into_iter()
+            .find(|component| component.module_id() == Some(module))
+            .map(Self::label)
+    }
+
     /// The name to show people for module `id`: the `display_name` it
     /// declares in the module catalog, else ck's built-in name, else the id.
     pub fn module_name<'a>(declared: Option<&'a str>, id: &'a str) -> &'a str {

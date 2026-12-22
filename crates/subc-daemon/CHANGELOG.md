@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.31
+
+- A method that only tests still use is no longer part of the macOS build. No behavior changed.
+
 ## 0.68.30
 
 - A Return or Escape typed for another window just as "Verify it's you" appears no longer declines the request. A decline within 1.2 seconds is asked once more, inside the same time limit. Built with subc-presence 0.2.6.

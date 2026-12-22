@@ -11,9 +11,9 @@ use super::super::{
 /// row's `sha256` covers only the main program.
 pub(super) const TREE_DIGEST: &str = "bundle_sha256";
 
-/// Checks that the bundle is signed as Alfonso by the CortexKit team. Placing
-/// the app doesn't check the lowest version CortexKit trusts to act for the
-/// person; the check before opening does.
+/// Checks that the bundle is signed as Alfonso by the CortexKit team. The
+/// service trusts Alfonso to send a person's approvals only from a certain
+/// version on. That isn't checked here, but before setup opens the app.
 pub(in crate::setup) fn verify_bundle<R: CommandRunner + ?Sized>(
     bundle: &Path,
     runner: &mut R,

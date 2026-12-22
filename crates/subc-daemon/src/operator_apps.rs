@@ -41,7 +41,7 @@ pub const RESERVED_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64
 
 /// The oldest Alfonso release this daemon trusts on macOS and Windows. The
 /// first release that opens to the public sets a version here.
-pub const RELEASE_FLOOR: Version = RESERVED_RELEASE_FLOOR;
+pub const RELEASE_FLOOR: Version = Version::new(0, 1, 2);
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {

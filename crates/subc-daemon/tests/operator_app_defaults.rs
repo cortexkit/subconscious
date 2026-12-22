@@ -29,6 +29,7 @@ fn operator_app_production_switches_and_identity_are_fail_closed() {
     assert_eq!(app.linux_release_index_identity, Some("alfonso-desktop"));
     assert!(MACOS_REQUIREMENT.contains("5R5846NBPW"));
     assert!(MACOS_REQUIREMENT.contains("io.cortexkit.alfonso.desktop"));
+    assert_eq!(RELEASE_FLOOR, RESERVED_RELEASE_FLOOR);
     for version in [
         None,
         Some("1.2.10"),

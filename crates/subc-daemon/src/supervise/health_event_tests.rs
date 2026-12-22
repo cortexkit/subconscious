@@ -365,6 +365,73 @@ async fn readiness_retries_degraded_twice_then_records_ok() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn missed_readiness_times_send_one_probe_and_wait_for_the_first_future_time() {
+    let registry = Arc::new(Registry::default());
+    let forwarding = Arc::new(ForwardingTable::default());
+    let runtime = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+        .with_forwarding(forwarding.clone())
+        .runtime_config();
+    let spec = ModuleSpec {
+        module_id: "readiness-fixture".into(),
+        protocol: ModuleProtocol::Subc,
+        program: PathBuf::from("unused"),
+        script: None,
+        args: vec![],
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let connection = ConnectionId::new(1);
+    let (sink, mut rx) = mpsc::channel(8);
+    forwarding
+        .register_module_connection(
+            connection,
+            spec.module_id.clone(),
+            subc_protocol::PROTOCOL_VERSION,
+            Concurrency::ModuleManaged,
+            FrameSink::new(sink),
+        )
+        .unwrap();
+    registry
+        .register_with_control_ops(
+            subc_protocol::manifest::ModuleManifest::builder(&spec.module_id, "1.0.0").build(),
+            subc_protocol::PROTOCOL_VERSION,
+            connection,
+            vec![MODULE_CONTROL_OP_HEALTH_CHECK.into()],
+        )
+        .unwrap();
+    let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
+    let mut health = HealthProbeRuntime::default();
+    let hello = Instant::now();
+    health.refresh_registration(&spec, &runtime, &registry, &snapshot, None);
+    let first = health.next_readiness_at().unwrap();
+    assert!(
+        (hello + Duration::from_millis(300)..hello + Duration::from_millis(400)).contains(&first)
+    );
+    let fourth = first + Duration::from_millis(7_700);
+
+    // Let 300 ms, 1 s and 3 s pass without a supervisor wake. Drive one wake
+    // explicitly so later turns cannot hide an overdue timer it left behind.
+    tokio::time::advance(Duration::from_secs(4)).await;
+    health.start_due_readiness(&spec.module_id, &runtime, &registry);
+    let frame = tokio::select! {
+        frame = rx.recv() => frame,
+        _ = health.wait_readiness() => None,
+    };
+    health.cancel_readiness_rpc();
+    assert_eq!(health.wake_at(), Some(fourth));
+    let frame = frame.expect("one health.check must be sent for the missed timers");
+    let body: Value = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(body["op"], MODULE_CONTROL_OP_HEALTH_CHECK);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn readiness_failures_are_inert_until_the_first_normal_probe() {
     let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
     let hello = Instant::now();

@@ -29,6 +29,13 @@ async fn first_party_mark_readiness_answer_does_not_cross_a_registration_change(
 }
 
 #[tokio::test]
+async fn draining_endpoint_cannot_earn_readiness_before_send_or_after_reply() {
+    check_readiness_mark(ProbeCase::DrainBeforeSend).await;
+    tokio::time::resume();
+    check_readiness_mark(ProbeCase::DrainAfterReply).await;
+}
+
+#[tokio::test]
 async fn stamped_swap_candidate_earns_mark_from_first_early_probe() {
     check_readiness_mark(ProbeCase::StampedSwap).await;
 }
@@ -37,6 +44,8 @@ async fn stamped_swap_candidate_earns_mark_from_first_early_probe() {
 enum ProbeCase {
     Ordinary,
     ReplacedRegistration,
+    DrainBeforeSend,
+    DrainAfterReply,
     StampedSwap,
 }
 
@@ -182,6 +191,36 @@ async fn check_readiness_mark(case: ProbeCase) {
     assert!(early - hello < Duration::from_secs(1));
     tokio::time::advance(early - hello).await;
     health.start_due_readiness(&spec.module_id, &runtime, &registry);
+
+    let begin_drain = || {
+        let endpoint = forwarding
+            .active_module_endpoint(&spec.module_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(endpoint.connection_id, OWN);
+        forwarding
+            .begin_endpoint_drain(endpoint, RouteCloseReason::Restart)
+            .unwrap()
+            .expect("the active endpoint still exists when drain starts");
+        assert_eq!(
+            forwarding.active_module_endpoint(&spec.module_id).unwrap(),
+            Some(endpoint)
+        );
+        assert!(forwarding.endpoint_is_draining(endpoint).unwrap());
+    };
+    if matches!(case, ProbeCase::DrainBeforeSend) {
+        begin_drain();
+        assert!(health.wait_readiness().await.is_none());
+        assert!(matches!(
+            module_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(lock_snapshot(&snapshot).unwrap().health, before);
+        assert!(!record.mark_facts().ready);
+        assert_eq!(record.mark_status(), MarkStatus::AwaitingReadiness);
+        return;
+    }
+
     let reply = async {
         let frame = super::health_event_tests::wait_for("first readiness RPC", || {
             module_rx.try_recv().ok()
@@ -200,6 +239,12 @@ async fn check_readiness_mark(case: ProbeCase) {
                 }),
             )
             .unwrap();
+        if matches!(case, ProbeCase::DrainAfterReply) {
+            // Drain cancels pending RPCs, so start it only once forwarding has
+            // queued the healthy reply for the supervisor. The queued reply
+            // must not mark the spawn or update health after drain starts.
+            begin_drain();
+        }
     };
     let (answer, ()) = tokio::join!(health.wait_readiness(), reply);
     if matches!(case, ProbeCase::ReplacedRegistration) {
@@ -228,8 +273,12 @@ async fn check_readiness_mark(case: ProbeCase) {
         )
         .await;
     let after = &lock_snapshot(&snapshot).unwrap().health;
-    if matches!(case, ProbeCase::ReplacedRegistration) {
+    if matches!(
+        case,
+        ProbeCase::ReplacedRegistration | ProbeCase::DrainAfterReply
+    ) {
         assert_eq!(*after, before);
+        assert!(!record.mark_facts().ready);
         assert_eq!(record.mark_status(), MarkStatus::AwaitingReadiness);
     } else {
         assert!(record.first_party(), "{:?}", record.mark_status());

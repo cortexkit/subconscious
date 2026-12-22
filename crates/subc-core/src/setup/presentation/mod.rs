@@ -374,6 +374,11 @@ fn plain_failure(detail: &str) -> (String, String) {
     if let Some(hint) = super::runtime::macos_bootstrap_hint(detail) {
         return hint;
     }
+    if cfg!(target_os = "linux") {
+        if let Some(hint) = keyring_hint(detail) {
+            return hint;
+        }
+    }
     let (problem, next_step) =
         if detail.contains("could not reach") || detail.contains("network error") {
             ("The download failed.", "Check the network connection")
@@ -391,6 +396,21 @@ fn plain_failure(detail: &str) -> (String, String) {
         format!("{problem} {next_step}, then run ck setup again."),
         format!("{problem} {next_step}, then try again."),
     )
+}
+
+/// On Linux the vault keeps its key in the desktop's keyring, which opens with
+/// the password typed at login. A desktop that logs in by itself has none.
+/// `ck-auth` exits with 4 when it can't use the key store.
+fn keyring_hint(detail: &str) -> Option<(String, String)> {
+    let hint = |next: &str| {
+        format!(
+            "The vault needs this computer's keyring, and it isn't open. \
+             Log out, log in with your password, then {next}."
+        )
+    };
+    detail
+        .starts_with("ck auth bootstrap failed with exit status: 4\n")
+        .then(|| (hint("run ck setup again"), hint("try again")))
 }
 
 /// Build display rows from the plan's existing validation roster and operations.

@@ -1471,6 +1471,23 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_keyring_says_how_to_open_it() {
+        let hint = super::super::keyring_hint;
+        // The lines `run_auth_bootstrap` returns when `ck-auth` can't use the key store.
+        let detail = "ck auth bootstrap failed with exit status: 4\nhint: for a key file instead";
+        let (terminal, app) = hint(detail).unwrap();
+        assert!(terminal.contains("Log out, log in with your password, then run ck setup again."));
+        assert!(app.contains("Log out, log in with your password, then try again."));
+        // Another failure, or a key file the person chose, isn't about the keyring.
+        assert!(hint("ck auth bootstrap failed with exit status: 40\nhint: x").is_none());
+        assert!(hint("ck auth bootstrap failed with exit status: 4").is_none());
+        assert_eq!(
+            super::super::plain_failure(detail).0 == terminal,
+            cfg!(target_os = "linux")
+        );
+    }
+
+    #[test]
     fn limited_part_and_prompt_match_goldens() {
         let scratch = ScratchDir::new("setup-render-limited");
         let mut limited = renderer(&scratch, false);

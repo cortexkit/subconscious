@@ -19,6 +19,7 @@ pub(crate) struct UserFileWatch {
     metadata: Option<Option<UserFileMetadata>>,
     version: Option<ReadVersion>,
     served: Option<Arc<ConfigView>>,
+    refused: Option<Arc<()>>,
     restart: Option<UnstampedRestart>,
     // Only the active connection is watched. Its replacement starts a new watch.
     restarting: Weak<()>,
@@ -34,8 +35,30 @@ impl UserFileWatch {
         self.metadata = None;
         self.version = None;
         self.served = None;
+        self.refused = None;
         self.restart = None;
         UserFilePoll::Stopped
+    }
+}
+
+/// A refused `config.get` on a connection that has no served view. Without a
+/// view there is nothing to compare the file with, so this record is what tells
+/// the poll that the module still waits for its settings.
+#[derive(Default)]
+pub(in crate::config_gate) struct RefusedGet {
+    // Each refusal gets its own identity, so the poll looks at the file again
+    // even when it already saw the same file before the refusal.
+    id: Arc<()>,
+    // The module was told that its settings can be read. Cleared when a later
+    // poll finds that they can't.
+    hinted: bool,
+}
+
+fn same_arc<T>(before: Option<&Arc<T>>, after: Option<&Arc<T>>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => Arc::ptr_eq(before, after),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -55,7 +78,8 @@ pub(crate) enum UserFilePoll {
     /// The file is not watched: the store is not unstamped, an authority exit
     /// is pending, or the connection has no matching declaration.
     Stopped,
-    /// The file's metadata and the served view match the last observation.
+    /// The file's metadata, the served view and the refused `config.get` match
+    /// the last observation.
     Unchanged,
     /// Something differed from the last observation, or it could not be
     /// compared. The file stays watched.
@@ -121,6 +145,41 @@ impl RuntimeOwner {
         }
     }
 
+    /// Remember that `connection` asked for its settings and was refused. A
+    /// connection with a served view needs no record: the poll compares the file
+    /// with that view.
+    pub(super) fn record_refused_get(
+        &self,
+        state: &mut OwnerState,
+        connection: ConnectionId,
+        module: &str,
+    ) {
+        if state.store.loaded_admission_state().0 == StoreState::Unstamped
+            && state
+                .declarations
+                .get(&connection)
+                .is_some_and(|(id, _)| id == module)
+            && !state.delivery.unstamped_views.contains_key(&connection)
+        {
+            state
+                .delivery
+                .refused_gets
+                .insert(connection, RefusedGet::default());
+        }
+    }
+
+    /// The settings can't be read any more after the module was told they can.
+    /// Forget the last observation too: a file can become readable again with
+    /// exactly the metadata it had before.
+    fn rearm_refused_get(&self, connection: ConnectionId, watch: &mut UserFileWatch) -> Result<()> {
+        watch.metadata = None;
+        watch.version = None;
+        if let Some(refused) = self.lock()?.delivery.refused_gets.get_mut(&connection) {
+            refused.hinted = false;
+        }
+        Ok(())
+    }
+
     /// Called on a blocking worker, before acquiring the module's delivery gate.
     /// Anything but `Stopped` means the connection still needs an unstamped
     /// polling timer. An unchanged file costs one plain read of the owner's state and a
@@ -132,7 +191,7 @@ impl RuntimeOwner {
         module: &str,
         watch: &mut UserFileWatch,
     ) -> Result<UserFilePoll> {
-        let (declaration, served, incarnation) = {
+        let (declaration, served, refused, hinted, incarnation) = {
             // Only read here. Queued disconnects are not applied, so a closed
             // connection's declaration may still be seen; the guarded recheck
             // below runs before any hint is queued.
@@ -152,19 +211,19 @@ impl RuntimeOwner {
             else {
                 return Ok(watch.stop());
             };
+            let refused = state.delivery.refused_gets.get(&connection);
             (
                 declaration.clone(),
                 state.delivery.unstamped_views.get(&connection).cloned(),
+                refused.map(|refused| refused.id.clone()),
+                refused.is_some_and(|refused| refused.hinted),
                 state.authority_incarnation.clone(),
             )
         };
         let path = Path::new(&declaration.user_file);
-        let same_view = match (&watch.served, &served) {
-            (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
-            (None, None) => true,
-            _ => false,
-        };
-        if same_view
+        let same_request = same_arc(watch.served.as_ref(), served.as_ref())
+            && same_arc(watch.refused.as_ref(), refused.as_ref());
+        if same_request
             && watch
                 .version
                 .as_ref()
@@ -173,14 +232,20 @@ impl RuntimeOwner {
             return Ok(UserFilePoll::Unchanged);
         }
         let (metadata, version) = ReadVersion::observe(path, || UserFileMetadata::read(path));
+        let unreadable = match &metadata {
+            Ok(metadata) => metadata
+                .as_ref()
+                .is_some_and(|metadata| !metadata.has_content_digest()),
+            Err(_) => true,
+        };
+        if unreadable && hinted {
+            self.rearm_refused_get(connection, watch)?;
+        }
         let metadata = metadata?;
-        if metadata
-            .as_ref()
-            .is_some_and(|metadata| !metadata.has_content_digest())
-        {
+        if unreadable {
             return Ok(UserFilePoll::Observed);
         }
-        if watch.metadata.as_ref() == Some(&metadata) && same_view {
+        if watch.metadata.as_ref() == Some(&metadata) && same_request {
             watch.version = version;
             return Ok(UserFilePoll::Unchanged);
         }
@@ -193,6 +258,13 @@ impl RuntimeOwner {
                     GateError::new("config_gated", "module declaration is unavailable")
                 })
             });
+        if hinted
+            && captured
+                .as_ref()
+                .is_err_and(|error| !error.is_capture_race())
+        {
+            self.rearm_refused_get(connection, watch)?;
+        }
         let refusal = match &captured {
             Ok(_) => None,
             Err(error) => {
@@ -264,22 +336,25 @@ impl RuntimeOwner {
         {
             return Ok(watch.stop());
         }
-        let current = state.delivery.unstamped_views.get(&connection);
-        let same_receipt = match (&served, current) {
-            (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same_receipt {
-            // A config.get completed during the capture. Retry the comparison
-            // against the view that get recorded as delivered.
+        let current = state.delivery.refused_gets.get(&connection);
+        if !same_arc(
+            served.as_ref(),
+            state.delivery.unstamped_views.get(&connection),
+        ) || !same_arc(refused.as_ref(), current.map(|refused| &refused.id))
+        {
+            // A config.get completed during the capture. Retry against the view
+            // it recorded as delivered, or against its refusal.
             return Ok(UserFilePoll::Observed);
         }
         watch.metadata = Some(metadata);
         watch.version = version;
+        // Nothing was delivered yet, so there is no value a restart could be
+        // needed for: this is always a plain change notice.
+        let readable_again = captured.is_ok() && current.is_some_and(|refused| !refused.hinted);
         watch.served = served.clone();
+        watch.refused = refused;
         self.log_user_file_observation(module, path, refusal);
-        if change.is_some() && watch.restarting.strong_count() == 0 {
+        if (change.is_some() || readable_again) && watch.restarting.strong_count() == 0 {
             if strongest == Transition::ModuleRestart {
                 let reservation = Arc::new(());
                 watch.restarting = Arc::downgrade(&reservation);
@@ -292,6 +367,9 @@ impl RuntimeOwner {
                 state.unstamp_hints.remove(&connection);
             } else {
                 state.unstamp_hints.insert(connection);
+                if let Some(refused) = state.delivery.refused_gets.get_mut(&connection) {
+                    refused.hinted = true;
+                }
                 self.notify_delivery_changed();
             }
         }

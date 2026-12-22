@@ -766,6 +766,11 @@ impl<'a> OwnerGuard<'a> {
         self.state
             .refused_generations
             .retain(|module, base| valid.contains(&(module.clone(), base.clone())));
+        // Once settings come from the approved store, or the store is in
+        // recovery, a repaired user file no longer answers a refused get.
+        if self.state.store.loaded_admission_state().0 != StoreState::Unstamped {
+            self.state.delivery.refused_gets.clear();
+        }
         let next = admission::AdmissionCache::from_state(&self.state);
         // Lower the marks this state rules out (an unstamp, an ungated
         // module, an active generation the spawn never acknowledged) before

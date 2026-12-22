@@ -1,6 +1,7 @@
 use super::*;
 use crate::router::test_log::{captured_logs, log_capture};
 use std::sync::Arc;
+use subc_protocol::config::ConfigGetReply;
 use tokio::sync::{mpsc, oneshot};
 
 const UNDECLARED: ConnectionId = ConnectionId::new(30);
@@ -113,6 +114,252 @@ fn config_gate_unstamped_user_file_coalesces_queued_restart_then_watches_replace
     write_settings(&rig, r#"{"model":"third","limit":3}"#);
     owner.poll_user_file(CANDIDATE, "a", &mut watch).unwrap();
     assert_eq!(watch.take_restart().unwrap().connection, CANDIDATE);
+}
+
+/// A file that `restart_settings_rig` refuses with `value_invalid`.
+const BROKEN: &str = r#"{"limit":false}"#;
+
+fn ask(owner: &RuntimeOwner, connection: ConnectionId) -> Result<ConfigGetReply> {
+    owner.module_get_for_rpc(connection, "a", ConfigGetRequest::new())
+}
+
+/// Poll once and take the hint. A poll of a file that can't be read may fail;
+/// the delivery worker treats that like any other observation.
+fn poll_hints(
+    owner: &RuntimeOwner,
+    connection: ConnectionId,
+    watch: &mut crate::config_gate::runtime::unstamped::UserFileWatch,
+) -> bool {
+    let _ = owner.poll_user_file(connection, "a", watch);
+    assert!(
+        watch.take_restart().is_none(),
+        "a module without a served view never needs a restart"
+    );
+    owner.take_unstamp_hint(connection).unwrap()
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_is_hinted_once_per_repair() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-hint");
+    write_settings(&rig, BROKEN);
+    rig.declare(&owner, INCUMBENT.get());
+    let mut watch = Default::default();
+    let mut hints = || poll_hints(&owner, INCUMBENT, &mut watch);
+    assert!(!hints());
+    assert_eq!(ask(&owner, INCUMBENT).unwrap_err().code, "value_invalid");
+    assert!(!hints() && !hints(), "the file still can't be read");
+
+    // `model` restarts a module that already has a view.
+    write_settings(&rig, r#"{"model":"repaired"}"#);
+    assert!(hints(), "the repair is reported");
+    assert!(!hints() && !hints(), "an unchanged file is reported once");
+
+    // The file breaks and is repaired again before the module asked.
+    write_settings(&rig, BROKEN);
+    assert!(!hints());
+    write_settings(&rig, r#"{"model":"repaired"}"#);
+    assert!(hints(), "the second repair is reported");
+    assert!(!hints());
+
+    // Asking again and being refused again waits for the next repair.
+    write_settings(&rig, r#"{"limit":"wrong"}"#);
+    ask(&owner, INCUMBENT).unwrap_err();
+    assert!(!hints());
+    write_settings(&rig, "{}");
+    assert!(hints());
+    assert!(!hints());
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_is_hinted_when_no_poll_saw_the_mistake() {
+    for polled_before in [false, true] {
+        let rig = restart_settings_rig();
+        let owner = rig.owner("refused-get-race");
+        rig.declare(&owner, INCUMBENT.get());
+        let mut watch = Default::default();
+        if polled_before {
+            assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+        }
+        let file = std::path::Path::new(&rig.declaration.user_file);
+        let good = file.with_extension("good");
+        std::fs::rename(file, &good).unwrap();
+        write_settings(&rig, BROKEN);
+        ask(&owner, INCUMBENT).unwrap_err();
+        // The very file the earlier poll saw comes back.
+        std::fs::rename(&good, file).unwrap();
+        assert!(
+            poll_hints(&owner, INCUMBENT, &mut watch),
+            "polled before: {polled_before}"
+        );
+        assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+    }
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_is_hinted_for_every_file_problem() {
+    type Break = fn(&std::path::Path, &std::path::Path);
+    let problems: &[(&str, Break)] = &[
+        ("value_invalid", |file, _| {
+            std::fs::write(file, BROKEN).unwrap()
+        }),
+        ("value_invalid", |file, _| {
+            std::fs::write(file, "{").unwrap()
+        }),
+        ("input_too_large", |file, _| {
+            std::fs::write(file, vec![b' '; 1024 * 1024 + 1]).unwrap()
+        }),
+        ("path_invalid", |file, _| std::fs::create_dir(file).unwrap()),
+        #[cfg(unix)]
+        ("path_invalid", |file, good| {
+            std::os::unix::fs::symlink(good, file).unwrap()
+        }),
+    ];
+    for (case, &(code, problem)) in problems.iter().enumerate() {
+        let rig = restart_settings_rig();
+        let owner = rig.owner("refused-get-problems");
+        rig.declare(&owner, INCUMBENT.get());
+        let mut watch = Default::default();
+        let file = std::path::Path::new(&rig.declaration.user_file);
+        let good = file.with_extension("good");
+        // The second round breaks and repairs the file before the module asks
+        // again. The repaired file is the same one with the same metadata.
+        for asks in [true, false] {
+            std::fs::rename(file, &good).unwrap();
+            problem(file, &good);
+            if asks {
+                assert_eq!(ask(&owner, INCUMBENT).unwrap_err().code, code, "{case}");
+            }
+            assert!(!poll_hints(&owner, INCUMBENT, &mut watch), "{case}");
+            if file.symlink_metadata().unwrap().is_dir() {
+                std::fs::remove_dir(file).unwrap();
+            } else {
+                std::fs::remove_file(file).unwrap();
+            }
+            std::fs::rename(&good, file).unwrap();
+            assert!(
+                poll_hints(&owner, INCUMBENT, &mut watch),
+                "{case}: asks={asks}"
+            );
+            assert!(!poll_hints(&owner, INCUMBENT, &mut watch), "{case}");
+        }
+    }
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_is_hinted_when_the_daemon_file_is_repaired() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-daemon-file");
+    rig.declare(&owner, INCUMBENT.get());
+    let mut watch = Default::default();
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+    let daemon = rig.path.join("subc.jsonc");
+    let good = std::fs::read(&daemon).unwrap();
+    std::fs::write(&daemon, "{").unwrap();
+    assert_eq!(
+        ask(&owner, INCUMBENT).unwrap_err().code,
+        "invalid_daemon_config"
+    );
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+    std::fs::write(&daemon, good).unwrap();
+    assert!(poll_hints(&owner, INCUMBENT, &mut watch));
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+}
+
+#[test]
+fn config_gate_unstamped_module_that_never_asked_gets_no_repair_hint() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("never-asked");
+    write_settings(&rig, BROKEN);
+    // A get before the declaration is refused, but not because of the file.
+    assert_eq!(
+        ask(&owner, INCUMBENT).unwrap_err().code,
+        "declaration_order"
+    );
+    rig.declare(&owner, INCUMBENT.get());
+    let mut watch = Default::default();
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+    write_settings(&rig, "{}");
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+
+    // No edit of the file can cure a read that names a generation.
+    let mut request = ConfigGetRequest::new();
+    request.generation = Some(1);
+    owner
+        .module_get_for_rpc(INCUMBENT, "a", request)
+        .unwrap_err();
+    assert!(!poll_hints(&owner, INCUMBENT, &mut watch));
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_after_a_served_view_leaves_the_comparison_in_charge() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-served");
+    rig.declare(&owner, INCUMBENT.get());
+    serve_settings(&owner, INCUMBENT);
+    let mut watch = Default::default();
+    let mut hints = || poll_hints(&owner, INCUMBENT, &mut watch);
+    assert!(!hints());
+    write_settings(&rig, BROKEN);
+    ask(&owner, INCUMBENT).unwrap_err();
+    assert!(!hints());
+    write_settings(&rig, "{}");
+    assert!(!hints(), "the module already has these settings");
+    write_settings(&rig, BROKEN);
+    ask(&owner, INCUMBENT).unwrap_err();
+    assert!(!hints());
+    write_settings(&rig, r#"{"limit":2}"#);
+    assert!(hints(), "the repaired file differs from the served view");
+    assert!(!hints());
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_record_ends_with_the_next_delivery() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-delivered");
+    write_settings(&rig, BROKEN);
+    rig.declare(&owner, INCUMBENT.get());
+    ask(&owner, INCUMBENT).unwrap_err();
+    write_settings(&rig, "{}");
+    serve_settings(&owner, INCUMBENT);
+    let mut watch = Default::default();
+    let mut hints = || poll_hints(&owner, INCUMBENT, &mut watch);
+    assert!(!hints(), "the module asked again before the poll");
+    write_settings(&rig, BROKEN);
+    assert!(!hints());
+    write_settings(&rig, "{}");
+    assert!(!hints(), "the module already has these settings");
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_record_ends_with_its_connection() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-disconnected");
+    write_settings(&rig, BROKEN);
+    rig.declare(&owner, INCUMBENT.get());
+    ask(&owner, INCUMBENT).unwrap_err();
+    owner.disconnected(INCUMBENT);
+    write_settings(&rig, "{}");
+    // The same connection id declares again, then a different one does.
+    for connection in [INCUMBENT, CANDIDATE] {
+        rig.declare(&owner, connection.get());
+        assert!(!poll_hints(&owner, connection, &mut Default::default()));
+        owner.disconnected(connection);
+    }
+}
+
+#[test]
+fn config_gate_unstamped_refused_get_record_ends_when_the_store_is_stamped() {
+    let rig = restart_settings_rig();
+    let owner = rig.owner("refused-get-stamped");
+    write_settings(&rig, BROKEN);
+    rig.declare(&owner, INCUMBENT.get());
+    ask(&owner, INCUMBENT).unwrap_err();
+    write_settings(&rig, "{}");
+    let recorded = || !owner.lock().unwrap().delivery.refused_gets.is_empty();
+    assert!(recorded());
+    rig.stamp(&owner);
+    assert!(!recorded());
 }
 
 #[cfg(unix)]
@@ -464,7 +711,7 @@ struct LiveFiles {
     owner: Arc<RuntimeOwner>,
     registry: Arc<crate::Registry>,
     forwarding: Arc<crate::ForwardingTable>,
-    _handler: Arc<crate::ControlHandler>,
+    handler: Arc<crate::ControlHandler>,
     _worker: WorkerGuard,
     _clock: WorkerGuard,
     idle: mpsc::UnboundedReceiver<(ConnectionId, oneshot::Sender<()>)>,
@@ -481,6 +728,21 @@ impl LiveFiles {
     async fn new_with_coordinator_idle(
         coordinator_idle: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
     ) -> Self {
+        let mut live = Self::connected(coordinator_idle, true);
+        live.get();
+        live.owner.notify_delivery_changed();
+        live.until_idle(INCUMBENT).await;
+        assert!(
+            live.pushes.is_empty(),
+            "an initial observation is not an edit"
+        );
+        live
+    }
+
+    fn connected(
+        coordinator_idle: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
+        declared: bool,
+    ) -> Self {
         let clock = hold_test_clock();
         let mut rig = Rig::new();
         // An absent user file is valid, so appearance and removal can be observed.
@@ -490,7 +752,9 @@ impl LiveFiles {
             .remove("credential");
         write_limit(&rig, 1);
         let owner = Arc::new(rig.owner("live-files"));
-        rig.declare(&owner, INCUMBENT.get());
+        if declared {
+            rig.declare(&owner, INCUMBENT.get());
+        }
         let registry = Arc::new(crate::Registry::default());
         let forwarding = Arc::new(crate::ForwardingTable::default());
         let handler = crate::ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
@@ -507,7 +771,7 @@ impl LiveFiles {
             owner,
             registry,
             forwarding,
-            _handler: handler,
+            handler,
             _worker: worker,
             _clock: clock,
             idle,
@@ -516,14 +780,40 @@ impl LiveFiles {
             pushes: vec![],
         };
         live.register(INCUMBENT, "a");
-        live.get();
-        live.owner.notify_delivery_changed();
-        live.until_idle(INCUMBENT).await;
-        assert!(
-            live.pushes.is_empty(),
-            "an initial observation is not an edit"
-        );
         live
+    }
+
+    /// Send a control request on the module's connection and return the reply.
+    async fn request(&self, request: impl serde::Serialize) -> subc_protocol::Frame {
+        let request = subc_protocol::Frame::build(
+            subc_protocol::FrameType::Request,
+            crate::control::control_flags(),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let (sender, mut replies) = mpsc::channel(1);
+        let context = crate::RouteCtx {
+            connection_id: INCUMBENT,
+            egress: crate::FrameSink::new(sender),
+        };
+        let run = self.handler.handle_control_frame(&context, request);
+        tokio::pin!(run);
+        tokio::select! {
+            // Only a delivered view is written through the connection's sink.
+            returned = &mut run => {
+                let [reply] = <[_; 1]>::try_from(returned.unwrap()).unwrap();
+                reply
+            }
+            written = replies.recv() => {
+                let mut written = written.unwrap();
+                written.flushed.take().unwrap().send(()).unwrap();
+                assert!(run.await.unwrap().is_empty());
+                written.frame
+            }
+        }
     }
 
     fn register(&mut self, connection: ConnectionId, module: &str) {
@@ -649,6 +939,36 @@ async fn config_gate_unstamped_user_file_edit_pushes_and_get_returns_new_bytes()
         .delivery
         .unstamped_views
         .contains_key(&INCUMBENT));
+}
+
+#[tokio::test(start_paused = true)]
+async fn config_gate_unstamped_refused_get_hears_of_the_repair_over_the_control_path() {
+    use subc_protocol::FrameType;
+
+    let mut live = LiveFiles::connected(None, false);
+    write_settings(&live.rig, BROKEN);
+    let declared = live.request(&live.rig.declaration).await;
+    assert_eq!(declared.header.ty, FrameType::Response);
+    live.until_idle(INCUMBENT).await;
+    let refused = live.request(ConfigGetRequest::new()).await;
+    assert_eq!(refused.header.ty, FrameType::Error);
+    let refused: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(refused["code"], "value_invalid");
+    live.tick().await;
+    assert!(live.pushes.is_empty(), "{:?}", live.pushes);
+
+    write_limit(&live.rig, 2);
+    live.tick().await;
+    live.expect_edit();
+    live.tick().await;
+    assert!(live.pushes.is_empty(), "{:?}", live.pushes);
+
+    let served = live.request(ConfigGetRequest::new()).await;
+    assert_eq!(served.header.ty, FrameType::Response);
+    let served: ConfigGetReply = serde_json::from_slice(&served.body).unwrap();
+    assert_eq!(served.active.unwrap().effective["limit"], 2);
+    live.tick().await;
+    assert!(live.pushes.is_empty(), "{:?}", live.pushes);
 }
 
 #[tokio::test(start_paused = true)]

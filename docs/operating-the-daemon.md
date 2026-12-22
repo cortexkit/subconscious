@@ -333,6 +333,8 @@ While unstamped, an opted-in module that has sent `config.declare` is told of
 edits to its declared user file within about 2 s through `config.changed`.
 Its next `config.get` returns the current file bytes. Creating or deleting the
 file also triggers a notification; touching it or rewriting the same bytes does not.
+If the file had a mistake and `config.get` was refused, the module is told the
+same way, within about 2 s, when the file can be read again.
 
 An approved stamp switches authority from live files to the approved store.
 After stamping, edits are proposals, not authority. The whole `subc.jsonc`

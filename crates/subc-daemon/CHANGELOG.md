@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.33
+
+- Before settings approval is switched on, a module whose settings were refused because its settings file had a mistake now hears when the file can be read again, within about 2 seconds. Before, a module that had never received its settings stayed without them until it restarted (issue #175).
+
 ## 0.68.32
 
 - Automations can act on every computer. `flow_scope_authority_owners` now has the default `["basal"]`, the automations module. Before, the default was empty and `ck setup` didn't set it, so on a newly installed computer the service refused every automation's rights. An explicit list still replaces the default.

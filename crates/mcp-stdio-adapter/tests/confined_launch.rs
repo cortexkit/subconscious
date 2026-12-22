@@ -73,6 +73,7 @@ impl Rig {
             runtime_folders: Vec::new(),
             connection_file: None,
             launch_report_budget: Duration::from_secs(30),
+            runs_servers_as_the_person: false,
         }
     }
 

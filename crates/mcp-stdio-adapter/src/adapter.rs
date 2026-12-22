@@ -2,11 +2,13 @@ use std::{
     collections::{BTreeMap, HashSet},
     env,
     ffi::OsString,
+    future::{poll_fn, Future},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
     },
+    task::Poll,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +19,7 @@ use subc_client_rs::{
         ConfigDeclareRequest, ConfigReviewReply, ConfigReviewRequest, ConfigState, ConfigView,
     },
     BindDecision, CallOptions, ConsumerOptions, HandlerOutcome, ModuleHandler, RequestCtx,
-    RouteBindRequest, RouteHandle, SubcConsumer,
+    RequestPools, RouteBindRequest, RouteCloseReason, RouteHandle, SubcConsumer,
 };
 use subc_protocol::{
     error_codes::MODULE_WARMING,
@@ -43,7 +45,13 @@ use crate::{
     settings::{self, UserSettings},
 };
 
+mod connectors;
 mod server_entry;
+mod server_status;
+
+pub use connectors::{ConnectorsWatch, CONNECTORS_LIST, CONNECTORS_WATCH};
+pub(crate) use server_status::Changes;
+use server_status::{ServerStatus, ServerStatuses};
 
 const BAD_REQUEST: &str = "bad_request";
 const SETTINGS_WARMING: &str = "MCP adapter is waiting for its initial settings";
@@ -216,6 +224,9 @@ pub struct AdapterHandler {
     registry: RwLock<BTreeMap<String, Arc<ConfiguredServer>>>,
     registry_ready: AtomicBool,
     server_entry_routes: Mutex<HashSet<RouteHandle>>,
+    connector_routes: Mutex<HashSet<RouteHandle>>,
+    watching: connectors::Watching,
+    changes: Changes,
     updating: AsyncMutex<()>,
     lifecycle: Arc<ChildLifecycle>,
     user_settings: Option<UserSettings>,
@@ -264,6 +275,7 @@ impl AdapterHandler {
         data_dir: PathBuf,
     ) -> Self {
         let metrics = Arc::new(HealthMetrics::default());
+        let changes = Changes::new();
         Self {
             metrics: Arc::clone(&metrics),
             registry: RwLock::new(
@@ -275,8 +287,13 @@ impl AdapterHandler {
             ),
             registry_ready: AtomicBool::new(true),
             server_entry_routes: Mutex::new(HashSet::new()),
+            connector_routes: Mutex::new(HashSet::new()),
+            watching: connectors::Watching::new(),
+            changes: changes.clone(),
             updating: AsyncMutex::new(()),
-            lifecycle: Arc::new(ChildLifecycle::new(metrics, resolver, settings, data_dir)),
+            lifecycle: Arc::new(ChildLifecycle::new(
+                metrics, resolver, settings, data_dir, changes,
+            )),
             user_settings: None,
             config_state: Mutex::new(None),
         }
@@ -286,7 +303,8 @@ impl AdapterHandler {
     /// before the handler serves anything.
     #[doc(hidden)]
     pub fn with_sandbox_host(mut self, host: SandboxHost) -> Self {
-        self.lifecycle_mut().confinement = Arc::new(Confinement::new(host));
+        let confinement = Arc::new(Confinement::new(host, self.changes.clone()));
+        self.lifecycle_mut().confinement = confinement;
         self
     }
 
@@ -372,6 +390,7 @@ impl AdapterHandler {
             *admission = false;
         }
         self.registry_ready.store(true, Ordering::Release);
+        self.changes.note();
     }
 
     pub fn metrics(&self) -> &Arc<HealthMetrics> {
@@ -415,6 +434,9 @@ impl AdapterHandler {
             Some("mcp.server_entry") => return self.server_entry(route, &value),
             Some("mcp.server_list") => return self.server_list(route, &value),
             _ => {}
+        }
+        if connectors::operation(&value) == Some(CONNECTORS_LIST) {
+            return self.connectors_list(route, &value).await;
         }
         let request = match parse_envelope(&value) {
             Ok(request) => request,
@@ -547,13 +569,31 @@ impl ModuleHandler for AdapterHandler {
                     .expect("server entry routes lock")
                     .insert(request.handle);
             }
+            if connectors::admits(request) {
+                self.connector_routes
+                    .lock()
+                    .expect("connector routes lock")
+                    .insert(request.handle);
+            }
             BindDecision::accept()
         } else {
             BindDecision::reject(MODULE_WARMING, SETTINGS_WARMING)
         }
     }
 
+    fn request_pools(&self) -> RequestPools {
+        connectors::request_pools()
+    }
+
+    async fn on_draining(&self, _: RouteCloseReason, _: SystemTime) {
+        // The daemon waits for open requests, and a watch never ends by itself.
+        self.watching.end_all();
+    }
+
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        if let Some(request) = connectors::watch_request(&body) {
+            return self.serve_connectors_watch(&ctx, &request).await;
+        }
         self.dispatch_route(Some(ctx.route_handle()), &body, ctx.cancellation_token())
             .await
     }
@@ -562,6 +602,10 @@ impl ModuleHandler for AdapterHandler {
         self.server_entry_routes
             .lock()
             .expect("server entry routes lock")
+            .remove(handle);
+        self.connector_routes
+            .lock()
+            .expect("connector routes lock")
             .remove(handle);
     }
 
@@ -580,7 +624,7 @@ impl ModuleHandler for AdapterHandler {
         let confinement = &self.lifecycle.confinement;
         let choices = confinement.known_access_choices();
         if choices.is_none() {
-            confinement.probe_in_background();
+            drop(confinement.probe_in_background());
         }
         metrics["access_choices"] = json!(choices);
         HealthReport {
@@ -598,6 +642,7 @@ impl ModuleHandler for AdapterHandler {
     }
 
     async fn on_hello_ack(&self, _: &ModuleHelloAckBody) {
+        self.watching.allow();
         // The SDK sends config.declare only after this authenticated callback.
         if let Some(settings) = &self.user_settings {
             settings.convert_legacy_file();
@@ -647,6 +692,8 @@ struct ChildLifecycle {
     settings: LifecycleSettings,
     data_dir: PathBuf,
     confinement: Arc<Confinement>,
+    changes: Changes,
+    statuses: ServerStatuses,
     slots: Mutex<BTreeMap<String, Arc<ServerSlot>>>,
     cached_tools: Mutex<BTreeMap<(String, Option<String>), CachedTools>>,
     capacity: Arc<Semaphore>,
@@ -659,13 +706,16 @@ impl ChildLifecycle {
         resolver: Arc<dyn CredentialResolver>,
         settings: LifecycleSettings,
         data_dir: PathBuf,
+        changes: Changes,
     ) -> Self {
         Self {
             metrics,
             resolver,
             settings,
             data_dir,
-            confinement: Arc::new(Confinement::new(SandboxHost::current())),
+            confinement: Arc::new(Confinement::new(SandboxHost::current(), changes.clone())),
+            changes: changes.clone(),
+            statuses: ServerStatuses::new(changes),
             slots: Mutex::new(BTreeMap::new()),
             cached_tools: Mutex::new(BTreeMap::new()),
             capacity: Arc::new(Semaphore::new(DEFAULT_MAX_CHILDREN as usize)),
@@ -681,7 +731,7 @@ impl ChildLifecycle {
         Arc::clone(
             slots
                 .entry(server.to_string())
-                .or_insert_with(|| Arc::new(ServerSlot::default())),
+                .or_insert_with(|| Arc::new(ServerSlot::new(server))),
         )
     }
 
@@ -698,6 +748,8 @@ impl ChildLifecycle {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(key, cached);
+        // A server's row counts the tools its cached list describes.
+        self.changes.note();
     }
 
     async fn reconfigure(self: &Arc<Self>, server: &str, replacement: Option<ServerConfig>) {
@@ -706,12 +758,16 @@ impl ChildLifecycle {
             .expect("tools cache lock")
             .retain(|(name, _), _| name != server);
         let slot = self.slots.lock().expect("server slots lock").remove(server);
+        // How an earlier start went says nothing about the new entry.
+        self.statuses.set(server, ServerStatus::Idle);
         let Some(slot) = slot else { return };
         let mut state = slot.state.lock().await;
         if let Some(timer) = state.eviction_timer.take() {
             timer.abort();
         }
-        let Some(mut session) = state.session.take() else {
+        let ended = state.session.take();
+        self.statuses.set(server, ServerStatus::Idle);
+        let Some(mut session) = ended else {
             return;
         };
         let was_live =
@@ -887,6 +943,9 @@ impl ChildLifecycle {
         deadline: Instant,
         reserved: Option<OwnedSemaphorePermit>,
     ) -> Result<Option<Instant>, LifecycleError> {
+        if let Some(initialized_at) = state.idle_exit.take() {
+            self.record_exit(state, initialized_at);
+        }
         if let Some(session) = state.session.as_mut() {
             match session.child.try_wait() {
                 Ok(Some(_)) | Err(_) => {
@@ -921,6 +980,31 @@ impl ChildLifecycle {
             state.cooldown_until = None;
         }
 
+        let start = self.statuses.begin_start(server);
+        let started = self
+            .start_child(server, config, state, deadline, reserved)
+            .await;
+        match &started {
+            Ok(_) => start.end(ServerStatus::Running),
+            // No start was tried, so what was known still holds.
+            Err(LifecycleError::ChildCapacity) => drop(start),
+            Err(_) => start.end(
+                state
+                    .last_failure_cause
+                    .map_or(ServerStatus::Idle, ServerStatus::Failed),
+            ),
+        }
+        started.map(Some)
+    }
+
+    async fn start_child(
+        self: &Arc<Self>,
+        server: &str,
+        config: &ServerConfig,
+        state: &mut SlotState,
+        deadline: Instant,
+        reserved: Option<OwnedSemaphorePermit>,
+    ) -> Result<Instant, LifecycleError> {
         let preparation = match access::prepare(server, config, &self.data_dir) {
             Ok(preparation) => preparation,
             Err(refusal) => {
@@ -1076,7 +1160,7 @@ impl ChildLifecycle {
         }
         state.cooldown_until = None;
         state.session.as_mut().unwrap().initialized_at = Some(Instant::now());
-        Ok(Some(spawn_started))
+        Ok(spawn_started)
     }
 
     /// Start a server with limited Access through the launcher. There is no
@@ -1206,8 +1290,16 @@ impl ChildLifecycle {
         else {
             return;
         };
-        if initialized_at.elapsed() < Duration::from_millis(CHILD_EARLY_EXIT_MS) {
+        self.record_exit(state, initialized_at);
+    }
+
+    fn record_exit(&self, state: &mut SlotState, initialized_at: Instant) {
+        if ended_early(initialized_at) {
             self.record_failed_attempt(state, SpawnFailureCause::EarlyExit);
+            self.statuses.set(
+                &state.server,
+                ServerStatus::Failed(SpawnFailureCause::EarlyExit),
+            );
         } else {
             // An exit observed after the healthy window establishes recovery,
             // even if no later call observed the replacement while it was alive.
@@ -1215,6 +1307,25 @@ impl ChildLifecycle {
             state.last_failure_cause = None;
             state.cooldown_until = None;
         }
+    }
+
+    /// The child ended by itself while no call used it. The next start decides
+    /// whether this counts against the attempt budget, as it does for an exit
+    /// that nothing noticed until then.
+    async fn note_idle_exit(&self, state: &mut SlotState) {
+        let Some(session) = state.session.take() else {
+            return;
+        };
+        state.idle_exit = session.initialized_at;
+        self.statuses.set(
+            &state.server,
+            if session.initialized_at.is_some_and(ended_early) {
+                ServerStatus::Failed(SpawnFailureCause::EarlyExit)
+            } else {
+                ServerStatus::Idle
+            },
+        );
+        let _ = self.terminate_session(session).await;
     }
 
     async fn reserve_capacity(&self) -> Result<OwnedSemaphorePermit, LifecycleError> {
@@ -1261,6 +1372,7 @@ impl ChildLifecycle {
 
     async fn remove_session(&self, state: &mut SlotState) {
         if let Some(session) = state.session.take() {
+            self.statuses.child_ended(&state.server);
             let _ = self.terminate_session(session).await;
         }
     }
@@ -1320,7 +1432,14 @@ impl ChildLifecycle {
 async fn run_idle_eviction_timer(lifecycle: Arc<ChildLifecycle>, slot: Arc<ServerSlot>) {
     loop {
         let wake_at = {
-            let state = slot.state.lock().await;
+            let mut state = slot.state.lock().await;
+            let exited = match state.session.as_mut() {
+                Some(session) => exited_or_wake_on_exit(&mut session.child).await,
+                None => false,
+            };
+            if exited {
+                lifecycle.note_idle_exit(&mut state).await;
+            }
             state
                 .session
                 .as_ref()
@@ -1349,8 +1468,37 @@ async fn run_idle_eviction_timer(lifecycle: Arc<ChildLifecycle>, slot: Arc<Serve
             }
             // A call completed: recompute the deadline from the fresh last_idle.
             () = slot.eviction_wakeup.notified() => {}
+            // The child may have ended.
+            () = next_wake() => {}
         }
     }
+}
+
+/// Whether `child` ended. If it didn't, its end wakes the calling task.
+///
+/// The wait is polled once and dropped, so the child can stay behind its lock
+/// while the task sleeps. The child itself keeps the registration. If that ever
+/// stopped being true, an exit would go unnoticed until the idle deadline.
+async fn exited_or_wake_on_exit(child: &mut Child) -> bool {
+    let mut wait = std::pin::pin!(child.wait());
+    poll_fn(|context| Poll::Ready(wait.as_mut().poll(context).is_ready())).await
+}
+
+/// Completes when the calling task is polled again, whatever woke it.
+async fn next_wake() {
+    let mut waited = false;
+    poll_fn(|_| {
+        if std::mem::replace(&mut waited, true) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+fn ended_early(initialized_at: Instant) -> bool {
+    initialized_at.elapsed() < Duration::from_millis(CHILD_EARLY_EXIT_MS)
 }
 
 /// Keeps the live-timer metric honest if the timer task is ever aborted (for
@@ -1373,14 +1521,28 @@ impl Drop for EvictionTimerGuard {
     }
 }
 
-#[derive(Default)]
 struct ServerSlot {
     state: AsyncMutex<SlotState>,
     eviction_wakeup: Notify,
 }
 
+impl ServerSlot {
+    fn new(server: &str) -> Self {
+        Self {
+            state: AsyncMutex::new(SlotState {
+                server: server.to_string(),
+                ..SlotState::default()
+            }),
+            eviction_wakeup: Notify::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct SlotState {
+    server: String,
+    /// When the last child was initialized, if it ended by itself between calls.
+    idle_exit: Option<Instant>,
     session: Option<ChildSession>,
     consecutive_failures: u64,
     cooldown_until: Option<Instant>,
@@ -1603,7 +1765,7 @@ impl LifecycleError {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpawnFailureCause {
     Exec,
     InitializeTimeout,

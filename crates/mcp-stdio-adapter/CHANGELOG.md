@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0
+
+- Add `connectors.list` and `connectors.watch`: the configured servers as rows of the app's Connectors page, with each server's status, Access, settings location and vault ids, plus the Access choices this computer can enforce. Reading never starts a server. Rows never carry a command, an argument or an environment value.
+- Only the desktop app, a paired phone and `reserved:cingulate` can read them. The build feature `dev-connectors-direct` (off by default) also admits plain local programs.
+- A server that ends by itself between calls is noticed at once instead of at the next call or idle stop. How such an exit counts toward the start attempt budget is unchanged.
+
 ## 0.10.0
 
 - A server whose Access is "write to selected folders", with or without internet, starts confined. It can write only to its folders, a private temporary folder and the package caches. It can't read keys, browser and password-manager data, sign-ins of common tools, or CortexKit's own data and settings, and it can't connect to the ssh agent, the gpg agent or the daemon's local socket. `folders_offline` also turns the network off. If any of this can't be set up, the server doesn't start and the refusal says why in `detail`.

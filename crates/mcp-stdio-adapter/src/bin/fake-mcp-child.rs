@@ -136,6 +136,12 @@ fn main() {
                     json!({"tools": [{"name": "first"}], "nextCursor": "p2"})
                 }
             }
+            Some("tools/list") if mode == "annotated" => json!({"tools": [
+                {"name": "find_issue", "annotations": {"readOnlyHint": true}},
+                {"name": "list_issues", "annotations": {"readOnlyHint": true}},
+                {"name": "delete_issue",
+                 "annotations": {"readOnlyHint": false, "destructiveHint": true}},
+            ]}),
             Some("tools/list") => json!({"tools": [{"name": "fixture"}]}),
             Some("tools/call") if request.pointer("/params/attempt").is_some() => {
                 attempt(&request["params"]["attempt"])
@@ -153,6 +159,9 @@ fn main() {
             &mut stdout,
             json!({"jsonrpc":"2.0","id":id,"result":result}),
         );
+        if mode == "answer-once" {
+            return;
+        }
     }
     #[cfg(unix)]
     if let Some(mut helper) = grandchild {

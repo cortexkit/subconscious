@@ -115,8 +115,8 @@ There is deliberately NO `child_idle_evicted` code: idle eviction is invisible o
 counter. A refusal code with no request-visible trigger is dead vocabulary.
 
 General callers cannot enumerate configured servers over the route plane, and unknown-server
-replies disclose nothing. Only a route the daemon attests as `reserved:plexus` can list them,
-through `mcp.server_list`.
+replies disclose nothing. Only a route the daemon attests as `reserved:plexus` can list them
+through `mcp.server_list`, and only the readers of the Connectors page through `connectors.list`.
 
 ### `mcp.server_entry`
 
@@ -149,6 +149,74 @@ access settings, and does not start a server or resolve credentials. Byte sample
 An unadmitted caller receives `not admitted`. Extra request fields receive `invalid_params`, with
 `detail.field` set to `params`.
 
+### `connectors.list` and `connectors.watch`
+
+The configured servers as rows of the app's Connectors page. Byte samples are in
+[connectors-local-mcp-v1](../vectors/connectors-local-mcp-v1/).
+
+**Request.** `{"op":"connectors.list"}`, or `{"method":"connectors.list","params":{}}`, which is the
+only form a paired phone's request can have. `connectors.watch` takes the same two forms. Any other
+member receives `invalid_params`, with `detail.field` set to `params`.
+
+**Callers.** Exactly three, and only on a route without a scope stamp:
+
+- the desktop app, by the daemon's `operator_app` stamp for `alfonso-desktop`. The manifest declares
+  `operator-app/v1` to receive it. The build feature `dev-connectors-direct`, off by default, also
+  admits a plain `direct` caller, for daemons that don't recognise the app yet;
+- a paired phone: `reserved:callosum` with the harness `fed-phone:` and the device's 32 lowercase hex
+  digits. `fed-sim:` is refused;
+- `reserved:cingulate`.
+
+Everyone else receives `not admitted`.
+
+**The adapter must not declare `scope-federated/v1`.** Once a module declares it, Connected Devices
+opens every paired device's route to that module under a federated scope, the phone's included, and
+these operations refuse stamped routes. The phone would be locked out. Without the declaration the
+phone's route arrives unstamped, and nothing else can look like it: Connected Devices refuses a call
+that a program makes through a phone, and a paired computer's harness is `fed-computer:`.
+
+**Reply.** `{version, watch: true, rows, access_choices?}`. `version` is opaque. It changes when a
+row or an Access choice changes, and the same facts have the same version after a restart.
+`access_choices` lists each Access with `available` and, if not, a `reason`. The first check of the
+computer can take seconds. The reply waits for it at most two seconds, then leaves the member out,
+which means "not known yet", and a watcher hears when it is known.
+
+There is one row per configured server, whether or not it runs:
+
+| Member | Meaning |
+|---|---|
+| `id` | `mcp:<slug>`, so it survives restarts and edits |
+| `kind`, `transport`, `category` | always `mcp_server`, `local` and `other` |
+| `name` | the slug |
+| `status` | `{state, reason?}`, below |
+| `can` | `{reads, writes, highestRisk?}`, counted from the server's complete cached tools list. Absent unless every tool in it has a `readOnlyHint`. `highestRisk` is `read`, `write` or `destructive`, and absent when a writing tool has no `destructiveHint` and no other tool is destructive |
+| `credentials` | the vault ids its environment refers to. Absent if there are none |
+| `settings` | `{module, path}`: this module and the JSON pointer of the server's entry |
+| `access` | `{effective, folders, working_folder?}` as saved, on every system. `working_folder` is `cwd` or, with limited Access, the first folder. It is absent if neither is set |
+
+| State | Reasons |
+|---|---|
+| `running` | |
+| `starting` | |
+| `ready` | configured, and starts when needed |
+| `disabled` | |
+| `refused` | `cwd_outside_folders`, `access_unavailable`, `launcher_missing`, `sandbox_failed` |
+| `failed` | `exec`, `initialize_timeout`, `credential_resolution`, `early_exit`: the `detail.cause` of `spawn_failed`, or a server that ended within ten seconds of its start |
+
+A refusal is shown before any start if settings and the Access choices already settle it. Otherwise
+the row shows how the last start went. On Windows a server with limited Access is always refused
+with `access_unavailable`.
+
+Reading starts no server, resolves no credential and never looks at the person's folders. A row never
+carries the command, its arguments, an environment variable's name or value, or anything the server
+printed.
+
+**Watch.** A held request that sends `{"epoch":"…","kind":"changed","seq":1,"version":"…"}`. The first
+notice comes at once, so open the watch, then read. Later ones come only when `version` changed: a
+settings change, a server's state, its tools list, or the Access choices. Changes within 250 ms cause
+one notice. Notices carry no rows and are only a hint to read again. `epoch` changes when the adapter
+restarts, and the watch ends when the adapter stops.
+
 ## Server registry (config)
 
 The daemon-managed user file is `$XDG_CONFIG_HOME/cortexkit/mcp-stdio-adapter.jsonc`. The adapter
@@ -165,9 +233,13 @@ Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `
   no review; widening Access or adding a folder requires settings review. Safety-level presets do
   not set a server's Access; each server's Access is chosen per server. Changes to `access`,
   `folders` or `cwd` restart that server.
-- **Restricted starts fail closed:** the shared sandbox launcher is not shipped yet, so both
-  restricted Access values refuse with `launcher_missing` (`access_unavailable` on Windows), and
-  the program is never spawned unconfined. With selected folders, `cwd` must canonicalize to one
+- **Restricted starts go through the launcher:** a server with limited Access starts through
+  `ck-sandbox-launch`, which must be in the adapter's own folder and confines the server before its
+  program runs. It can write only to its folders, its private temporary folder and the package
+  caches, and `folders_offline` also turns the network off. If the launcher is not there, the start
+  refuses with `launcher_missing`; if this computer can't enforce the choice, with
+  `access_unavailable`, which is always so on Windows; if the sandbox could not be set up, with
+  `sandbox_failed`. The program is never spawned unconfined instead. With selected folders, `cwd` must canonicalize to one
   of those folders or a descendant; without an explicit `cwd`, the first folder is used. With no
   selected folders, `cwd` must be unset and the working folder is the private temporary folder.
   A bad `cwd` refuses with `cwd_outside_folders`.
@@ -274,7 +346,7 @@ refusal at review time.
 
 ## Robustness, isolation, and disclosure boundaries
 
-- Constructed environments prevent propagation of daemon material but do not provide secrecy from a hostile same-UID child; v1 has no child sandbox. The adapter scrubs `SUBC_LAUNCH_NONCE` after startup, keeps daemon connection descriptors CLOEXEC, refuses `SUBC_*` child environment keys, and recommends absolute commands, logging the resolved absolute path for bare names at spawn.
+- Constructed environments prevent propagation of daemon material but do not provide secrecy from a hostile same-UID child with `full` Access; only limited Access confines a child. The adapter scrubs `SUBC_LAUNCH_NONCE` after startup, keeps daemon connection descriptors CLOEXEC, refuses `SUBC_*` child environment keys, and recommends absolute commands, logging the resolved absolute path for bare names at spawn.
 - Server names match `[a-z0-9-]{1,64}` (pinned charset: case-sensitive matching over a
   case-insensitive-filesystem OS invites Windows case-folding ambiguity, so the charset simply has
   no case).
@@ -355,7 +427,8 @@ refusal at review time.
   advertises adapter children).
 - No authorization decisions of its own (route-plane identity and reserved-module gating trusted).
 - No output DLP on child-authored bytes (results, noise ring) — see disclosure boundary.
-- No child sandboxing in v1 (tree termination is orphan prevention; README states the absence).
+- No sandbox for a server with `full` Access, which runs as the person (tree termination is orphan
+  prevention).
 - No hot reload / no `reload` op in v1.
 - No result caching, no replay/dedup/retry of forwarded calls.
 - No multi-instance adapters (singleton; recorded as assumption-adopted-as-boundary;

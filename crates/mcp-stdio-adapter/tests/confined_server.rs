@@ -177,6 +177,7 @@ impl Rig {
             runtime_folders: Vec::new(),
             connection_file: Some(self.path("agent/connection.json")),
             launch_report_budget: Duration::from_secs(60),
+            runs_servers_as_the_person: false,
         })
     }
 }

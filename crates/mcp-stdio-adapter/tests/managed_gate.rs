@@ -273,6 +273,66 @@ async fn check_gate(client: &SubcConsumer, connection: &Path, root: &Path) {
     .await;
     assert_eq!(discarded["op"], "config.plan_discard");
     fs::write(&user, approved_bytes).unwrap();
+    check_connectors(client).await;
+}
+
+fn adapter() -> RouteTarget {
+    RouteTarget::ManagementSurface {
+        module_id: ADAPTER.into(),
+    }
+}
+
+/// This program is a plain local one, which only a development build admits.
+#[cfg(not(feature = "dev-connectors-direct"))]
+async fn check_connectors(client: &SubcConsumer) {
+    let refused = client
+        .call(
+            adapter(),
+            BindIdentity::new("fed-phone:0123456789abcdef0123456789abcdef", "connectors"),
+            br#"{"method":"connectors.list","params":{}}"#.to_vec(),
+            CallOptions::default(),
+        )
+        .await
+        .expect_err("a local program must not read the rows");
+    assert!(refused.to_string().contains("not admitted"), "{refused}");
+}
+
+#[cfg(feature = "dev-connectors-direct")]
+async fn check_connectors(client: &SubcConsumer) {
+    use subc_client_rs::SubscribeOptions;
+
+    let identity = || BindIdentity::new("connectors-test", "connectors");
+    let listed = client
+        .call(
+            adapter(),
+            identity(),
+            br#"{"method":"connectors.list","params":{}}"#.to_vec(),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&listed).unwrap();
+    assert_eq!(listed["rows"][0]["id"], "mcp:fixture", "{listed}");
+    let mut watch = client
+        .subscribe(
+            adapter(),
+            identity(),
+            br#"{"method":"connectors.watch","params":{}}"#.to_vec(),
+            SubscribeOptions::default(),
+        )
+        .await
+        .unwrap();
+    let notice: Value = serde_json::from_slice(&watch.events().recv().await.unwrap()).unwrap();
+    assert_eq!(notice["seq"], 1);
+    assert_eq!(notice["version"], listed["version"]);
+
+    // The daemon waits for open requests before it restarts a module.
+    client.supervisor_restart(ADAPTER, None).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        while watch.events().recv().await.is_some() {}
+    })
+    .await
+    .expect("an open watch held up the restart");
 }
 
 async fn wait_for_active(desk: &mut UnixStream, generation: u64) {

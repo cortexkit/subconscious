@@ -25,7 +25,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{registry::Access, sandbox_lists};
+use crate::{adapter::Changes, registry::Access, sandbox_lists};
 
 /// The launcher's file name beside the adapter's own executable.
 const LAUNCHER_FILE_NAME: &str = "ck-sandbox-launch";
@@ -57,6 +57,9 @@ pub struct SandboxHost {
     /// The daemon's connection file, which holds the key to connect to it.
     pub connection_file: Option<PathBuf>,
     pub launch_report_budget: Duration,
+    /// Whether every server runs as the person here, as on Windows, where
+    /// nothing can limit a server's Access.
+    pub runs_servers_as_the_person: bool,
 }
 
 impl SandboxHost {
@@ -96,6 +99,7 @@ impl SandboxHost {
             runtime_folders,
             connection_file: None,
             launch_report_budget: LAUNCH_REPORT_BUDGET,
+            runs_servers_as_the_person: cfg!(windows),
         }
     }
 }
@@ -171,6 +175,9 @@ fn choices((internet, offline): Limited) -> Vec<AccessChoice> {
 pub(crate) struct Confinement {
     host: SandboxHost,
     probed: Mutex<Option<Vec<AccessChoice>>>,
+    /// What readers were last told, to notice when the answer changes.
+    last_known: Mutex<Option<Vec<AccessChoice>>>,
+    changes: Changes,
     /// Held while the crate's probe runs its own launchers. That probe does not
     /// take this process's child-creation lock, so without this a start could
     /// briefly share its descriptors with a probe's child.
@@ -179,10 +186,12 @@ pub(crate) struct Confinement {
 }
 
 impl Confinement {
-    pub(crate) fn new(host: SandboxHost) -> Self {
+    pub(crate) fn new(host: SandboxHost, changes: Changes) -> Self {
         Self {
             host,
             probed: Mutex::new(None),
+            last_known: Mutex::new(None),
+            changes,
             #[cfg(unix)]
             launching: tokio::sync::Mutex::new(()),
         }
@@ -190,7 +199,18 @@ impl Confinement {
 
     /// The choices when they are known without starting a program.
     pub(crate) fn known_access_choices(&self) -> Option<Vec<AccessChoice>> {
-        if cfg!(windows) {
+        let known = self.look_up_access_choices();
+        let mut last_known = self.last_known.lock().expect("access choices lock");
+        if *last_known != known {
+            last_known.clone_from(&known);
+            drop(last_known);
+            self.changes.note();
+        }
+        known
+    }
+
+    fn look_up_access_choices(&self) -> Option<Vec<AccessChoice>> {
+        if self.host.runs_servers_as_the_person {
             let refused = Err(Some(AccessReason::WindowsRunsAsYou));
             return Some(choices((refused, refused)));
         }
@@ -212,6 +232,12 @@ impl Confinement {
             .cloned()
     }
 
+    pub(crate) fn remember(&self, choices: Vec<AccessChoice>) {
+        *self.probed.lock().expect("access choices lock") = Some(choices);
+        // Looking them up tells watchers if the answer is a new one.
+        self.known_access_choices();
+    }
+
     pub(crate) fn protect_connection_file(&mut self, path: PathBuf) {
         self.host.connection_file = Some(path);
     }
@@ -224,7 +250,9 @@ impl Confinement {
             .expect("Windows needs no probe for its Access choices")
     }
 
-    pub(crate) fn probe_in_background(self: &Arc<Self>) {}
+    pub(crate) fn probe_in_background(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async {})
+    }
 }
 
 #[cfg(unix)]
@@ -238,10 +266,11 @@ impl Confinement {
         }
     }
 
-    /// Start a probe without waiting for it, so a health report stays quick.
-    pub(crate) fn probe_in_background(self: &Arc<Self>) {
+    /// Start a probe without waiting for it, so a health report stays quick. It
+    /// finishes even if nobody waits for the returned task.
+    pub(crate) fn probe_in_background(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let confinement = Arc::clone(self);
-        tokio::spawn(async move { confinement.probe(false).await });
+        tokio::spawn(async move { drop(confinement.probe(false).await) })
     }
 
     /// Check again when a real start disagrees with the remembered result:
@@ -281,7 +310,7 @@ impl Confinement {
         let probed = tokio::task::spawn_blocking(move || choices(probe_limited(&launcher)))
             .await
             .unwrap_or_else(|_| choices((Err(None), Err(None))));
-        *self.probed.lock().expect("access choices lock") = Some(probed.clone());
+        self.remember(probed.clone());
         probed
     }
 }

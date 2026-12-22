@@ -24,6 +24,10 @@ const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 // The bytes are pinned: a change here changes which apps may sign in.
 export const APPLE_APP_SITE_ASSOCIATION =
   '{"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
+// Android's counterpart: the signed Alfonso app may use passkeys of cortexkit.io.
+// The fingerprint is that of the app's signing certificate, which is public.
+const ANDROID_ASSET_LINKS =
+  '[{"relation":["delegate_permission/common.get_login_creds"],"target":{"namespace":"android_app","package_name":"io.cortexkit.alfonso","sha256_cert_fingerprints":["34:2C:61:27:5F:6B:FA:E5:3C:85:72:01:4B:22:59:BE:EB:FF:B1:35:00:3C:EC:E9:F2:74:AC:6A:1C:67:3C:0D"]}}]';
 
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -53,6 +57,11 @@ export default {
     }
     if (path === "/.well-known/apple-app-site-association" && request.method === "GET") {
       return new Response(APPLE_APP_SITE_ASSOCIATION, {
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=300" },
+      });
+    }
+    if (path === "/.well-known/assetlinks.json" && request.method === "GET") {
+      return new Response(ANDROID_ASSET_LINKS, {
         headers: { "content-type": "application/json", "cache-control": "public, max-age=300" },
       });
     }

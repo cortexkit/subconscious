@@ -235,4 +235,7 @@ fn local_mcp_upgrade_changes_nothing_without_a_matching_core_release() {
     // back, so its adapter isn't either.
     let (plan, _) = plan_with_local_mcp(Some("dev"), Some("new"), ("2.0.0", "1.0.0"));
     assert!(!installs_local_mcp(&plan), "{}", plan.render());
+    // A daemon that can't say its version is left as it is, and so is the pair.
+    let (plan, _) = plan_with_local_mcp(Some("old"), Some("new"), (VERSION_UNKNOWN, "1.1.0"));
+    assert!(!installs_local_mcp(&plan), "{}", plan.render());
 }

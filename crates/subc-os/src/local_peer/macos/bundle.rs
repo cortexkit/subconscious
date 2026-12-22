@@ -113,6 +113,19 @@ pub(in crate::local_peer) fn check_dev_app_bundle(
     sealed_bundle(&code, Some(&requirement))
 }
 
+pub(in crate::local_peer) fn check_app_bundle(
+    path: &Path,
+    requirement: &str,
+) -> Result<SignedAppBundle, AppBundleError> {
+    if !is_app_bundle(path) {
+        return Err(NotAppBundle);
+    }
+    let api = api().ok_or(VerifierUnavailable)?;
+    let requirement = make_requirement(api, requirement).ok_or(VerifierUnavailable)?;
+    let code = static_at_path(api, path).ok_or(InvalidSignature)?;
+    sealed_bundle(&code, Some(&requirement))
+}
+
 pub(in crate::local_peer) fn check_sealed_app(
     token: Option<AuditToken>,
     requirement: &str,

@@ -72,10 +72,20 @@ impl InstallHold {
     /// The installed handoff already has a lock file. Refuse rather than
     /// creating it or changing the root before validating the handoff.
     pub(super) fn take_existing(manifest: &Path, command: &str) -> Result<Self, String> {
+        Self::take_existing_within(manifest, command, WAIT)
+    }
+
+    /// [`Self::take_existing`] with its own waiting limit, for a command that
+    /// must not create or change anything in the root.
+    pub(super) fn take_existing_within(
+        manifest: &Path,
+        command: &str,
+        wait: Duration,
+    ) -> Result<Self, String> {
         Ok(Self::register(InstallLock::acquire(
             manifest,
             command,
-            WAIT,
+            wait,
             RootAccess::Existing,
         )?))
     }

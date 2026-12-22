@@ -432,6 +432,9 @@ async fn run_setup(
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
     }
+    if let Some(stream) = stream {
+        stream.set_installed_app(backend.installed_app());
+    }
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);

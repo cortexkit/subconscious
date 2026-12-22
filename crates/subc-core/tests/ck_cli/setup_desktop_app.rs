@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "first_app.rs"]
+mod first_app;
+
 pub(super) const APP: &str = "alfonso-desktop";
 pub(super) const APP_VERSION: &str = "1.2.3";
 
@@ -51,12 +54,20 @@ fn programs() -> &'static [&'static str] {
 
 /// A release archive with this system's real layout. The macOS bundle is
 /// signed on this computer, without a certificate.
-#[cfg(not(target_os = "macos"))]
 pub(super) fn app_archive() -> Vec<u8> {
-    let files = programs()
+    app_archive_with(None)
+}
+
+/// [`app_archive`] with `main` as the main program, for tests that run it.
+#[cfg(not(target_os = "macos"))]
+fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
+    let mut files = programs()
         .iter()
         .map(|name| (*name, format!("{name} {APP_VERSION}").into_bytes()))
         .collect::<Vec<_>>();
+    if let Some(main) = main {
+        files[0].1 = main.to_vec();
+    }
     let entries = files
         .iter()
         .map(|(name, bytes)| (*name, bytes.as_slice()))
@@ -65,13 +76,20 @@ pub(super) fn app_archive() -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn app_archive() -> Vec<u8> {
+fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
     let root = TempDir::new("alfonso-app-archive");
     let bundle = root.path().join("Alfonso.app");
     for (name, source) in programs().iter().zip(["/usr/bin/true", "/usr/bin/false"]) {
         let path = bundle.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::copy(source, &path).unwrap();
+    }
+    if let Some(main) = main {
+        // The check before opening wants one architecture in each program,
+        // which the system's own programs don't have.
+        for name in programs() {
+            fs::write(bundle.join(name), main).unwrap();
+        }
     }
     fs::create_dir(bundle.join("Contents/Resources")).unwrap();
     fs::write(bundle.join("Contents/Resources/notes.txt"), APP_VERSION).unwrap();

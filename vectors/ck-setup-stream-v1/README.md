@@ -10,6 +10,7 @@ log filename are replaced. Recovery words appear on stdin only.
 |---|---|
 | `full-install.jsonl` | Confirm a fresh install, choose the first computer, download search models, and choose a safety level. |
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
+| `first-install-app.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |
 | `declined.jsonl` | Cancel the proposed install. |
 | `leave-question.jsonl` | Dismiss confirmation with a null choice. |
 | `could-not-continue.jsonl` | The release index is unreachable; setup tells the reader to see the log and try again. |

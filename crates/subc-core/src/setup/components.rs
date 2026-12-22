@@ -360,6 +360,8 @@ impl ReleaseArtifactSource {
 /// that is removed on drop. `candidate` is the binary at the archive root.
 pub(super) struct FetchedCandidate {
     temp: PathBuf,
+    /// The verified download itself.
+    pub(super) archive: PathBuf,
     pub(super) candidate: PathBuf,
     pub(super) archive_sha256: String,
     cuda_bundle: Option<cuda_bundle::Bundle>,
@@ -482,13 +484,14 @@ impl ReleaseArtifactSource {
         ));
         file_modes::create_private_directory(&temp)?;
         let mut fetched = FetchedCandidate {
+            archive: temp.join(&archive_name),
             temp,
             candidate: PathBuf::new(),
             archive_sha256: String::new(),
             cuda_bundle: None,
             notices: None,
         };
-        let archive = fetched.temp.join(&archive_name);
+        let archive = fetched.archive.clone();
         #[cfg(unix)]
         file_modes::create_new_file(&archive, 0o600)?;
         let progress = |done_bytes| {

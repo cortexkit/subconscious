@@ -2,6 +2,9 @@
 
 ## 0.25.10
 
+- After a first install that Alfonso started, setup keeps the verified app download until the person presses Continue, and the last line of the setup stream names the app it placed in `installed_app`.
+- New: `ck app open alfonso-desktop --after-setup <index_pair_sha256> --json` compares the installed app with that download, opens it and deletes the download. It answers with `ck.app.open_after_setup/v1` and changes nothing when it refuses.
+- Every later `ck setup`, `ck upgrade`, `ck upgrade --undo` and removal deletes the kept download.
 - `ck setup alfonso-desktop` installs and repairs Alfonso on macOS and Windows too: `~/Applications/Alfonso.app` on macOS, and `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows. A repeated run now also repairs a damaged app; an intact one is left alone. Setup never replaces an Alfonso it didn't install: it stops and asks to move that one aside. Removing CortexKit removes the app.
 - A first install that Alfonso started (`ck setup --stream --bootstrap-desktop`) also installs the app where the release list has one. A plain `ck setup` still leaves it out.
 - `ck upgrade` updates the app on Linux only. On macOS and Windows it leaves the app as it is and says so in one line.

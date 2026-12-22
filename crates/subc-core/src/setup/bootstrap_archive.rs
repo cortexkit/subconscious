@@ -1,6 +1,6 @@
 //! Select and verify the signed core ck ZIP before opening it as an archive.
 
-mod content;
+pub(super) mod content;
 
 pub use content::{prepare, PreparedBootstrap, MAX_BOOTSTRAP_EXECUTABLE_BYTES};
 

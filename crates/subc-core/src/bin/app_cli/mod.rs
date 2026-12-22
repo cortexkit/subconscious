@@ -1,4 +1,7 @@
 use super::*;
+
+mod after_setup;
+
 #[cfg(not(any(windows, target_os = "linux")))]
 use subc_control::AppUntrustRequest;
 #[cfg(any(windows, target_os = "linux"))]
@@ -10,11 +13,21 @@ use subc_control::{
 
 pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.";
 
+const ALFONSO: &str = "alfonso-desktop";
+const AFTER_SETUP: &str = "--after-setup";
+const BOOTSTRAP_DESKTOP: &str = "--bootstrap-desktop";
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub(super) enum Action {
     Open(String),
+    /// Open the app that a first install placed, after checking it.
+    OpenAfterSetup {
+        pair: String,
+        /// This is the small Alfonso's own `ck`, which hands over to the
+        /// installed one.
+        bundled: bool,
+    },
     Trust(PathBuf),
     Trusted,
     Untrust(String),
@@ -32,6 +45,26 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
                 .ok_or_else(|| CkError::Usage("the app ID must be nonempty UTF-8".into()))?
                 .into(),
         ),
+        [verb, app, flag, pair, rest @ ..] if verb == "open" && flag == AFTER_SETUP => {
+            let pair = pair.to_str().filter(|pair| {
+                pair.len() == 64
+                    && pair
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            });
+            let bundled = match rest {
+                [] => false,
+                [flag] if flag == BOOTSTRAP_DESKTOP => true,
+                _ => return Err(CkError::Usage(HELP.into())),
+            };
+            match pair {
+                Some(pair) if app == ALFONSO => Action::OpenAfterSetup {
+                    pair: pair.into(),
+                    bundled,
+                },
+                _ => return Err(CkError::Usage(HELP.into())),
+            }
+        }
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
         [verb] if verb == "trusted" || verb == "list" => Action::Trusted,
         [verb, selector] if verb == "untrust" => Action::Untrust(untrust_selector(selector)?),
@@ -78,6 +111,9 @@ pub(super) async fn run(
         let resolved = discover_connection_file(connection)?;
         CkClient::connect_owner_local(resolved, "app").await
     };
+    if let Action::OpenAfterSetup { pair, bundled } = action {
+        return after_setup::run(pair, bundled, connection, output).await;
+    }
     if let Action::Open(app) = action {
         let reply = async {
             let mut client = connected.await?;
@@ -112,7 +148,9 @@ async fn run_on_client(
     output: JsonOutput,
 ) -> Result<(), CkError> {
     match action {
-        Action::Open(_) => unreachable!("handled before dispatch"),
+        Action::Open(_) | Action::OpenAfterSetup { .. } => {
+            unreachable!("handled before dispatch")
+        }
         Action::Trust(path) => {
             let path = std::path::absolute(path)
                 .map_err(|err| CkError::Message(format!("resolve app bundle path: {err}")))?

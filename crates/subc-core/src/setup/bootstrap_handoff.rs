@@ -4,7 +4,9 @@ use std::{ffi::OsString, path::Path};
 
 use super::{
     bootstrap_archive, data_directory, desktop, desktop_bootstrap_preflight,
-    install_journal::files, place_desktop_bootstrap, DesktopBootstrapError as Failure,
+    first_app::{self, Refusal},
+    install_journal::{bootstrap::destination, files},
+    place_desktop_bootstrap, DesktopBootstrapError as Failure, PlatformObservation,
 };
 
 pub fn run(
@@ -26,6 +28,34 @@ pub fn run(
     let preserve_test_source = metadata.preserve_test_source;
     prepared.close().map_err(Failure::Partial)?;
     launch(&installed, args, &executable_sha256, preserve_test_source)
+}
+
+/// Hand a Continue over to the installed `ck`, which may be newer than this
+/// one and reads its own records. This `ck` only makes sure that the installed
+/// one is the program that the kept release list names.
+pub fn continue_after_setup(
+    pair: &str,
+    args: Vec<OsString>,
+    preserve_test_source: bool,
+) -> Result<i32, Refusal> {
+    let other = |cause: String| first_app::refuse(Refusal::NotThisInstall, cause);
+    let root = data_directory().map_err(other)?;
+    let PlatformObservation::Supported(target) = PlatformObservation::current() else {
+        return Err(other("this computer has no supported release".into()));
+    };
+    let index = first_app::kept_list(&root, pair).map_err(other)?;
+    let expected = index
+        .components
+        .get("core")
+        .and_then(|core| core.assets.get(target.label())?.get("ck"))
+        .and_then(|asset| asset.executable_sha256.clone())
+        .ok_or_else(|| other("the kept release list names no ck for this computer".into()))?;
+    let installed = destination(&root);
+    if !matches!(files::digest(&installed), Ok(Some(digest)) if digest == expected) {
+        return Err(other(format!("{} is another ck", installed.display())));
+    }
+    launch(&installed, args, &expected, preserve_test_source)
+        .map_err(|error| first_app::refuse(Refusal::OpenFailed, error))
 }
 
 fn excluded_environment(preserve_test_source: bool) -> impl Iterator<Item = &'static str> {

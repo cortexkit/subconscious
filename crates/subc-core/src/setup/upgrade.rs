@@ -335,11 +335,14 @@ pub fn discover_cli_upgrade(
 /// Takes the install lock for the current install root, for an applying
 /// command that holds it from before its first read until it is done.
 pub(super) fn take_install_hold(command: &str) -> Result<InstallHold, String> {
-    InstallHold::take(
-        &load_current_inventory_root()?.join("installer-manifest.json"),
+    let root = load_current_inventory_root()?;
+    let hold = InstallHold::take(
+        &root.join("installer-manifest.json"),
         command,
         super::install_lock::WAIT,
-    )
+    )?;
+    super::first_app::discard(&root);
+    Ok(hold)
 }
 
 pub(super) fn recover_upgrade(

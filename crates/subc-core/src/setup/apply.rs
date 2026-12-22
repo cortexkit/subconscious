@@ -62,6 +62,10 @@ pub struct SetupBackend {
     presentation_limits: BTreeMap<Component, (String, Option<&'static str>)>,
     kept_vault_key_notice: Option<String>,
     active_part: Option<Component>,
+    /// The download of an app placed in a first install, until its own
+    /// transaction has committed.
+    placed_app: Option<components::FetchedCandidate>,
+    installed_app: Option<super::first_app::InstalledApp>,
 }
 
 #[derive(Debug)]
@@ -443,6 +447,7 @@ impl SetupBackend {
                     None,
                 )
             })?;
+            super::first_app::discard(root);
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
             if !checking_installed {
@@ -486,7 +491,16 @@ impl SetupBackend {
             presentation_limits: BTreeMap::new(),
             kept_vault_key_notice: None,
             active_part: None,
+            placed_app: None,
+            installed_app: None,
         })
+    }
+
+    /// The app this run placed, in a first install that the small Alfonso
+    /// started.
+    #[doc(hidden)]
+    pub fn installed_app(&self) -> Option<&super::first_app::InstalledApp> {
+        self.installed_app.as_ref()
     }
 
     /// Use the caller's authenticated client for previews, without spawning a
@@ -2009,7 +2023,10 @@ impl SetupExecutor for SetupBackend {
             }
             SetupOperation::InstallComponent { component } => {
                 if *component == Component::AlfonsoDesktop {
-                    return super::desktop::install(&mut self.artifacts, &mut self.inventory);
+                    let placed = super::desktop::install(&mut self.artifacts, &mut self.inventory)?;
+                    self.placed_app =
+                        placed.filter(|_| self.artifacts.expected_bootstrap_archive().is_some());
+                    return Ok(());
                 }
                 let release = self.artifacts.release_summary(*component)?;
                 println!(
@@ -3022,6 +3039,8 @@ mod tests {
             presentation_limits: BTreeMap::new(),
             kept_vault_key_notice: None,
             active_part: None,
+            placed_app: None,
+            installed_app: None,
         }
     }
 
@@ -3140,6 +3159,8 @@ mod adoption_tests {
             presentation_limits: BTreeMap::new(),
             kept_vault_key_notice: None,
             active_part: None,
+            placed_app: None,
+            installed_app: None,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -3215,6 +3236,8 @@ mod adoption_tests {
             presentation_limits: BTreeMap::new(),
             kept_vault_key_notice: None,
             active_part: None,
+            placed_app: None,
+            installed_app: None,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

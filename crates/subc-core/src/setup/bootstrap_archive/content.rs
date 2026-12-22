@@ -1,7 +1,7 @@
 //! Stage the signed ck without extracting any other ZIP member.
 
 mod expand;
-mod zip_layout;
+pub(in crate::setup) mod zip_layout;
 
 use std::{
     fs::{self, File},

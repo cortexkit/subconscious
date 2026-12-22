@@ -10,7 +10,9 @@ const LINES: OptionSpec = value("-n", "count", "limit the number of retained lin
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("app", "<command>", "open desktop apps and manage trusted development builds", false, []),
-    command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, []),
+    command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, [
+        value("--after-setup", "<id>", "check and open the app that a first install just placed; <id> comes from its setup stream"),
+        flag("--bootstrap-desktop", "used by the downloaded Alfonso: hand over to the installed ck")]),
     command!("app trust", "<app-path>", "trust a development build after you verify it's you", true, []),
     command!("app trusted", "", "list trusted development builds", true, []),
     command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),

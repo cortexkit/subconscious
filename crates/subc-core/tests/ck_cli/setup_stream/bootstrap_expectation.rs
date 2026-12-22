@@ -427,6 +427,36 @@ fn setup_stream_bootstrap_expectation_keeps_one_release_through_confirmation() {
     assert!(runner.is_file());
 }
 
+/// Only a run that placed the app names it, and only in the last line.
+#[test]
+fn setup_stream_bootstrap_expectation_names_the_app_it_placed() {
+    let adopted = AdoptedCk::new("handoff-expectation-app");
+    let archive = setup_desktop_app::app_archive();
+    let index = serve_signed_index(|base| {
+        let (mut document, mut assets) = adopted.release(base);
+        setup_desktop_app::add_app(&mut document, &mut assets, base, &archive);
+        (document, assets)
+    });
+    let mut run = SetupRun::new(&mut adopted.command(&index, ARCHIVE));
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    run.input.take();
+    let events = run.finish(0, Some("first-install-app"));
+    let (end, before) = events.split_last().unwrap();
+    assert_eq!(end["installed_app"]["app"], setup_desktop_app::APP);
+    assert_eq!(
+        end["installed_app"]["version"],
+        setup_desktop_app::APP_VERSION
+    );
+    assert!(before.iter().all(|event| event["installed_app"].is_null()));
+
+    // Nothing was left to place, so there is nothing to name.
+    let mut run = SetupRun::new(&mut adopted.command(&index, ARCHIVE));
+    run.input.take();
+    let events = run.finish(0, None);
+    assert!(events.iter().all(|event| event["installed_app"].is_null()));
+}
+
 #[test]
 fn setup_stream_bootstrap_expectation_refuses_inventory_changed_during_confirmation() {
     let adopted = AdoptedCk::new("handoff-expectation-approval-race");

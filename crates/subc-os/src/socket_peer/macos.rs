@@ -79,6 +79,12 @@ pub(super) fn lookup(local: SocketAddr, peer: SocketAddr) -> Option<SocketPeer> 
     })
 }
 
+/// The program path of every process this account can read, or `None` when
+/// the system can't list processes.
+pub fn running_programs() -> Option<Vec<PathBuf>> {
+    Some(pids()?.into_iter().filter_map(executable).collect())
+}
+
 fn pids() -> Option<Vec<i32>> {
     // SAFETY: null/zero queries the number of processes without writing data.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };

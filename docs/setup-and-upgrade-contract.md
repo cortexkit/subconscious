@@ -342,6 +342,8 @@ Existing installations are not moved by `ck setup` or `ck upgrade`; their owners
 
 The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. `ck upgrade` replaces the app on Linux only.
 
+A first install that placed the app keeps the verified download in `setup/first-app/<index_pair_sha256>/` in the data folder, as `app.zip` with a record `app.json`, both readable only by their owner. When the person presses Continue, [`ck app open alfonso-desktop --after-setup`](ck-json.md#ckappopen_after_setupv1) compares the installed app with it, opens the app and deletes the download. The check finds damage and mix-ups. It can't protect against a program that runs as the same person. Every later `ck setup`, `ck upgrade`, `ck upgrade --undo` and removal also deletes the download.
+
 No installation path or PATH operation requires elevation. The bootstrap script verifies the archive digest and asks the extracted `ck` to journal placement. The installed `ck setup` then records ownership and reconciles PATH.
 
 `installer-manifest.json` in the platform data directory is the installed

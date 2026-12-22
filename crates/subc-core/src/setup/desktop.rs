@@ -48,8 +48,7 @@ struct Helper {
     missing_error: Option<&'static str>,
 }
 
-#[cfg(not(windows))]
-const HELPERS: [Helper; 2] = [
+const LINUX_HELPERS: [Helper; 2] = [
     Helper {
         name: "alfonso-desktop-page-view",
         missing_error: Some("the Alfonso Desktop page view helper is missing"),
@@ -59,8 +58,7 @@ const HELPERS: [Helper; 2] = [
         missing_error: None,
     },
 ];
-#[cfg(windows)]
-const HELPERS: [Helper; 2] = [
+const WINDOWS_HELPERS: [Helper; 2] = [
     Helper {
         name: "alfonso-launcher.exe",
         missing_error: Some("the Alfonso Desktop launcher is missing"),
@@ -70,6 +68,13 @@ const HELPERS: [Helper; 2] = [
         missing_error: Some("the Alfonso Desktop PDF helper is missing"),
     },
 ];
+
+/// The programs beside the main one where they aren't inside a bundle.
+const HELPERS: [Helper; 2] = if cfg!(windows) {
+    WINDOWS_HELPERS
+} else {
+    LINUX_HELPERS
+};
 
 /// The main program's file name at the root of the Linux and Windows archives.
 pub(super) const PROGRAM: &str = if cfg!(windows) { "Alfonso.exe" } else { APP_ID };
@@ -83,6 +88,24 @@ pub(super) struct Place {
     entry: PathBuf,
     #[cfg(target_os = "linux")]
     ck: PathBuf,
+}
+
+/// The main program's path inside the app's folder on `target`.
+pub(super) fn main_program(target: AlphaTarget) -> &'static str {
+    match target {
+        AlphaTarget::DarwinArm64 => "Contents/MacOS/alfonso-desktop",
+        AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 => APP_ID,
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => "Alfonso.exe",
+    }
+}
+
+/// Whether setup places the archive's root entry `name` on Linux or Windows.
+pub(super) fn is_program(target: AlphaTarget, name: &str) -> bool {
+    let helpers = match target {
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => &WINDOWS_HELPERS,
+        _ => &LINUX_HELPERS,
+    };
+    name == main_program(target) || helpers.iter().any(|helper| helper.name == name)
 }
 
 impl Place {
@@ -131,6 +154,15 @@ impl Place {
             .expect("the app path is inside its bundle")
     }
 
+    /// The folder that holds the whole app and nothing else. On macOS it is
+    /// the bundle.
+    pub(super) fn folder(&self) -> &Path {
+        #[cfg(target_os = "macos")]
+        return self.bundle();
+        #[cfg(not(target_os = "macos"))]
+        self.app.parent().expect("the app path has a folder")
+    }
+
     #[cfg(target_os = "linux")]
     fn entry_contents(&self) -> Result<Vec<u8>, String> {
         launcher(&self.ck).map(String::into_bytes)
@@ -156,7 +188,7 @@ impl Place {
             #[cfg(target_os = "macos")]
             let paths = [self.bundle().to_owned()];
             #[cfg(windows)]
-            let paths = [self.app.with_file_name("")];
+            let paths = [self.folder().to_owned()];
             #[cfg(target_os = "linux")]
             let paths = std::iter::once(self.app.clone()).chain(helper_paths(&self.app));
             for path in paths {
@@ -323,15 +355,18 @@ fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
         .any(|kind| inventory.owns_path(kind, path))
 }
 
+/// Install the app or repair it, and return the download it was placed from.
+/// An intact app is kept and returns none.
 pub(super) fn install(
     source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
-) -> Result<(), String> {
+) -> Result<Option<FetchedCandidate>, String> {
     let place = Place::from_env()?;
     let app = &place.app;
     let component = Component::AlfonsoDesktop;
     let kept = place.is_intact(inventory)?;
     let platform = source.target();
+    let mut placed = None;
     if !kept {
         // Linux adopts an app whose bytes are the release's.
         if !cfg!(target_os = "linux") {
@@ -384,8 +419,10 @@ pub(super) fn install(
             super::install_journal::bundle::tree_digest(place.bundle())?
                 .ok_or("the installed Alfonso Desktop app is missing")?,
         )?;
+        placed = Some(fetched);
     }
-    finish(&place, source.loaded_index()?, platform, !kept, inventory)
+    finish(&place, source.loaded_index()?, platform, !kept, inventory)?;
+    Ok(placed)
 }
 
 #[cfg(not(target_os = "macos"))]

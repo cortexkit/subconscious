@@ -18,8 +18,8 @@ use std::{
 
 mod bundle;
 pub(super) use bundle::{
-    advisory_bundle_identifier, check_dev_app, check_dev_app_bundle, check_sealed_app,
-    running_executable,
+    advisory_bundle_identifier, check_app_bundle, check_dev_app, check_dev_app_bundle,
+    check_sealed_app, running_executable,
 };
 
 type CFTypeRef = *const c_void;

@@ -546,6 +546,7 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
+            self.keep_first_app();
             if let Some(choice) = &mut choice {
                 if installs_program {
                     choice.installed.insert(component);
@@ -604,6 +605,45 @@ impl SetupBackend {
             super::super::index_publication::remove_after_uninstall(self.inventory.manifest())?;
         }
         Ok(())
+    }
+
+    /// Keep the download of an app that a first install just placed, for the
+    /// check before the person opens it. The app is installed either way, so a
+    /// failure only goes to the log.
+    fn keep_first_app(&mut self) {
+        let Some(placed) = self.placed_app.take() else {
+            return;
+        };
+        let mut run = || -> Result<(), String> {
+            let app = super::super::first_app::installed_app(self.artifacts.loaded_index()?)?;
+            self.installed_app = Some(app.clone());
+            self.inventory.start_transaction()?;
+            let kept = super::super::first_app::keep(
+                &mut self.inventory,
+                &placed,
+                &app,
+                self.artifacts.target(),
+            );
+            let mut recovery = SystemRecovery {
+                module_control: self.module_control.clone(),
+                lifecycle: Default::default(),
+                executable: &self.executable,
+                connection: None,
+                platform: self.platform,
+                paths: &self.paths.runtime_paths,
+                runner: &mut self.runner,
+            };
+            match kept {
+                Ok(()) => self.inventory.commit_transaction(&mut recovery),
+                Err(error) => {
+                    self.inventory.undo_transaction(&mut recovery)?;
+                    Err(error)
+                }
+            }
+        };
+        if let Err(error) = run() {
+            super::super::presentation::log(format!("could not keep the app download: {error}"));
+        }
     }
 
     fn publish_observed_index(&mut self) -> Result<(), String> {

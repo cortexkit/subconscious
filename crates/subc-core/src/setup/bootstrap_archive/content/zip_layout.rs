@@ -132,6 +132,16 @@ pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Resu
     })
 }
 
+/// How many entries the archive says it has. The general ZIP reader keeps only
+/// one entry per name, so a smaller count there means a repeated name.
+pub(in crate::setup) fn entry_count(zip: &mut (impl Read + Seek)) -> io::Result<usize> {
+    let (_, end) = read_end(zip)?;
+    if u32_at(&end, 4) != 0 || end[8..10] != end[10..12] {
+        return Err(invalid("expected a single-disk ZIP"));
+    }
+    Ok(usize::from(u16_at(&end, 10)))
+}
+
 fn read_end(zip: &mut (impl Read + Seek)) -> io::Result<(u64, [u8; END_LEN])> {
     let len = zip.seek(SeekFrom::End(0))?;
     let start = len.saturating_sub((END_LEN + usize::from(u16::MAX)) as u64);

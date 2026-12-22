@@ -156,6 +156,7 @@ const REMOTE_REASON_CODES: &[&str] = &[
     "app_only",
     "no_key",
     "not_connected",
+    "review_unsupported",
     "timed_out",
     "withdrawn",
 ];

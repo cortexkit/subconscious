@@ -360,9 +360,30 @@ fn download_index(
     Ok(signature_from_dump_header(&header_text))
 }
 
+/// Runs a downloader and collects its output. On Windows the child ends with
+/// this process: `powershell.exe` can need a minute just to start, before the
+/// deadline it was given counts, and a child that outlives `ck` keeps whoever
+/// reads `ck`'s output waiting.
+fn downloader_output(command: &mut Command) -> std::io::Result<process::Output> {
+    #[cfg(windows)]
+    {
+        command
+            .stdout(process::Stdio::piped())
+            .stderr(process::Stdio::piped());
+        // Closing the job's last handle ends the child, also when this process
+        // exits while the call still waits.
+        let subc_jobobject::ContainedChild { child, job } =
+            subc_jobobject::spawn_contained(command)?;
+        let output = child.wait_with_output();
+        drop(job);
+        output
+    }
+    #[cfg(not(windows))]
+    command.output()
+}
+
 fn run_download(mut command: Command, url: &str) -> Result<(), String> {
-    let output = command
-        .output()
+    let output = downloader_output(&mut command)
         .map_err(|error| format!("could not download {url}: {error}"))?;
     log_command_output(&command, &output);
     if !output.status.success() {
@@ -515,8 +536,7 @@ pub(super) fn verify_fresh_index_with_refusal(
 pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
     let destination = destination.to_string_lossy().into_owned();
     let mut command = download_command(url, &destination);
-    let output = command
-        .output()
+    let output = downloader_output(&mut command)
         .map_err(|error| format!("could not download {url}: {error}"))?;
     log_command_output(&command, &output);
     if output.status.success() {

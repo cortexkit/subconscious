@@ -10235,6 +10235,8 @@ fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
             .env_remove("SUBC_CONNECTION_FILE")
             .env("XDG_RUNTIME_DIR", runtime.path())
             .env("XDG_DATA_HOME", &data)
+            // Windows finds the data folder, and the service file in it, here.
+            .env("LOCALAPPDATA", &data)
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())

@@ -3390,6 +3390,20 @@ mod tests {
         );
     }
 
+    /// A new computer has no settings file until setup writes one.
+    #[test]
+    fn a_missing_settings_file_keeps_the_default_authority_owners() {
+        let scratch = unique_temp_dir("bootstrap-no-settings-file");
+        let connection = scratch.join("connection.json");
+        let config = BootstrapConfig::new(&connection, 0)
+            .with_flow_scope_authority_owners(Vec::new())
+            .with_parsed_daemon_config(None, Default::default());
+        assert_eq!(
+            config.flow_scope_authority_owners,
+            daemon_config::default_flow_scope_authority_owners()
+        );
+    }
+
     #[test]
     fn config_recovery_bootstrap_ignores_invalid_live_file_and_poisoned_settings() {
         let scratch = unique_temp_dir("recovery-bootstrap");

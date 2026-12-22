@@ -284,7 +284,8 @@ struct Inner {
     account: Option<String>,
     account_retry: Retry,
     local: Option<LocalHubIdentity>,
-    local_retry: Option<Instant>,
+    local_next_read: Option<Instant>,
+    local_backoff: Backoff,
     local_failure: Option<String>,
     key: Option<LeafKey>,
     key_next_poll: Option<Instant>,
@@ -333,7 +334,8 @@ impl Inner {
             account: None,
             account_retry: Retry::default(),
             local: None,
-            local_retry: None,
+            local_next_read: None,
+            local_backoff: Backoff::default(),
             local_failure: None,
             key: None,
             key_next_poll: None,
@@ -464,7 +466,8 @@ impl Inner {
     /// signed with stays: it names a connection, not a hub.
     fn leave_hub(&mut self) {
         self.local = None;
-        self.local_retry = None;
+        self.local_next_read = None;
+        self.local_backoff.reset();
         self.local_failure = None;
         self.credential = None;
         self.credential_pin = None;
@@ -975,7 +978,7 @@ impl LeafArea {
     async fn ensure_local(&self, now: Instant) -> Option<LocalHubIdentity> {
         {
             let inner = self.inner();
-            if inner.local_retry.is_some_and(|at| now < at) {
+            if inner.local_next_read.is_some_and(|at| now < at) {
                 return inner.local.clone();
             }
         }
@@ -983,9 +986,10 @@ impl LeafArea {
         // key reaches the pin; a failed re-read keeps the identity already known.
         let result = self.deps.local_hub.identity().await;
         let mut inner = self.inner();
-        inner.local_retry = Some(now + self.timing.key_poll);
+        let mut wait = self.timing.key_poll;
         match result {
             Ok(local) => {
+                inner.local_backoff.reset();
                 inner.local = Some(local);
                 inner.local_failure = None;
             }
@@ -998,8 +1002,15 @@ impl LeafArea {
                     );
                     inner.local_failure = Some(reason);
                 }
+                // At every start this computer's hub answers a moment later than its leaf
+                // asks. Without an identity there is no link, so ask again soon instead of
+                // leaving every module without the hub for a whole `key_poll`.
+                if inner.local.is_none() {
+                    wait = wait.min(inner.local_backoff.failed());
+                }
             }
         }
+        inner.local_next_read = Some(now + wait);
         inner.local.clone()
     }
 

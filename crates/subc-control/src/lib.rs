@@ -961,6 +961,71 @@ fn deserialize_optional_attestation_integer<'de, D: Deserializer<'de>>(
     Ok(value)
 }
 
+/// The whole `catalog.list` reply. It stays outside the exhaustive control
+/// enums, whose `CatalogList` variant lacks `catalog_complete`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "op", rename = "catalog.list")]
+pub struct CatalogListReply {
+    pub generation: u64,
+    pub modules: Vec<CatalogEntry>,
+    pub subc_ops: Vec<String>,
+    /// What it means that a module isn't in `modules`.
+    ///
+    /// - `Some(true)`: it isn't set up here. Every `protocol: "subc"` module of
+    ///   the daemon's configuration is listed.
+    /// - `Some(false)`: ask again. The daemon is still adding or removing
+    ///   modules; `catalog.watch` pushes when this value changes.
+    /// - `None`: unknown. The daemon predates this field.
+    ///
+    /// A reply narrowed to one module carries the value of the whole catalog.
+    /// Use it only together with the rows of the same reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_complete: Option<bool>,
+}
+
+impl CatalogListReply {
+    pub const OP: &'static str = ops::CATALOG_LIST;
+
+    pub fn new(generation: u64, modules: Vec<CatalogEntry>, subc_ops: Vec<String>) -> Self {
+        Self {
+            generation,
+            modules,
+            subc_ops,
+            catalog_complete: None,
+        }
+    }
+
+    pub fn with_catalog_complete(mut self, catalog_complete: Option<bool>) -> Self {
+        self.catalog_complete = catalog_complete;
+        self
+    }
+}
+
+impl<'de> Deserialize<'de> for CatalogListReply {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "op")]
+        enum Wire {
+            #[serde(rename = "catalog.list")]
+            Body {
+                generation: u64,
+                modules: Vec<CatalogEntry>,
+                subc_ops: Vec<String>,
+                #[serde(default)]
+                catalog_complete: Option<bool>,
+            },
+        }
+        let Wire::Body {
+            generation,
+            modules,
+            subc_ops,
+            catalog_complete,
+        } = Wire::deserialize(decoder)?;
+        Ok(Self::new(generation, modules, subc_ops).with_catalog_complete(catalog_complete))
+    }
+}
+
 /// Channel-0 subscription request, framed like `activity.subscribe`. It stays
 /// outside the exhaustive control enums; defining it does not advertise the op.
 #[non_exhaustive]
@@ -4845,6 +4910,40 @@ mod reader_skew_tests {
             body["spawn"] = invalid;
             assert!(serde_json::from_value::<CatalogEntry>(body.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn reader_skew_catalog_list_reply_reads_completeness_and_tolerates_its_absence() {
+        let mut body = json!({
+            "op": "catalog.list", "generation": 7, "modules": [catalog()], "subc_ops": ["catalog.list"],
+        });
+        for complete in [None, Some(false), Some(true)] {
+            if let Some(complete) = complete {
+                body["catalog_complete"] = json!(complete);
+            }
+            let reply: CatalogListReply = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(reply.catalog_complete, complete);
+            assert_eq!((reply.generation, reply.modules.len()), (7, 1));
+            let encoded = serde_json::to_value(&reply).unwrap();
+            assert_eq!(
+                encoded.get("catalog_complete"),
+                body.get("catalog_complete")
+            );
+            assert_eq!(
+                serde_json::from_value::<CatalogListReply>(encoded).unwrap(),
+                reply
+            );
+            // Readers of the older enum keep working and don't see the member.
+            assert!(matches!(
+                serde_json::from_value(body.clone()).unwrap(),
+                ClientControlResponse::CatalogList { generation: 7, .. }
+            ));
+        }
+        assert_eq!(CatalogListReply::OP, "catalog.list");
+        body["future"] = json!(true);
+        assert!(serde_json::from_value::<CatalogListReply>(body.clone()).is_ok());
+        body["catalog_complete"] = json!("yes");
+        assert!(serde_json::from_value::<CatalogListReply>(body).is_err());
     }
 
     #[test]

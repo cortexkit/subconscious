@@ -1941,7 +1941,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.verify_journal_activation(target)?;
         #[cfg(target_os = "linux")]
         if target.component == Component::AlfonsoDesktop {
-            super::desktop::finish(
+            super::desktop::finish_upgrade(
                 &super::desktop::Place::from_env()?,
                 self.assets.signed_index(),
                 self.platform,
@@ -1969,7 +1969,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let place = super::desktop::Place::from_env()?;
         self.inventory.start_transaction()?;
         self.publish_index_once()?;
-        super::desktop::finish(
+        super::desktop::finish_upgrade(
             &place,
             self.assets.signed_index(),
             self.platform,

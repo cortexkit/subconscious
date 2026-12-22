@@ -70,6 +70,18 @@ public struct CatalogEntry {
     public let requestedDeclarations: [String: Any]?
 }
 
+/// The module list with what it says about modules that aren't in it.
+public struct CatalogSnapshot {
+    /// The catalog generation, comparable with `catalogWatch` values.
+    public let generation: UInt64
+    public let modules: [CatalogEntry]
+    /// What it means that a module isn't in `modules`. `true`: it isn't set up
+    /// on this computer. `false`: the daemon is still adding or removing
+    /// modules, so ask again after the next `catalogWatch` value. `nil`: an
+    /// older daemon doesn't say. Never treat the last two as "not set up".
+    public let catalogComplete: Bool?
+}
+
 /// One decoded subscribe-stream control event (the chat-renderable unit).
 public struct SessionEvent {
     public let walSeq: UInt64
@@ -272,6 +284,27 @@ public final class SubcClient {
 
     /// Narrow discovery to one module, including its provider declarations.
     public func catalogList(moduleId: String?, admissionClass: AdmissionClass = .normal) throws -> [CatalogEntry] {
+        let reply = try readCatalog(moduleId: moduleId, admissionClass: admissionClass)
+        return try catalogEntries(reply["modules"] as? [[String: Any]] ?? [])
+    }
+
+    /// Read the catalog, optionally narrowed to one module, with its completeness.
+    public func catalogSnapshot(
+        moduleId: String? = nil, admissionClass: AdmissionClass = .normal
+    ) throws -> CatalogSnapshot {
+        let reply = try readCatalog(moduleId: moduleId, admissionClass: admissionClass)
+        // An unreadable list must not pass for an empty one.
+        guard let modules = reply["modules"] as? [[String: Any]] else {
+            throw SubcError(message: "malformed catalog.list reply")
+        }
+        return CatalogSnapshot(
+            generation: try wireUnsignedInteger(reply["generation"], field: "generation"),
+            modules: try catalogEntries(modules),
+            catalogComplete: wireBoolean(reply["catalog_complete"])
+        )
+    }
+
+    private func readCatalog(moduleId: String?, admissionClass: AdmissionClass) throws -> [String: Any] {
         var payload: [String: Any] = ["op": "catalog.list"]
         if let moduleId { payload["module_id"] = moduleId }
         let body = try JSONSerialization.data(withJSONObject: payload)
@@ -279,8 +312,11 @@ public final class SubcClient {
         guard let obj = try JSONSerialization.jsonObject(with: reply) as? [String: Any] else {
             throw SubcError(message: "catalog.list reply was not a JSON object")
         }
-        let modules = obj["modules"] as? [[String: Any]] ?? []
-        return try modules.map { module in
+        return obj
+    }
+
+    private func catalogEntries(_ modules: [[String: Any]]) throws -> [CatalogEntry] {
+        try modules.map { module in
             try CatalogEntry(
                 moduleId: module["module_id"] as? String ?? "?",
                 state: module["state"] as? String,

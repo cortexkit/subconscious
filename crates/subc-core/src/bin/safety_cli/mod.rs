@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::{
     ffi::OsString,
     io,
@@ -10,7 +11,10 @@ use subc_client_rs::ConfigSafetyLevelsResponse as Levels;
 use subc_control::config::{
     ConfigControlRequest as Request, ConfigControlResponse as Response, ConfigPlanView, SafetyLevel,
 };
-use subc_core::setup::{self, presentation::SetupSession};
+use subc_core::setup::{
+    self,
+    presentation::{SetupEvent, SetupSession},
+};
 use subc_daemon::config_gate::{record_safety_asked, safety_asked_path};
 
 use super::{
@@ -148,12 +152,36 @@ impl Outcome {
         self.reason != Some(Reason::Failed)
     }
 
-    fn finish(&self, print: &dyn Fn(&str)) {
-        self.finish_with_app_copy(&|line, _| print(line));
+    /// The result for a person who runs setup in the app.
+    fn app_sentence(&self) -> String {
+        const LATER: &str = "You can choose one later in Settings.";
+        match self.reason {
+            None => format!(
+                "Safety level: {}. You can change it later in Settings.",
+                text::label(self.level)
+            ),
+            Some(Reason::Declined) => {
+                format!("The safety level wasn't set, because the check was declined. {LATER}")
+            }
+            Some(Reason::Unavailable | Reason::Failed) => {
+                format!("The safety level couldn't be set. {LATER}")
+            }
+        }
     }
 
-    fn finish_with_app_copy(&self, show: &dyn Fn(&str, Option<&str>)) {
-        let print = |line: &str| show(line, None);
+    fn app_note(&self, lines: Vec<String>) -> SetupEvent {
+        SetupEvent::StreamNote {
+            kind: "safety_level",
+            line: self.app_sentence(),
+            lines: if self.reason.is_none() {
+                lines
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn finish(&self, print: &dyn Fn(&str)) {
         let name = text::label(self.level);
         match self.reason {
             None if self.changed == Some(false) => print(&format!("Safety level: {name} (nothing changed)")),
@@ -163,10 +191,10 @@ impl Outcome {
             Some(Reason::Failed) => print(&format!("Safety level {name}: failed")),
         }
         if self.reason.is_some() {
-            show(
-                &format!("To try again: ck safety set {}", self.level.as_str()),
-                Some("You can try setting the safety level again in the app."),
-            );
+            print(&format!(
+                "To try again: ck safety set {}",
+                self.level.as_str()
+            ));
         }
     }
 }
@@ -332,30 +360,25 @@ pub(super) async fn after_setup(
     if request.dry_run || request.uninstall {
         return;
     }
-    let outcome = offer(
+    use setup::presentation::{emit, log, SetupEvent};
+    // The app shows every notice in a box of its own, so the stream gets one closing
+    // note in plain words. The raw settings go to the log.
+    let stream = session.stream();
+    let nutshell = RefCell::new(Vec::new());
+    let mut asked = false;
+    let print = |line: &str| match stream {
+        Some(_) => log(line),
+        None => session.important(line),
+    };
+    let outcome = offer_with(
         connection,
         &setup::data_directory(),
         explicit,
         request.yes,
         interactive,
         |choices, selected, status| {
-            if let Some(stream) = session.stream() {
-                let details = choices
-                    .iter()
-                    .map(|choice| {
-                        std::iter::once(choice.sentence.clone())
-                            .chain(choice.details.iter().cloned())
-                            .collect()
-                    })
-                    .collect::<Vec<_>>();
-                let mut meta = setup::presentation::StreamQuestion::new(
-                    "safety_level",
-                    "Keep current settings",
-                );
-                meta.details = &details;
-                return stream
-                    .try_ask(Question::safety(choices, selected, status), meta)
-                    .into();
+            if let Some(stream) = stream {
+                return stream_safety_pick(session, stream, &mut asked, choices, selected, status);
             }
             if let Some(screen) = session.screen() {
                 screen
@@ -366,19 +389,19 @@ pub(super) async fn after_setup(
                 plain_prompt(choices, selected)
             }
         },
-        &|line| session.important(line),
+        &print,
+        &|texts, level| match stream {
+            Some(_) => *nutshell.borrow_mut() = text::nutshell_lines(texts, level),
+            None => text::nutshell(texts, level, &print),
+        },
     )
     .await;
-    if let Some(outcome) = outcome {
-        use setup::presentation::{emit, SetupEvent};
-        outcome.finish_with_app_copy(&|line, app| {
-            let note = |text: &str| SetupEvent::SummaryNote { line: text.into() };
-            if let Some(app) = app {
-                setup::presentation::emit_with_stream(note(line), note(app));
-            } else {
-                emit(note(line));
-            }
-        });
+    let Some(outcome) = outcome else { return };
+    if stream.is_some() {
+        outcome.finish(&|line| log(line));
+        emit(outcome.app_note(nutshell.into_inner()));
+    } else {
+        outcome.finish(&|line| emit(SetupEvent::SummaryNote { line: line.into() }));
     }
 }
 
@@ -427,6 +450,23 @@ impl From<io::Result<Option<usize>>> for Pick {
     }
 }
 
+const SAFETY_REASK: &str =
+    "Some settings changed while you were choosing. Please check the level once more.";
+
+fn stream_safety_pick(
+    session: &SetupSession,
+    stream: &setup::presentation::SetupStream,
+    asked: &mut bool,
+    choices: &[SafetyChoice],
+    selected: usize,
+    status: SafetyStatus,
+) -> Pick {
+    if std::mem::replace(asked, true) {
+        session.important(SAFETY_REASK);
+    }
+    stream.try_ask_safety(choices, selected, status).into()
+}
+
 fn plain_prompt(choices: &[SafetyChoice], selected: usize) -> Pick {
     ask_safety_on_terminal(
         &mut io::stdin().lock(),
@@ -443,8 +483,34 @@ async fn offer(
     explicit: Option<SafetyLevel>,
     yes: bool,
     interactive: bool,
+    pick: impl FnMut(&[SafetyChoice], usize, SafetyStatus) -> Pick,
+    print: &dyn Fn(&str),
+) -> Option<Outcome> {
+    let nutshell = |texts: &text::Cards, level| text::nutshell(texts, level, print);
+    offer_with(
+        connection,
+        data_directory,
+        explicit,
+        yes,
+        interactive,
+        pick,
+        print,
+        &nutshell,
+    )
+    .await
+}
+
+/// `nutshell` gets the texts of the level the person picked, before it is applied.
+#[allow(clippy::too_many_arguments)]
+async fn offer_with(
+    connection: Option<&Path>,
+    data_directory: &Result<PathBuf, String>,
+    explicit: Option<SafetyLevel>,
+    yes: bool,
+    interactive: bool,
     mut pick: impl FnMut(&[SafetyChoice], usize, SafetyStatus) -> Pick,
     print: &dyn Fn(&str),
+    nutshell: &dyn Fn(&text::Cards, SafetyLevel),
 ) -> Option<Outcome> {
     if explicit.is_none() && !yes && !interactive {
         return None;
@@ -504,7 +570,7 @@ async fn offer(
         };
         let level = SafetyLevel::ALL[index];
         if let Some(question) = &question {
-            text::nutshell(&question.texts, level, print);
+            nutshell(&question.texts, level);
         }
         match batch::run(&mut client, &status, level, true, print).await {
             batch::Attempt::Done(outcome) => {

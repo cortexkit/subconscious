@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.6
+
+- Add `SubcClient.catalogSnapshot(moduleId?)`, which returns the module list
+  together with its `generation` and `catalog_complete`. For a module that isn't
+  listed, `true` means that it isn't set up on this computer, `false` that the
+  service is still adding or removing modules, so ask again after the next
+  `catalogWatch` event, and `undefined` that an older service doesn't say.
+  `catalogList` is unchanged.
+
 ## 0.29.5
 
 - Add operator review confirmation and review readiness to `SubcProvider`.

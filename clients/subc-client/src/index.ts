@@ -31,6 +31,7 @@ export {
   type CatalogEventDeclaration,
   type CatalogRichUiDescriptor,
   type CatalogEntry,
+  type CatalogSnapshot,
   type RequestOptions,
   type ManagedCallOptions,
   type ManagedToolCallOptions,

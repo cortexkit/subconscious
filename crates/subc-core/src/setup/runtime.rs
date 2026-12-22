@@ -19,7 +19,7 @@ use lifecycle::{daemon_processes, wait_for_exit};
 #[cfg(test)]
 use super::file_modes;
 use super::{
-    definition::{canonical, same_semantics, windows_task_difference},
+    definition::{canonical, same_desired_semantics, same_semantics, windows_task_difference},
     inventory::Inventory,
     model::RuntimeState,
 };
@@ -440,6 +440,13 @@ pub(in crate::setup) fn windows_definition_path(
 /// leaves a margin of several seconds.
 pub const DAEMON_STOP_TIMEOUT_SECS: u64 = 35;
 
+// macOS otherwise attributes a LaunchAgent's background activity and Login Items
+// entry to the signing certificate holder's personal name. This association makes
+// it show CortexKit.app ("CortexKit") instead. Setup places that app, signed by
+// the same team as the service, before registering either LaunchAgent.
+const MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS: &str =
+    "<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array>";
+
 // Tests render definitions without going through setup's error path.
 #[cfg(test)]
 fn desired_definition(platform: RuntimePlatform, paths: &RuntimePaths) -> String {
@@ -499,7 +506,7 @@ fn desired_definition_for_user(
         // without delaying recovery for long. ExitTimeOut is the stop timeout,
         // see DAEMON_STOP_TIMEOUT_SECS.
         RuntimePlatform::Macos => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string><key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string>{MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS}<key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
         ),
         // KillMode=mixed: stopping the unit sends SIGTERM to the daemon only,
         // and SIGKILLs the rest of the cgroup after the daemon has exited.
@@ -1003,7 +1010,7 @@ pub fn definition_state<R: CommandRunner>(
             )));
         }
     }
-    if parsed != canonical(platform, &desired)? {
+    if !same_desired_semantics(platform, &parsed, &canonical(platform, &desired)?) {
         Ok(RuntimeState::Outdated {
             restart: platform == RuntimePlatform::Macos && status.registered && status.live,
         })
@@ -1108,6 +1115,16 @@ fn legacy_definitions(
             .iter()
             .map(|text| without_config_store_argument(platform, text)),
     );
+    if platform == RuntimePlatform::Macos {
+        // Releases before the app association wrote every one of these templates
+        // without that key. Accept all of those combinations, and no other id.
+        definitions.extend(
+            definitions
+                .clone()
+                .iter()
+                .map(|text| text.replace(MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS, "")),
+        );
+    }
     definitions
 }
 
@@ -1143,10 +1160,13 @@ pub fn ensure<R: CommandRunner>(
 ) -> Result<(), String> {
     let desired = desired_definition_checked(platform, paths)?;
     let current = fs::read_to_string(&paths.definition).ok();
-    let needs_definition = current
+    let desired_semantics = canonical(platform, &desired)?;
+    let current_semantics = current
         .as_deref()
-        .and_then(|text| canonical(platform, text).ok())
-        != Some(canonical(platform, &desired)?);
+        .and_then(|text| canonical(platform, text).ok());
+    let needs_definition = current_semantics
+        .as_ref()
+        .is_none_or(|current| !same_desired_semantics(platform, current, &desired_semantics));
     if needs_definition && platform == RuntimePlatform::Macos && status.registered && status.live {
         let old = current.as_deref().unwrap_or("<missing definition>");
         let (line, before, after) = first_definition_difference(old, &desired);
@@ -1165,7 +1185,18 @@ pub fn ensure<R: CommandRunner>(
     {
         return Err(format!("refusal: {reason}"));
     }
-    write_definition(platform, paths, &desired, needs_definition, inventory)?;
+    write_definition(
+        platform,
+        paths,
+        &desired,
+        needs_definition,
+        if needs_definition {
+            &desired_semantics
+        } else {
+            current_semantics.as_ref().expect("current definition")
+        },
+        inventory,
+    )?;
 
     let mut live = status.live;
     if needs_definition && status.registered {
@@ -1211,6 +1242,7 @@ fn write_definition(
     paths: &RuntimePaths,
     desired: &str,
     needs_definition: bool,
+    semantics: &str,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
     let store_root = std::path::absolute(&paths.config_store_root)
@@ -1227,7 +1259,7 @@ fn write_definition(
             store_parent.display()
         )
     })?;
-    let semantics = canonical(platform, desired)?;
+    let semantics = semantics.to_owned();
     if needs_definition {
         let parent = paths.definition.parent().ok_or_else(|| {
             format!(
@@ -3180,6 +3212,152 @@ mod tests {
     }
 
     #[test]
+    fn macos_launch_agent_text_names_the_menu_app_for_background_items() {
+        let paths = RuntimePaths {
+            definition: PathBuf::from("/Users/test/Library/LaunchAgents/cortexkit.subc.plist"),
+            daemon: PathBuf::from("/Users/test/CortexKit/Subconscious.app/Contents/MacOS/ck-subc"),
+            config_store_root: PathBuf::from("/Users/test/CortexKit/config-store"),
+        };
+        assert_eq!(
+            desired_definition_for_user(RuntimePlatform::Macos, &paths, "unused"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+                "<plist version=\"1.0\"><dict>",
+                "<key>Label</key><string>cortexkit.subc</string>",
+                "<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array>",
+                "<key>ProgramArguments</key><array>",
+                "<string>/Users/test/CortexKit/Subconscious.app/Contents/MacOS/ck-subc</string>",
+                "<string>--config-store-root</string><string>/Users/test/CortexKit/config-store</string>",
+                "</array><key>RunAtLoad</key><true/>",
+                "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
+                "<key>ThrottleInterval</key><integer>10</integer>",
+                "<key>ExitTimeOut</key><integer>35</integer>",
+                "</dict></plist>\n"
+            )
+        );
+    }
+
+    #[test]
+    fn keyless_macos_definition_is_current_without_a_write_or_reload() {
+        for recorded_semantics in [false, true] {
+            let root = fixture_dir(if recorded_semantics {
+                "keyless-macos-recorded"
+            } else {
+                "keyless-macos-legacy"
+            });
+            let paths = runtime_paths(RuntimePlatform::Macos, &root.join("bin"), root.path());
+            let desired = desired_definition(RuntimePlatform::Macos, &paths);
+            let old = desired.replace(MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS, "");
+            fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+            fs::write(&paths.definition, &old).unwrap();
+            let mut inventory =
+                Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
+            let mut fields = Map::new();
+            if recorded_semantics {
+                fields.insert(
+                    "definition_semantics".into(),
+                    Value::String(canonical(RuntimePlatform::Macos, &old).unwrap()),
+                );
+            }
+            inventory.record("runtime-definition", &paths.definition, fields);
+            let mut runner = RecordingRunner::default();
+
+            let state = definition_state(
+                RuntimePlatform::Macos,
+                &paths,
+                RuntimeStatus {
+                    registered: true,
+                    live: true,
+                },
+                &mut runner,
+                &inventory,
+            )
+            .unwrap();
+            assert_eq!(state, RuntimeState::Correct);
+            ensure(
+                RuntimePlatform::Macos,
+                &paths,
+                RuntimeStatus {
+                    registered: true,
+                    live: true,
+                },
+                &mut runner,
+                &mut inventory,
+            )
+            .unwrap();
+
+            assert_eq!(fs::read_to_string(&paths.definition).unwrap(), old);
+            assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+            let row = inventory
+                .entry_for_path("runtime-definition", &paths.definition)
+                .unwrap()
+                .clone();
+            assert!(definition_trusted(
+                RuntimePlatform::Macos,
+                &paths,
+                &row,
+                &old
+            ));
+            assert_eq!(
+                row["definition_semantics"].as_str(),
+                Some(canonical(RuntimePlatform::Macos, &old).unwrap().as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn another_macos_app_association_is_not_a_setup_owned_definition() {
+        let root = fixture_dir("foreign-macos-association");
+        let paths = runtime_paths(RuntimePlatform::Macos, &root.join("bin"), root.path());
+        let desired = desired_definition(RuntimePlatform::Macos, &paths);
+        let foreign = desired.replace("io.cortexkit.menu", "com.example.other");
+        fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+        fs::write(&paths.definition, &foreign).unwrap();
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
+        let mut fields = Map::new();
+        fields.insert(
+            "definition_semantics".into(),
+            Value::String(canonical(RuntimePlatform::Macos, &desired).unwrap()),
+        );
+        inventory.record("runtime-definition", &paths.definition, fields);
+        let row = inventory
+            .entry_for_path("runtime-definition", &paths.definition)
+            .unwrap()
+            .clone();
+        assert!(!definition_trusted(
+            RuntimePlatform::Macos,
+            &paths,
+            &row,
+            &foreign
+        ));
+        let mut runner = RecordingRunner::default();
+        let state = definition_state(
+            RuntimePlatform::Macos,
+            &paths,
+            RuntimeStatus {
+                registered: true,
+                live: true,
+            },
+            &mut runner,
+            &inventory,
+        )
+        .unwrap();
+        assert!(matches!(state, RuntimeState::Unowned { .. }), "{state:?}");
+        ensure(
+            RuntimePlatform::Macos,
+            &paths,
+            RuntimeStatus::default(),
+            &mut runner,
+            &mut inventory,
+        )
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&paths.definition).unwrap(), foreign);
+        assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+    }
+
+    #[test]
     fn macos_keepalive_restarts_failures_but_not_successful_exits() {
         let paths = runtime_paths(
             RuntimePlatform::Macos,
@@ -3508,8 +3686,11 @@ mod reconciliation_tests {
             .unwrap();
             let arguments = document
                 .descendants()
-                .find(|node| node.has_tag_name("array"))
+                .find(|node| node.has_tag_name("key") && node.text() == Some("ProgramArguments"))
+                .unwrap()
+                .next_sibling()
                 .unwrap();
+            assert!(arguments.has_tag_name("array"));
             let values = arguments
                 .children()
                 .filter(|node| node.has_tag_name("string"))

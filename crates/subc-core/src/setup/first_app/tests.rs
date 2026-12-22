@@ -158,6 +158,22 @@ impl Fixture {
 }
 
 #[test]
+fn first_app_comparison_does_not_expect_the_menu_icon_inside_the_app() {
+    for (target, icon) in [
+        (AlphaTarget::LinuxX64, "alfonso.png"),
+        (AlphaTarget::WindowsX64, "Alfonso.ico"),
+    ] {
+        let app = Fixture::new(target);
+        let mut entries = app.entries.clone();
+        entries.push((icon.into(), 0o600, b"archive icon".to_vec()));
+        let archive = zip(target, &entries);
+        assert!(app.compare_with(&archive).unwrap().is_empty());
+        fs::write(app.path(icon), b"unexpected file inside the app").unwrap();
+        assert_eq!(app.compare_with(&archive).unwrap(), [icon]);
+    }
+}
+
+#[test]
 fn first_app_comparison_finds_every_kind_of_difference() {
     for target in TARGETS {
         let main = main_name(target);

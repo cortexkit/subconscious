@@ -359,6 +359,12 @@ impl SystemUpgradeBackend {
                 destination,
                 &prepared.candidate,
             )?;
+            let place = super::super::desktop::Place::from_env()?;
+            super::super::desktop::place_menu(
+                &place,
+                &mut self.inventory,
+                Some(&prepared.candidate),
+            )?;
             super::super::desktop::fault("placement")?;
         }
         self.activated_inodes

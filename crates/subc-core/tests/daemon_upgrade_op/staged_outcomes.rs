@@ -576,7 +576,9 @@ async fn boot_with_stubborn_module() -> Rig {
         false,
         json!({
             "program": "/bin/sh",
-            "args": ["-c", "trap '' TERM; while :; do sleep 1; done"],
+            // It ends with its daemon, so a test run that is killed leaves
+            // nothing behind.
+            "args": ["-c", "trap '' TERM; while kill -0 $PPID 2>/dev/null; do sleep 1; done"],
             "protocol": "none",
             "reserved": false,
             "registration_channel": false,

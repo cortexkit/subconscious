@@ -156,7 +156,8 @@ fn expected(
         } else if desktop::is_program(target, &name) {
             name
         } else {
-            // Setup places a fixed set of programs from this archive.
+            // Only programs go in this folder. The optional menu icon lives
+            // separately so the app can customize it without changing its image.
             continue;
         };
         for (at, _) in name.match_indices('/') {

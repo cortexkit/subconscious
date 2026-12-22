@@ -212,6 +212,20 @@ export interface CatalogRichUiDescriptor {
   chunks: number;
 }
 
+/** The module list with what it says about modules that aren't in it. */
+export interface CatalogSnapshot {
+  /** The catalog generation, comparable with `catalogWatch` events. */
+  generation: number;
+  modules: CatalogEntry[];
+  /**
+   * What it means that a module isn't in `modules`. `true`: it isn't set up on
+   * this computer. `false`: the daemon is still adding or removing modules, so
+   * ask again after the next `catalogWatch` event. `undefined`: an older daemon
+   * doesn't say. Never treat the last two as "not set up".
+   */
+  catalog_complete?: boolean;
+}
+
 export interface CatalogEntry {
   module_id: string;
   /** Lifecycle state; future values are kept as strings, and older daemons omit it. */
@@ -266,6 +280,20 @@ export interface CatalogEntry {
   role_declarations?: Record<string, Record<string, unknown>>;
   /** True only when HELLO passes the launch-nonce check required for a reserved module or swap candidate. */
   nonce_verified?: true;
+}
+
+/** An unchecked `catalog.list` reply. */
+interface CatalogReply {
+  generation?: unknown;
+  modules?: CatalogEntry[];
+  catalog_complete?: unknown;
+}
+
+function catalogEntries(modules: CatalogEntry[]): CatalogEntry[] {
+  return modules.map((entry) => {
+    attestationInteger(entry.spawn, "spawn");
+    return { ...entry, ...(entry.origin !== undefined ? { origin: callerOrigin(entry.origin) } : {}) };
+  });
 }
 
 /** Whether the module is running. Older daemons omit `state` and list only connected modules. */
@@ -914,17 +942,35 @@ export class SubcClient {
     }
   }
 
-  /** List modules subc knows about (channel-0 catalog.list). */
+  /**
+   * List modules subc knows about (channel-0 catalog.list). The result doesn't
+   * say whether an unlisted module is missing for good; `catalogSnapshot` does.
+   */
   async catalogList(moduleId?: string): Promise<CatalogEntry[]> {
+    return catalogEntries((await this.readCatalog(moduleId)).modules ?? []);
+  }
+
+  /** Read the catalog, optionally narrowed to one module, with its completeness. */
+  async catalogSnapshot(moduleId?: string): Promise<CatalogSnapshot> {
+    const reply = await this.readCatalog(moduleId);
+    const { generation, modules, catalog_complete: complete } = reply;
+    // An unreadable list must not pass for an empty one.
+    if (!Array.isArray(modules) || typeof generation !== "number" ||
+        !Number.isInteger(generation) || generation < 0) {
+      throw new SubcError("malformed catalog.list reply");
+    }
+    return {
+      generation,
+      modules: catalogEntries(modules),
+      ...(typeof complete === "boolean" ? { catalog_complete: complete } : {}),
+    };
+  }
+
+  private async readCatalog(moduleId?: string): Promise<CatalogReply> {
     const body = this.encode(
       moduleId === undefined ? { op: "catalog.list" } : { op: "catalog.list", module_id: moduleId },
     );
-    const reply = await this.controlRpc(body);
-    const parsed = this.parseJson(reply) as { op: string; modules?: CatalogEntry[] };
-    return (parsed.modules ?? []).map((entry) => {
-      attestationInteger(entry.spawn, "spawn");
-      return { ...entry, ...(entry.origin !== undefined ? { origin: callerOrigin(entry.origin) } : {}) };
-    });
+    return this.parseJson(await this.controlRpc(body)) as CatalogReply;
   }
 
   /**

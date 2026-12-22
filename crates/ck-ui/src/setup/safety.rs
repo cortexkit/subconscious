@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 
 use super::KeyOutcome;
 
-pub(crate) const SAFETY_QUESTION: &str = "How careful should CortexKit be on this computer?";
+pub const SAFETY_QUESTION: &str = "How careful should CortexKit be on this computer?";
 pub(crate) const SENTENCE_COLUMN: usize = 16;
 pub(crate) const PREVIEW_LIMIT: usize = 6;
 
@@ -23,6 +23,20 @@ pub enum SafetyStatus {
     Custom { nearest: Option<usize> },
 }
 
+impl SafetyStatus {
+    /// Where the settings stand now, such as "Custom, closest to Careful".
+    pub fn now(self, choices: &[SafetyChoice]) -> String {
+        let label = |index: usize| choices.get(index).map(|choice| choice.label.as_str());
+        match self {
+            Self::Current(index) => label(index).unwrap_or("Custom").into(),
+            Self::Custom { nearest } => nearest.and_then(label).map_or_else(
+                || "Custom".into(),
+                |name| format!("Custom, closest to {name}"),
+            ),
+        }
+    }
+}
+
 /// Safe, single-line display text supplied by the settings client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafetyChoice {
@@ -35,7 +49,17 @@ pub struct SafetyChoice {
 }
 
 impl SafetyChoice {
-    pub(crate) fn highlight_groups(&self, limit: usize) -> impl Iterator<Item = (&str, Vec<&str>)> {
+    /// How many settings the level would change on this computer.
+    pub fn summary(&self) -> String {
+        match self.changed_settings {
+            0 => format!("Your settings already match {}.", self.label),
+            1 => format!("Applying {} changes 1 setting here.", self.label),
+            count => format!("Applying {} changes {count} settings here.", self.label),
+        }
+    }
+
+    /// The first `limit` highlights by module: its heading and its lines.
+    pub fn highlight_groups(&self, limit: usize) -> impl Iterator<Item = (&str, Vec<&str>)> {
         let mut groups: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for item in self.highlights.iter().take(limit) {
             if let Some((_, _, lines)) = groups.iter_mut().find(|(id, _, _)| *id == item.module_id)

@@ -738,7 +738,10 @@ async fn a_revocation_waits_for_the_instance_and_is_pushed_when_it_returns() {
 async fn the_hub_machines_own_leaf_uses_its_machine_id_and_the_local_identity() {
     let fixture = Fixture::new();
     let local: &dyn LocalHub = fixture.area.as_ref();
-    assert!(local.identity().await.is_err());
+    assert_eq!(
+        local.identity().await.unwrap_err(),
+        "the hub on this computer hasn't been told yet that it is the hub"
+    );
     fixture.become_hub().await;
     let identity = local.identity().await.unwrap();
     assert_eq!(identity.leaf_port, 7422);

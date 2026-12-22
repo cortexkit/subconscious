@@ -1,7 +1,9 @@
 //! Isolate native peer inspection from the async runtime. A native call may
 //! wait for a system permission prompt and cannot be cancelled by Rust.
 
-use crate::operator_apps::{Admission, EVIDENCE_BUDGET as BUDGET};
+use crate::operator_apps::Admission;
+#[cfg(test)]
+use crate::operator_apps::EVIDENCE_BUDGET as BUDGET;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -203,6 +205,7 @@ impl PeerIdentityLane {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,

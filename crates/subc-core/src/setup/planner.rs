@@ -323,7 +323,7 @@ fn plan_setup_with_text(
         if version_is_newer(installed, release) {
             plan.outcomes.push(PlanOutcome::Refusal {
                 reason: observed.program_files.as_ref().map_or_else(
-                    || downgrade_refusal("CortexKit daemon", installed, release),
+                    || downgrade_refusal("CortexKit daemon", installed, release, stream),
                     |(component, _)| format!("{} repair isn't available on a developer install: the CortexKit service ({installed}) is newer than the latest release ({release}).", component.repair_name()),
                 ),
             });
@@ -354,7 +354,11 @@ fn plan_setup_with_text(
         plan.permission_repair = false;
         if !observed.daemon_running && !matches!(files, ProgramFiles::Refused(_)) {
             plan.outcomes.push(PlanOutcome::Refusal {
-                reason: format!("Start the CortexKit service with `ck stack start` before checking or repairing {name}."),
+                reason: if stream {
+                    format!("Start CortexKit before checking or repairing {name}.")
+                } else {
+                    format!("Start the CortexKit service with `ck stack start` before checking or repairing {name}.")
+                },
             });
             return plan;
         }
@@ -382,12 +386,20 @@ fn plan_setup_with_text(
                     }));
             }
             ProgramFiles::Refused(reason) => plan.outcomes.push(PlanOutcome::Refusal {
-                reason: reason.clone(),
+                reason: if stream {
+                    format!("{name} couldn't be checked. See the log, then try again.")
+                } else {
+                    reason.clone()
+                },
             }),
         }
         if let Some(reason) = observed.configuration_refusals.get(&component) {
             plan.outcomes.push(PlanOutcome::Refusal {
-                reason: format!("{name}: {reason}"),
+                reason: if stream {
+                    format!("{name} settings need review. See the log, then try again.")
+                } else {
+                    format!("{name}: {reason}")
+                },
             });
         }
         if component == Component::Plexus {
@@ -784,14 +796,31 @@ fn component_refusal(
         if let Some(Err(reason)) = observed.stores.get(&component) {
             return Some(PlanOutcome::TargetRefused {
                 component,
-                reason: reason.clone(),
+                reason: if stream {
+                    format!(
+                        "{} settings couldn't be read. See the log, then try again.",
+                        component.display_name().unwrap_or(component.label())
+                    )
+                } else {
+                    reason.clone()
+                },
             });
         }
     }
 
     let release_block = match release {
         Some(ReleaseAvailability::DeclaredUnavailable { message }) => {
-            Some(PlanOutcome::DeclaredUnavailable { component, message })
+            Some(PlanOutcome::DeclaredUnavailable {
+                component,
+                message: if stream {
+                    format!(
+                        "{} isn't available for installation. See the log for details.",
+                        component.display_name().unwrap_or(component.label())
+                    )
+                } else {
+                    message
+                },
+            })
         }
         Some(ReleaseAvailability::NotYetPublished {
             release_tag,
@@ -809,7 +838,14 @@ fn component_refusal(
             })
         }
         Some(ReleaseAvailability::Unresolvable { reason }) => {
-            Some(PlanOutcome::ReleaseUnresolvable { component, reason })
+            Some(PlanOutcome::ReleaseUnresolvable {
+                component,
+                reason: if stream {
+                    "the release details couldn't be read. See the log, then try again.".into()
+                } else {
+                    reason
+                },
+            })
         }
         Some(ReleaseAvailability::NotRequired) if component != Component::Mc => {
             Some(PlanOutcome::Refusal {
@@ -842,7 +878,14 @@ fn component_refusal(
         .configuration_refusals
         .get(&component)
         .map(|reason| PlanOutcome::Refusal {
-            reason: reason.clone(),
+            reason: if stream {
+                format!(
+                    "{} settings need review. See the log, then try again.",
+                    component.display_name().unwrap_or(component.label())
+                )
+            } else {
+                reason.clone()
+            },
         })
 }
 
@@ -905,6 +948,7 @@ fn unowned_binary_refusal(
                     &super::components::display_home_path(&binary.path),
                     installed,
                     release,
+                    stream,
                 ))
             }
             (Some(installed), Some(release)) if installed == release => None,
@@ -1043,6 +1087,13 @@ mod program_file_tests {
         let plan = plan_setup(&observed, &request);
         assert!(!plan.is_authorized());
         assert!(plan.render().contains("`ck stack start`"));
+        let app_plan = plan_setup_for_stream(&observed, &request);
+        assert_eq!(
+            app_plan.blocking_outcome(),
+            Some(&PlanOutcome::Refusal {
+                reason: "Start CortexKit before checking or repairing Automations.".into()
+            })
+        );
         observed.program_files = Some((
             Component::Basal,
             ProgramFiles::Refused(
@@ -1052,6 +1103,14 @@ mod program_file_tests {
         let plan = plan_setup(&observed, &request);
         assert!(!plan.is_authorized());
         assert!(plan.render().contains("`ck upgrade`"));
+        observed.daemon_running = true;
+        let app_plan = plan_setup_for_stream(&observed, &request);
+        assert_eq!(
+            app_plan.blocking_outcome(),
+            Some(&PlanOutcome::Refusal {
+                reason: "Automations couldn't be checked. See the log, then try again.".into()
+            })
+        );
     }
 
     #[test]
@@ -1067,10 +1126,11 @@ mod program_file_tests {
     }
 }
 
-fn downgrade_refusal(name: &str, installed: &str, release: &str) -> String {
+fn downgrade_refusal(name: &str, installed: &str, release: &str, stream: bool) -> String {
+    let owner = if stream { "Setup" } else { "ck setup" };
     format!(
         "This computer runs {name} {installed}, newer than the latest release ({release}). \
-         ck setup will not downgrade it. Nothing was changed."
+         {owner} will not downgrade it. Nothing was changed."
     )
 }
 
@@ -1085,9 +1145,11 @@ fn setup_core_floor_refusal(
     let required = match floor.parse::<CoreVersion>() {
         Ok(required) => required,
         Err(()) => {
-            return Some(format!(
-                "{component} declares malformed requires_core `{floor}`"
-            ));
+            return Some(if stream {
+                format!("{name} has a version requirement setup couldn't read. See the log, then try again.")
+            } else {
+                format!("{component} declares malformed requires_core `{floor}`")
+            });
         }
     };
     if core_is_being_installed {
@@ -3301,6 +3363,12 @@ mod tests {
         assert_eq!(plan.blocking_outcome(), Some(&PlanOutcome::Refusal {
             reason: "This computer runs /managed/bin/ck-subc-mcp 0.20.98, newer than the latest release (0.20.83). ck setup will not downgrade it. Nothing was changed.".to_string(),
         }));
+        let app_plan = plan_setup_for_stream(&observed, &SetupRequest::install(vec![]));
+        assert!(matches!(
+            app_plan.blocking_outcome(),
+            Some(PlanOutcome::Refusal { reason })
+                if reason.contains("Setup will not downgrade it") && !reason.contains("ck setup")
+        ));
         let mut executor = RecordingExecutor::default();
         execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
         assert!(executor.applied.is_empty());

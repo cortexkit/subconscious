@@ -1609,68 +1609,6 @@ impl SubcConsumer {
         }
     }
 
-    /// Fetch the daemon's module catalog over channel 0.
-    /// Transport retries use the consumer's reconnect backoff and call deadline.
-    pub async fn catalog_list(&self) -> Result<CatalogList, CallError> {
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = serde_json::to_vec(&serde_json::json!({
-            "op": subc_control::ops::CATALOG_LIST,
-        }))
-        .map_err(|err| CallError::not_sent(format!("failed to encode catalog.list: {err}")))?;
-
-        let mut attempt = 0usize;
-        loop {
-            attempt = attempt.saturating_add(1);
-            match self.shared.control_call(body.clone(), deadline).await {
-                Ok(TerminalFrame::Response { body, .. }) => {
-                    let response =
-                        serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
-                            CallError::invalid_response(format!(
-                                "failed to decode catalog.list response: {err}"
-                            ))
-                        })?;
-                    let ClientControlResponse::CatalogList {
-                        generation,
-                        modules,
-                        subc_ops,
-                    } = response
-                    else {
-                        return Err(CallError::invalid_response(
-                            "catalog.list returned an unexpected control response",
-                        ));
-                    };
-                    return Ok(CatalogList {
-                        generation,
-                        modules,
-                        subc_ops,
-                    });
-                }
-                Ok(TerminalFrame::Error { body, .. }) => return Err(CallError::Module(body)),
-                Ok(TerminalFrame::StreamEnd) => {
-                    return Err(CallError::invalid_response(
-                        "catalog.list returned StreamEnd",
-                    ));
-                }
-                Err(err)
-                    if is_retryable_catalog_transport_error(&err) && Instant::now() < deadline =>
-                {
-                    // Connection-file and discovery failures can complete without
-                    // yielding. Pace the outer retry as well as reconnect itself,
-                    // so repeated immediate failures cannot monopolize the executor.
-                    let delay = self.shared.jittered(
-                        self.shared
-                            .opts
-                            .reconnect_backoff
-                            .delay_after_attempt(attempt),
-                    );
-                    self.shared.sleep_until_retry(deadline, delay).await?;
-                    continue;
-                }
-                Err(err) => return Err(err),
-            }
-        }
-    }
-
     /// Fetch the supervisor's configured module list over channel 0.
     /// Transport retries use the consumer's reconnect backoff and call deadline.
     pub async fn supervisor_list(&self) -> Result<SupervisorListResponse, CallError> {
@@ -10816,6 +10754,11 @@ mod tests {
                     let Some(command) = command else {
                         break task.await.unwrap().expect_err("route.open must be refused");
                     };
+                    // On a slow computer the short retry deadline can end while an attempt
+                    // still waits here. The client then cancels it, with an empty body.
+                    if command.frame.header.ty == FrameType::Cancel {
+                        continue;
+                    }
                     let open: serde_json::Value = serde_json::from_slice(&command.frame.body).unwrap();
                     assert_eq!(open["scope"], serde_json::to_value(&selector).unwrap());
                     attempts += 1;
@@ -12469,6 +12412,51 @@ mod tests {
         let catalog = request.await.unwrap().unwrap();
         assert_eq!(catalog.generation, 9);
         assert!(catalog.modules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_snapshot_narrows_the_request_and_reads_completeness() {
+        let shared = Arc::new(reader_skew_tests::legacy_shared(
+            PathBuf::from("/tmp/does-not-exist"),
+            ConsumerOptions::default(),
+        ));
+        let (writer, mut rx) = mpsc::channel(1);
+        shared.lock_inner().writer = Some(writer);
+        shared.lock_inner().daemon_ver = "0.39.0".into();
+
+        // Dropping a consumer closes its connection, so one serves every read.
+        let consumer = Arc::new(SubcConsumer {
+            shared: Arc::clone(&shared),
+        });
+        for complete in [None, Some(false), Some(true)] {
+            let consumer = Arc::clone(&consumer);
+            let request =
+                tokio::spawn(async move { consumer.catalog_snapshot(Some("sample")).await });
+            let command = rx.recv().await.expect("catalog.list must be queued");
+            assert_eq!(command.frame.header.channel, 0);
+            let body: serde_json::Value = serde_json::from_slice(&command.frame.body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"op": "catalog.list", "module_id": "sample"})
+            );
+            let response = serde_json::to_vec(
+                &subc_control::CatalogListReply::new(9, Vec::new(), Vec::new())
+                    .with_catalog_complete(complete),
+            )
+            .unwrap();
+            assert!(
+                dispatch_frame(
+                    &shared,
+                    1,
+                    response_frame(0, 0, command.frame.header.corr, response),
+                )
+                .await
+            );
+            let snapshot = request.await.unwrap().unwrap();
+            assert_eq!(snapshot.generation, 9);
+            assert!(snapshot.modules.is_empty());
+            assert_eq!(snapshot.catalog_complete, complete);
+        }
     }
 
     #[tokio::test]

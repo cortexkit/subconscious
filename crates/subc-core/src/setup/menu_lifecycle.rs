@@ -92,7 +92,12 @@ pub(super) fn setup(binary_home: &Path, inventory: &Inventory) {
             .any(|kind| inventory.owns_path(kind, &path))
     {
         if let Some(message) = initialize_and_launch(&path) {
-            super::presentation::important(message);
+            super::presentation::emit_with_stream(
+                super::presentation::SetupEvent::Notice { line: message },
+                super::presentation::SetupEvent::Notice {
+                    line: "The CortexKit menu was installed but couldn't start. See the log for details.".into(),
+                },
+            );
         }
     }
 }

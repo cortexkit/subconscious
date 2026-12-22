@@ -170,6 +170,158 @@ impl Drop for SetupRun {
     }
 }
 
+fn app_text_problem(text: &str) -> Option<&'static str> {
+    if text.to_ascii_lowercase().contains("terminal") {
+        return Some("names a terminal");
+    }
+    if text.contains('`') {
+        return Some("contains a backtick");
+    }
+    if text.contains(" --") {
+        return Some("contains a command-line flag");
+    }
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let word = word.trim_matches(|ch| "\"'`([".contains(ch));
+        if word == "ck" && words.peek().is_some() {
+            return Some("contains a ck command");
+        }
+    }
+    if text.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(|ch| "\"'`([{".contains(ch));
+        word.strip_prefix('/')
+            .and_then(|path| path.chars().next())
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+    }) {
+        return Some("contains a raw settings path");
+    }
+    None
+}
+
+fn check_strings(value: &Value, location: &str, problems: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            if let Some(problem) = app_text_problem(text) {
+                problems.push(format!("{location} {problem}: {text}"));
+            }
+        }
+        Value::Array(values) => {
+            for (index, value) in values.iter().enumerate() {
+                check_strings(value, &format!("{location}[{index}]"), problems);
+            }
+        }
+        Value::Object(values) => {
+            for (key, value) in values {
+                check_strings(value, &format!("{location}.{key}"), problems);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_app_text_fields(value: &Value, location: &str, problems: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if key == "every_setting" {
+                    continue;
+                }
+                let location = format!("{location}.{key}");
+                if matches!(
+                    key.as_str(),
+                    "text"
+                        | "sentence"
+                        | "title"
+                        | "body"
+                        | "label"
+                        | "detail"
+                        | "leave"
+                        | "lines"
+                        | "name"
+                        | "planned"
+                        | "limit"
+                ) {
+                    check_strings(value, &location, problems);
+                } else {
+                    check_app_text_fields(value, &location, problems);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for (index, value) in values.iter().enumerate() {
+                check_app_text_fields(value, &format!("{location}[{index}]"), problems);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn assert_one_recovery_follow_up(lines: &[Value], expected: &str) {
+    let notes = lines
+        .iter()
+        .filter(|event| event["type"] == "summary_note" && event["kind"] == "recovery_key")
+        .collect::<Vec<_>>();
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert_eq!(notes[0]["text"], expected);
+    assert!(lines.iter().all(|event| {
+        let text = event["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        !(event["type"] == "notice" && text.contains("recovery key"))
+            && !(event["type"] == "summary_note"
+                && event["kind"] == "text"
+                && text.contains("recovery key: not set up"))
+    }));
+}
+
+#[test]
+fn setup_stream_recorded_samples_never_send_a_person_to_a_terminal() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-setup-stream-v1");
+    let mut paths = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert!(paths.len() >= 25, "missing setup stream samples");
+    let mut problems = Vec::new();
+    for path in paths {
+        for (index, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            check_app_text_fields(
+                &event,
+                &format!("{}:{}", path.display(), index + 1),
+                &mut problems,
+            );
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn setup_stream_app_text_guard_notices_commands_flags_and_raw_settings() {
+    for text in [
+        "Open a terminal.",
+        "Run `ck setup`.",
+        "Use setup --yes.",
+        "Run ck setup again.",
+        "Change /sandbox/profile first.",
+    ] {
+        assert!(app_text_problem(text).is_some(), "guard missed {text}");
+    }
+    let mut problems = Vec::new();
+    check_app_text_fields(
+        &json!({"every_setting":["Daemon /settings_changes: run ck setup --yes in a terminal"]}),
+        "synthetic",
+        &mut problems,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
 fn stream_command(fixture: &SetupFixture, index: &SignedIndex, args: &[&str]) -> Command {
     let mut command = fixture.command(index, args);
     command.env("XDG_STATE_HOME", fixture._root.path().join("state"));
@@ -209,10 +361,19 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
     let fixture = installed("setup-stream-ckni");
     let ckni = fixture.tools.join("ckni");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ck-under-test"), &ckni).unwrap();
-    let mut command = Command::new(ckni);
-    isolate_ck_command(&mut command);
-    let events = SetupRun::new(command.args(["setup", "--stream"])).finish(2, None);
-    assert_eq!(events[1]["code"], "ckni");
+    for args in [
+        &["setup", "--stream"][..],
+        &["setup", "--choose", "--stream"][..],
+    ] {
+        let mut command = Command::new(&ckni);
+        isolate_ck_command(&mut command);
+        let events = SetupRun::new(command.args(args)).finish(2, None);
+        assert_eq!(events[1]["code"], "ckni");
+        assert_eq!(
+            events[1]["sentence"],
+            "Setup needs the interactive CortexKit executable."
+        );
+    }
 }
 
 #[test]
@@ -603,6 +764,26 @@ fn health_ok(module: &str) -> ScriptedControlStep {
     }
 }
 
+fn safety_plan(module: &str, path: &str, old: Value, new: Value) -> Value {
+    let mut changes = subc_config::Changeset::new();
+    changes.apply_plan = json!({"level_plan":"balanced"});
+    changes.fields.push(subc_config::FieldChange::new(
+        module,
+        path,
+        subc_config::RecordedValue::new(old),
+        subc_config::RecordedValue::new(new),
+        subc_config::ApplyKind::Live,
+    ));
+    let plan = subc_config::Plan::new(
+        0,
+        0,
+        "setup-stream-fixture",
+        subc_config::InputVector::default(),
+        changes,
+    );
+    json!({"digest":plan.digest().unwrap(), "unstamped":true, "base_revision":0, "plan":plan})
+}
+
 // Some setup operations must use the owner-local endpoint even though the
 // same daemon serves module calls over its scripted TCP endpoint.
 async fn script_local(
@@ -677,10 +858,72 @@ async fn setup_stream_full_install_answers_search_and_safety() {
             setup_call("setup-model", "synapse", "model.status", json!({"job_id":"test-job"}), Ok(json!({"state":"committed"}))),
         ],
     ]).await;
+    let safety_view = safety_plan("aft", "/github/shim", json!(false), json!(true));
     let safety = script_local(&daemon, vec![vec![no_module_approval()], vec![
-        (json!({"op":"config.safety_levels"}), json!({"op":"config.safety_levels","stamped":false,"matches":null,"nearest":null,"differs":[],"entries":[]})),
-        (json!({"op":"server.describe"}), json!({"op":"server.describe","subc_ops":[]})),
-        (json!({"op":"config.plan_level","level":"balanced"}), json!({"op":"config.plan_level","plans":[]})),
+        (json!({"op":"config.safety_levels"}), json!({
+            "op":"config.safety_levels", "stamped":true, "matches":null,
+            "nearest":"balanced", "differs":[], "entries":[
+                {
+                    "module_id":"daemon", "display_name":"Daemon", "path":"/settings_changes",
+                    "current":"prompt_loosening", "matched_levels":["balanced"],
+                    "levels":{
+                        "open":{"value":"no_prompt", "line":"Settings changes apply without asking"},
+                        "balanced":{"value":"prompt_loosening", "line":"A settings change that loosens a rule asks you"},
+                        "careful":{"value":"prompt_always", "line":"Every settings change asks you"},
+                        "locked":{"value":"prompt_always", "line":"Every settings change asks you"},
+                    },
+                },
+                {
+                    "module_id":"aft", "display_name":"Agent Foundational Toolkit", "path":"/github/shim",
+                    "current":false, "matched_levels":["open"],
+                    "levels":{
+                        "open":{"value":false, "line":"GitHub access stays off"},
+                        "balanced":{"value":true, "line":"GitHub access uses the credential helper"},
+                        "careful":{"value":true, "line":"GitHub access uses the credential helper"},
+                        "locked":{"value":true, "line":"GitHub access uses the credential helper"},
+                    },
+                },
+            ],
+        })),
+        (json!({"op":"server.describe"}), json!({"op":"server.describe","subc_ops":[
+            "config.safety_question", "config.safety_asked"
+        ]})),
+        (json!({"op":"config.safety_question"}), json!({
+            "op":"config.safety_question", "asked":false, "texts":{
+                "open":{
+                    "sentence":"You watch your Fonsos yourself and want almost no questions.",
+                    "nutshell":["Settings changes apply at once."], "headline":[],
+                },
+                "balanced":{
+                    "sentence":"Fonsos work freely in their own projects. Anything that widens what they can do asks you.",
+                    "nutshell":[
+                        "Fonsos work freely inside their own projects.",
+                        "No Fonso can read your passwords and keys.",
+                        "Anything that widens what they can do asks you first, in the Alfonso app.",
+                    ],
+                    "headline":[
+                        {"module_id":"daemon", "path":"/settings_changes"},
+                        {"module_id":"aft", "path":"/github/shim"},
+                    ],
+                },
+                "careful":{
+                    "sentence":"You approve more of what Fonsos start.",
+                    "nutshell":["Every settings change asks you."], "headline":[],
+                },
+                "locked":{
+                    "sentence":"Fonsos stay inside the project folder. Almost every change asks you.",
+                    "nutshell":["Almost every change asks you, even routine ones in the Alfonso app."],
+                    "headline":[],
+                },
+            },
+        })),
+        (json!({"op":"config.plan_level","level":"balanced"}), json!({
+            "op":"config.plan_level", "plans":[safety_view.clone()]
+        })),
+        (json!({"op":"config.apply","digest":safety_view["digest"]}), json!({
+            "op":"config.apply", "generation":1
+        })),
+        (json!({"op":"config.safety_asked"}), json!({"op":"config.safety_asked","asked":true})),
     ]]).await;
     let mut command = stream_command(
         &fixture,
@@ -691,6 +934,7 @@ async fn setup_stream_full_install_answers_search_and_safety() {
     let mut run = SetupRun::new(&mut command);
     let plan = run.event("plan");
     assert_eq!(plan["parts"][0]["version"], "0.17.10");
+    let mut safety_question = None;
     for (kind, choice) in [
         ("confirm_plan", 0),
         ("computer", 0),
@@ -698,12 +942,50 @@ async fn setup_stream_full_install_answers_search_and_safety() {
         ("safety_level", 1),
     ] {
         let question = run.question(kind);
+        if kind == "safety_level" {
+            safety_question = Some(question.clone());
+        }
         run.answer(&question, Some(choice));
     }
+    let safety_question = safety_question.unwrap();
+    let levels = safety_question["choices"].as_array().unwrap();
+    assert_eq!(levels.len(), 4);
+    assert_eq!(
+        levels
+            .iter()
+            .map(|level| level["detail"][0].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "You watch your Fonsos yourself and want almost no questions.",
+            "Fonsos work freely in their own projects. Anything that widens what they can do asks you.",
+            "You approve more of what Fonsos start.",
+            "Fonsos stay inside the project folder. Almost every change asks you.",
+        ]
+    );
+    assert_eq!(levels[1]["recommended"], true);
+    assert_eq!(levels[1]["now"], "closest");
+    assert_eq!(
+        levels[1]["detail"][1],
+        "Applying Balanced changes 1 setting here."
+    );
+    assert_eq!(levels[1]["points"].as_array().unwrap().len(), 2);
+    assert!(levels[1]["every_setting"]
+        .to_string()
+        .contains("/settings_changes"));
+    assert!(levels[1]["every_setting"]
+        .to_string()
+        .contains("/github/shim"));
     let lines = run.finish(0, Some("full-install"));
-    assert!(lines
-        .iter()
-        .any(|value| value["kind"] == "recovery_key" && value["type"] == "summary_note"));
+    assert!(lines.iter().any(|value| value["type"] == "summary_note"
+        && value["kind"] == "safety_level"
+        && value["text"] == "Safety level: Balanced. You can change it later in Settings."
+        && value["lines"]
+            .as_array()
+            .is_some_and(|lines| lines.len() == 3)));
+    assert_one_recovery_follow_up(
+        &lines,
+        "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.",
+    );
     assert!(lines.iter().any(|value| value["state"] == "limited"
         && value["text"]
             .as_str()
@@ -739,6 +1021,10 @@ fn setup_stream_search_unavailable_and_join_are_follow_ups() {
         run.answer(&question, Some(choice));
     }
     let lines = run.finish(0, Some("search-unavailable"));
+    assert_one_recovery_follow_up(
+        &lines,
+        "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.",
+    );
     assert!(lines
         .iter()
         .any(|value| value["type"] == "summary_note" && value["kind"] == "join_computers"));
@@ -870,9 +1156,9 @@ esac
     } else {
         let lines = run.finish(0, Some("recovery-words"));
         assert!(lines.iter().any(|value| value["kind"] == "join_computers"));
-        assert!(lines
-            .iter()
-            .any(|value| value["text"] == "Recovery key: imported"));
+        assert!(lines.iter().any(|value| value["type"] == "summary_note"
+            && value["kind"] == "text"
+            && value["text"] == "Recovery key: imported"));
         lines
     };
     assert!(marker.exists());

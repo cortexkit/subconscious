@@ -764,9 +764,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: nextest@0.9.152
+      # Code that only macOS compiles is linted nowhere else, so a method that lost
+      # its last macOS caller would go unnoticed.
+      - name: Clippy for the macOS code
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Daemon library tests
         run: scripts/test-daemon-lib.sh --nextest
 

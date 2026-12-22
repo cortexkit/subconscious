@@ -72,14 +72,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     let dry_run = !bootstrap && tail.iter().any(|arg| arg == "--dry-run");
     let refusal = |code, sentence| stream_refusal(removing, dry_run, code, sentence);
     if ckni {
-        return refusal(
-            "ckni",
-            if choosing {
-                CKNI_CHOOSE
-            } else {
-                "Setup needs the interactive CortexKit executable."
-            },
-        );
+        return refusal("ckni", "Setup needs the interactive CortexKit executable.");
     }
     if bootstrap {
         let Some(request) = (domain == 0)

@@ -256,6 +256,14 @@ fn remove_desktop_launchers(
 ) -> Result<(), String> {
     for path in inventory.paths_for_kind(super::desktop::LAUNCHER_KIND) {
         remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, report)?;
+        #[cfg(not(target_os = "macos"))]
+        if !inventory.owns_path(super::desktop::LAUNCHER_KIND, &path) {
+            if let Some(removed) =
+                super::desktop::Place::from_env()?.remove_menu_icon(&path, inventory)?
+            {
+                report.removed.push(removed);
+            }
+        }
     }
     Ok(())
 }

@@ -186,6 +186,12 @@ impl ControlHandler {
             self.supervisor
                 .apply_identity_configuration(&module.module_spec());
         }
+        self.registry.catalog_configured(
+            config
+                .modules
+                .iter()
+                .map(|module| (module.module_id.clone(), module.protocol)),
+        );
         let configured = config
             .modules
             .iter()

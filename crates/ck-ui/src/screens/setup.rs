@@ -331,14 +331,7 @@ impl SafetyPreview {
         let w = (columns - 4).min(LEVEL_WIDTH + PANE_GAP + MAX_PREVIEW_INNER + 4);
         let right_width = w - LEVEL_WIDTH - PANE_GAP;
         let inner = (right_width - 4) as usize;
-        let level = |index: usize| question.choices.get(index).map(|item| item.label.as_str());
-        let now = match question.status {
-            SafetyStatus::Current(index) => level(index).unwrap_or("Custom").to_string(),
-            SafetyStatus::Custom { nearest } => nearest.and_then(level).map_or_else(
-                || "Custom".to_string(),
-                |name| format!("Custom, closest to {name}"),
-            ),
-        };
+        let now = question.status.now(&question.choices);
         let status = wrap_verbatim(
             &format!("Now: {now}. You can change this later with ck safety."),
             w as usize,
@@ -367,13 +360,8 @@ impl SafetyPreview {
             }
         }
         lines.push((String::new(), St::NONE));
-        let summary = match choice.changed_settings {
-            0 => format!("Your settings already match {}.", choice.label),
-            1 => format!("Applying {} changes 1 setting here.", choice.label),
-            count => format!("Applying {} changes {count} settings here.", choice.label),
-        };
         lines.extend(
-            wrap_verbatim(&summary, inner)
+            wrap_verbatim(&choice.summary(), inner)
                 .into_iter()
                 .map(|line| (line, St::D)),
         );

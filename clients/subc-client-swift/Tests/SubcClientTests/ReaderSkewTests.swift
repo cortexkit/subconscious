@@ -66,6 +66,42 @@ final class ReaderSkewTests: XCTestCase {
         return entries
     }
 
+    func testCatalogSnapshotReadsCompletenessAndRefusesAnUnreadableList() throws {
+        func snapshot(_ body: [String: Any], moduleId: String? = nil) throws -> CatalogSnapshot {
+            let transport = ReaderTransport()
+            transport.onWrite = { frame, transport in try transport.enqueue(frame, json: body) }
+            let snapshot = try SubcClient(transport: transport).catalogSnapshot(moduleId: moduleId)
+            let request = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: transport.writes[0].body) as? [String: Any])
+            XCTAssertEqual(request["op"] as? String, "catalog.list")
+            XCTAssertEqual(request["module_id"] as? String, moduleId)
+            return snapshot
+        }
+        let samples = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../../vectors/catalog-complete-v1").standardizedFileURL
+        for (name, moduleId, modules, complete) in [
+            ("starting", nil, ["sample-notes"], false),
+            ("complete", nil, ["ckbus", "sample-notes"], true),
+            ("replacing", nil, ["ckbus", "sample-notes"], false),
+            ("no-message-bus", nil, ["sample-notes"], true),
+            ("message-bus.starting", "ckbus", [], false),
+            ("message-bus.absent", "ckbus", [], true),
+        ] as [(String, String?, [String], Bool)] {
+            let data = try Data(contentsOf: samples.appendingPathComponent("catalog-list.\(name).reply.json"))
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let read = try snapshot(body, moduleId: moduleId)
+            XCTAssertEqual(read.modules.map(\.moduleId), modules, name)
+            XCTAssertEqual(read.catalogComplete, complete, name)
+            XCTAssertEqual(read.generation, (body["generation"] as? NSNumber)?.uint64Value, name)
+        }
+
+        XCTAssertNil(try snapshot(["generation": 3, "modules": []]).catalogComplete)
+        XCTAssertNil(try snapshot(["generation": 3, "modules": [], "catalog_complete": "true"]).catalogComplete)
+        XCTAssertNil(try snapshot(["generation": 3, "modules": [], "catalog_complete": 1]).catalogComplete)
+        XCTAssertThrowsError(try snapshot(["generation": 3, "catalog_complete": true]))
+        XCTAssertThrowsError(try snapshot(["modules": [], "catalog_complete": true]))
+    }
+
     func testReaderSkewCatalogFieldsAndLegacyAbsence() throws {
         let entries = try catalog([
             ["module_id": "module", "incarnation": "daemon", "spawn": MAX_ATTESTATION_INTEGER,

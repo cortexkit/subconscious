@@ -86,6 +86,11 @@ fn launched_child() {
         .unwrap();
 }
 
+/// How long a started process may take before the test calls it stuck. Each one
+/// runs a fresh copy of this large test program, which Windows scans before its
+/// first start; on a busy machine that alone has taken more than 30 seconds.
+const STUCK_AFTER: Duration = Duration::from_secs(180);
+
 struct Process(Child);
 
 impl Process {
@@ -109,7 +114,7 @@ impl Process {
     }
 
     fn finish(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + STUCK_AFTER;
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
                 return status;
@@ -131,7 +136,7 @@ impl Drop for Process {
 }
 
 fn wait_for_file(path: &Path, mut on_wait: impl FnMut()) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + STUCK_AFTER;
     while !path.exists() {
         on_wait();
         assert!(

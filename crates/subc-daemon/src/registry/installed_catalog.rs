@@ -3,6 +3,7 @@
 use super::*;
 use crate::catalog_manifest_store::{Declaration, Record, Records, Writer};
 use crate::supervise::ModuleState;
+use std::collections::BTreeSet;
 use subc_control::{CatalogState, ModuleProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,9 +52,25 @@ struct Installed {
     published_replacement: bool,
     swapping: bool,
     probe_current: bool,
+    /// The daemon refused to supervise this configured module. No supervisor
+    /// owns the row, so a change of configuration takes it away.
+    refused: bool,
 }
 
 impl Installed {
+    fn new(token: u64, protocol: ModuleProtocol, lifecycle: CatalogLifecycle) -> Self {
+        Self {
+            token,
+            protocol,
+            lifecycle,
+            replacing: false,
+            published_replacement: false,
+            swapping: false,
+            probe_current: false,
+            refused: false,
+        }
+    }
+
     fn ready_for_binds(&self) -> bool {
         !matches!(
             self.lifecycle.state,
@@ -74,11 +91,33 @@ impl Installed {
 
 #[derive(Debug, Default)]
 pub(super) struct InstalledCatalog {
+    /// The `protocol: "subc"` modules that the configuration in force names.
+    /// `None` until the daemon knows that configuration.
+    configured: Option<BTreeSet<String>>,
+    /// Counts changes of the listed ids and of completeness. A reader that
+    /// takes several locks compares it to learn whether its ids belong together.
+    /// It rises only with the generation: a reply that such a change made
+    /// incomplete must neither stay in the cache nor leave a watcher waiting.
+    membership: u64,
     next_token: u64,
     installed: BTreeMap<String, Installed>,
     records: Records,
     record_sequence: u64,
     writer: Option<Writer>,
+}
+
+/// The ids of a full catalog read, with the facts that belong to them.
+pub(crate) struct CatalogIds {
+    pub(crate) ids: Vec<String>,
+    pub(crate) complete: bool,
+    pub(crate) membership: u64,
+}
+
+/// One module's entry with the catalog facts from the same moment.
+pub(crate) struct CatalogModuleSnapshot {
+    pub(crate) generation: u64,
+    pub(crate) complete: bool,
+    pub(crate) module: Option<CatalogModule>,
 }
 
 pub(crate) enum CatalogModule {
@@ -130,6 +169,20 @@ impl RegistryInner {
 }
 
 impl InstalledCatalog {
+    /// Whether the list holds every configured module and no other installed
+    /// one. A module that is being removed keeps its row until it has ended,
+    /// so comparing both ways also covers a removal that hasn't finished or
+    /// that failed.
+    fn complete(&self) -> bool {
+        self.configured.as_ref().is_some_and(|configured| {
+            configured.iter().eq(self
+                .installed
+                .iter()
+                .filter(|(_, module)| module.protocol == ModuleProtocol::Subc)
+                .map(|(id, _)| id))
+        })
+    }
+
     fn next_record_sequence(&mut self) -> u64 {
         self.record_sequence = self.record_sequence.saturating_add(1);
         self.record_sequence
@@ -179,6 +232,53 @@ impl Registry {
         }
     }
 
+    /// Name the modules of the configuration in force. Call it before the first
+    /// of them is added or removed: until the list matches, `catalog.list` says
+    /// that it is incomplete.
+    pub(crate) fn catalog_configured(
+        &self,
+        modules: impl IntoIterator<Item = (String, ModuleProtocol)>,
+    ) {
+        let configured: BTreeSet<_> = modules
+            .into_iter()
+            .filter_map(|(id, protocol)| (protocol == ModuleProtocol::Subc).then_some(id))
+            .collect();
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let catalog = &mut inner.installed_catalog;
+        let before = (catalog.complete(), catalog.installed.len());
+        catalog
+            .installed
+            .retain(|id, module| !module.refused || configured.contains(id));
+        catalog.configured = Some(configured);
+        if (catalog.complete(), catalog.installed.len()) != before {
+            inner.catalog_members_changed();
+        }
+    }
+
+    /// List a configured module that the daemon refuses to supervise. Without
+    /// a row, a reader would take the module for one that isn't set up here.
+    pub(crate) fn catalog_install_refused(&self, id: &str, protocol: ModuleProtocol) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let catalog = &mut inner.installed_catalog;
+        if protocol != ModuleProtocol::Subc || catalog.installed.contains_key(id) {
+            return;
+        }
+        catalog.next_token = catalog.next_token.wrapping_add(1);
+        let lifecycle = CatalogLifecycle {
+            state: ModuleState::Failed,
+            enabled: true,
+            draining_to_replace: false,
+        };
+        let mut module = Installed::new(catalog.next_token, protocol, lifecycle);
+        module.refused = true;
+        catalog.installed.insert(id.to_owned(), module);
+        inner.catalog_members_changed();
+    }
+
     pub(crate) fn catalog_install(
         &self,
         id: &str,
@@ -187,22 +287,17 @@ impl Registry {
     ) -> Result<u64, RegistryError> {
         let mut inner = self.lock_inner()?;
         let catalog = &mut inner.installed_catalog;
+        let complete = catalog.complete();
         catalog.next_token = catalog.next_token.wrapping_add(1);
         let token = catalog.next_token;
-        catalog.installed.insert(
-            id.to_string(),
-            Installed {
-                token,
-                protocol,
-                lifecycle,
-                replacing: false,
-                published_replacement: false,
-                swapping: false,
-                probe_current: false,
-            },
-        );
-        if protocol == ModuleProtocol::Subc || inner.published(id).is_some() {
-            inner.bump_catalog_generation();
+        catalog
+            .installed
+            .insert(id.to_string(), Installed::new(token, protocol, lifecycle));
+        if protocol == ModuleProtocol::Subc
+            || catalog.complete() != complete
+            || inner.published(id).is_some()
+        {
+            inner.catalog_members_changed();
         }
         Ok(token)
     }
@@ -229,7 +324,9 @@ impl Registry {
         } else if program_changed {
             installed.probe_current = false;
         }
-        if protocol_changed || program_changed {
+        if protocol_changed {
+            inner.catalog_members_changed();
+        } else if program_changed {
             inner.bump_catalog_generation();
         }
     }
@@ -246,7 +343,7 @@ impl Registry {
         if removed.is_some_and(|module| module.protocol == ModuleProtocol::Subc)
             || inner.published(id).is_some()
         {
-            inner.bump_catalog_generation();
+            inner.catalog_members_changed();
         }
     }
 
@@ -394,60 +491,79 @@ impl Registry {
         }
     }
 
-    pub(crate) fn catalog_ids(&self) -> Result<Vec<String>, RegistryError> {
+    pub(crate) fn catalog_ids(&self) -> Result<CatalogIds, RegistryError> {
         let inner = self.lock_inner()?;
-        Ok(inner
-            .modules
-            .keys()
-            .chain(inner.installed_catalog.installed.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .cloned()
-            .collect())
+        Ok(CatalogIds {
+            ids: inner
+                .modules
+                .keys()
+                .chain(inner.installed_catalog.installed.keys())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .cloned()
+                .collect(),
+            complete: inner.installed_catalog.complete(),
+            membership: inner.installed_catalog.membership,
+        })
+    }
+
+    /// Changes with every module that enters or leaves the installed catalog.
+    pub(crate) fn catalog_membership(&self) -> Result<u64, RegistryError> {
+        Ok(self.lock_inner()?.installed_catalog.membership)
     }
 
     pub(crate) fn catalog_module(&self, id: &str) -> Result<Option<CatalogModule>, RegistryError> {
-        self.catalog_module_snapshot(id).map(|(_, module)| module)
+        self.catalog_module_snapshot(id)
+            .map(|snapshot| snapshot.module)
     }
 
     pub(crate) fn catalog_module_snapshot(
         &self,
         id: &str,
-    ) -> Result<(u64, Option<CatalogModule>), RegistryError> {
+    ) -> Result<CatalogModuleSnapshot, RegistryError> {
         let inner = self.lock_inner()?;
-        let generation = inner.catalog_generation;
-        let catalog = &inner.installed_catalog;
-        let registration = inner.published(id);
+        Ok(CatalogModuleSnapshot {
+            generation: inner.catalog_generation,
+            complete: inner.installed_catalog.complete(),
+            module: inner.catalog_module(id),
+        })
+    }
+}
+
+impl RegistryInner {
+    fn catalog_members_changed(&mut self) {
+        let catalog = &mut self.installed_catalog;
+        catalog.membership = catalog.membership.wrapping_add(1);
+        self.bump_catalog_generation();
+    }
+
+    fn catalog_module(&self, id: &str) -> Option<CatalogModule> {
+        let catalog = &self.installed_catalog;
+        let registration = self.published(id);
         let installed = catalog.installed.get(id);
         if installed.is_some_and(|module| module.protocol == ModuleProtocol::None) {
-            return Ok((generation, None));
+            return None;
         }
         let state = installed.map_or(CatalogState::Running, |module| {
             module.state(registration.is_some())
         });
         if let Some(registration) = registration.filter(|_| state == CatalogState::Running) {
-            return Ok((
-                generation,
-                Some(CatalogModule::Live {
-                    registration: Box::new(registration.registration.clone()),
-                    nonce_verified: inner.nonce_verified.contains(&registration.connection_id),
-                    ready_for_binds: installed.is_none_or(Installed::ready_for_binds),
-                }),
-            ));
+            return Some(CatalogModule::Live {
+                registration: Box::new(registration.registration.clone()),
+                nonce_verified: self.nonce_verified.contains(&registration.connection_id),
+                ready_for_binds: installed.is_none_or(Installed::ready_for_binds),
+            });
         }
-        Ok((
-            generation,
-            installed.map(|installed| {
-                let declaration = match catalog.records.get(id).map(Arc::as_ref) {
-                    Some(Record::Registration { declaration, .. }) => Some(declaration),
-                    Some(Record::Probe { declaration, .. }) if installed.probe_current => {
-                        declaration.as_ref()
-                    }
-                    _ => None,
-                };
-                CatalogModule::Installed(id.to_owned(), state, declaration.cloned())
-            }),
-        ))
+        installed.map(|installed| {
+            let declaration = match catalog.records.get(id).map(Arc::as_ref) {
+                Some(Record::Registration { declaration, .. }) => Some(declaration),
+                Some(Record::Probe { declaration, .. }) if installed.probe_current => {
+                    declaration.as_ref()
+                }
+                _ => None,
+            };
+            CatalogModule::Installed(id.to_owned(), state, declaration.cloned())
+        })
     }
 }
 

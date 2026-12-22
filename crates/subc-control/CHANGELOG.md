@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.9
+
+- Add `CatalogListReply`, the whole `catalog.list` reply with the new `catalog_complete` member. For a module that isn't listed, `Some(true)` means that it isn't set up on this computer, `Some(false)` that the service is still adding or removing modules, so ask again, and `None` that the service is older and doesn't say. The type stands beside `ClientControlResponse::CatalogList`, which keeps its fields and ignores the member, so existing code compiles unchanged.
+
 ## 0.52.8
 
 - `connection.describe` can say when the daemon has not finished checking the caller's identity.

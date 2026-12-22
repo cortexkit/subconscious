@@ -169,6 +169,13 @@ pub(super) fn nutshell(texts: &Cards, level: SafetyLevel, print: &dyn Fn(&str)) 
     }
 }
 
+/// The level's own sentences for the setup stream's closing note.
+pub(super) fn nutshell_lines(texts: &Cards, level: SafetyLevel) -> Vec<String> {
+    texts.get(&level).map_or_else(Vec::new, |card| {
+        card.nutshell.iter().map(|line| inline(line)).collect()
+    })
+}
+
 pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
     if let Some(level) = status.matches {
         print(&format!("Safety level: {}", label(level)));

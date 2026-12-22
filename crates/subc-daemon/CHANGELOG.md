@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.68.31
+
+- `catalog.list` says whether the list is complete, in the new member `catalog_complete`. It is `true` when every module in the settings that speaks the service's protocol is listed, and `false` while the service starts, and while settings are read again and modules are added or removed. A program can now tell a module that isn't set up on this computer from one that isn't listed yet. When the value changes, the catalog generation rises and `catalog.watch` reports it.
+- A module that the service refuses to manage is listed with the state `failed`. Before, it was missing from the list.
+- A method that only tests still use is no longer part of the macOS build. No behavior changed.
+
 ## 0.68.30
 
 - A Return or Escape typed for another window just as "Verify it's you" appears no longer declines the request. A decline within 1.2 seconds is asked once more, inside the same time limit. Built with subc-presence 0.2.6.

@@ -68,8 +68,8 @@ so over a second, client connection. Test:
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
 | `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. |
-| `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
-| `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
+| `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error; [`catalog_complete`](#is-the-list-complete) says whether that means the module isn't set up here. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
+| `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
@@ -259,10 +259,10 @@ review on an eligible Desktop or paired device can.
 ### Catalog state
 
 Each entry carries a `state`: `running`, `starting`, `restarting`, `stopped`,
-`disabled`, or `failed` (the module used up its crash budget). Treat an unknown
-state as not running. Older daemons omit `state` and list only registered
-modules. A module running without a configuration entry remains visible while
-registered.
+`disabled`, or `failed` (the module used up its crash budget, or the daemon
+refuses to manage it). Treat an unknown state as not running. Older daemons
+omit `state` and list only registered modules. A module running without a
+configuration entry remains visible while registered.
 
 `configured_enabled` is the module's `enabled` value in the daemon's settings
 file, not its runtime enabled flag. `false` means the module is turned off in
@@ -296,6 +296,47 @@ module before, during, and after a replacement drain. They show that a
 `restarting` entry may still accept routes before cutoff, the `module_warming`
 refusal after the old registration is gone, and the opening and advancing
 `catalog.watch` pushes.
+
+#### Is the list complete?
+
+A module can be missing from the list for two reasons: it isn't set up on this
+computer, or the daemon hasn't listed it yet. The boolean `catalog_complete` in
+every `catalog.list` reply tells them apart:
+
+- `true`: every module that the daemon's current settings name is listed, and
+  none is being added or removed.
+- `false`: the list may still change. This is so while the daemon starts, until
+  it has listed the last module in its settings, also when it starts again in
+  place and takes over running modules. It is so again while the settings are
+  read again and modules are removed or added, from the first removal to the
+  last addition.
+
+If the module that you look for isn't listed:
+
+| `catalog_complete` | Meaning | What to do |
+| --- | --- | --- |
+| `true` | The module isn't set up here. | Rely on it. |
+| `false` | Not known yet. | Ask again, for example after the next `catalog.watch` push. |
+| absent | An older daemon that doesn't say. | Treat it as unknown, never as "not set up". |
+
+Always use the value with the rows of the same reply. A reply narrowed with
+`module_id` carries the value of the whole list. When the value changes, the
+catalog generation rises and `catalog.watch` pushes, so a reader that saw
+`false` learns when to look again.
+
+`true` doesn't mean that the modules run: stopped, disabled and failed modules
+are listed too. If the daemon refuses to manage a module that its settings name,
+the module is listed as `failed`, so it doesn't look as if it weren't set up. If
+reading the settings again ends with an error, the value stays `false` until the
+listed modules match the settings, usually after the next successful try. The
+value is also `false` if the daemon can't read its approved settings. Children
+configured with `protocol: "none"` aren't listed and don't count.
+
+The [`catalog-complete-v1` vectors](../vectors/catalog-complete-v1/) record the
+reply during a start, when it is complete, while a module is replaced, and
+without a Message Bus.
+
+#### Modules that are not running
 
 A module that is not running shows its last accepted manifest, retained across
 daemon restarts. The private `catalog-manifests.json` file in the daemon's data

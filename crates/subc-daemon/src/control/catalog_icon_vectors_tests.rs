@@ -1,4 +1,30 @@
+/// The bytes of a sample set recorded before replies carried
+/// `catalog_complete`. Those sets are published and keep their bytes, so check
+/// the member and leave it out.
 fn catalog_vector_bytes(body: &[u8]) -> Vec<u8> {
+    split_catalog_complete(body).0
+}
+
+/// The bytes of a sample with `catalog_complete`.
+#[cfg(unix)]
+fn catalog_complete_vector_bytes(body: &[u8]) -> Vec<u8> {
+    let (mut bytes, member) = split_catalog_complete(body);
+    assert_eq!(bytes.split_off(bytes.len() - 2), b"}\n");
+    [bytes.as_slice(), member, b"}\n"].concat()
+}
+
+fn split_catalog_complete(body: &[u8]) -> (Vec<u8>, &'static [u8]) {
+    let (rest, member) = [
+        b",\"catalog_complete\":true".as_slice(),
+        b",\"catalog_complete\":false",
+    ]
+    .into_iter()
+    .find_map(|member| Some((body.strip_suffix(b"}")?.strip_suffix(member)?, member)))
+    .expect("every reply ends with catalog_complete");
+    (linux_catalog_bytes(&[rest, b"}"].concat()), member)
+}
+
+fn linux_catalog_bytes(body: &[u8]) -> Vec<u8> {
     let mut bytes = if cfg!(target_os = "linux") {
         body.to_vec()
     } else if cfg!(target_os = "macos") {

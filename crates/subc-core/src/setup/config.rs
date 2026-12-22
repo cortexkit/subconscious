@@ -534,13 +534,7 @@ pub fn apply(change: &ConfigChange) -> Result<(), String> {
         )
     })?;
     file_modes::ensure_owned_directory(parent, 0o700)?;
-    file_modes::write_atomic(
-        &change.path,
-        change.after.as_bytes(),
-        0o600,
-        0o600,
-        "jsonc.tmp",
-    )
+    file_modes::write_atomic(&change.path, change.after.as_bytes(), 0o600, 0o600)
 }
 
 pub(super) fn apply_recorded(

@@ -494,7 +494,7 @@ fn finish(folder: &Path, record: Option<Record>) {
                 ..record
             };
             let bytes = serde_json::to_vec(&noted).map_err(|error| error.to_string())?;
-            file_modes::write_atomic(&folder.join(RECORD), &bytes, 0o600, 0o600, "json.tmp")?;
+            file_modes::write_atomic(&folder.join(RECORD), &bytes, 0o600, 0o600)?;
         }
         #[cfg(feature = "test-support")]
         super::install_journal::crash_hook("first-app-noted");

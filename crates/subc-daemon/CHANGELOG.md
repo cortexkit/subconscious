@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.34
+
+- A program that announces a restart (`daemon.shutdown_intent`) but never stops the service can no longer hold back an update for good. Repeated announcements refuse an update for at most 10 minutes in total. What an announcement means for modules and for the next stop stays the same. When an announcement no longer counts, the update also withdraws the restart that it recorded for approved settings: the new version starts with the settings that are active now, and the approved ones keep waiting for a real restart. Until now, one such announcement could refuse every update until the next restart. Suggested in issue #177.
+
 ## 0.68.33
 
 - Before settings approval is switched on, a module whose settings were refused because its settings file had a mistake now hears when the file can be read again, within about 2 seconds. Before, a module that had never received its settings stayed without them until it restarted (issue #175).

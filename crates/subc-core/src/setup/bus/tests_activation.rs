@@ -167,11 +167,20 @@ impl CommandRunner for Runner<'_> {
                 "install-plan" => {
                     let ceremony = nats.join("ceremony");
                     fs::create_dir_all(&ceremony).unwrap();
-                    fs::write(nats.join("system_account"), "system account").unwrap();
-                    let payloads = ["operator", "system_account"].map(|payload| {
+                    let account =
+                        ceremony_testing::account_id(&ceremony_testing::SYSTEM_ACCOUNT_KEY);
+                    fs::write(nats.join("system_account"), &account).unwrap();
+                    let [operator, system] = ceremony_testing::claims(&CeremonyKeys {
+                        root_pub: root,
+                        signer_pub: &args[6],
+                        sysaccount_pub: &args[8],
+                        system_account: &account,
+                    })
+                    .map(|claims| ceremony_testing::signing_input(&claims.to_string()));
+                    let payloads = [("operator", operator), ("system_account", system)].map(|(payload, input)| {
                         let path = ceremony.join(format!("{payload}.input"));
-                        fs::write(&path, payload).unwrap();
-                        json!({"payload":payload,"path":path.display().to_string(),"sha256":hex(&Sha256::digest(payload.as_bytes()))})
+                        fs::write(&path, &input).unwrap();
+                        json!({"payload":payload,"path":path.display().to_string(),"sha256":hex(&Sha256::digest(input.as_bytes()))})
                     });
                     json!({"status":"ceremony needed", "payloads":payloads}).to_string()
                 }

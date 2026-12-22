@@ -501,12 +501,16 @@ impl SupervisorHandle {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn restart_intent_active(&self) -> bool {
-        self.restart_intent
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .expires
-            .is_some_and(|expiry| expiry > subc_uptime::suspend_inclusive_now())
+    pub(crate) fn restart_announcements(&self) -> super::restart_intent::RestartAnnouncements {
+        let intent = self.restart_intent();
+        intent.for_upgrade(intent.now())
+    }
+
+    /// Ends the series of restart announcements for an upgrade that starts now.
+    /// `false`, and nothing changed, if one came after the `seen` ones.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn end_restart_announcements(&self, seen: u64) -> bool {
+        self.restart_intent().upgrade_starts(seen)
     }
     pub(crate) fn adoption_blocks(&self, module: &str) -> bool {
         self.pending_adoptions.contains(module)

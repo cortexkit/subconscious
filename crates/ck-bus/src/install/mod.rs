@@ -25,13 +25,11 @@ mod seeds;
 
 use std::{
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_lease::durable_replace;
 use nkeys::KeyPair;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -40,6 +38,7 @@ use crate::bootstrap::account_jwt::decode_claims;
 use crate::bootstrap::config::{
     check_loopback_url, NATS_URL_ENV, OPERATOR_JWT_ENV, SYSTEM_ACCOUNT_ENV,
 };
+use crate::bootstrap::replace_file::replace_file;
 use crate::credentials::nkey::{encode_public, NkeyRole};
 use conf::ServerConf;
 use payload::{Payload, PinnedKeys};
@@ -191,25 +190,8 @@ fn write_atomic_with_permissions(
     content: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> Result<(), String> {
-    let dir = path.parent().ok_or("a written path has a parent")?;
-    let name = path
-        .file_name()
-        .ok_or("a written path has a file name")?
-        .to_string_lossy();
-    let temp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&temp)?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
-        }
-        file.write_all(content)?;
-        drop(file);
-        durable_replace(&temp, path)
-    })();
-    result.map_err(|error| {
-        let _ = fs::remove_file(&temp);
-        format!("write {}: {error}", path.display())
-    })
+    replace_file(path, content, permissions)
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
@@ -633,15 +615,37 @@ mod tests {
     fn write_atomic_replaces_contents_and_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SERVER_CONF_FILE);
-        let temp = dir
-            .path()
-            .join(format!(".{SERVER_CONF_FILE}.tmp-{}", std::process::id()));
         std::fs::write(&path, b"old settings").unwrap();
 
         write_atomic(&path, b"new settings").unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"new settings");
-        assert!(!temp.exists(), "the temporary name must be removed");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [SERVER_CONF_FILE]);
+    }
+
+    /// Anyone who can write here could once guess the temporary name from the
+    /// process ID and put a link there.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_does_not_write_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SERVER_CONF_FILE);
+        let other = dir.path().join("other-file");
+        std::fs::write(&other, b"other contents").unwrap();
+        let guessed = dir
+            .path()
+            .join(format!(".{SERVER_CONF_FILE}.tmp-{}", std::process::id()));
+        std::os::unix::fs::symlink(&other, &guessed).unwrap();
+
+        write_atomic(&path, b"new settings").unwrap();
+
+        assert_eq!(std::fs::read(&other).unwrap(), b"other contents");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(std::fs::read(&path).unwrap(), b"new settings");
     }
 
     #[test]

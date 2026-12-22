@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.16
+
+- When setup prepares the message bus, it signs only if the prepared files authorize exactly the keys it read from the vault itself, and the same system account as before. It used to check only that the files matched the plan, so a replaced plan with replaced files would have been signed. Suggested in issue #177.
+- On Windows, setup writes settings and its own records through a new temporary file with a random name. A file or link that someone left at the old, fixed name is no longer used.
+- `ck doctor` warns when a running module isn't the version that CortexKit installed, for example because its program file was swapped by hand. Other modules may refuse some of its functions. The warning names the command that installs the module again, `ck setup <module>`; `ck upgrade` leaves such a file alone while its release is current. On a computer with development builds, the warning says that the build has no matching placement record.
+
 ## 0.25.15
 
 - `ck upgrade` and `ck setup` let a module finish the work it's doing before they restart it. Before, `ck upgrade` cut that work after 30 seconds, even when you had set a longer limit. When a module needs more than a few seconds, they say so once, for example "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes." The time for the new version to start is counted only after that.

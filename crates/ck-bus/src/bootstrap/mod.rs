@@ -51,6 +51,7 @@ pub mod federation_account;
 pub(crate) mod grant_changes;
 pub mod module_durables;
 pub mod plane;
+pub mod replace_file;
 pub mod store;
 pub mod upgrade_window;
 

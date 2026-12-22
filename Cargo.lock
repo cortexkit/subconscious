@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.80"
+version = "0.13.81"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.15"
+version = "0.25.16"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4341,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.33"
+version = "0.68.34"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",

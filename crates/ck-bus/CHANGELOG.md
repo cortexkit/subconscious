@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.81
+
+- Server settings, operator tokens and the records that name accounts, users and issued grants are written through a new temporary file with a random name, readable only by you from the start. A file or link left at the old, guessable name is no longer used, and a failed write leaves nothing behind. On Linux and macOS the finished files are readable only by you too, unless an existing file's permissions are kept. Suggested in issue #177.
+
 ## 0.13.80
 
 - After every start, a computer that is its own hub links to it within seconds. Until now

@@ -11,8 +11,26 @@ const FIXED_NKEY: &str = "SOABOFYXC4LROFYXC4LROFYXC4LROFYXC4LROFYXC4LROFYXC4LROF
 const SIGNER_PUB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SYSACCOUNT_PUB: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const PRIOR_ROOT: &str = "8888888888888888888888888888888888888888888888888888888888888888";
-const OPERATOR_INPUT: &[u8] = b"header.operator-claims";
-const SYSTEM_INPUT: &[u8] = b"header.system-account-claims";
+/// A key setup never read from the vault.
+const OTHER_PUB: &str = "7777777777777777777777777777777777777777777777777777777777777777";
+
+fn system_account_id() -> String {
+    ceremony_testing::account_id(&ceremony_testing::SYSTEM_ACCOUNT_KEY)
+}
+
+fn other_account_id() -> String {
+    ceremony_testing::account_key(OTHER_PUB)
+}
+
+/// The operator and system account claims ck-bus builds for `root`.
+fn planned_claims(root: &str) -> [Value; 2] {
+    ceremony_testing::claims(&CeremonyKeys {
+        root_pub: root,
+        signer_pub: SIGNER_PUB,
+        sysaccount_pub: SYSACCOUNT_PUB,
+        system_account: &system_account_id(),
+    })
+}
 
 thread_local! {
     pub(super) static USE_FIXED_ROOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -199,7 +217,11 @@ enum PlanReply {
     CheckNeedsOne,
     NoCeremony,
     Bad(BadPlan),
+    /// The files and their digests agree, but the claims were changed.
+    Forged(Forge),
 }
+
+type Forge = fn(&mut Value, &mut Value);
 
 #[derive(Clone, Copy, Debug)]
 enum BadApply {
@@ -270,14 +292,27 @@ impl Runner {
         let ceremony = nats.join("ceremony");
         fs::create_dir_all(&ceremony).unwrap();
         let path = |kind: &str| ceremony.join(format!("{kind}.input"));
-        fs::write(nats.join("system_account"), "system account ID").unwrap();
-        fs::write(path("operator"), OPERATOR_INPUT).unwrap();
+        let [mut operator, mut account] = planned_claims(flag(args, "--root-pub"));
+        if let PlanReply::Forged(forge) = plan {
+            forge(&mut operator, &mut account);
+        }
+        // ck-bus keeps an ID that is already there. Whoever changes it in both
+        // inputs also replaces the file.
+        let id_file = nats.join("system_account");
+        if account["sub"] == operator["nats"]["system_account"] {
+            fs::write(id_file, account["sub"].as_str().unwrap()).unwrap();
+        } else if !id_file.exists() {
+            fs::write(id_file, system_account_id()).unwrap();
+        }
+        let [operator, account] =
+            [operator, account].map(|claims| ceremony_testing::signing_input(&claims.to_string()));
+        fs::write(path("operator"), &operator).unwrap();
         if !matches!(bad, Some(BadPlan::MissingFile)) {
-            fs::write(path("system_account"), SYSTEM_INPUT).unwrap();
+            fs::write(path("system_account"), &account).unwrap();
         }
         let mut payloads = vec![
-            json!({"payload":"operator", "path":path("operator").display().to_string(), "sha256":hex(&Sha256::digest(OPERATOR_INPUT))}),
-            json!({"payload":"system_account", "path":path("system_account").display().to_string(), "sha256":hex(&Sha256::digest(SYSTEM_INPUT))}),
+            json!({"payload":"operator", "path":path("operator").display().to_string(), "sha256":hex(&Sha256::digest(&operator))}),
+            json!({"payload":"system_account", "path":path("system_account").display().to_string(), "sha256":hex(&Sha256::digest(&account))}),
         ];
         match bad {
             Some(BadPlan::Empty) => payloads.clear(),
@@ -304,9 +339,11 @@ impl Runner {
             assert_eq!(args.len(), 13, "install-apply must use its default ports");
             let key = SigningKey::from_bytes(&FIXED_ROOT).verifying_key();
             assert_eq!(root, hex(key.as_bytes()));
+            let [operator, account] = planned_claims(root)
+                .map(|claims| ceremony_testing::signing_input(&claims.to_string()));
             for (kind, prefix, input) in [
-                ("operator", "operator", OPERATOR_INPUT),
-                ("system_account", "sysaccount", SYSTEM_INPUT),
+                ("operator", "operator", operator.as_bytes()),
+                ("system_account", "sysaccount", account.as_bytes()),
             ] {
                 let path = flag(args, &format!("--{prefix}-input"));
                 assert_eq!(
@@ -333,7 +370,7 @@ impl Runner {
         let mut doc = json!({"status": "applied", "env": {
             "CKBUS_NATS_URL":"nats://127.0.0.1:14222",
             "CKBUS_OPERATOR_JWT":nats.join("operator.jwt").display().to_string(),
-            "CKBUS_SYSTEM_ACCOUNT":"system account ID"
+            "CKBUS_SYSTEM_ACCOUNT":system_account_id()
         }});
         match self.bad_apply {
             Some(BadApply::Exit) => return reply(1, "", "test apply refusal"),
@@ -516,7 +553,7 @@ impl Scenario {
         fs::create_dir_all(&self.nats).unwrap();
         fs::write(self.nats.join("operator.jwt"), "old public JWT").unwrap();
         fs::write(self.nats.join("server.conf"), "old config").unwrap();
-        fs::write(self.nats.join("system_account"), "system account ID").unwrap();
+        fs::write(self.nats.join("system_account"), system_account_id()).unwrap();
     }
 
     fn process_args(&self) -> Vec<Vec<String>> {
@@ -1000,6 +1037,131 @@ fn recorded_root_and_fresh_root_refuse_bad_plan_responses_without_signing() {
                 scenario.assert_pending();
             }
         }
+    }
+}
+
+/// The plan, its paths and its digests agree in every case, so only the
+/// comparison with the vault's keys can refuse.
+#[test]
+fn inputs_that_authorize_another_key_are_never_signed() {
+    let cases: [(&str, Forge); 14] = [
+        ("another operator signing key", |operator, _| {
+            operator["nats"]["signing_keys"] = json!([ceremony_testing::operator_key(OTHER_PUB)]);
+        }),
+        ("an additional operator signing key", |operator, _| {
+            let keys = operator["nats"]["signing_keys"].as_array_mut().unwrap();
+            keys.push(json!(ceremony_testing::operator_key(OTHER_PUB)));
+        }),
+        ("no operator signing key", |operator, _| {
+            operator["nats"]["signing_keys"] = json!([]);
+        }),
+        ("another account signing key", |_, account| {
+            account["nats"]["signing_keys"] = json!([ceremony_testing::account_key(OTHER_PUB)]);
+        }),
+        ("an additional account signing key", |_, account| {
+            let keys = account["nats"]["signing_keys"].as_array_mut().unwrap();
+            keys.push(json!(ceremony_testing::account_key(OTHER_PUB)));
+        }),
+        ("no account signing key", |_, account| {
+            account["nats"]
+                .as_object_mut()
+                .unwrap()
+                .remove("signing_keys");
+        }),
+        ("another operator subject", |operator, _| {
+            operator["sub"] = json!(ceremony_testing::operator_key(OTHER_PUB));
+        }),
+        ("another operator issuer", |operator, _| {
+            operator["iss"] = json!(ceremony_testing::operator_key(OTHER_PUB));
+        }),
+        ("another account issuer", |_, account| {
+            account["iss"] = json!(ceremony_testing::operator_key(OTHER_PUB));
+        }),
+        ("another account subject", |_, account| {
+            account["sub"] = json!(other_account_id());
+        }),
+        ("another system account in the operator", |operator, _| {
+            operator["nats"]["system_account"] = json!(other_account_id());
+        }),
+        ("an account ID that is no key", |operator, account| {
+            operator["nats"]["system_account"] = json!("ASYS");
+            account["sub"] = json!("ASYS");
+        }),
+        ("a member that can hold users' keys", |_, account| {
+            account["nats"]["authorization"] = json!({"auth_users": ["U"]});
+        }),
+        (
+            "a member the server also reads as signing keys",
+            |_, account| {
+                account["nats"]["Signing_Keys"] = json!([ceremony_testing::account_key(OTHER_PUB)]);
+            },
+        ),
+    ];
+    for (name, forge) in cases {
+        for rotation in [false, true] {
+            let mut scenario = Scenario::new();
+            if rotation {
+                scenario.applied(false);
+                scenario.runner.plans.push_back(PlanReply::CheckNeedsOne);
+            }
+            scenario.runner.plans.push_back(PlanReply::Forged(forge));
+            assert_eq!(scenario.run().unwrap_err(), UNEXPECTED_PLAN, "{name}");
+            assert_eq!(take_ceremony_signature_count(), 0, "{name}");
+            assert_eq!(scenario.verbs().last().unwrap(), "install-plan", "{name}");
+            scenario.assert_pending();
+        }
+    }
+}
+
+/// A new system account would lose the old one's data, so a rotation keeps the
+/// ID. Here the ID file and both inputs agree on a new one.
+#[test]
+fn a_rotation_refuses_a_new_system_account() {
+    fn forge(operator: &mut Value, account: &mut Value) {
+        operator["nats"]["system_account"] = json!(other_account_id());
+        account["sub"] = json!(other_account_id());
+    }
+    let mut scenario = Scenario::new();
+    scenario.applied(false);
+    scenario
+        .runner
+        .plans
+        .extend([PlanReply::CheckNeedsOne, PlanReply::Forged(forge)]);
+    assert_eq!(scenario.run().unwrap_err(), UNEXPECTED_PLAN);
+    assert_eq!(take_ceremony_signature_count(), 0);
+}
+
+#[test]
+fn a_repeated_member_in_an_input_is_refused() {
+    let root = PRIOR_ROOT;
+    let account_id = system_account_id();
+    let keys = CeremonyKeys {
+        root_pub: root,
+        signer_pub: SIGNER_PUB,
+        sysaccount_pub: SYSACCOUNT_PUB,
+        system_account: &account_id,
+    };
+    let [operator, account] = planned_claims(root).map(|claims| claims.to_string());
+    let matches = |operator: &str| {
+        ceremony_inputs_match(
+            &keys,
+            ceremony_testing::signing_input(operator).as_bytes(),
+            ceremony_testing::signing_input(&account).as_bytes(),
+        )
+    };
+    assert!(matches(&operator));
+    let other = ceremony_testing::operator_key(OTHER_PUB);
+    for repeated in [
+        operator.replacen(
+            "\"nats\":{",
+            &format!("\"nats\":{{\"signing_keys\":[\"{other}\"],"),
+            1,
+        ),
+        operator.replacen('{', &format!("{{\"sub\":\"{other}\","), 1),
+        format!("{operator}{operator}"),
+    ] {
+        assert_ne!(repeated, operator);
+        assert!(!matches(&repeated), "{repeated}");
     }
 }
 

@@ -425,7 +425,7 @@ impl Inventory {
             .ok_or_else(|| format!("inventory {} has no parent directory", self.path.display()))?;
         file_modes::ensure_owned_directory(parent, 0o700)?;
         let serialized = self.serialized();
-        file_modes::write_atomic(&self.path, serialized.as_bytes(), 0o644, 0o644, "json.tmp")?;
+        file_modes::write_atomic(&self.path, serialized.as_bytes(), 0o644, 0o644)?;
         self.changed = false;
         Ok(())
     }

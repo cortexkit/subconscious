@@ -104,6 +104,54 @@ fn config_daemon_restart_intent_warms_up_once_and_readiness_activates_it() {
     }
 }
 
+/// An upgrade withdraws the announced restart it saw. The generation keeps
+/// waiting, and the next announcement names it again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn config_daemon_restart_withdrawal_keeps_the_generation_waiting() {
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        approve(&mut store, CommitKind::Stamp, "1", false);
+        approve(&mut store, CommitKind::Approved, "2", true);
+        store.assign_daemon_restart().unwrap();
+        let seen = store.body().unwrap().daemon.restart;
+        assert!(store.withdraw_daemon_restart(seen).unwrap());
+        drop(store);
+        let mut upgraded = rig.open(sealed);
+        assert_eq!(upgraded.select_boot_generation().unwrap(), 1);
+        assert_eq!(upgraded.body().unwrap().daemon.awaiting_restart, Some(2));
+        assert_eq!(upgraded.assign_daemon_restart().unwrap(), Some(2));
+        drop(upgraded);
+        assert_eq!(rig.open(sealed).select_boot_generation().unwrap(), 2);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn config_daemon_restart_withdrawal_leaves_any_other_record() {
+    let rig = Rig::new();
+    let mut store = rig.open(false);
+    approve(&mut store, CommitKind::Stamp, "1", false);
+    approve(&mut store, CommitKind::Approved, "2", true);
+    store.assign_daemon_restart().unwrap();
+    let older = store.body().unwrap().daemon.restart;
+    approve(&mut store, CommitKind::Approved, "3", false);
+    store.assign_daemon_restart().unwrap();
+    let newer = store.body().unwrap().daemon.restart;
+    assert_ne!(older, newer);
+    for seen in [None, older] {
+        assert!(!store.withdraw_daemon_restart(seen).unwrap());
+        assert_eq!(store.body().unwrap().daemon.restart, newer);
+    }
+    // A start already attempted this one, so it isn't an open announcement.
+    store.select_boot_generation().unwrap();
+    let attempted = store.body().unwrap().daemon.restart;
+    assert!(attempted.unwrap().attempted);
+    assert!(!store.withdraw_daemon_restart(attempted).unwrap());
+    assert_eq!(store.body().unwrap().daemon.restart, attempted);
+}
+
 #[test]
 fn config_daemon_restart_boot_without_readiness_fails_and_falls_back() {
     let rig = Rig::new();

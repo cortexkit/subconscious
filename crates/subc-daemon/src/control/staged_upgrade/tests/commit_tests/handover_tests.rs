@@ -1,3 +1,5 @@
+mod announcement_tests;
+
 use super::*;
 use crate::{
     control::{
@@ -54,6 +56,13 @@ struct Service {
 
 impl Service {
     async fn new(fail_before_receipt: bool) -> Self {
+        Self::with_control(fail_before_receipt, |_| control()).await
+    }
+
+    async fn with_control(
+        fail_before_receipt: bool,
+        control: impl FnOnce(&std::path::Path) -> ControlHandler,
+    ) -> Self {
         let root = ScratchDir::new("staged-commit");
         let startup = root.path().join("executable");
         let candidate = root.path().join("candidate");
@@ -73,7 +82,7 @@ impl Service {
         )
         .await
         .with_fixture_probe(root.path().join("unexpected-exec"));
-        let mut handler = control();
+        let mut handler = control(root.path());
         let supervisor = Supervisor::new(handler.registry.clone(), Default::default())
             .with_handle(handler.supervisor.clone());
         let run = crate::run_dir_lock::RunDirLock::acquire(&root.path().join("live-children.json"))

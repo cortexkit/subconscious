@@ -116,6 +116,7 @@ use actor::SupervisorCommand;
 pub(crate) mod handover;
 pub(crate) mod live_upgrade;
 mod restart;
+pub(crate) mod restart_intent;
 mod update_hold;
 use restart::finish_reload_child;
 use restart::reload_child;
@@ -954,7 +955,7 @@ pub struct SupervisorHandle {
     plain_identity_policy_pause: Arc<Mutex<Option<(String, IdentitySamplePause)>>>,
     host_health: HostHealth,
     observed_health: Arc<observed_health::Observations>,
-    restart_intent: Arc<Mutex<DaemonRestartIntent>>,
+    restart_intent: Arc<Mutex<restart_intent::DaemonRestartIntent>>,
     activity: Arc<Mutex<Option<crate::activity::ActivityLedger>>>,
     activity_images: Arc<Mutex<HashMap<String, activity::ActivityImage>>>,
     modules: Arc<Mutex<HashMap<String, SupervisedModule>>>,
@@ -1024,21 +1025,6 @@ pub struct SupervisorHandle {
     operation_lock: Arc<AsyncMutex<()>>,
 }
 
-#[derive(Debug)]
-struct DaemonRestartIntent {
-    expires: Option<Duration>,
-    window: Duration,
-}
-
-impl Default for DaemonRestartIntent {
-    fn default() -> Self {
-        Self {
-            expires: None,
-            window: Duration::from_secs(120),
-        }
-    }
-}
-
 impl SupervisorHandle {
     pub(crate) fn module_is_gated(&self, module: &str) -> bool {
         let runtime = {
@@ -1054,31 +1040,34 @@ impl SupervisorHandle {
         })
     }
     pub(crate) fn announce_daemon_restart(&self) -> u64 {
-        let mut intent = self
-            .restart_intent
+        let mut intent = self.restart_intent();
+        let now = intent.now();
+        let window = intent.announce(now);
+        unix_ms_now().saturating_add(window.as_millis() as u64)
+    }
+
+    fn restart_intent(&self) -> std::sync::MutexGuard<'_, restart_intent::DaemonRestartIntent> {
+        self.restart_intent
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        intent.expires = Some(subc_uptime::suspend_inclusive_now() + intent.window);
-        unix_ms_now().saturating_add(intent.window.as_millis() as u64)
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     #[cfg(feature = "test-support")]
     pub(crate) fn set_shutdown_intent_window(&self, window: Duration) {
-        self.restart_intent
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .window = window;
+        self.restart_intent().set_window(window);
+    }
+
+    /// Move the clock of the restart announcement forward.
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn skip_restart_announcement_time_for_test(&self, by: Duration) {
+        self.restart_intent().skip(by);
     }
 
     #[cfg(unix)]
     fn take_daemon_shutdown_reason(&self) -> RouteCloseReason {
-        let expiry = self
-            .restart_intent
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .expires
-            .take();
-        if expiry.is_some_and(|expiry| subc_uptime::suspend_inclusive_now() < expiry) {
+        let mut intent = self.restart_intent();
+        let now = intent.now();
+        if intent.take(now) {
             RouteCloseReason::Restart
         } else {
             RouteCloseReason::Disable

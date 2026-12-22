@@ -1424,12 +1424,10 @@ async fn follow_devices(
     }
 }
 
-/// Writes a text file through a sibling `*.tmp`, so a reader never sees half of it.
+/// Replaces a text file as a whole, so a reader never sees half of it.
 fn write_text(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)
-        .and_then(|()| cortexkit_lease::durable_replace(&tmp, path))
-        .map_err(|error: io::Error| format!("{}: {error}", path.display()))
+    crate::bootstrap::replace_file::replace_file(path, text.as_bytes(), None)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// For tests: the issue records as `{fingerprint: (box, nkey)}`.

@@ -1,6 +1,6 @@
 //! The local store for account, user and federation state.
 //!
-//! Every write replaces a sibling `*.tmp` and flushes both the new file and its directory
+//! Every write replaces the file through a new sibling and flushes both the new file and its directory
 //! before returning, so a completed save survives a sudden power loss. Bootstrap does not
 //! rewrite damaged account or user records: `account.json` fails closed, and a damaged
 //! `own_users.json` is left untouched and named.
@@ -14,9 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cortexkit_lease::durable_replace;
 use serde_json::{json, Value};
 use subc_protocol::MachineId;
+
+use crate::bootstrap::replace_file::{remove_leftovers, replace_file};
 
 pub const ACCOUNT_FILE: &str = "account.json";
 pub const OWN_USERS_FILE: &str = "own_users.json";
@@ -97,7 +98,7 @@ impl Store {
             LAST_LINKED_HUB_FILE,
             LEAF_CONNECTION_FILE,
         ] {
-            let _ = fs::remove_file(self.root.join(format!("{name}.tmp")));
+            remove_leftovers(&self.root.join(name));
         }
     }
 
@@ -314,11 +315,6 @@ pub(crate) fn write_atomic(path: &Path, value: &Value) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("store file has no parent directory"))?;
     fs::create_dir_all(dir)?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("store file has no name"))?;
-    let tmp = dir.join(format!("{}.tmp", file_name.to_string_lossy()));
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    fs::write(&tmp, bytes)?;
-    durable_replace(&tmp, path)
+    replace_file(path, &bytes, None)
 }

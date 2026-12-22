@@ -243,6 +243,30 @@ impl RuntimeOwner {
         Ok(state.store.assign_daemon_restart()?)
     }
 
+    /// An upgrade starts: remove the announced restart it saw, so the new image
+    /// boots the active generation. `false` if there is another record now.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn withdraw_daemon_restart(
+        &self,
+        seen: Option<crate::config_store::RestartIntent>,
+    ) -> Result<bool> {
+        let mut state = self.lock()?;
+        if seen.is_none() {
+            let (_, body) = state.store.loaded_admission_state();
+            return Ok(body.daemon.restart.is_none());
+        }
+        Self::check_authority(&mut state, false)?;
+        Ok(state.store.withdraw_daemon_restart(seen)?)
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn recorded_daemon_restart_for_test(
+        &self,
+    ) -> Option<crate::config_store::RestartIntent> {
+        let state = self.lock().unwrap();
+        state.store.loaded_admission_state().1.daemon.restart
+    }
+
     pub(crate) fn approved_daemon_configuration(&self) -> Result<Option<DaemonConfig>> {
         let mut state = self.lock()?;
         Self::check_authority(&mut state, false)?;

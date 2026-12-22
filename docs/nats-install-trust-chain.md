@@ -119,6 +119,14 @@ the root, the operator signer and the system account signing key.
 The plan must return two JWT signing inputs (`<b64url header>.<b64url claims>`
 as ASCII bytes): one for the operator and one for the system account. Setup
 checks both file paths and SHA-256 digests before it signs either input.
+A replaced plan with replaced files would pass those checks. So setup also
+decodes both inputs and compares every key in them with the ones it knows: the
+new root as issuer of both and as subject of the operator, the vault's operator
+signer and system account signing key as the only `signing_keys`, and the system
+account ID in `<nats dir>/system_account`. On a rotation that ID must be the one
+from before the plan. A missing, additional or different key, or a claim setup
+doesn't know, is refused and nothing is signed. A new claim in `install-plan`
+therefore needs a matching change in setup.
 Signing is automatic, with no separate approval step or vault signing call.
 Setup drops the root's private half and passes the two signatures (unpadded
 base64url) to `ck-bus install-apply`, which verifies them before writing the

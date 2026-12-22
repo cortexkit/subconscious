@@ -254,7 +254,7 @@ impl Drop for Held {
 pub(crate) fn write_holder(holder: &Path, text: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
-        super::file_modes::write_atomic(holder, text.as_bytes(), 0o600, 0o600, "holder.tmp")
+        super::file_modes::write_atomic(holder, text.as_bytes(), 0o600, 0o600)
     }
     #[cfg(not(unix))]
     {

@@ -1270,13 +1270,7 @@ fn write_definition(
         #[cfg(unix)]
         {
             file_modes::ensure_owned_directory(parent, 0o755)?;
-            file_modes::write_atomic(
-                &paths.definition,
-                desired.as_bytes(),
-                0o644,
-                0o644,
-                "plist.tmp",
-            )?;
+            file_modes::write_atomic(&paths.definition, desired.as_bytes(), 0o644, 0o644)?;
         }
         #[cfg(not(unix))]
         {

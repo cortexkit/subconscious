@@ -446,7 +446,6 @@ pub(super) fn write_atomic(
     bytes: &[u8],
     default_mode: u32,
     mode_ceiling: u32,
-    non_unix_temp_extension: &str,
 ) -> Result<(), String> {
     let parent = path
         .parent()
@@ -455,7 +454,6 @@ pub(super) fn write_atomic(
 
     #[cfg(unix)]
     {
-        let _ = non_unix_temp_extension;
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let mode = match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_file() => {
@@ -510,17 +508,17 @@ pub(super) fn write_atomic(
     }
     #[cfg(not(unix))]
     {
-        let _ = (default_mode, mode_ceiling);
-        let temporary = path.with_extension(non_unix_temp_extension);
-        fs::write(&temporary, bytes)
-            .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-        fs::rename(&temporary, path).map_err(|error| {
+        let _ = mode_ceiling;
+        let mut temporary = SyncedTemporary::write(path, bytes, default_mode)?;
+        fs::rename(&temporary.path, path).map_err(|error| {
             format!(
                 "could not replace {} with {}: {error}",
                 path.display(),
-                temporary.display()
+                temporary.path.display()
             )
-        })
+        })?;
+        temporary.cleanup = false;
+        Ok(())
     }
 }
 
@@ -802,6 +800,49 @@ mod create_only_tests {
             .collect();
         names.sort();
         assert_eq!(names, expected);
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod write_atomic_tests {
+    use super::*;
+    use cortexkit_test_support::ScratchDir;
+
+    fn names(path: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// On Windows the settings once went through `settings.jsonc.tmp` or
+    /// `settings.tmp`, whatever was there.
+    #[test]
+    fn a_file_at_a_guessable_temporary_name_stays_untouched() {
+        let root = ScratchDir::new("write-atomic-leftover");
+        let path = root.join("settings.jsonc");
+        fs::write(&path, b"old").unwrap();
+        let planted = [root.join("settings.jsonc.tmp"), root.join("settings.tmp")];
+        for planted in &planted {
+            fs::write(planted, b"not ours").unwrap();
+        }
+        write_atomic(&path, b"new", 0o600, 0o600).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        for planted in &planted {
+            assert_eq!(fs::read(planted).unwrap(), b"not ours");
+        }
+        assert_eq!(names(root.path()).len(), 3);
+    }
+
+    #[test]
+    fn a_failed_replacement_leaves_no_temporary_file() {
+        let root = ScratchDir::new("write-atomic-failure");
+        let path = root.join("settings.jsonc");
+        fs::create_dir_all(path.join("entry")).unwrap();
+        write_atomic(&path, b"new", 0o600, 0o600).unwrap_err();
+        assert_eq!(names(root.path()), ["settings.jsonc"]);
     }
 }
 

@@ -2126,6 +2126,20 @@ clock that keeps counting while the computer sleeps, and each accepted
 announcement replaces the previous one. It does not
 stop the daemon itself.
 
+While an announcement counts, the daemon refuses an upgrade with
+`upgrade_busy` and `detail.reason: "shutdown"`. Repeated announcements do so
+for at most 10 minutes, counted from the first one of an unbroken series. A
+series ends when its 120 seconds run out without a new announcement, or when an
+upgrade or a shutdown starts. An announcement past this limit still marks a stop
+within its 120 seconds as a restart.
+
+If approved settings wait for a restart, an announcement also records that the
+next start may use them. An upgrade that starts after the announcement stopped
+counting withdraws this record before it stops anything. The new image then
+starts with the active settings, and the approved ones keep waiting for a
+restart. If the record changed or can't be removed, the upgrade is refused with
+the same `upgrade_busy` reason.
+
 ### Paired device presence
 
 For `operator.confirm` on a route stamped `reserved:callosum`, the daemon

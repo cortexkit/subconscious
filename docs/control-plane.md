@@ -959,7 +959,10 @@ to report the result.
 
 The daemon puts the preset name in `plan.changeset.apply_plan.level_plan`,
 which enters the plan digest and is retained in history for a committed plan.
-It is not the current level. Clients cannot supply `level_plan` in a request.
+It is not the current level: `apply_plan.level_before` says which one was in
+force when the plan was made (`{"matches": "careful", "nearest": null}`, or
+`matches: null` and the closest one when settings were changed by hand).
+Clients cannot supply `level_plan` in a request.
 A new `config.plan` with the same edits is an ordinary plan and gets no
 level-plan approval exemption. An unknown digest fails with `plan_unknown`
 without a prompt.
@@ -1053,7 +1056,37 @@ and `project-plan-edit-project-remove.json`).
   `vectors/config-settings-v1/`. That view is never stored, so nothing can be
   applied from it.
 
-Other `apply_plan` members are the daemon's own records and can change.
+`subc_config::plan_member` classifies every top-level member of `apply_plan`
+into one of three groups (`PlanMember`). A client that reviews a plan must
+treat its top-level members according to this table:
+
+| `apply_plan` member | Group | What a client must do |
+| --- | --- | --- |
+| `previous` | `Bookkeeping` | Nothing a person needs to see: the daemon's snapshot of the previous approved inputs. A card need not show it. |
+| `snapshot` | `Bookkeeping` | Nothing a person needs to see: the daemon's snapshot of the candidate inputs. A card need not show it. |
+| `reviewed_programs` | `Bookkeeping` | Daemon record of which program build's review this plan records. A card need not show it. |
+| `edit_plan` | `Bookkeeping` | Daemon write-back intents (expected file state and candidate digest) bound to the digest; the changes a person reviews are in `fields`. A card need not show it. |
+| `tuple_targets` | `Bookkeeping` | Daemon binding of the approved `(module, project)` tuples, also named in `affected_projects`. A card need not show it. |
+| `project_approval_digests` | `Bookkeeping` | Daemon binding of each reviewed project tuple's digest. A card need not show it. |
+| `fleet_records` | `Bookkeeping` | Daemon binding of held fleet records that apply rechecks. A card need not show it. |
+| `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
+| `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
+| `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches settings approval on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
+| `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
+| `module_transitions` | `Shown` | Show how each module activates (restart, next start or live), or offer only declining. |
+| `review` | `Shown` | `Shown` as a whole: show it, or offer only declining. Its own members belong to the reviewer and are not classified separately here. |
+| `rollback_programs` | `Shown` | Show programs on disk that differ from the rollback target, or offer only declining. |
+| `project_file_approvals` | `Shown` | Show the workspace or project files the plan approves, or offer only declining. When every project overrides a workspace setting, `fields` has no row, so this member is the only thing that says what is approved. |
+| `level_plan` | `Shown` | Show the safety level the plan applies, or offer only declining. |
+| `replaces_invalid_layer` | `Shown` | Show that the plan replaces an unreadable settings layer of `module_id`, or offer only declining. `file_error` is always a plain sentence for a person, never a piece of the broken settings file. |
+| `edit_refusals` | `Refusal` | Never offer approval: the plan has refused edits and `config.apply` refuses it. |
+| `project_refusals` | `Refusal` | Never offer approval: the edits were refused before review, the view is never stored, and `config.apply` cannot apply it. |
+| `stamp_refusals` | `Refusal` | Never offer approval: daemon settings failed capture for a stamp and `config.apply` refuses it. |
+| `rollback_refusals` | `Refusal` | Never offer approval: the rollback target holds unreadable daemon settings and `config.apply` refuses it. |
+
+The rule for unknown names is strict: if a plan has any other top-level
+`apply_plan` member (`plan_member` returns `None`), a card must offer only
+declining, never approval.
 
 **Root I/O and refusals.** Registry-root work uses four dedicated workers and
 a FIFO queue of 16 jobs. Each root has at most one outstanding job. A single

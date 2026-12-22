@@ -847,6 +847,7 @@ impl CapturePlan {
     ) -> Result<ConfigPlanView> {
         let mut changeset = subc_config::Changeset::new();
         changeset.apply_plan = serde_json::json!({"project_refusals": self.refusals});
+        super::debug_assert_classified_apply_plan(&changeset.apply_plan);
         let mut view = ConfigPlanView::new(Plan::new(
             revision,
             generation,

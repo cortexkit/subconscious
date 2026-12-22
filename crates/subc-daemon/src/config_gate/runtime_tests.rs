@@ -17,6 +17,8 @@ mod edit_plans;
 mod fleet_runtime;
 #[path = "key_access_tests.rs"]
 mod key_access;
+#[path = "plan_member_tests.rs"]
+mod plan_member;
 #[path = "plan_rows_tests.rs"]
 mod plan_rows;
 #[path = "policy_root_tests.rs"]

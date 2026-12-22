@@ -1,5 +1,6 @@
 //! Derive level matches and edits from the same admitted user-scope tuples.
 
+use super::edits::LevelPlan;
 use super::*;
 use crate::config_gate::capture::CapturedFile;
 use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
@@ -76,6 +77,12 @@ impl RuntimeOwner {
         system: &str,
     ) -> Result<Vec<PreparedPlan>> {
         let snapshot = self.level_snapshot(system, LevelPurpose::Plan)?;
+        let (matched, nearest, _) = summarize(&snapshot.entries);
+        let plan = LevelPlan {
+            level,
+            matched,
+            nearest,
+        };
         let mut groups = Vec::<LevelEdits>::new();
         for entry in snapshot.entries {
             let Some(choice) = entry.levels.get(level) else {
@@ -133,7 +140,7 @@ impl RuntimeOwner {
                     group.edits,
                     touched,
                     None,
-                    Some(level),
+                    Some(plan),
                     group.refusals,
                 )
             })

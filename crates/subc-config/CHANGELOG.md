@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14
+
+- Add `plan_member` and `PlanMember` (`Bookkeeping`, `Shown`, `Refusal`), so that an approval card can tell what to do with each top-level member of `plan.changeset.apply_plan`. An unknown name returns `None`, and a card then offers only declining. `review` as a whole is `Shown`.
+
 ## 0.2.13
 
 - A `schedule` setting that holds only white space now reads as off, like `""`, matching how white space around a cron expression is already allowed. A number too large for a 32-bit unsigned integer (for example the step in `*/4294967296`) is now refused as `value_invalid` ("has a number too large to use") instead of being read as the largest such number, so every value accepted here parses the same way in a module's scheduler.

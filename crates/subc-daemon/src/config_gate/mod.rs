@@ -828,8 +828,12 @@ impl ConfigGate {
                 // settings clients read the keyed rows from view.refusals.
                 changeset.apply_plan["edit_refusals"] = serde_json::json!(edit.refusals);
             }
-            if let Some(level) = edit.level_plan {
-                changeset.apply_plan["level_plan"] = serde_json::json!(level);
+            if let Some(plan) = edit.level_plan {
+                changeset.apply_plan["level_plan"] = serde_json::json!(plan.level);
+                changeset.apply_plan["level_before"] = serde_json::json!({
+                    "matches": plan.matched,
+                    "nearest": plan.nearest,
+                });
             }
             if !edit.fleet_records.is_empty() {
                 // Bound to the digest; apply refuses when one of them changed.
@@ -875,6 +879,7 @@ impl ConfigGate {
         );
         plan.active_generations = active;
         targets::checked(&plan)?;
+        debug_assert_classified_apply_plan(&plan.changeset.apply_plan);
         let mut view = ConfigPlanView::new(plan).map_err(GateError::invalid)?;
         view.unstamped = status.state == StoreState::Unstamped;
         if let Some(edit) = &edits {
@@ -1192,6 +1197,7 @@ impl ConfigGate {
             entry.generation.changeset.apply_plan[crate::policy_root::ledger::CHECKPOINT_FIELD] =
                 serde_json::to_value(checkpoint).map_err(GateError::invalid)?;
         }
+        debug_assert_classified_apply_plan(&entry.generation.changeset.apply_plan);
         let result = if plan.recovery {
             store.recovery_exit(entry, snapshot, now_ms)
         } else {
@@ -1244,6 +1250,18 @@ fn add_settings_file_witness(inputs: &mut subc_config::InputVector, witness: Opt
             },
         );
     }
+}
+
+// Debug builds fail when a plan or stored generation has a top-level `apply_plan`
+// member that `subc_config::plan_member` does not classify, so adding a member
+// requires deciding what an approval card must do with it. Empty in release builds.
+pub(crate) fn debug_assert_classified_apply_plan(apply_plan: &Value) {
+    debug_assert!(
+        apply_plan.as_object().is_none_or(|members| members
+            .keys()
+            .all(|name| subc_config::plan_member(name).is_some())),
+        "unclassified top-level apply_plan member in {apply_plan}"
+    );
 }
 #[cfg(test)]
 mod tests;

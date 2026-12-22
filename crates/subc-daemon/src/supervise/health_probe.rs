@@ -1,9 +1,12 @@
 use super::*;
+use std::{future::Future, pin::Pin};
 
 const DEFAULT_HEALTH_CADENCE: Duration = Duration::from_secs(30);
 const DEFAULT_HEALTH_DEADLINE: Duration = Duration::from_secs(5);
 const DEFAULT_HEALTH_FAILURE_THRESHOLD: u32 = 3;
 const MAX_HEALTH_METRICS_BYTES: usize = 16 * 1024;
+const READINESS_DELAYS_MS: [u64; 5] = [300, 1_000, 3_000, 8_000, 15_000];
+const READINESS_DEADLINE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthAction {
@@ -156,7 +159,7 @@ impl SupervisedModule {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct HealthProbeRuntime {
     spawn_generation: Option<u64>,
     configured_health: Option<HealthConfig>,
@@ -164,6 +167,8 @@ pub(super) struct HealthProbeRuntime {
     pub(super) advertised: bool,
     pub(super) next_probe_at: Option<Instant>,
     probe_index: u64,
+    readiness_times: VecDeque<Instant>,
+    readiness_rpc: Option<ReadinessRpc>,
 }
 
 pub(super) fn running_protocol(spec: &ModuleSpec, snapshot: &SharedSnapshot) -> ModuleProtocol {
@@ -180,6 +185,7 @@ impl HealthProbeRuntime {
         runtime: &SupervisorRuntimeConfig,
         registry: &Registry,
         snapshot: &SharedSnapshot,
+        swap_ready_connection: Option<ConnectionId>,
     ) {
         let generation = lock_snapshot(snapshot)
             .ok()
@@ -196,13 +202,14 @@ impl HealthProbeRuntime {
         if self.configured_health.as_ref() != Some(&runtime.health) {
             self.configured_health = Some(runtime.health.clone());
             self.next_probe_at = None;
-            self.registered_connection = None;
             self.probe_index = 0;
+            self.end_readiness();
         }
         // A non-wire process never registers. Only an explicitly configured
         // HTTP endpoint can arm its health probe; an absent HELLO is not a
         // health failure for that kind of process.
         if running_protocol(spec, snapshot) == ModuleProtocol::None {
+            self.end_readiness();
             self.registered_connection = None;
             self.advertised = runtime.health.http.is_some();
             if !self.advertised {
@@ -229,6 +236,7 @@ impl HealthProbeRuntime {
                 warn!(module_id = %spec.module_id, error = %err, "health prober could not read registry");
                 self.advertised = false;
                 self.next_probe_at = None;
+                self.end_readiness();
                 return;
             }
         };
@@ -237,6 +245,7 @@ impl HealthProbeRuntime {
             self.registered_connection = None;
             self.advertised = false;
             self.next_probe_at = None;
+            self.end_readiness();
             return;
         };
 
@@ -248,6 +257,7 @@ impl HealthProbeRuntime {
             self.registered_connection = Some(registration.connection_id);
             self.advertised = false;
             self.next_probe_at = None;
+            self.end_readiness();
             let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
                 if state.health.status != SupervisorHealthStatus::Unknown
                     || state.health.consecutive_failures != 0
@@ -273,9 +283,17 @@ impl HealthProbeRuntime {
         self.advertised = true;
         if reregistered || self.next_probe_at.is_none() {
             self.probe_index = 0;
-            self.next_probe_at = Some(
-                Instant::now() + jittered_health_delay(&spec.module_id, 0, runtime.health.cadence),
-            );
+            let now = Instant::now();
+            let normal = now + jittered_health_delay(&spec.module_id, 0, runtime.health.cadence);
+            self.next_probe_at = Some(normal);
+            self.end_readiness();
+            if reregistered && swap_ready_connection != Some(registration.connection_id) {
+                self.readiness_times.extend(
+                    readiness_delays(&spec.module_id)
+                        .map(|delay| now + delay)
+                        .take_while(|early| *early < normal),
+                );
+            }
             let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
                 state.health.status = SupervisorHealthStatus::Unknown;
                 state.last_probe_evidence = None;
@@ -291,7 +309,72 @@ impl HealthProbeRuntime {
         if !self.advertised {
             return None;
         }
-        self.next_probe_at
+        self.next_readiness_at().or(self.next_probe_at)
+    }
+
+    pub(super) fn next_readiness_at(&self) -> Option<Instant> {
+        if self.readiness_rpc.is_some() {
+            return None;
+        }
+        self.readiness_times.front().copied()
+    }
+
+    pub(super) fn start_due_readiness(
+        &mut self,
+        module: &str,
+        runtime: &SupervisorRuntimeConfig,
+        registry: &Arc<Registry>,
+    ) {
+        let now = Instant::now();
+        if self.next_readiness_at().is_none_or(|at| at > now) {
+            return;
+        }
+        // A busy actor can miss several timers. Send one request, not a burst
+        // of all the requests it would have sent while it was busy.
+        while self.readiness_times.front().is_some_and(|at| *at <= now) {
+            self.readiness_times.pop_front();
+        }
+        let (Some(connection), Some(forwarding), Some(normal)) = (
+            self.registered_connection,
+            runtime.forwarding.as_ref(),
+            self.next_probe_at,
+        ) else {
+            return;
+        };
+        if runtime.child_roster.is_closed() || normal <= now {
+            return;
+        }
+        // Leave the next attempt and the normal cadence free to run on time.
+        let deadline = self
+            .readiness_times
+            .front()
+            .copied()
+            .unwrap_or(normal)
+            .min(now + READINESS_DEADLINE.min(runtime.health.deadline));
+        self.readiness_rpc = Some(Box::pin(probe_readiness(
+            module.to_owned(),
+            connection,
+            Arc::clone(forwarding),
+            Arc::clone(registry),
+            runtime.config_delivery.clone(),
+            deadline,
+        )));
+    }
+
+    pub(super) async fn wait_readiness(&mut self) -> Option<ReadinessAnswer> {
+        match self.readiness_rpc.as_mut() {
+            Some(rpc) => rpc.await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn cancel_readiness_rpc(&mut self) {
+        self.readiness_rpc = None;
+    }
+
+    pub(super) fn end_readiness(&mut self) {
+        self.cancel_readiness_rpc();
+        self.readiness_times.clear();
     }
 
     pub(super) fn due(&self) -> bool {
@@ -307,6 +390,15 @@ impl HealthProbeRuntime {
             Instant::now() + jittered_health_delay(&spec.module_id, self.probe_index, cadence),
         );
     }
+}
+
+pub(super) fn readiness_delays(module: &str) -> impl Iterator<Item = Duration> {
+    // Keep fast modules well below a second without asking the entire fleet
+    // on one tick. The same module gets the same offset after a restart.
+    let offset_ms = health_jitter_hash(module, 0) % 100;
+    READINESS_DELAYS_MS
+        .into_iter()
+        .map(move |delay_ms| Duration::from_millis(delay_ms + offset_ms))
 }
 
 /// Evidence is separate from diagnostic prose so host starvation can hold only
@@ -430,7 +522,7 @@ pub(super) async fn run_health_probe_cycle(
                 report,
                 now_ms,
                 delivery_probe,
-                probed,
+                HealthReportSource::Normal(probed),
             )
             .await;
         }
@@ -453,6 +545,128 @@ pub(super) async fn run_health_probe_cycle(
             )
             .await;
         }
+    }
+}
+
+type ReadinessRpc = Pin<Box<dyn Future<Output = Option<ReadinessAnswer>> + Send>>;
+
+pub(super) struct ReadinessAnswer {
+    connection: ConnectionId,
+    report: HealthReport,
+    now_ms: u64,
+    delivery_probe: Option<crate::config_gate::runtime::DeliveryProbe>,
+}
+
+struct ReadinessWaiter<'a> {
+    forwarding: &'a ForwardingTable,
+    endpoint: crate::forwarding::ModuleEndpointId,
+    corr: u64,
+}
+
+impl Drop for ReadinessWaiter<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .forwarding
+            .cancel_module_control_rpc(self.endpoint, self.corr);
+    }
+}
+
+async fn probe_readiness(
+    module: String,
+    connection: ConnectionId,
+    forwarding: Arc<ForwardingTable>,
+    registry: Arc<Registry>,
+    delivery: Option<config_delivery::ConfigDelivery>,
+    deadline: Instant,
+) -> Option<ReadinessAnswer> {
+    let now_ms = unix_ms_now();
+    let probe_budget = deadline.checked_duration_since(Instant::now())?;
+    let delivery_probe = match delivery {
+        Some(delivery) => timeout_at(
+            deadline,
+            delivery.health_probe(&module, Some(&forwarding), &registry),
+        )
+        .await
+        .ok()?
+        .filter(|probe| probe.connection() == connection),
+        None => None,
+    };
+    if Instant::now() >= deadline
+        || !readiness_registration_is_current(&module, connection, &registry, &forwarding)
+    {
+        return None;
+    }
+    // Use a plain control waiter so a reply after the deadline doesn't feed
+    // the host-overload detector. Dropping the future also removes the waiter
+    // when a supervisor command interrupts the probe.
+    let pending = forwarding
+        .begin_module_control_rpc_for(&module, MODULE_CONTROL_OP_HEALTH_CHECK, deadline)
+        .ok()?;
+    let _waiter = ReadinessWaiter {
+        forwarding: &forwarding,
+        endpoint: pending.endpoint,
+        corr: pending.corr,
+    };
+    if pending.endpoint.connection_id != connection {
+        return None;
+    }
+    let report = await_health_probe(&forwarding, pending, deadline, probe_budget)
+        .await
+        .ok()?;
+    (report.status == HealthStatus::Ok).then_some(ReadinessAnswer {
+        connection,
+        report,
+        now_ms,
+        delivery_probe,
+    })
+}
+
+fn readiness_registration_is_current(
+    module: &str,
+    connection: ConnectionId,
+    registry: &Registry,
+    forwarding: &ForwardingTable,
+) -> bool {
+    registry
+        .published_registration(crate::registry::RegistrationSlot::Active(module))
+        .ok()
+        .flatten()
+        .is_some_and(|registration| registration.connection_id == connection)
+        && forwarding
+            .active_module_endpoint(module)
+            .ok()
+            .flatten()
+            .is_some_and(|endpoint| {
+                endpoint.connection_id == connection
+                    && forwarding
+                        .endpoint_is_draining(endpoint)
+                        .is_ok_and(|draining| !draining)
+            })
+}
+
+impl ReadinessAnswer {
+    pub(super) async fn apply(
+        self,
+        spec: &ModuleSpec,
+        runtime: &SupervisorRuntimeConfig,
+        registry: &Registry,
+        process_liveness: &SupervisorProcessLiveness,
+        snapshot: &SharedSnapshot,
+        child: &mut Option<SupervisedChild>,
+    ) {
+        handle_health_report(
+            spec,
+            runtime,
+            registry,
+            process_liveness,
+            snapshot,
+            child,
+            self.report,
+            self.now_ms,
+            self.delivery_probe,
+            HealthReportSource::Readiness(self.connection),
+        )
+        .await;
     }
 }
 
@@ -842,9 +1056,15 @@ async fn await_health_probe(
     }
 }
 
-/// Act on a health probe's answer. `probed` is the connection whose
-/// registration answered (`None` for an HTTP probe, which reaches no
-/// registration); only that registration's spawn is credited with readiness.
+pub(super) enum HealthReportSource {
+    /// Connection whose registration answered, or `None` for an HTTP probe.
+    Normal(Option<ConnectionId>),
+    Readiness(ConnectionId),
+}
+
+/// Act on a health probe's answer. Only the spawn whose registration answered
+/// can earn readiness. Unlike a normal probe, a warm-up probe also must not
+/// publish health state after the registration stops serving.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_health_report(
     spec: &ModuleSpec,
@@ -856,8 +1076,29 @@ pub(super) async fn handle_health_report(
     report: HealthReport,
     now_ms: u64,
     delivery_probe: Option<crate::config_gate::runtime::DeliveryProbe>,
-    probed: Option<ConnectionId>,
+    source: HealthReportSource,
 ) {
+    let (probed, readiness_only) = match source {
+        HealthReportSource::Normal(probed) => (probed, false),
+        HealthReportSource::Readiness(connection) => (Some(connection), true),
+    };
+    let still_serving = || {
+        !readiness_only
+            || (!runtime.child_roster.is_closed()
+                && runtime.forwarding.as_ref().zip(probed).is_some_and(
+                    |(forwarding, connection)| {
+                        readiness_registration_is_current(
+                            &spec.module_id,
+                            connection,
+                            registry,
+                            forwarding,
+                        )
+                    },
+                ))
+    };
+    if !still_serving() {
+        return;
+    }
     let delivery_failed = match (&runtime.config_delivery, delivery_probe) {
         (Some(delivery), Some(probe)) => {
             delivery
@@ -872,6 +1113,9 @@ pub(super) async fn handle_health_report(
         }
         _ => false,
     };
+    if !still_serving() {
+        return;
+    }
     if let (Some(delivery), Some(spawn)) = (
         &runtime.config_delivery,
         child
@@ -887,6 +1131,9 @@ pub(super) async fn handle_health_report(
                 report.status == HealthStatus::Ok,
             )
             .await;
+    }
+    if !still_serving() {
+        return;
     }
     let status = supervisor_health_status(report.status);
     let detail = report.detail.clone();
@@ -1190,45 +1437,25 @@ pub(super) fn jittered_health_delay(
         return Duration::ZERO;
     }
     let cadence_ms = cadence.as_millis() as u64;
-    // This early return is REDUNDANT, deliberately, and a mutation run will show
-    // it surviving removal. Recording why here so the next person to notice does
-    // not have to re-derive it:
-    //
-    // - It is unreachable in practice. `positive_millis` in daemon_config rejects
-    //   a zero cadence and builds the Duration from whole milliseconds, so a
-    //   sub-millisecond cadence cannot come from config.
-    // - Even if reached it changes no answer. The `.max(1)` below makes the span
-    //   1, and `hash % 1` is 0, so the fall-through returns `cadence` unchanged
-    //   -- exactly what this returns.
-    //
-    // Kept as a guard against a future widening of the config parser (accepting
-    // microseconds, say), which would make the sub-millisecond case reachable.
-    // The `.max(1)` is the load-bearing half TODAY: remove it and the modulo
-    // divides by zero. Remove this and nothing changes.
+    // Configuration uses whole milliseconds. Preserve the exact duration if
+    // an internal caller supplies a shorter cadence.
     if cadence_ms == 0 {
         return cadence;
     }
-    // Note that this never returns less than one cadence, including for the FIRST
-    // probe. So a freshly registered module reports health `unknown` for a full
-    // cadence plus jitter -- 30-33s at the default -- no matter how quickly it is
-    // ready to answer.
-    //
-    // That is a property of the supervisor's schedule, not of any module: an
-    // operator watching a restart sees `unknown` and cannot tell it from a module
-    // that is slow to warm. Measured on two unrelated modules, both flipping to
-    // `ok` between 22s and 32s after restart.
-    //
-    // Left as-is because spreading the first probe is what keeps a fleet-wide
-    // restart from firing fourteen simultaneous probes into a cold machine. The
-    // alternative -- probe at t+0 and jitter only from the second onward -- trades
-    // that thundering herd for a faster first reading.
+    // The first normal probe still waits a full cadence so a warming module
+    // has just as long as before to start before health failures count. The
+    // separate, staggered readiness probes can credit an early `ok` without
+    // changing when that failure budget starts.
     let jitter_span = (cadence_ms / 10).max(1);
-    let hash = module_id.as_bytes().iter().fold(
+    cadence + Duration::from_millis(health_jitter_hash(module_id, probe_index) % jitter_span)
+}
+
+fn health_jitter_hash(module_id: &str, probe_index: u64) -> u64 {
+    module_id.as_bytes().iter().fold(
         probe_index.wrapping_mul(0x9E37_79B9_7F4A_7C15),
         |acc, byte| {
             acc.wrapping_mul(1099511628211)
                 .wrapping_add(u64::from(*byte))
         },
-    );
-    cadence + Duration::from_millis(hash % jitter_span)
+    )
 }

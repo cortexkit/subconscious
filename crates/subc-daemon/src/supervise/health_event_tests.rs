@@ -1,4 +1,5 @@
 use super::*;
+use crate::forwarding::ModuleControlRpcCompletion;
 use cortexkit_test_support::ScratchDir;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use subc_protocol::{manifest::Concurrency, session::ModuleControlResponse};
@@ -46,7 +47,7 @@ impl Drop for TermIgnoringHelper {
     }
 }
 
-async fn wait_for<T>(reason: &str, mut observe: impl FnMut() -> Option<T>) -> T {
+pub(super) async fn wait_for<T>(reason: &str, mut observe: impl FnMut() -> Option<T>) -> T {
     // OS exec and socket readiness are real I/O. Stay runnable while waiting
     // for an observed condition, rather than letting paused time auto-advance
     // deadlines or assuming a fixed number of yields finishes the work.
@@ -234,19 +235,28 @@ impl Actor {
     }
 
     fn answer(&self, connection: u64, frame: crate::router::OutboundFrame) {
+        self.answer_with_status(connection, frame, HealthStatus::Ok);
+    }
+
+    fn answer_with_status(
+        &self,
+        connection: u64,
+        frame: crate::router::OutboundFrame,
+        status: HealthStatus,
+    ) -> ModuleControlRpcCompletion {
         self.forwarding
             .complete_module_control_rpc(
                 ConnectionId::new(connection),
                 frame.header.corr,
                 Some(MODULE_CONTROL_OP_HEALTH_CHECK),
                 ModuleControlRpcOutcome::Response(ModuleControlResponse::HealthCheck {
-                    status: HealthStatus::Ok,
+                    status,
                     detail: None,
                     metrics: None,
                     summary: None,
                 }),
             )
-            .unwrap();
+            .unwrap()
     }
 
     fn answer_degraded(
@@ -270,11 +280,29 @@ impl Actor {
             )
             .unwrap();
     }
+
+    async fn early_probe(&mut self, earliest: Instant) -> crate::router::OutboundFrame {
+        let at = self
+            .wait_for_select(|at| at.next_readiness_at.is_some())
+            .await
+            .next_readiness_at
+            .unwrap();
+        assert!((earliest..earliest + Duration::from_millis(100)).contains(&at));
+        tokio::time::advance(at - Instant::now()).await;
+        self.probe().await
+    }
+
+    fn disconnect(&self, connection: u64) {
+        self.registry
+            .deregister_connection(ConnectionId::new(connection))
+            .unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_health_answer_keeps_a_passing_summary_and_drops_a_broken_one() {
-    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    // A sub-second cadence tests normal report handling without a readiness round.
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_millis(20)).await;
     actor.hello(1, true);
     let mut due = actor
         .wait_for_select(|checkpoint| {
@@ -309,6 +337,222 @@ async fn a_health_answer_keeps_a_passing_summary_and_drops_a_broken_one() {
             .next_probe_at
             .unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_retries_degraded_twice_then_records_ok() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let initial_health = actor.module.status().unwrap().health;
+    for delay_ms in [300, 1_000] {
+        let frame = actor
+            .early_probe(hello + Duration::from_millis(delay_ms))
+            .await;
+        let turn = actor.turns();
+        actor.answer_degraded(1, frame, "still warming", Some("Still warming."));
+        actor.wait_for_select(|at| at.turn > turn).await;
+        assert_eq!(actor.module.status().unwrap().health, initial_health);
+    }
+    let frame = actor.early_probe(hello + Duration::from_secs(3)).await;
+    let turn = actor.turns();
+    actor.answer(1, frame);
+    let parked = actor.wait_for_select(|at| at.turn > turn).await;
+    let health = actor.module.status().unwrap().health;
+    assert_eq!(health.status, SupervisorHealthStatus::Ok);
+    assert!(health.last_probe_ms.is_some());
+    assert_eq!(parked.next_readiness_at, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_failures_are_inert_until_the_first_normal_probe() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let initial_health = actor.module.status().unwrap().health;
+    let normal = hello + jittered_health_delay(&actor.spec.module_id, 0, actor.health.cadence);
+    for (index, delay_ms) in [300, 1_000, 3_000, 8_000, 15_000].into_iter().enumerate() {
+        let frame = actor
+            .early_probe(hello + Duration::from_millis(delay_ms))
+            .await;
+        let turn = actor.turns();
+        if index == 0 {
+            actor
+                .forwarding
+                .complete_module_control_rpc(
+                    ConnectionId::new(1),
+                    frame.header.corr,
+                    None,
+                    ModuleControlRpcOutcome::MalformedResponse("invalid health body".into()),
+                )
+                .unwrap();
+        } else {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let parked = actor.wait_for_select(|at| at.turn > turn).await;
+        assert_eq!(parked.next_probe_at, Some(normal));
+        assert_eq!(actor.module.status().unwrap().health, initial_health);
+        if index != 0 {
+            assert_eq!(
+                actor.answer_with_status(1, frame, HealthStatus::Ok),
+                ModuleControlRpcCompletion::Unknown,
+                "an expired readiness RPC must not report late-answer evidence"
+            );
+        }
+    }
+    tokio::time::advance(normal - Instant::now()).await;
+    let frame = actor.probe().await;
+    assert_eq!(Instant::now(), normal);
+    actor
+        .forwarding
+        .complete_module_control_rpc(
+            ConnectionId::new(1),
+            frame.header.corr,
+            None,
+            ModuleControlRpcOutcome::MalformedResponse("invalid health body".into()),
+        )
+        .unwrap();
+    wait_for("normal probe counts a malformed response", || {
+        let health = actor.module.status().unwrap().health;
+        (health.consecutive_failures == 1 && health.last_probe_ms.is_some()).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_failing_reply_does_not_apply_restart_action() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    actor.health.on_failing = HealthAction::Restart;
+    actor
+        .module
+        .update_configuration(actor.spec.clone(), actor.health.clone(), None)
+        .await
+        .unwrap();
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let before = actor.module.status().unwrap();
+    let frame = actor.early_probe(hello + Duration::from_millis(300)).await;
+    let turn = actor.turns();
+    actor.answer_with_status(1, frame, HealthStatus::Failing);
+    actor.wait_for_select(|at| at.turn > turn).await;
+    let after = actor.module.status().unwrap();
+    assert_eq!(after.spawn_generation, before.spawn_generation);
+    assert_eq!(after.pid, before.pid);
+    assert_eq!(after.health, before.health);
+    assert_eq!(after.state, ModuleState::Running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_stop_cancels_the_waiter_without_waiting_for_its_deadline() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let frame = actor.early_probe(hello + Duration::from_millis(300)).await;
+    let sent = Instant::now();
+    let module = actor.module.clone();
+    let stop = tokio::spawn(async move { module.drain().await });
+    wait_for("stop cancels the outstanding readiness RPC", || {
+        actor
+            .forwarding
+            .pending_module_control_op(ConnectionId::new(1), frame.header.corr)
+            .unwrap()
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    assert_eq!(Instant::now(), sent);
+
+    // The operator command has started without waiting on the probe. Process
+    // reaping and registration release can use their own timers as usual.
+    actor.disconnect(1);
+    stop.await.unwrap().unwrap();
+    assert_eq!(actor.module.state().unwrap(), ModuleState::Stopped);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_config_change_cancels_and_does_not_rearm_the_same_connection() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let frame = actor.early_probe(hello + Duration::from_millis(300)).await;
+    actor.health.cadence = Duration::from_secs(20);
+    let tick = Instant::now();
+    let turn = actor.turns();
+    actor
+        .module
+        .update_configuration(actor.spec.clone(), actor.health.clone(), None)
+        .await
+        .unwrap();
+    let parked = actor.wait_for_select(|at| at.turn > turn).await;
+    assert_eq!(parked.next_readiness_at, None);
+    assert_eq!(
+        parked.next_probe_at,
+        Some(tick + jittered_health_delay(&actor.spec.module_id, 0, actor.health.cadence))
+    );
+    assert_eq!(
+        actor.answer_with_status(1, frame, HealthStatus::Ok),
+        ModuleControlRpcCompletion::Unknown
+    );
+    assert_eq!(
+        actor.module.status().unwrap().health,
+        ModuleHealthStatus::default()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_never_schedules_after_a_short_first_normal_probe() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_millis(5)).await;
+    let hello = Instant::now();
+    actor.hello(1, true);
+    let parked = actor
+        .wait_for_select(|at| at.registered_connection == Some(ConnectionId::new(1)))
+        .await;
+    assert_eq!(parked.next_readiness_at, None);
+    assert_eq!(parked.next_probe_at, Some(hello + Duration::from_millis(5)));
+    tokio::time::advance(Duration::from_millis(5)).await;
+    let frame = actor.probe().await;
+    actor.answer_degraded(1, frame, "normal", None);
+    wait_for("short cadence applies normal health reporting", || {
+        (actor.module.status().unwrap().health.status == SupervisorHealthStatus::Degraded)
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_skips_only_the_registration_already_healthy_at_swap_cutover() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    let runtime =
+        Supervisor::new_for_test(actor.registry.clone(), RestartPolicy::default()).runtime_config();
+    let snapshot = Arc::clone(&actor.module.inner.snapshot);
+    actor.hello(1, true);
+    let ready_at_cutover = Some(ConnectionId::new(1));
+    let mut promoted = HealthProbeRuntime::default();
+    promoted.refresh_registration(
+        &actor.spec,
+        &runtime,
+        &actor.registry,
+        &snapshot,
+        ready_at_cutover,
+    );
+    assert_eq!(promoted.next_readiness_at(), None);
+    assert!(promoted.next_probe_at.is_some());
+
+    // A cutover without a healthy answer leaves the active child eligible for
+    // readiness probes, as does a new registration by an already promoted child.
+    let mut warming = HealthProbeRuntime::default();
+    warming.refresh_registration(&actor.spec, &runtime, &actor.registry, &snapshot, None);
+    assert!(warming.next_readiness_at().is_some());
+    actor.disconnect(1);
+    actor.hello(2, true);
+    promoted.refresh_registration(
+        &actor.spec,
+        &runtime,
+        &actor.registry,
+        &snapshot,
+        ready_at_cutover,
+    );
+    assert!(promoted.next_readiness_at().is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -677,7 +921,18 @@ async fn hello_keeps_the_jittered_cadence_and_catalog_updates_do_not_reset_it() 
     assert!((Duration::from_secs(30)..Duration::from_secs(33)).contains(&delay));
     let first_deadline = hello_tick + delay;
     assert_eq!(armed.next_probe_at, Some(first_deadline));
-    tokio::time::advance(Duration::from_secs(29)).await;
+    let first = actor
+        .early_probe(hello_tick + Duration::from_millis(300))
+        .await;
+    let before_reply = actor.turns();
+    actor.answer(1, first);
+    let ready = actor.wait_for_select(|at| at.turn > before_reply).await;
+    let health = actor.module.status().unwrap().health;
+    assert_eq!(health.status, SupervisorHealthStatus::Ok);
+    assert!(health.last_probe_ms.is_some());
+    assert_eq!(ready.next_readiness_at, None);
+    assert_eq!(ready.next_probe_at, Some(first_deadline));
+    tokio::time::advance(hello_tick + Duration::from_secs(29) - Instant::now()).await;
     let turns = actor.turns();
     actor
         .registry
@@ -751,8 +1006,9 @@ async fn disconnect_disarms_and_reconnect_rearms_health() {
         .await;
     let delay = jittered_health_delay(&actor.spec.module_id, 0, actor.health.cadence);
     assert_eq!(rearmed.next_probe_at, Some(reconnect_tick + delay));
-    tokio::time::advance(delay).await;
-    actor.probe().await;
+    actor
+        .early_probe(reconnect_tick + Duration::from_millis(300))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -829,8 +1085,9 @@ async fn restart_waits_for_its_own_hello_before_rearming_health() {
         .await;
     let delay = jittered_health_delay(&actor.spec.module_id, 0, actor.health.cadence);
     assert_eq!(rearmed.next_probe_at, Some(hello_tick + delay));
-    tokio::time::advance(delay).await;
-    actor.probe().await;
+    actor
+        .early_probe(hello_tick + Duration::from_millis(300))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]

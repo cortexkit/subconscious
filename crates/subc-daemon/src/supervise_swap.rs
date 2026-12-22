@@ -326,24 +326,15 @@ async fn run_swap_inner(
             return;
         }
     };
-    if let (Some(status), Some(delivery), Some(spawn)) = (
+    candidate.swap_ready_connection = credit_candidate_readiness(
+        module_id,
+        runtime,
+        &forwarding,
+        candidate.config_delivery.as_ref(),
+        candidate_connection,
         readiness,
-        runtime.config_delivery.as_ref(),
-        candidate
-            .config_delivery
-            .as_ref()
-            .filter(|spawn| spawn.admitted_unstamped()),
-    ) {
-        delivery
-            .mark_readiness(
-                module_id,
-                Some(&forwarding),
-                Some(candidate_connection),
-                spawn,
-                status == HealthStatus::Ok,
-            )
-            .await;
-    }
+    )
+    .await;
 
     let config_owner = runtime
         .config_delivery
@@ -1113,6 +1104,30 @@ fn config_candidate_deadline(
             + runtime.health.deadline
             + crate::config_gate::runtime::delivery::CONFIG_WARMUP_SLACK
     })
+}
+
+pub(super) async fn credit_candidate_readiness(
+    module_id: &str,
+    runtime: &SupervisorRuntimeConfig,
+    forwarding: &ForwardingTable,
+    spawn: Option<&crate::config_gate::runtime::DeliverySpawn>,
+    connection: ConnectionId,
+    status: Option<HealthStatus>,
+) -> Option<ConnectionId> {
+    // Keep the swap's existing mark policy. A candidate admitted under a
+    // stamp still earns readiness from a probe sent after it becomes active.
+    runtime
+        .config_delivery
+        .as_ref()?
+        .mark_readiness(
+            module_id,
+            Some(forwarding),
+            Some(connection),
+            spawn.filter(|spawn| spawn.admitted_unstamped())?,
+            status? == HealthStatus::Ok,
+        )
+        .await
+        .then_some(connection)
 }
 
 /// Probe a ready candidate once, by endpoint, before promoting it.

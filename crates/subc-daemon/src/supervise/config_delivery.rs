@@ -357,6 +357,7 @@ impl ConfigDelivery {
     /// the connection whose registration answered. Counts toward `spawn`'s
     /// first-party mark only when that registration is the spawn's own,
     /// whatever registration the module has by the time the answer is read.
+    /// Returns whether readiness was credited.
     pub(super) async fn mark_readiness(
         &self,
         module: &str,
@@ -364,9 +365,9 @@ impl ConfigDelivery {
         probed: Option<ConnectionId>,
         spawn: &DeliverySpawn,
         ready: bool,
-    ) {
+    ) -> bool {
         let Some(record) = spawn.authority() else {
-            return;
+            return false;
         };
         let own = forwarding
             .zip(probed)
@@ -378,7 +379,7 @@ impl ConfigDelivery {
             })
             .is_some_and(|answered| Arc::ptr_eq(&answered, record));
         if !own {
-            return;
+            return false;
         }
         let spawn = spawn.clone();
         let result = self
@@ -393,7 +394,9 @@ impl ConfigDelivery {
             .await;
         if let Err(error) = result {
             warn!(module_id = module, %error, "first-party readiness observation failed");
+            return false;
         }
+        ready
     }
 }
 

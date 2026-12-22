@@ -561,8 +561,17 @@ The Windows stamp does not defend against:
 
 The daemon probes only modules that list `health.check` in `control_ops`;
 an operator probe (`supervisor.health_probe`) of any other module is refused
-`health_not_advertised`. Every `cadence_ms` it sends
-`health.check` and waits `deadline_ms`. After `failure_threshold` consecutive
+`health_not_advertised`. After an active module registers, the daemon can ask
+it whether it is ready at about 0.3, 1, 3, 8 and 15 seconds, with a small
+per-module offset. Only an `ok` reply counts: it records health and lets an
+otherwise eligible spawn earn its first-party mark, which tells providers they
+can apply the module's approved grants. Other replies and silence do not count
+as health failures. The daemon stops asking early after an `ok` or when the
+first normal probe is due.
+
+The normal schedule is unchanged: the first probe waits `cadence_ms` plus
+jitter after registration (about 30–33 seconds by default). A normal probe
+waits `deadline_ms` for an answer. After `failure_threshold` consecutive
 missed deadlines the module is unresponsive, and the daemon restarts it. A
 reply's `status` is `ok`, `degraded` or `failing`; `on_degraded` and
 `on_failing` choose `report`, `restart` or `alert`. A health-triggered restart

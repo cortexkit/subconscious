@@ -3068,6 +3068,7 @@ mod unix {
                 registration_channel: None,
                 live_program_binding: None,
                 registered_config_connection: None,
+                swap_ready_connection: None,
                 admission_base: admission_base.clone(),
                 registration_declaration,
                 _program_binding: publication,

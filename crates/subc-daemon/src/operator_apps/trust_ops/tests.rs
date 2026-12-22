@@ -758,7 +758,10 @@ async fn app_trust_expected_cdhash_refuses_changed_build_before_prompt_or_store(
             .unwrap()
             .cdhash,
     );
-    let expected = "0".repeat(40);
+    // The prompt shows only the start of the hash, so a build that differs
+    // later must be refused as well.
+    let last = if cdhash.ends_with('0') { "1" } else { "0" };
+    let expected = format!("{}{last}", &cdhash[..39]);
     assert_ne!(expected, cdhash);
 
     let reply = request(

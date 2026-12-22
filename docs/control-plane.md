@@ -2626,6 +2626,10 @@ Summary-only refusals:
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
+If the "Verify it's you" prompt on this computer is declined within 1.2 seconds,
+it is shown once more, because the key was probably meant for another window; the
+second answer counts. The time limit covers both prompts together.
+
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
 

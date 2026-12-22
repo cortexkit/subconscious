@@ -4324,7 +4324,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.5",
+ "subc-presence 0.2.6",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4372,7 +4372,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.5",
+ "subc-presence 0.2.6",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4474,13 +4474,14 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
  "rustix",
+ "tracing",
  "windows",
  "windows-future",
  "zbus",

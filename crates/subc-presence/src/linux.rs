@@ -13,7 +13,7 @@ use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{Fd, Value};
 use zbus::Address;
 
-use crate::{polkit, Outcome, Withdraw};
+use crate::{polkit, quick_decline::BeforePrompt, Outcome, Publish, Withdraw};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -154,14 +154,15 @@ fn subject(uid: u32) -> Option<Subject> {
     Some(("unix-process", values))
 }
 
-pub(crate) fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
-    prompt_as_user(geteuid().as_raw(), text, publish)
+pub(crate) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publish) -> Outcome {
+    prompt_as_user(geteuid().as_raw(), text, before_prompt, publish)
 }
 
 fn prompt_as_user(
     uid: u32,
     text: &str,
-    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+    before_prompt: BeforePrompt<'_>,
+    publish: Publish,
 ) -> Outcome {
     // polkit 126, polkitbackendinteractiveauthority.c:1135-1139 grants root
     // subjects unconditionally, without authentication. Never treat that
@@ -218,6 +219,9 @@ fn prompt_as_user(
             // it as a person's refusal (e.g. a session-less headless service).
             if let Some(outcome) = polkit::preflight_outcome(authorized, challenge) {
                 return Ok(outcome);
+            }
+            if !before_prompt() {
+                return Ok(Outcome::Declined);
             }
             {
                 let mut state = pending.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,6 +309,7 @@ mod tests {
             prompt_as_user(
                 0,
                 "do not authenticate root",
+                &mut || panic!("root must never be asked"),
                 Box::new(|_| panic!("root must never publish a prompt"))
             ),
             Outcome::ProviderErrorWithReason {

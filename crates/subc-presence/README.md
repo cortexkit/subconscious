@@ -12,6 +12,12 @@ FFI items. The daemon owns authorization, deadlines, cancellation reasons and
 audit; this crate only supplies a blocking prompt and a cross-thread withdraw
 handle. An explicit OS authorization is the only approving outcome.
 
+A decline within 1.2 seconds after the system was asked for the prompt is most
+likely a Return or Escape meant for another window, so the same prompt is shown
+once more and the second answer counts, whatever it is. No second prompt appears
+if the caller has withdrawn or has less than two seconds left before the deadline
+it passed to `prompt_with_deadline`.
+
 - macOS creates a fresh `LAContext` for every request and evaluates
   `DeviceOwnerAuthentication` (Touch ID or password). Withdrawal sends an
   invalidation command to the context's blocking thread and waits for the reply.
@@ -45,6 +51,7 @@ cargo run -p subc-presence --example ckdev-presence -- 'withdraw this smoke chec
 ```
 
 Use the first command three times: approve, Cancel, then Use Password and approve.
+Wait at least two seconds before Cancel; a quicker one shows the prompt again.
 Use the second command without responding and verify the window disappears.
 Record the machine, OS version/build, date, rendered sentence and printed outcome.
 The exact reason sentence is printed before prompting. The example exercises the

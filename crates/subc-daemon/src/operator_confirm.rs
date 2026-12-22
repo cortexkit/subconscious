@@ -165,7 +165,11 @@ impl OperatorLimits {
     }
 }
 
-struct OsProvider;
+struct OsProvider {
+    /// How long after the prompt call the daemon withdraws. The prompt is told,
+    /// so it doesn't ask a second time when no one could still answer.
+    prompt_timeout: Duration,
+}
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 struct OsWithdraw(Arc<dyn subc_presence::Withdraw>);
@@ -187,14 +191,16 @@ impl OperatorProvider for OsProvider {
     ) -> ProviderResult {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         {
-            os_outcome(subc_presence::prompt(
+            os_outcome(subc_presence::prompt_with_deadline(
                 text,
+                None,
+                std::time::Instant::now().checked_add(self.prompt_timeout),
                 Box::new(move |handle| publish(Arc::new(OsWithdraw(handle)))),
             ))
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
-            let _ = (text, publish);
+            let _ = (text, publish, self.prompt_timeout);
             ProviderResult::Unavailable
         }
     }
@@ -856,7 +862,9 @@ impl Default for OperatorConfirms {
     fn default() -> Self {
         Self {
             state: Mutex::new(State {
-                provider: Arc::new(OsProvider),
+                provider: Arc::new(OsProvider {
+                    prompt_timeout: OperatorLimits::default().prompt_timeout,
+                }),
                 limits: OperatorLimits::default(),
                 queue: VecDeque::new(),
                 modules: HashMap::new(),
@@ -901,7 +909,9 @@ impl OperatorConfirms {
         state.limits = limits;
     }
     pub(crate) fn configure_bootstrap(&self, config: &crate::bootstrap::BootstrapConfig) {
-        let provider: Arc<dyn OperatorProvider> = Arc::new(OsProvider);
+        let provider: Arc<dyn OperatorProvider> = Arc::new(OsProvider {
+            prompt_timeout: config.operator_timeout,
+        });
         #[cfg(feature = "test-support")]
         let provider = test_provider::select(
             provider,
@@ -926,13 +936,16 @@ impl OperatorConfirms {
         events: Option<&std::path::Path>,
         limits: Option<OperatorLimits>,
     ) {
+        let limits = limits.unwrap_or_default();
         let provider = test_provider::select(
-            Arc::new(OsProvider),
+            Arc::new(OsProvider {
+                prompt_timeout: limits.prompt_timeout,
+            }),
             Some(script),
             events,
             test_provider::current_executable().as_deref(),
         );
-        self.configure(provider, limits.unwrap_or_default());
+        self.configure(provider, limits);
     }
 
     /// Called while the forwarding read lock still protects this binding. All

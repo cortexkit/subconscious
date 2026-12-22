@@ -10,8 +10,8 @@ use subc_control::{
 pub enum AppOpenError {
     /// A daemon error frame. Codes are open strings so future refusals survive.
     /// The current checks, in order, are `app_open_not_used`,
-    /// `app_open_disabled`, `app_unknown`, `app_not_installed`, and
-    /// `app_verification_failed` (see `subc_control::APP_OPEN_ERROR_CODES`).
+    /// `app_open_disabled`, `app_unknown`, `app_updating`,
+    /// `app_not_installed`, and `app_verification_failed` (see `subc_control::APP_OPEN_ERROR_CODES`).
     /// An already-running app succeeds between the unknown and installed checks.
     Refused { code: String, message: String },
     /// A transport or protocol failure rather than a daemon refusal.

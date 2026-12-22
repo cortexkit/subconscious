@@ -315,6 +315,12 @@ impl UpgradeService for SetupUpgradeService {
     }
 }
 
+/// What a person reads when only the new version of the app could not be
+/// downloaded.
+pub fn app_download_failed(reason: &str) -> String {
+    format!("Alfonso could not be downloaded, so it stays as it is. The next update tries again. ({reason})")
+}
+
 fn keep_installer_messages(run: impl FnOnce() -> UpgradeOutcome) -> UpgradeOutcome {
     let (mut outcome, messages) = super::messages::keep(run);
     outcome.warnings.splice(..0, messages);
@@ -356,6 +362,9 @@ impl SetupUpgradeService {
             (decision, control.clone()),
         ) {
             return stopped(error);
+        }
+        if let Ok(root) = super::upgrade::load_current_inventory_root() {
+            super::waiting_app::place_first(&root);
         }
         let (check, ready) = match self
             .runtime
@@ -418,6 +427,15 @@ impl SetupUpgradeService {
             Err(error) => Some(error.to_string()),
         };
         reporting.inner.finish_menu_upgrade(&ready.plan, &result);
+        if let Ok(report) = &result {
+            let app = report.app_failure().map(app_download_failed);
+            for line in app
+                .into_iter()
+                .chain(super::waiting_app::place_after_upgrade())
+            {
+                super::messages::notice(line);
+            }
+        }
         UpgradeOutcome {
             installed: reporting.installed,
             error,
@@ -482,6 +500,7 @@ pub fn operation_stage(operation: &UpgradeOperation) -> Option<(UpgradeTarget, &
         UpgradeOperation::InstallLocalMcp { target } => {
             (*target, super::upgrade_executor::LOCAL_MCP_STAGE)
         }
+        UpgradeOperation::KeepApp { target } => (*target, super::upgrade_executor::KEEP_APP_STAGE),
     })
 }
 
@@ -532,6 +551,9 @@ pub fn plan_rows(
                 || plan
                     .operations
                     .contains(&UpgradeOperation::RefreshPlexusCatalog { target });
+            let kept = plan
+                .operations
+                .contains(&UpgradeOperation::KeepApp { target });
             let restarted = local_mcp
                 || plan
                     .operations
@@ -565,7 +587,9 @@ pub fn plan_rows(
                             (String::new(), to, what)
                         }
                         UpgradeState::UpdateAvailable { from, to, .. } => {
-                            let what = if !replaced {
+                            let what = if kept {
+                                "download · installed when it is closed".to_string()
+                            } else if !replaced {
                                 refusal_for(plan, target)
                                     .unwrap_or_else(|| "not upgraded".to_string())
                             } else if target.is_daemon() {
@@ -602,7 +626,7 @@ pub fn plan_rows(
                 installed,
                 new,
                 what,
-                replaces: replaced,
+                replaces: replaced || kept,
                 daemon: target.is_daemon(),
             }
         })
@@ -708,6 +732,11 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.stage(Some(target), "desktop-repair", |backend| {
             backend.repair_desktop(target)
+        })
+    }
+    fn keep_app(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        self.stage(Some(target), super::upgrade_executor::KEEP_APP_STAGE, |b| {
+            b.keep_app(target)
         })
     }
     fn configure_message_hub(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
@@ -1361,6 +1390,7 @@ mod tests {
                 installed_version: "1.0.0".to_string(),
                 installed_archive_sha256: None,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             })
             .collect();
         let rows = plan_rows(&discovered, &observed, &plan);

@@ -978,6 +978,41 @@ command can be repeated. Show an unknown reason by its sentence.
 
 The command ends within 90 seconds. Samples are in `vectors/ck-app-open-after-setup-v1`.
 
+### `ck.app.place/v1`
+
+```text
+ck app place-waiting [--wait] [--reopen] --json
+```
+
+Puts a new version of Alfonso in place that `ck upgrade` downloaded and kept. The
+answer is one line. The exit code is 1 for `failed` and 0 for every other
+`state`.
+
+```json
+{"schema":"ck.app.place/v1","state":"placed","version":"0.2.0","reopened":true,"reason":null,"sentence":"Alfonso 0.2.0 is installed."}
+```
+
+| `state` | `reason` | Meaning |
+|---|---|---|
+| `nothing` | null | No version waits. `version` is null. |
+| `started` | null | Only with `--wait`: a process of its own now waits until Alfonso is closed. Alfonso may quit. |
+| `placed` | null | The new version is installed. |
+| `waiting` | `app_running` | Alfonso or one of its helper programs runs, so the version still waits. |
+| `waiting` | `app_state_unknown` | Nobody can tell whether Alfonso is open, because its lock can't be read. The cause is on stderr. |
+| `waiting` | `busy` | Another `ck` works on the installation. |
+| `waiting` | `placing` | Another `ck` is putting the version in place right now. |
+| `failed` | `download_changed` | The kept download isn't the one in its signed release list. It was deleted. |
+| `failed` | `withdrawn` | The current release list no longer admits the version. It was deleted. |
+| `failed` | `not_managed` | The Alfonso that is there isn't the one that setup installed. |
+| `failed` | `place_failed` | The version couldn't be put in place. The installed Alfonso didn't change. |
+
+`reopened` says whether this command opened Alfonso. With `--reopen` it does that
+after every outcome, unless Alfonso runs. With `--wait` that process waits up to
+two minutes and opens Alfonso itself, so the answer `started` has
+`reopened: false`; read the result from `app_placement` in the
+[check report](#ckupgradecheckv1). Show an unknown state or reason by its
+`sentence`. Samples are in [`vectors/ck-app-place-v1/`](../vectors/ck-app-place-v1/).
+
 ### `ck.doctor.from/v1`
 
 `--from <file>` accepts one object:
@@ -1159,10 +1194,14 @@ reads the index at most once and does not download archives or apply updates.
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,
- unmanaged:[{id:string, name:string, version:string|null}]}
+ unmanaged:[{id:string, name:string, version:string|null}],
+ app_placement?:{version:string, sha256:string,
+                 state:"waiting"|"placed"|"failed",
+                 reason:string|null, at_ms:number,
+                 error:{code:string, message:string}|null}}
 ```
 
-All keys are present, including nullable keys. `checked_at_ms` is the check's
+All keys except `app_placement` are present, including nullable keys. `checked_at_ms` is the check's
 time in Unix milliseconds. `index.signed_at_ms` is the verified index's signed
 generation time, including when it is stale, or null when no verified time is
 available. An unavailable check has a `reason`, empty `updates` and `held`,
@@ -1170,7 +1209,8 @@ and a null `plan_digest`. An `ok` check has `reason: null` and a digest even
 when it has no updates. Readers should tolerate unknown fields at every level
 and unknown `reason.code`, `finish`, and `held[].code` strings.
 
-`updates` lists planned component replacements and Plexus catalog refreshes.
+`updates` lists planned component replacements, Plexus catalog refreshes and a
+new version of the app to download.
 `id` is the component label; `name` is its display name or the label if it has
 none. `from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
@@ -1201,16 +1241,24 @@ component can still have an update row if another target can be updated.
 `{schema:"ck.upgrade.plan/v1", index_signature_sha256, rows}`. The signature
 hash is over the decoded 64-byte Ed25519 signature. Rows are sorted by `id` and
 contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
-with its signed archive hash, sorted by label. The targets cover replacements
+with its signed archive hash, sorted by label. The targets cover replacements,
+a new version of the app
 and Plexus catalog refreshes (including a refresh of an already current
 catalog), not companion removals. The rows exclude display names and release
 notes links. The digest also excludes check time, held entries, app observations,
 and unmanaged entries.
 
 `app.installed` comes from the installer manifest or is null if ck has not
-installed Desktop. `app.staged` is reserved for an object with `version`,
-archive `sha256` and `verified_at_ms`; this check always writes null and
-`restart_needed: false`. `unmanaged` lists unowned entries found at the
+installed Desktop. `app.staged` is a new version that `ck upgrade` downloaded and
+that waits until the app is closed, or null. It has the `version`, the archive's
+`sha256` and the time it was verified. `restart_needed` is true exactly while one
+waits, and `updates` has no row for that version. `app_placement` is the last
+result of keeping or placing a version, with the codes of
+[`ck.app.place/v1`](#ckappplacev1) in `error` for `failed`. Its `reason` says why
+a version waits at the moment of this report: `app_running`,
+`app_state_unknown`, `busy` or `placing`. It is null when nothing is in the way
+and for the other states. `app_placement` is absent if there is none.
+`unmanaged` lists unowned entries found at the
 installer's program destinations, including uninstalled components. Its `id`
 is the program label, `name` is the component name, and `version` is always
 null because these programs are not run. These observations do not depend on
@@ -1242,7 +1290,8 @@ including when the operation is refused:
 
 ```text
 {schema:"ck.upgrade.undo/v1", action:"undo"|"list"|"forget",
- updates:[Update], restored:[string], error:{code:string, message:string}|null}
+ updates:[Update], restored:[string], error:{code:string, message:string}|null,
+ waiting_app?:string, waiting_app_removed?:string}
 
 Update = {id:string, title:string, finished:number|null, state:string,
           modules:[string], stores:[{path:string, snapshot_time:number}]}
@@ -1256,6 +1305,15 @@ there are none. `undo` reports the selected update and paths restored;
 `forget` reports the selected update and any older open updates it closes.
 Undo discards writes made to a store since its snapshot and does not put
 back vault grants and keys, the message bus's trust files, or the hub choice.
+
+`waiting_app` appears only in `list`: the version of Alfonso that is downloaded
+and is installed when Alfonso closes. An update that brought only Alfonso has no
+entry in `updates`, because none of the installed files changed. While its
+version waits, `undo` deletes that download, names it in `waiting_app_removed`
+and leaves `updates` and `restored` empty. Nothing restarts and nobody has to
+confirm it. The next `undo` then concerns the update before it. If the version
+was installed in the meantime, `undo` succeeds with neither member and changes
+nothing.
 
 Exit 0 means success (`error:null`); exit 2 means refusal. `none_open`
 means there is no open update to undo or forget; `refused` covers other

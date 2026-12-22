@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-release-index"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1579,7 +1579,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2004,7 +2004,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3767,7 +3767,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4237,7 +4237,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.18"
+version = "0.52.19"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4274,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.9"
+version = "0.52.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.16"
+version = "0.25.17"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4341,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.34"
+version = "0.68.35"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4441,7 +4441,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.79"
+version = "0.1.80"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4604,7 +4604,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

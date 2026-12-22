@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.68.35
+
+- `app.open` lets the installed `ck` put a waiting new version of Alfonso in place before it opens the app. While another `ck` does that, or when it takes longer than a minute, the call refuses with `app_updating`.
+- `updates.status` and `updates.watch` show the last result of that in `app_placement`.
+- A refresh request that comes less than a minute after the last check still answers `throttled`, but it isn't lost: what `ck` recorded about a waiting app version shows at once, and the check itself runs as soon as the minute is over.
+
 ## 0.68.34
 
 - A program that announces a restart (`daemon.shutdown_intent`) but never stops the service can no longer hold back an update for good. Repeated announcements refuse an update for at most 10 minutes in total. What an announcement means for modules and for the next stop stays the same. When an announcement no longer counts, the update also withdraws the restart that it recorded for approved settings: the new version starts with the settings that are active now, and the approved ones keep waiting for a real restart. Until now, one such announcement could refuse every update until the next restart. Suggested in issue #177.

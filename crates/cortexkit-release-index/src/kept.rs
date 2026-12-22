@@ -13,7 +13,7 @@ use crate::{verify_and_parse, ReleaseIndex, VerifyError};
 mod platform;
 mod retention;
 
-pub use retention::prune_generations;
+pub use retention::{prune_generations, prune_generations_keeping};
 
 const GENERATION_PREFIX: &str = "gen-";
 const CURRENT: &str = "current";

@@ -603,6 +603,7 @@ impl SetupBackend {
         if uninstall && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
         {
             super::super::index_publication::remove_after_uninstall(self.inventory.manifest())?;
+            self.forget_waiting_app();
         }
         Ok(())
     }
@@ -646,6 +647,13 @@ impl SetupBackend {
         }
     }
 
+    /// A removed app needs no new version.
+    fn forget_waiting_app(&self) {
+        if let Some(root) = self.inventory.manifest().parent() {
+            super::super::waiting_app::forget(root);
+        }
+    }
+
     fn publish_observed_index(&mut self) -> Result<(), String> {
         if let Some(index) = self.artifacts.observed_index() {
             super::super::index_publication::publish(&mut self.inventory, index)?;
@@ -656,7 +664,9 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn finish_unchanged_install(&mut self, uninstall: bool) -> Result<(), String> {
         if uninstall {
-            return super::super::index_publication::uninstall_remaining_index(&mut self.inventory);
+            super::super::index_publication::uninstall_remaining_index(&mut self.inventory)?;
+            self.forget_waiting_app();
+            return Ok(());
         }
         self.confirm_live_setup_start()?;
         self.publish_observed_index()?;

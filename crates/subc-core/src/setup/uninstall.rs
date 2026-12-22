@@ -246,6 +246,9 @@ pub(super) fn remove_desktop(
             super::model::Component::AlfonsoDesktop,
             super::model::Component::AlfonsoDesktop.label(),
         )?;
+        if let Some(root) = inventory.manifest().parent() {
+            super::waiting_app::forget(root);
+        }
     }
     remove_desktop_launchers(inventory, report)
 }

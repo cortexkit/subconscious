@@ -76,6 +76,8 @@ pub mod terminal_ring;
 #[cfg(test)]
 pub(crate) mod test_logs;
 mod updates;
+#[doc(hidden)]
+pub mod waiting_app;
 pub mod watchdog;
 
 #[cfg(feature = "bench-harness")]

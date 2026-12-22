@@ -180,7 +180,14 @@ pub(super) fn prune(manifest: &Path) {
         #[cfg(feature = "test-support")]
         super::install_journal::crash_hook("release-index-before-prune");
         let digests = Inventory::read_managed_digests(manifest)?;
-        match kept::prune_generations(&root(manifest), Some(&digests)) {
+        // A version of the app that waits isn't installed yet, so no installed
+        // digest keeps its list.
+        let install = manifest
+            .parent()
+            .ok_or("the install manifest has no folder")?;
+        let waiting = super::waiting_app::needed_lists(install);
+        let waiting = super::kept_app::pair_bytes(waiting.iter().map(String::as_str));
+        match kept::prune_generations_keeping(&root(manifest), Some(&digests), &waiting) {
             Ok(()) | Err(ReadError::Settled(SettledError::CurrentAbsent)) => Ok(()),
             Err(error) => Err(error.to_string()),
         }

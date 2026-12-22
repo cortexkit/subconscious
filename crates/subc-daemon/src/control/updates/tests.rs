@@ -397,9 +397,49 @@ mod vectors {
         (pending, transcript)
     }
 
+    /// The status after a check that found a waiting version, and after a later
+    /// check that failed: the last known state of the app stays.
+    async fn record_app(dir: &Path) -> Vec<u8> {
+        let root = ScratchDir::new("updates-app-vectors");
+        let ck = root.join("replay-ck");
+        fs::copy(dir.join("ck-app-waiting.json"), root.join("replay.json")).unwrap();
+        fs::write(&ck, "#!/bin/sh\nexec /bin/cat \"${0%/*}/replay.json\"\n").unwrap();
+        fs::set_permissions(&ck, fs::Permissions::from_mode(0o700)).unwrap();
+        let service =
+            crate::updates::Updates::new(Some(ck.clone()), Some(root.to_path_buf()), || {
+                1_000_001_000
+            });
+        let handler = ControlHandler::default().with_updates(service);
+        let fixture = Fixture { root, handler };
+        let (ctx, mut rx) = connection(1, 8);
+        watch(&fixture.handler, &ctx, 8).await;
+        event(&mut rx, 8).await;
+        let checks = fixture.publish();
+        let good = event(&mut rx, 8).await;
+        let mut reply = request(&fixture.handler, &ctx, 4, json!({"op":"updates.status"})).await;
+        let mut bytes = reply.pop().unwrap().body;
+        let status: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status["app_placement"]["state"], "waiting");
+        assert_eq!(status["app_placement"], status["report"]["app_placement"]);
+        assert_eq!(status["report"]["app"]["restart_needed"], true);
+
+        fs::remove_file(ck).unwrap();
+        time::advance(MINUTE).await;
+        fixture.refresh(&ctx).await;
+        event(&mut rx, 8).await;
+        let missing = event(&mut rx, 8).await;
+        assert_eq!(missing["report"]["index"]["reason"]["code"], "ck_missing");
+        assert_eq!(missing["report"]["app"], good["report"]["app"]);
+        assert_eq!(missing["app_placement"], good["app_placement"]);
+        checks.shutdown().await;
+        bytes.push(b'\n');
+        bytes
+    }
+
     #[tokio::test(start_paused = true)]
     async fn updates_daemon_vectors_match_recordings() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/updates-v1");
+        let app = record_app(&dir).await;
         let first = record(&dir).await;
         let second = record(&dir).await;
         assert_eq!(
@@ -415,6 +455,7 @@ mod vectors {
         for (name, bytes) in [
             ("daemon-pending.json", first.0),
             ("daemon-watch.jsonl", first.1),
+            ("daemon-app-waiting.json", app),
         ] {
             let path = dir.join(name);
             if update {

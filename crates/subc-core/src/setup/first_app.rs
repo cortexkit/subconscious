@@ -9,23 +9,21 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Read as _, Seek as _},
+    io,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, SystemTime},
 };
 
-use cortexkit_release_index::{kept, ReleaseIndex};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
+use serde::Serialize;
 
 use super::{
     components::FetchedCandidate,
     desktop::{self, Place},
-    file_modes, index_publication,
-    install_journal::directory,
+    file_modes,
     install_lock::InstallHold,
     inventory::Inventory,
+    kept_app::{self, pair_sha256, Record, ARCHIVE, RECORD},
     model::{AlphaTarget, Component, PlatformObservation},
     release_index::SignedIndex,
 };
@@ -41,9 +39,6 @@ pub(crate) use compare::{compare_installed_app, Compared};
 pub use macos::MacApp;
 
 const APP: &str = Component::AlfonsoDesktop.label();
-const ARCHIVE: &str = "app.zip";
-const RECORD: &str = "app.json";
-const RECORD_LIMIT: u64 = 64 * 1024;
 const REPAIR: &str = "ck setup alfonso-desktop";
 
 /// What the setup stream's last line says about an app placed in this run.
@@ -52,36 +47,6 @@ pub struct InstalledApp {
     pub app: &'static str,
     pub version: String,
     pub index_pair_sha256: String,
-}
-
-/// The record beside the kept archive.
-#[derive(Debug, Deserialize, Serialize)]
-struct Record {
-    version: String,
-    target: String,
-    archive_sha256: String,
-    index_pair_sha256: String,
-    app_path: PathBuf,
-    /// Continue opened the app, so the archive is no longer needed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    opened: bool,
-}
-
-fn pair_sha256(bytes: &[u8], signature: &str) -> String {
-    kept::pair_digest(bytes, signature.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// The release list kept by the install at `root`, if it is the one `pair` names.
-pub(super) fn kept_list(root: &Path, pair: &str) -> Result<ReleaseIndex, String> {
-    let list = index_publication::root(&root.join("installer-manifest.json"));
-    let kept = kept::read_kept_pair(&list).map_err(|error| error.to_string())?;
-    if pair_sha256(&kept.bytes, &kept.signature) != pair {
-        return Err("the kept release list is another one".into());
-    }
-    Ok(kept.index)
 }
 
 fn folder(root: &Path) -> PathBuf {
@@ -98,8 +63,7 @@ pub(super) fn installed_app(index: &SignedIndex) -> Result<InstalledApp, String>
 }
 
 /// Keep the archive that `app` was placed from. This is an install transaction
-/// of its own, after the app's: a crash leaves all of the kept download or none
-/// of it, and a failure here can't undo the installed app.
+/// of its own, after the app's: a failure here can't undo the installed app.
 pub(super) fn keep(
     inventory: &mut Inventory,
     fetched: &FetchedCandidate,
@@ -111,72 +75,23 @@ pub(super) fn keep(
         .parent()
         .ok_or("the install manifest has no folder")?
         .to_owned();
-    let staged = fetched.archive.with_file_name("kept");
-    file_modes::create_private_directory(&staged)?;
-    fs::rename(&fetched.archive, staged.join(ARCHIVE)).map_err(|error| error.to_string())?;
     let record = Record {
         version: app.version.clone(),
         target: target.label().into(),
         archive_sha256: fetched.archive_sha256.clone(),
         index_pair_sha256: app.index_pair_sha256.clone(),
-        app_path: Place::from_env()?.app,
+        app_path: Some(Place::from_env()?.app),
+        verified_at_ms: None,
         opened: false,
     };
-    let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
-    fs::write(staged.join(RECORD), bytes).map_err(|error| error.to_string())?;
-    let transaction = inventory
-        .transaction()
-        .ok_or("keeping the app download requires an install transaction")?;
-    directory::place(
-        transaction.journal(),
-        &folder(&root).join(&app.index_pair_sha256),
-        &staged,
-        None,
-    )?;
-    Ok(())
+    let kept = folder(&root).join(&app.index_pair_sha256);
+    kept_app::keep(inventory, &fetched.archive, &record, &kept)
 }
 
 /// Forget the kept download. Every later setup, update and removal does this
-/// under the install lock. The folder moves aside first, so an interrupted
-/// removal can't leave part of a download where Continue would read it.
+/// under the install lock.
 pub(crate) fn discard(root: &Path) {
-    let folder = folder(root);
-    let removing = folder.with_file_name(".first-app-removing");
-    let run = || -> io::Result<()> {
-        remove_tree(&removing)?;
-        match fs::rename(&folder, &removing) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            moved => moved?,
-        }
-        #[cfg(feature = "test-support")]
-        super::install_journal::crash_hook("first-app-moved-aside");
-        remove_tree(&removing)?;
-        // This works only for an empty folder. On Windows setup's logs are in
-        // it too, and they stay.
-        let _ = fs::remove_dir(root.join("setup"));
-        Ok(())
-    };
-    if let Err(error) = run() {
-        super::presentation::log(format!("could not remove the kept app download: {error}"));
-    }
-}
-
-fn remove_tree(path: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(error)
-            if !matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Err(error)
-        }
-        _ => Ok(()),
-    }
+    kept_app::discard(root, &folder(root), "first-app-moved-aside");
 }
 
 /// Why Continue opened nothing. The code is part of the answer's format.
@@ -388,20 +303,20 @@ fn check(
     };
     let main = desktop::main_program(target);
     let place = Place::from_env().map_err(|error| other(&error))?;
-    let list = kept_list(root, pair).map_err(|error| other(&error))?;
+    let list = kept_app::current_list_named(root, pair).map_err(|error| other(&error))?;
     let component = list.components.get(APP);
     let asset = component
         .and_then(|component| component.assets.get(target.label())?.get(APP))
         .ok_or_else(|| other("the kept release list has no app for this computer"))?;
 
     let kept_folder = folder(root).join(pair);
-    let record = read_record(&kept_folder.join(RECORD)).map_err(|error| other(&error))?;
+    let record = kept_app::read_record(&kept_folder.join(RECORD)).map_err(|error| other(&error))?;
     if let Some(record) = &record {
         if record.index_pair_sha256 != pair
             || record.target != target.label()
             || !record.archive_sha256.eq_ignore_ascii_case(&asset.sha256)
             || Some(&record.version) != component.and_then(|component| component.version.as_ref())
-            || record.app_path != place.app
+            || record.app_path.as_ref() != Some(&place.app)
         {
             return Err(other("the record of the kept download doesn't match"));
         }
@@ -442,7 +357,7 @@ fn check(
         ));
     };
     let changed = |error: String| refuse(Refusal::DownloadChanged, error);
-    let digest = digest(&mut archive).map_err(|error| changed(error.to_string()))?;
+    let digest = kept_app::digest(&mut archive).map_err(|error| changed(error.to_string()))?;
     if !digest.eq_ignore_ascii_case(&asset.sha256) {
         return Err(changed(format!("the archive's checksum is {digest}")));
     }
@@ -457,30 +372,6 @@ fn check(
         program: Some((place.app, program)),
         main,
     })
-}
-
-fn read_record(path: &Path) -> Result<Option<Record>, String> {
-    let file = match subc_os::open_regular_nofollow(path) {
-        Ok(file) => file,
-        Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(None)
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut bytes = Vec::new();
-    file.take(RECORD_LIMIT)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
-fn digest(file: &mut File) -> io::Result<String> {
-    let mut digest = Sha256::new();
-    io::copy(file, &mut digest)?;
-    file.rewind()?;
-    Ok(format!("{:x}", digest.finalize()))
 }
 
 /// Note that the app was opened, then delete the archive. The app is already

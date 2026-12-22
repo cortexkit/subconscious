@@ -85,7 +85,7 @@ pub fn running_programs() -> Option<Vec<PathBuf>> {
     Some(pids()?.into_iter().filter_map(executable).collect())
 }
 
-fn pids() -> Option<Vec<i32>> {
+pub(crate) fn pids() -> Option<Vec<i32>> {
     // SAFETY: null/zero queries the number of processes without writing data.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -190,7 +190,7 @@ fn word(info: &[u8; 1024], offset: usize) -> u32 {
     u32::from_ne_bytes(info[offset..offset + 4].try_into().unwrap())
 }
 
-fn executable(pid: i32) -> Option<PathBuf> {
+pub(crate) fn executable(pid: i32) -> Option<PathBuf> {
     let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: path is writable for the declared length, and pid is scalar.
     // The result is copied into an OsString; no buffer pointer escapes.

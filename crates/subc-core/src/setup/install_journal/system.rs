@@ -268,6 +268,24 @@ pub(super) fn recovery_manages_runtime(journal: &Journal) -> bool {
         })
 }
 
+/// Finish or undo an interrupted transaction that only moved files. Returns
+/// false and changes nothing if recovery would have to stop or start a service:
+/// that is left to `ck setup` and `ck upgrade`.
+pub(in crate::setup) fn recover_files(
+    manifest: &Path,
+    executable: &Path,
+    paths: &RuntimePaths,
+    runner: &mut impl CommandRunner,
+) -> Result<bool, String> {
+    if let Some(journal) = Journal::open(manifest)? {
+        if recovery_manages_runtime(&journal) || journal.handover().is_some() {
+            return Ok(false);
+        }
+    }
+    recover_with_module_control(manifest, executable, || None, paths, runner, None, None)?;
+    Ok(true)
+}
+
 pub(in crate::setup) fn recover_with_module_control(
     manifest: &Path,
     executable: &Path,
@@ -279,6 +297,11 @@ pub(in crate::setup) fn recover_with_module_control(
 ) -> Result<(), String> {
     super::retired::sweep(manifest)?;
     if let Some(journal) = Journal::open(manifest)? {
+        // An interrupted replacement of the app has to end complete, also when
+        // somebody has opened the app since.
+        let _app = crate::setup::desktop::Place::from_env()
+            .is_ok_and(|place| journal.touches(place.folder()))
+            .then(crate::setup::app_lock::AppLock::take_if_free);
         let platform = RuntimePlatform::current();
         let lifecycle = if recovery_manages_runtime(&journal) {
             let root = manifest

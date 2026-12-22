@@ -80,6 +80,30 @@ async fn open(
     .map_err(|error| CkError::Message(format!("the app check stopped: {error}")))?
 }
 
+/// How long the opening itself may take. No version waits after a first install.
+#[cfg(not(target_os = "macos"))]
+const OPEN_LIMIT: Duration = Duration::from_secs(30);
+
+/// Open the installed app: the system does it on macOS, the service elsewhere,
+/// because only an app that the service started is recognised by it.
+pub(super) fn open_app(
+    service: tokio::runtime::Handle,
+    connection: Option<PathBuf>,
+) -> Result<(), String> {
+    use first_app::App as _;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (service, connection);
+        first_app::MacApp::installed()?.open()
+    }
+    #[cfg(not(target_os = "macos"))]
+    ServiceApp {
+        service,
+        connection,
+    }
+    .open()
+}
+
 /// On Windows and Linux only the service opens the app, and it checks the
 /// program again when it does.
 #[cfg(not(target_os = "macos"))]
@@ -128,9 +152,9 @@ impl first_app::App for ServiceApp {
     fn open(&mut self) -> Result<(), String> {
         let connection = self.connection.clone();
         let reply = self.service.block_on(async {
-            time::timeout(OPEN_TIMEOUT, async {
+            time::timeout(OPEN_LIMIT, async {
                 let mut client = Self::connect(connection).await?;
-                request_open(&mut client, ALFONSO).await
+                request_open(&mut client, ALFONSO, OPEN_LIMIT).await
             })
             .await
             .map_err(|_| CkError::Message("the service did not answer in time".into()))?

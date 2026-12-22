@@ -159,7 +159,7 @@ fn rows<T: TableRow>(buffer: &[u32], size: usize) -> Option<Vec<T>> {
     )
 }
 
-fn executable(pid: u32) -> Option<PathBuf> {
+pub(crate) fn executable(pid: u32) -> Option<PathBuf> {
     // SAFETY: OpenProcess takes scalar arguments and returns an owned handle
     // or null. Request only the rights needed to describe the image.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

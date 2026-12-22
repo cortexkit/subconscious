@@ -1457,6 +1457,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     for &target in &observed.roster {
         if malformed_stores.contains(&target.component)
             || observed.skipped_for_unknown_version.contains_key(&target)
+            || target.component == Component::AlfonsoDesktop
         {
             continue;
         }
@@ -1484,6 +1485,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         plan.operations
             .push(UpgradeOperation::ConfigureMessageHub { target });
     }
+    let mut keep_app = None;
     for &target in &observed.roster {
         if malformed_stores.contains(&target.component)
             || observed.skipped_for_unknown_version.contains_key(&target)
@@ -1502,6 +1504,10 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
             }
             continue;
         }
+        if target.component == Component::AlfonsoDesktop {
+            keep_app = plan_app_upgrade(&mut plan, observed, target);
+            continue;
+        }
         if target.component == Component::Plexus {
             if target.module_id() == Some("plexus") {
                 plan_plexus_upgrade(&mut plan, observed, target);
@@ -1516,11 +1522,6 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
                 scope: format!("{target} is not installed"),
             }),
             UpgradeState::Current => {
-                if target.component == Component::AlfonsoDesktop && observed.desktop_repair {
-                    plan.operations
-                        .push(UpgradeOperation::RepairDesktop { target });
-                    continue;
-                }
                 append_registration_channel(&mut plan, target, observed);
                 plan.outcomes.push(PlanOutcome::Noop {
                     scope: format!("{target} is already current"),
@@ -1605,6 +1606,8 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     if !observed.roster.iter().any(|t| t.is_self_replacing()) {
         append_message_grants(observed, &mut plan);
     }
+    // Last, so that nothing else waits for this download or fails with it.
+    plan.operations.extend(keep_app);
     if super::upgrade_executor::unpaired_nats_upgrade(&plan).is_some() {
         plan.outcomes.push(PlanOutcome::Refusal {
             reason:
@@ -1613,6 +1616,55 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         });
     }
     plan
+}
+
+/// The desktop app never holds up another part: a release that can't be used
+/// here only leaves the app as it is.
+fn plan_app_upgrade(
+    plan: &mut UpgradePlan,
+    observed: &UpgradeObserved,
+    target: UpgradeTarget,
+) -> Option<UpgradeOperation> {
+    let state = observed.target_state(target);
+    if state == UpgradeState::NotInstalled {
+        plan.outcomes.push(PlanOutcome::Noop {
+            scope: format!("{target} is not installed"),
+        });
+        return None;
+    }
+    let Some((from, to, reason)) = state.pending_change() else {
+        if observed.desktop_repair {
+            return Some(UpgradeOperation::RepairDesktop { target });
+        }
+        plan.outcomes.push(PlanOutcome::Noop {
+            scope: format!("{target} is already current"),
+        });
+        return None;
+    };
+    let refusal = match observed.release(target) {
+        ReleaseAvailability::Available => upgrade_core_floor_refusal(observed, target),
+        ReleaseAvailability::DeclaredUnavailable { message } => Some(message),
+        ReleaseAvailability::Unresolvable { reason } => Some(reason),
+        ReleaseAvailability::NotYetPublished { missing_asset, .. }
+        | ReleaseAvailability::Incomplete { missing_asset } => Some(format!(
+            "this release has no download for this computer (missing {missing_asset})"
+        )),
+        ReleaseAvailability::NotRequired => Some("it has no release archive".into()),
+    };
+    if let Some(reason) = refusal {
+        plan.outcomes.push(PlanOutcome::TargetRefused {
+            component: target.component,
+            reason,
+        });
+        return None;
+    }
+    plan.outcomes.push(PlanOutcome::UpgradeAvailable {
+        target,
+        from,
+        to,
+        reason,
+    });
+    Some(UpgradeOperation::KeepApp { target })
 }
 
 fn append_message_grants(observed: &UpgradeObserved, plan: &mut UpgradePlan) {
@@ -4296,6 +4348,60 @@ mod tests {
             outcome.to_string()
                 == "refusal: aft needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
         }));
+    }
+
+    /// A new app version is only kept, after everything else, and nothing about
+    /// it holds up the other parts.
+    #[test]
+    fn upgrade_keeps_the_app_last_and_never_lets_it_stop_another_part() {
+        let app = upgrade_target("alfonso-desktop");
+        let mut observed = floor_upgrade_observed("0.17.20", Some("0.17.20"), Some("0.17.19"));
+        let others = plan_upgrade(&observed);
+        assert!(others.is_authorized());
+        observed.roster.push(app);
+        observed.targets.insert(
+            app.label().into(),
+            UpgradeState::UpdateAvailable {
+                from: "1.0.0".into(),
+                to: "1.1.0".into(),
+                reason: None,
+            },
+        );
+        observed
+            .releases
+            .insert(app.label().into(), ReleaseAvailability::Available);
+        for platform in AlphaTarget::ALL {
+            observed.platform = PlatformObservation::Supported(platform);
+            let plan = plan_upgrade(&observed);
+            assert_eq!(
+                plan.operations.last(),
+                Some(&UpgradeOperation::KeepApp { target: app })
+            );
+            assert!(!updates_target(&plan, app), "{platform}: {plan:?}");
+        }
+        observed.platform = PlatformObservation::Supported(AlphaTarget::LinuxX64);
+        for release in [
+            ReleaseAvailability::Unresolvable {
+                reason: "no answer".into(),
+            },
+            ReleaseAvailability::Incomplete {
+                missing_asset: "alfonso-desktop-linux-x64.zip".into(),
+            },
+            ReleaseAvailability::NotYetPublished {
+                release_tag: "v1.1.0".into(),
+                missing_asset: "alfonso-desktop-linux-x64.zip".into(),
+            },
+        ] {
+            observed.releases.insert(app.label().into(), release);
+            let plan = plan_upgrade(&observed);
+            assert!(plan.is_authorized(), "{plan:?}");
+            assert_eq!(plan.operations, others.operations);
+        }
+        // Nothing to do for a version that is installed or already waits.
+        observed
+            .targets
+            .insert(app.label().into(), UpgradeState::Current);
+        assert_eq!(plan_upgrade(&observed).operations, others.operations);
     }
 
     #[test]

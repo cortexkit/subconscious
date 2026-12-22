@@ -18,6 +18,10 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub use macos::running_programs;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{executable as program_path, pids as process_ids};
+#[cfg(windows)]
+pub(crate) use windows::executable as program_path;
 
 /// The process holding the connecting end of a loopback TCP connection.
 #[derive(Clone, Debug, PartialEq, Eq)]

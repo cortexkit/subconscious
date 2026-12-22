@@ -94,6 +94,8 @@ mod app_confirm;
 pub use app_confirm::*;
 mod app_open;
 pub use app_open::*;
+mod app_place;
+pub use app_place::*;
 mod app_trust;
 pub use app_trust::*;
 

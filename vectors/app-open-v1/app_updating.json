@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_updating",
+    "message": "Alfonso is being updated. Try again in a moment."
+  },
+  "request": {
+    "app": "test-app",
+    "op": "app.open"
+  }
+}

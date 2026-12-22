@@ -182,16 +182,7 @@ pub(crate) fn match_generation(
 }
 
 pub(crate) fn current_admits(index: &ReleaseIndex, matched: &ReleaseMatch) -> bool {
-    let Some(component) = index.components.get(&matched.component) else {
-        return false;
-    };
-    let Some(listed) = component.version.as_deref().and_then(|v| v.parse().ok()) else {
-        return false;
-    };
-    !matched.version.cmp_precedence(&listed).is_gt()
-        && component.min_version.as_deref().is_none_or(|floor| {
-            Version::parse(floor).is_ok_and(|floor| !matched.version.cmp_precedence(&floor).is_lt())
-        })
+    index.admits(&matched.component, &matched.version.to_string())
 }
 
 /// Decide eligibility before either release or development placement proof.

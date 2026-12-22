@@ -499,6 +499,8 @@ fn trampoline_entry(args: &[std::ffi::OsString], test_hooks: bool) {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use macos::disclaim_function;
+#[cfg(target_os = "macos")]
 pub use macos::{disclaim_exec, ExecAcknowledgement};
 
 #[cfg(target_os = "macos")]
@@ -850,7 +852,13 @@ mod macos {
         }
     }
 
-    type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+    pub(crate) type Disclaim =
+        unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+
+    /// The call that makes a program started with `attr` answer for itself.
+    pub(crate) fn disclaim_function() -> io::Result<Disclaim> {
+        resolve_disclaim(false).map_err(io::Error::other)
+    }
 
     pub(super) fn resolve_disclaim(missing_symbol: bool) -> Result<Disclaim, ExecError> {
         let symbol = if missing_symbol {

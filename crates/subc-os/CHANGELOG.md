@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.80
+
+- Add `running_programs()`: every process with the file it runs, or with the names it goes by when the system hides that file. Ended processes that nobody collected don't count.
+- Add `spawn_detached`: start a program that goes on when its starter ends with its whole session or job, holds none of its descriptors, and on macOS answers for itself in privacy questions.
+- On Windows, add `roaming_app_data()`: the account's roaming application data folder, asked from Windows and not from the environment.
+- On Linux, add `user_scope` to give a process a systemd scope of its own.
+
 ## 0.1.79
 
 - Add `code_signature::file_signature_and_sha256` for macOS: one read of a program gives its signature and its whole-file SHA-256, computed with CommonCrypto, and the caller can stop it between blocks.

@@ -162,6 +162,46 @@ fn undo_restores_current_and_both_managed_binary_receipts() {
     );
 }
 
+/// Nothing installed names the list of a version that only waits, and placing
+/// that version later needs the list.
+#[test]
+fn the_list_of_a_waiting_app_version_is_kept_as_long_as_it_waits() {
+    isolated(
+        concat!(
+            module_path!(),
+            "::the_list_of_a_waiting_app_version_is_kept_as_long_as_it_waits"
+        ),
+        || {
+            let scratch = ScratchDir::new("index-publication-waiting-app");
+            let manifest = scratch.join("installer-manifest.json");
+            let root = root(&manifest);
+            let _hold = InstallHold::take(&manifest, "test", Duration::ZERO).unwrap();
+            let mut inventory = Inventory::load(manifest.clone(), "test").unwrap();
+            fs::write(&manifest, br#"{"schema_version":1,"mutations":[]}"#).unwrap();
+            let needed = signed(1, &[]);
+            let list = kept::stage_generation(&root, &needed.bytes, &needed.signature).unwrap();
+            publish(&mut inventory, &signed(9, &[])).unwrap();
+            for time in 2..9 {
+                stage(&root, time);
+            }
+            let folder = scratch.join("setup/app-next/ab");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("app.zip"), b"archive").unwrap();
+            let record = json!({
+                "version": "1.3.0", "target": "any", "archive_sha256": "ab",
+                "index_pair_sha256":
+                    crate::setup::kept_app::pair_sha256(&needed.bytes, &needed.signature),
+            });
+            fs::write(folder.join("app.json"), record.to_string()).unwrap();
+            prune(&manifest);
+            assert!(root.join(&list).exists());
+            crate::setup::waiting_app::discard(&scratch);
+            prune(&manifest);
+            assert!(!root.join(&list).exists());
+        },
+    );
+}
+
 #[test]
 fn transient_inventory_read_skips_the_entire_prune_pass() {
     isolated(

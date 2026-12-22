@@ -16,12 +16,41 @@ use std::{
 };
 
 /// How long a second command waits for the first to finish.
-pub(super) const WAIT: Duration = Duration::from_secs(30);
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
 
 pub(super) const LOCK_NAME: &str = "installer.lock";
 /// Names the command holding the lock. A separate file, because on Windows
 /// the locked file cannot be read by anyone else while it is held.
 pub(super) const HOLDER_NAME: &str = "installer.lock.holder";
+
+/// What the holder note says while a new version of the app is put in place.
+/// The service then refuses to open the app.
+pub(super) const PLACING: &str = "ck app place-waiting";
+
+/// Why the lock could not be taken.
+#[derive(Debug)]
+pub(super) enum Refusal {
+    /// Another command has it. `placing` tells that it puts the app in place.
+    Held {
+        placing: bool,
+        message: String,
+    },
+    Failed(String),
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Held { message, .. } | Refusal::Failed(message) => message,
+        }
+    }
+}
 
 /// Held for as long as an installer command may change the install root.
 #[derive(Debug)]
@@ -90,6 +119,16 @@ impl InstallHold {
         )?))
     }
 
+    /// Take the lock to put a waiting app version in place, without waiting.
+    pub(super) fn take_to_place_app(manifest: &Path) -> Result<Self, Refusal> {
+        Ok(Self::register(InstallLock::acquire_or_refuse(
+            manifest,
+            PLACING,
+            Duration::ZERO,
+            RootAccess::Existing,
+        )?))
+    }
+
     pub(super) fn take_first_install(manifest: &Path) -> Result<Self, String> {
         Ok(Self::register(InstallLock::acquire(
             manifest,
@@ -104,6 +143,19 @@ impl InstallHold {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::downgrade(&lock._held));
         Self { _lock: lock }
+    }
+
+    /// Whether another command has the lock now, and if so, whether it puts the
+    /// app in place. This only looks and creates nothing.
+    pub(super) fn held_by_another(manifest: &Path) -> Option<bool> {
+        if Self::is_held(manifest) {
+            return None;
+        }
+        let file = open_lock_file_with_create(&manifest.with_file_name(LOCK_NAME), false).ok()?;
+        matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)).then(|| {
+            holder_note(&manifest.with_file_name(HOLDER_NAME))
+                .is_some_and(|note| note.ends_with(PLACING))
+        })
     }
 
     /// Whether this process holds the lock for the root holding `manifest`
@@ -139,6 +191,15 @@ impl InstallLock {
         wait: Duration,
         access: RootAccess,
     ) -> Result<InstallLock, String> {
+        Self::acquire_or_refuse(manifest, command, wait, access).map_err(String::from)
+    }
+
+    fn acquire_or_refuse(
+        manifest: &Path,
+        command: &str,
+        wait: Duration,
+        access: RootAccess,
+    ) -> Result<InstallLock, Refusal> {
         let root = manifest.parent().ok_or_else(|| {
             format!(
                 "installer manifest {} has no parent directory",
@@ -181,7 +242,9 @@ impl InstallLock {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                         Err(error) => {
-                            return Err(format!("could not create {}: {error}", root.display()));
+                            return Err(
+                                format!("could not create {}: {error}", root.display()).into()
+                            );
                         }
                     }
                 }
@@ -197,22 +260,22 @@ impl InstallLock {
                     thread::sleep(Duration::from_millis(100));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    let holder = read_regular(&holder)
-                        .map(|text| text.trim().to_string())
-                        .filter(|text| !text.is_empty())
-                        .map_or_else(
-                            || "another installer command".to_string(),
-                            |text| format!("another installer command ({text})"),
-                        );
-                    return Err(format!(
+                    let note = holder_note(&holder);
+                    let placing = note.as_ref().is_some_and(|note| note.ends_with(PLACING));
+                    let holder = note.map_or_else(
+                        || "another installer command".to_string(),
+                        |text| format!("another installer command ({text})"),
+                    );
+                    let message = format!(
                         "refusal: {holder} is changing the install at {}; it still held {} after {} s. Wait for it to finish and run the command again",
                         root.display(),
                         path.display(),
                         wait.as_secs()
-                    ));
+                    );
+                    return Err(Refusal::Held { placing, message });
                 }
                 Err(TryLockError::Error(error)) => {
-                    return Err(format!("could not lock {}: {error}", path.display()))
+                    return Err(format!("could not lock {}: {error}", path.display()).into())
                 }
             }
         }
@@ -230,6 +293,37 @@ impl InstallLock {
             }),
         })
     }
+}
+
+/// Who holds the lock. The note appears a moment after the lock was taken.
+fn holder_note(holder: &Path) -> Option<String> {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let note = read_regular(holder).map(|text| text.trim().to_string());
+        if let Some(note) = note.filter(|note| !note.is_empty()) {
+            return Some(note);
+        }
+    }
+    None
+}
+
+/// Say in the holder note that this command, which has the lock, puts the app
+/// in place, until the returned value is dropped.
+pub(super) fn note_placing(manifest: &Path) -> impl Drop {
+    struct Restore(PathBuf, Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(note) = &self.1 {
+                let _ = write_holder(&self.0, note);
+            }
+        }
+    }
+    let holder = manifest.with_file_name(HOLDER_NAME);
+    let before = read_regular(&holder);
+    let _ = write_holder(&holder, &format!("pid {}, {PLACING}\n", process::id()));
+    Restore(holder, before)
 }
 
 impl Drop for Held {

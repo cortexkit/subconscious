@@ -26,6 +26,7 @@ fn plexus_catalog_only_change_upgrades_both_programs_before_catalog_and_restart(
             installed_version: "1.0.0".into(),
             installed_archive_sha256: Some("12".repeat(32)),
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         })
         .collect::<Vec<_>>();
     let mut metadata = UpdateMetadata {
@@ -124,6 +125,7 @@ fn plan_with_local_mcp(
                 installed_version: version.into(),
                 installed_archive_sha256: digest,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             }
         })
         .collect::<Vec<_>>();

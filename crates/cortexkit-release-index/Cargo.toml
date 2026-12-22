@@ -1,6 +1,6 @@
 [package]
 name = "cortexkit-release-index"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 publish = true
 repository = "https://github.com/cortexkit/subconscious"
@@ -11,6 +11,7 @@ description = "CortexKit release index schema, signature verification, and kept 
 test-support = []
 
 [dependencies]
+semver = "1.0.28"
 base64 = "0.22"
 ed25519-dalek = "2"
 hex-literal = "0.4"
@@ -19,14 +20,11 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 tempfile = "3"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-semver = "1.0.28"
-
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [target.'cfg(windows)'.dependencies]
-subc-os = { path = "../subc-os", version = "0.1.65" }
+subc-os = { path = "../subc-os", version = "0.1.80" }
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation",
     "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",

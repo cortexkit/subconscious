@@ -88,6 +88,7 @@ fn observed(worker_available: bool) -> UpgradeObserved {
             installed_version: if i == 0 { "0.2.0" } else { "0.7.0" }.into(),
             installed_archive_sha256: Some("aa".repeat(32)),
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         })
         .collect::<Vec<_>>();
     observed_upgrade_targets(
@@ -265,6 +266,7 @@ impl Fixture {
                 installed_version: "0.7.0".into(),
                 installed_archive_sha256: None,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             },
         );
         backend.inventory.record(

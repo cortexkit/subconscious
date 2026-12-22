@@ -45,7 +45,8 @@ pub struct UpdatesStatus {
     /// Reserved; the daemon currently sends null.
     #[serde(deserialize_with = "required_option")]
     pub apply: Option<Value>,
-    /// Reserved; the daemon currently sends null.
+    /// The report's own `app_placement`: the last result of putting a new
+    /// version of the app in place. Null when there is none.
     #[serde(deserialize_with = "required_option")]
     pub app_placement: Option<Value>,
     /// Reserved; the daemon currently sends null.
@@ -56,10 +57,13 @@ pub struct UpdatesStatus {
 impl UpdatesStatus {
     pub fn new(report: Option<UpgradeCheckReport>, refreshing: bool) -> Self {
         Self {
+            app_placement: report
+                .as_ref()
+                .and_then(UpgradeCheckReport::app_placement_value)
+                .cloned(),
             report,
             refreshing,
             apply: None,
-            app_placement: None,
             undo: None,
         }
     }

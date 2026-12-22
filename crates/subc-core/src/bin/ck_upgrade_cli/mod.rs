@@ -197,7 +197,11 @@ pub(super) async fn upgrade_command(
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
     if let Some(undo) = undo {
-        return undo_command::run(subc, undo, options.json).await;
+        let result = undo_command::run(subc, undo, options.json).await;
+        if matches!(undo, Undo::Restore) {
+            super::app_cli::tell_service(subc).await;
+        }
+        return result;
     }
     let mut report = Report::default();
     let result = apply_command(executable, subc, options, &mut report).await;
@@ -213,6 +217,9 @@ pub(super) async fn upgrade_command(
         {
             eprintln!("Could not check saved updates: {error}");
         }
+    }
+    if !options.check && !options.dry_run {
+        super::app_cli::tell_service(subc).await;
     }
     if options.json {
         let mut output = serde_json::json!({
@@ -482,6 +489,10 @@ async fn apply_command(
     if planned_mutations == 0 {
         setup::SystemUpgradeBackend::publish_without_upgrade(&index).map_err(CkError::rejected)?;
         line!("{}", upgrade_current_summary(&discovered));
+        if let Some(app) = setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
+        {
+            line!("{app}");
+        }
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         line!("Backup size: {} bytes.", backup_plan.bytes);
         drop(install_hold);
@@ -603,6 +614,15 @@ async fn apply_command(
             if verbose {
                 setup::render_execution_report(&report, json);
             }
+            let app_failure = report.app_failure().map(setup::wizard::app_download_failed);
+            if let Some(failure) = &app_failure {
+                line!("{failure}");
+            }
+            if let Some(app) =
+                setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
+            {
+                line!("{app}");
+            }
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
                 line!("{}", setup::protected::NEXT_START);
@@ -615,7 +635,11 @@ async fn apply_command(
             } else if report.nothing_changed() {
                 line!("Backup size: {} bytes.", backup_plan.bytes);
             }
-            Ok(())
+            // Nothing else was there to do, so this run did nothing at all.
+            match app_failure {
+                Some(failure) if report.nothing_changed() => Err(CkError::rejected(failure)),
+                _ => Ok(()),
+            }
         }
         Err(failure) => {
             summary

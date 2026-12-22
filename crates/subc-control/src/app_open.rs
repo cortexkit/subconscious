@@ -6,9 +6,10 @@
 //! of the codes below. It checks, in order: whether the platform uses
 //! `app.open` at all ([`APP_OPEN_NOT_USED`]), whether it is switched on
 //! ([`APP_OPEN_DISABLED`]), whether the app is known ([`APP_UNKNOWN`]),
-//! whether the app is already running (an `already_running` reply), whether it
-//! is installed ([`APP_NOT_INSTALLED`]), and whether the installed binary
-//! passes verification ([`APP_VERIFICATION_FAILED`]).
+//! whether the app is already running (an `already_running` reply), whether a
+//! new version is being put in place ([`APP_UPDATING`]), whether the app is
+//! installed ([`APP_NOT_INSTALLED`]), and whether the installed binary passes
+//! verification ([`APP_VERIFICATION_FAILED`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,9 @@ pub const APP_OPEN_NOT_USED: &str = "app_open_not_used";
 pub const APP_OPEN_DISABLED: &str = "app_open_disabled";
 /// Refusal code for an app id the daemon does not know.
 pub const APP_UNKNOWN: &str = "app_unknown";
+/// Refusal code while a new version of the app is being put in place. No
+/// process was started; the same call works a moment later.
+pub const APP_UPDATING: &str = "app_updating";
 /// Refusal code for a known app that is not installed where the daemon looks.
 pub const APP_NOT_INSTALLED: &str = "app_not_installed";
 /// Refusal code for an installed binary that failed the daemon's checks. No
@@ -26,10 +30,11 @@ pub const APP_NOT_INSTALLED: &str = "app_not_installed";
 pub const APP_VERIFICATION_FAILED: &str = "app_verification_failed";
 
 /// Every `app.open` refusal code, in the order the daemon checks them.
-pub const APP_OPEN_ERROR_CODES: [&str; 5] = [
+pub const APP_OPEN_ERROR_CODES: [&str; 6] = [
     APP_OPEN_NOT_USED,
     APP_OPEN_DISABLED,
     APP_UNKNOWN,
+    APP_UPDATING,
     APP_NOT_INSTALLED,
     APP_VERIFICATION_FAILED,
 ];

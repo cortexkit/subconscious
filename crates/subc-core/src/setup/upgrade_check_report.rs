@@ -23,11 +23,12 @@ use super::{
     update_cache::UpdateMetadata,
     update_check::check_report_metadata,
     upgrade::{
-        discover_snapshot_with_catalog, inventory_string, load_current_inventory,
+        app_state, discover_snapshot_with_catalog, inventory_string, load_current_inventory,
         ownership_outcomes,
     },
-    Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome, PlatformObservation,
-    UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan, UpgradeState,
+    waiting_app, Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome,
+    PlatformObservation, UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan,
+    UpgradeState,
 };
 
 /// Observe the managed install and run the apply planner without executing its operations.
@@ -58,16 +59,19 @@ pub async fn check_upgrade_report(
         Err(error) => return unavailable(report, "discovery_failed", error),
     };
     let bin = inventory.manifest().with_file_name("bin");
-    report.app = Some(UpgradeCheckApp {
-        installed: inventory_string(
+    let root = inventory
+        .manifest()
+        .parent()
+        .expect("the install manifest has a folder");
+    report.app = Some(UpgradeCheckApp::observed(
+        inventory_string(
             &inventory,
             &desired_binary_path(&bin, Component::AlfonsoDesktop.label()),
             "version",
         ),
-        staged: None,
-        restart_needed: false,
-        extra: BTreeMap::new(),
-    });
+        waiting_app::find(root).map(|waiting| waiting.staged()),
+    ));
+    report.set_app_placement(waiting_app::current_result(root));
     report.unmanaged = unmanaged(&inventory, &bin);
 
     let executable = match executable {
@@ -215,6 +219,9 @@ fn blocking_outcome(plan: &UpgradePlan) -> Option<(&'static str, String)> {
 }
 
 fn name(component: Component) -> String {
+    if component == Component::AlfonsoDesktop {
+        return "Alfonso".into();
+    }
     component.display_name().unwrap_or(component.label()).into()
 }
 
@@ -238,6 +245,17 @@ fn unmanaged(inventory: &Inventory, bin: &Path) -> Vec<UpgradeCheckUnmanaged> {
                     });
             }
         }
+    }
+    // Setup's record is there, but another program took the app's place.
+    if app_state(inventory) == Some(super::desktop::Managed::Changed) {
+        programs
+            .entry(Component::AlfonsoDesktop.label())
+            .or_insert_with(|| UpgradeCheckUnmanaged {
+                id: Component::AlfonsoDesktop.label().into(),
+                name: name(Component::AlfonsoDesktop),
+                version: None,
+                extra: BTreeMap::new(),
+            });
     }
     programs.into_values().collect()
 }
@@ -280,7 +298,8 @@ fn planned_updates(
     let mut groups = BTreeMap::new();
     for operation in &plan.operations {
         if let UpgradeOperation::ReplaceDestination { target }
-        | UpgradeOperation::RefreshPlexusCatalog { target } = operation
+        | UpgradeOperation::RefreshPlexusCatalog { target }
+        | UpgradeOperation::KeepApp { target } = operation
         {
             let (_, targets) = groups
                 .entry(target.component.label())

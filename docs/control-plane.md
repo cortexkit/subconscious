@@ -192,7 +192,8 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | --- | --- |
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
-| `apply`, `app_placement`, `undo` | Reserved, always explicit null. |
+| `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
+| `apply`, `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. |
 
 Report fields and the reasons returned by `ck` are defined in the linked
@@ -1386,7 +1387,8 @@ daemon section is refused.
 `{"op":"app.open","status":"launched","pid":4242}` or
 `{"op":"app.open","status":"already_running","pid":4242}`.
 The refusal checks are, in order: `app_open_not_used` (macOS),
-`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`, and
+`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
+`app_updating` (a new version is being put in place; the same call works a moment later), and
 `app_verification_failed`. The already-running success check precedes the
 installation check. The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
@@ -1476,6 +1478,12 @@ yet. Explicit test approval does not depend on either release switch or floor.
 Starting an app grants nothing to the caller. A signed release never asks for
 approval when it opens. A test build needs the launch approval described below.
 
+When a new version of the installed app waits, `app.open` first runs the
+installed `ck app place-waiting --json`, for at most 60 seconds. If another `ck`
+is placing that version right now, or there is no answer in that time, the call
+is refused with `app_updating`. The placement itself goes on. After every other
+answer the installed app is opened, whether it is the new or the old version.
+
 Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
 image with the held file, and only then resumes it. Local named-pipe clients
@@ -1488,8 +1496,9 @@ or the kept index pair.
 `ck setup alfonso-desktop` is opt-in; a first install started by the small
 downloaded Alfonso includes it. On Linux it installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
-`ck upgrade` updates the app. The install path is
-`<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and upgrade place
+`ck upgrade` downloads a new version and keeps it until the app is closed; see
+the [setup contract](setup-and-upgrade-contract.md). The install path is
+`<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and `ck app place-waiting` place
 the required `alfonso-desktop-page-view` and, when included in the release
 archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a

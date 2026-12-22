@@ -39,6 +39,9 @@ pub struct UpgradeBackupPlan {
     capture_error: Option<String>,
     names: BTreeSet<String>,
     pub bytes: u64,
+    /// The size of a new version of the desktop app that is kept until the app
+    /// is closed. It isn't part of the backup but needs space too.
+    kept_app_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -58,13 +61,18 @@ impl UpgradeBackupPlan {
         if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_FREE_BYTES") {
             return fits(
                 value.to_str().and_then(|text| text.parse().ok()),
-                self.bytes,
+                self.needed_bytes(),
             );
         }
         fits(
             subc_os::host::disk_space(&self.root).map(|space| space.free_bytes),
-            self.bytes,
+            self.needed_bytes(),
         )
+    }
+
+    /// Everything the upgrade adds to the disk and keeps there.
+    pub fn needed_bytes(&self) -> u64 {
+        self.bytes.saturating_add(self.kept_app_bytes)
     }
 
     pub fn protection(&self, connection: Option<&Path>) -> Result<(), String> {
@@ -242,6 +250,7 @@ pub(super) fn plan_backup_at(
         stores: Vec::new(),
         native_stores: BTreeMap::new(),
         bytes: 0,
+        kept_app_bytes: 0,
         names: BTreeSet::new(),
         capture_error: None,
     };
@@ -249,6 +258,20 @@ pub(super) fn plan_backup_at(
     let platform = super::components::host_alpha_target();
     for found in discovered {
         let target = found.target;
+        if target.component == super::model::Component::AlfonsoDesktop {
+            // Its files stay as they are. Undo has nothing to put back.
+            if plan
+                .operations
+                .contains(&UpgradeOperation::KeepApp { target })
+            {
+                backup.kept_app_bytes = index
+                    .components
+                    .get(target.component.label())
+                    .and_then(|entry| entry.assets.get(platform.label())?.get(target.label()))
+                    .map_or(0, |asset| asset.bytes);
+            }
+            continue;
+        }
         let replaced = plan.operations.iter().any(|operation| match operation {
             UpgradeOperation::ReplaceDestination { target: candidate } => *candidate == target,
             UpgradeOperation::InstallLocalMcp { .. } => target.is_local_mcp(),
@@ -265,12 +288,6 @@ pub(super) fn plan_backup_at(
             false,
             false,
         );
-        #[cfg(target_os = "linux")]
-        if target.component == super::model::Component::AlfonsoDesktop {
-            for path in super::desktop::helper_paths(&found.destination) {
-                backup.file(path, false, true);
-            }
-        }
         if target.is_local_mcp() {
             // The adapter keeps no stores, and its settings entry may be added.
             backup.file(config.clone(), false, false);

@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use super::{
-    model::{Component, UpgradeOperation, UpgradeTarget},
+    model::{UpgradeOperation, UpgradeTarget},
     planner::UpgradePlan,
 };
 
@@ -21,6 +21,8 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 pub const RESTART_COMPLETION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MESSAGE_BUS_STAGE: &str = "message bus";
 pub(super) const LOCAL_MCP_STAGE: &str = "local MCP servers";
+pub(super) const KEEP_APP_STAGE: &str = "app-download";
+const FAILED: &str = "failed: ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpgradeEvidence {
@@ -53,6 +55,15 @@ struct LeftStopped(BTreeSet<&'static str>);
 impl UpgradeExecutionReport {
     pub fn nothing_changed(&self) -> bool {
         !self.changed
+    }
+
+    /// Why a new version of the desktop app could not be downloaded. It
+    /// doesn't make the upgrade of the other parts a failure.
+    pub fn app_failure(&self) -> Option<&str> {
+        self.evidence
+            .iter()
+            .filter(|step| step.stage == KEEP_APP_STAGE)
+            .find_map(|step| step.detail.strip_prefix(FAILED))
     }
 
     pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -88,6 +99,10 @@ pub trait UpgradeExecutionBackend {
     }
     fn repair_desktop(&mut self, _target: UpgradeTarget) -> Result<String, String> {
         Err("Alfonso Desktop repair is not implemented by this backend".into())
+    }
+    /// Download and verify a new version of the desktop app and keep it.
+    fn keep_app(&mut self, _target: UpgradeTarget) -> Result<String, String> {
+        Err("keeping a new app version is not implemented by this backend".into())
     }
     fn configure_message_hub(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
         Err("message hub configuration is not implemented by this backend".into())
@@ -289,6 +304,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::RepairDesktop { target } => {
                 (*target, "desktop-repair", backend.repair_desktop(*target))
             }
+            UpgradeOperation::KeepApp { target } => {
+                (*target, KEEP_APP_STAGE, backend.keep_app(*target))
+            }
             UpgradeOperation::CreateRollbackCopy { target } => (
                 *target,
                 "rollback-copy",
@@ -349,11 +367,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                         stage: "post-verification",
                         detail: format!("failed: {reason}"),
                     });
-                    let (reason, aborted) = if target.is_plexus_admin()
-                        || target.component == Component::AlfonsoDesktop
-                    {
-                        // Plexus has not restarted and setup never starts the
-                        // desktop app. Undo the whole unverified release.
+                    let (reason, aborted) = if target.is_plexus_admin() {
+                        // Plexus has not restarted. Undo the whole unverified
+                        // release.
                         abort_before_activation(backend, reason)
                     } else {
                         (reason, false)
@@ -389,6 +405,8 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 if stage == "destination-replacement" {
                     report.changed = true;
                     replaced.insert(target);
+                } else if stage == KEEP_APP_STAGE {
+                    report.changed = true;
                 }
                 report.evidence.push(UpgradeEvidence {
                     target,
@@ -402,6 +420,15 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     stage,
                     reason: include_deferred_failures(reason, &deferred),
                     report,
+                });
+            }
+            Err(reason) if stage == KEEP_APP_STAGE => {
+                // Everything else is finished by now and stays. The next
+                // upgrade tries the download again.
+                report.evidence.push(UpgradeEvidence {
+                    target,
+                    stage,
+                    detail: format!("{FAILED}{reason}"),
                 });
             }
             Err(reason) if matches!(stage, MESSAGE_BUS_STAGE | LOCAL_MCP_STAGE) => {
@@ -682,6 +709,32 @@ mod tests {
             .iter()
             .any(|evidence| { evidence.target == ck && evidence.stage == "post-verification" }));
         assert!(backend.rollback_offers.is_empty());
+    }
+
+    /// The recording backend can't keep an app, so that step fails. The upgrade
+    /// of the other part still counts as done.
+    #[test]
+    fn upgrade_of_the_other_parts_succeeds_when_the_app_download_fails() {
+        let app = upgrade_target("alfonso-desktop");
+        let ck = upgrade_target("ck");
+        let mut operations = vec![
+            UpgradeOperation::ReplaceDestination { target: ck },
+            UpgradeOperation::PostVerify { target: ck },
+            UpgradeOperation::KeepApp { target: app },
+        ];
+        let run = |operations: Vec<UpgradeOperation>| {
+            let mut backend = RecordingBackend::default();
+            let plan = UpgradePlan {
+                operations,
+                outcomes: vec![],
+            };
+            let report = execute_upgrade(&plan, &mut backend).unwrap();
+            assert!(backend.rollback_offers.is_empty() && backend.aborts == 0);
+            assert!(report.app_failure().unwrap().contains("not implemented"));
+            report
+        };
+        assert!(!run(operations.clone()).nothing_changed());
+        assert!(run(operations.split_off(2)).nothing_changed());
     }
 
     #[test]

@@ -1230,6 +1230,11 @@ pub enum UpgradeOperation {
     InstallLocalMcp {
         target: UpgradeTarget,
     },
+    /// Download and verify a new version of the desktop app and keep it until
+    /// the app is closed. The app's own files don't change.
+    KeepApp {
+        target: UpgradeTarget,
+    },
 }
 
 impl UpgradeOperation {
@@ -1296,6 +1301,8 @@ impl fmt::Display for UpgradeOperation {
             }
             Self::PostVerify { target } => write!(formatter, "post-verify {target}"),
             Self::InstallLocalMcp { .. } => formatter.write_str(super::local_mcp::STEP),
+            Self::KeepApp { .. } => formatter
+                .write_str("download and verify Alfonso and install it as soon as it is closed"),
         }
     }
 }

@@ -50,6 +50,8 @@ ck upgrade --undo
 
 Undo asks you to confirm, then puts back the programs from before the update, and the module data copies taken before it. It restarts CortexKit when it's done. Anything a module wrote after its copy was taken is lost, and the confirmation names each data store and when its copy was taken.
 
+If the last update brought only a new Alfonso that isn't installed yet, undo just deletes that download. Nothing restarts, and it doesn't ask. Run it again to undo the update before it.
+
 To see which updates you can still undo, or to give up undo for the newest one:
 
 ```sh

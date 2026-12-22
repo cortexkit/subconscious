@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use subc_control::UpgradeCheckReport;
+use subc_control::{AppPlaceReason, UpgradeCheckReport};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -184,6 +184,38 @@ impl Install {
     fn desktop(&mut self) {
         let app = cortexkit_release_index::linux::LINUX_APP_ID;
         self.place(&format!("apps/{app}/{app}"), "1.2.3", "ee");
+    }
+
+    /// The desktop app one version behind the index.
+    fn older_desktop(&mut self) {
+        let app = cortexkit_release_index::linux::LINUX_APP_ID;
+        self.place(&format!("apps/{app}/{app}"), "1.2.0", "dd");
+    }
+
+    /// The version that the index names, kept until the app is closed.
+    fn waiting_desktop(&self) {
+        let sha256 = "ee".repeat(32);
+        let folder = self.data.join("setup/app-next").join(&sha256);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("app.zip"), "fixed archive\n").unwrap();
+        let record = json!({
+            "version": "1.2.3", "target": PLATFORM, "archive_sha256": sha256,
+            "index_pair_sha256": "ab".repeat(32), "verified_at_ms": NOW - 5,
+        });
+        fs::write(folder.join("app.json"), record.to_string()).unwrap();
+    }
+
+    fn app_placement(&self, state: &str, error: Value) {
+        let result = json!({
+            "version": "1.2.3", "sha256": "ee".repeat(32), "state": state,
+            "reason": null, "at_ms": NOW - 4, "error": error,
+        });
+        fs::create_dir_all(self.data.join("setup")).unwrap();
+        fs::write(
+            self.data.join("setup/app-placement.json"),
+            result.to_string(),
+        )
+        .unwrap();
     }
 
     async fn report(
@@ -400,12 +432,75 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     vectors.insert("ck-plan-digest.json", bytes);
     vectors.insert("ck-plan-preimage.json", preimage);
 
+    let mut app = Install::new(root, "app", false);
+    app.older_desktop();
+    let (report, bytes) = app.report(&url, &public_key, false).await;
+    assert_rows(
+        &report,
+        &[("alfonso-desktop", "1.2.3", "app_restart", None)],
+    );
+    let observed = report.app.as_ref().unwrap();
+    assert!(observed.staged.is_none() && !observed.restart_needed);
+    assert!(report.app_placement().is_none());
+    vectors.insert("ck-app-update.json", bytes);
+
+    // Nothing is left to download, so the app has no row while its new version
+    // waits.
+    app.waiting_desktop();
+    app.app_placement("waiting", Value::Null);
+    let (report, bytes) = app.report(&url, &public_key, false).await;
+    assert_rows(&report, &[]);
+    let observed = report.app.as_ref().unwrap();
+    assert_eq!(observed.installed.as_deref(), Some("1.2.0"));
+    assert_eq!(observed.staged.as_ref().unwrap().version, "1.2.3");
+    assert!(observed.restart_needed);
+    let reason = |report: &UpgradeCheckReport| report.app_placement().unwrap().reason;
+    assert_eq!(reason(&report), None);
+    vectors.insert("ck-app-waiting.json", bytes);
+
+    // The app is open: it holds its lock.
+    let lock = app.root.join("home/.config/Alfonso/running.lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    held.try_lock().unwrap();
+    let (report, bytes) = app.report(&url, &public_key, false).await;
+    assert_eq!(reason(&report), Some(AppPlaceReason::AppRunning));
+    vectors.insert("ck-app-waiting-app_running.json", bytes);
+    drop(held);
+
+    // A link in its place says nothing about the app.
+    fs::rename(&lock, lock.with_file_name("other.lock")).unwrap();
+    std::os::unix::fs::symlink("other.lock", &lock).unwrap();
+    let (report, bytes) = app.report(&url, &public_key, false).await;
+    assert_eq!(reason(&report), Some(AppPlaceReason::AppStateUnknown));
+    vectors.insert("ck-app-waiting-app_state_unknown.json", bytes);
+
+    app.app_placement(
+        "failed",
+        json!({"code": "place_failed", "message": "the technical cause"}),
+    );
+    let (report, bytes) = app.report(&url, &public_key, false).await;
+    assert!(report.app.as_ref().unwrap().restart_needed);
+    vectors.insert("ck-app-place-failed.json", bytes);
+
+    current.app_placement("placed", Value::Null);
+    let (report, bytes) = current.report(&url, &public_key, false).await;
+    assert!(!report.app.as_ref().unwrap().restart_needed);
+    assert_eq!(report.app_placement().unwrap().version, "1.2.3");
+    vectors.insert("ck-app-placed.json", bytes);
+
     assert_eq!(
         *requests.lock().unwrap(),
         [
             "/index.json",
             "/index.json",
             "/stale.json",
+            "/index.json",
+            "/index.json",
+            "/index.json",
+            "/index.json",
+            "/index.json",
+            "/index.json",
             "/index.json",
             "/index.json",
             "/index.json"

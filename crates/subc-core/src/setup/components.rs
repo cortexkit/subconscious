@@ -368,6 +368,34 @@ pub(super) struct FetchedCandidate {
     pub(super) notices: Option<String>,
 }
 
+impl FetchedCandidate {
+    /// An empty private folder to unpack `archive` in. Without one, the archive
+    /// is downloaded into the same folder.
+    fn workspace(binary: &str, archive: Option<&Path>) -> Result<Self, String> {
+        // Two downloads can read the same clock value, so the counter keeps their
+        // folders apart.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = std::env::temp_dir().join(format!(
+            "ck-setup-{binary}-{}-{}-{sequence}",
+            process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| format!("clock before Unix epoch: {error}"))?
+                .as_nanos()
+        ));
+        file_modes::create_private_directory(&temp)?;
+        Ok(Self {
+            archive: archive.map_or_else(|| temp.join("archive.zip"), Path::to_owned),
+            temp,
+            candidate: PathBuf::new(),
+            archive_sha256: String::new(),
+            cuda_bundle: None,
+            notices: None,
+        })
+    }
+}
+
 impl Drop for FetchedCandidate {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.temp);
@@ -462,35 +490,9 @@ impl ReleaseArtifactSource {
         binary: &str,
         show_progress: bool,
     ) -> Result<FetchedCandidate, String> {
-        let bundle = AppBundle::for_release(self.target, binary);
-        let binary_name = if component == Component::AlfonsoDesktop {
-            super::desktop::PROGRAM.to_owned()
-        } else {
-            platform_binary(binary)
-        };
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let asset = self.lookup_asset(component, binary)?;
-        // Two downloads can read the same clock value, so the counter keeps their
-        // folders apart.
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp = std::env::temp_dir().join(format!(
-            "ck-setup-{binary}-{}-{}-{sequence}",
-            process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| format!("clock before Unix epoch: {error}"))?
-                .as_nanos()
-        ));
-        file_modes::create_private_directory(&temp)?;
-        let mut fetched = FetchedCandidate {
-            archive: temp.join(&archive_name),
-            temp,
-            candidate: PathBuf::new(),
-            archive_sha256: String::new(),
-            cuda_bundle: None,
-            notices: None,
-        };
+        let mut fetched = FetchedCandidate::workspace(binary, None)?;
         let archive = fetched.archive.clone();
         #[cfg(unix)]
         file_modes::create_new_file(&archive, 0o600)?;
@@ -533,6 +535,40 @@ impl ReleaseArtifactSource {
                 format_mebibytes(archive_bytes)
             );
         }
+        fetched.archive_sha256 = expected;
+        self.unpack(component, binary, &mut fetched)?;
+        Ok(fetched)
+    }
+
+    /// Unpack an archive that was downloaded and verified earlier. It stays
+    /// where it is.
+    pub(super) fn candidate_from(
+        &mut self,
+        component: Component,
+        binary: &str,
+        archive: &Path,
+        archive_sha256: &str,
+    ) -> Result<FetchedCandidate, String> {
+        let mut fetched = FetchedCandidate::workspace(binary, Some(archive))?;
+        fetched.archive_sha256 = archive_sha256.to_owned();
+        self.unpack(component, binary, &mut fetched)?;
+        Ok(fetched)
+    }
+
+    fn unpack(
+        &mut self,
+        component: Component,
+        binary: &str,
+        fetched: &mut FetchedCandidate,
+    ) -> Result<(), String> {
+        let bundle = AppBundle::for_release(self.target, binary);
+        let binary_name = if component == Component::AlfonsoDesktop {
+            super::desktop::PROGRAM.to_owned()
+        } else {
+            platform_binary(binary)
+        };
+        let archive_name = format!("{}-{}.zip", binary, self.target.label());
+        let archive = fetched.archive.clone();
         let extracted = fetched.temp.join("extracted");
         let candidate = if let Some(bundle) = bundle {
             #[cfg(unix)]
@@ -564,8 +600,7 @@ impl ReleaseArtifactSource {
             super::desktop::validate_helpers(&candidate)?;
         }
         fetched.candidate = candidate;
-        fetched.archive_sha256 = expected;
-        Ok(fetched)
+        Ok(())
     }
 }
 
@@ -1444,9 +1479,7 @@ fn upgrade_roster_for_session(
     }
 
     for component in Component::ALL {
-        if !installed.contains(&component)
-            || (component == Component::AlfonsoDesktop && !super::desktop::UPGRADES_APP)
-        {
+        if !installed.contains(&component) {
             continue;
         }
         for binary in component_binaries(component).iter().copied().chain(

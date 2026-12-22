@@ -32,6 +32,29 @@ pub struct ReleaseIndex {
     pub components: BTreeMap<String, IndexComponent>,
 }
 
+impl ReleaseIndex {
+    /// Whether this list still allows `version` of `component`: it isn't newer
+    /// than the listed version and isn't below the lowest allowed one. An
+    /// installed program or a kept download from an older list may be used only
+    /// while the current list admits it.
+    pub fn admits(&self, component: &str, version: &str) -> bool {
+        let parse = |version: &str| semver::Version::parse(version).ok();
+        let Some(version) = parse(version) else {
+            return false;
+        };
+        let Some(component) = self.components.get(component) else {
+            return false;
+        };
+        let Some(listed) = component.version.as_deref().and_then(parse) else {
+            return false;
+        };
+        !version.cmp_precedence(&listed).is_gt()
+            && component.min_version.as_deref().is_none_or(|floor| {
+                parse(floor).is_some_and(|floor| !version.cmp_precedence(&floor).is_lt())
+            })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[non_exhaustive]
 pub struct IndexComponent {

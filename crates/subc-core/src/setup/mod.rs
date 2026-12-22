@@ -1,4 +1,5 @@
 mod app_bundle;
+mod app_lock;
 mod apply;
 #[doc(hidden)]
 pub mod bootstrap_archive;
@@ -28,6 +29,7 @@ mod local_mcp;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
+mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) use inventory::{undo_rows, UndoRow};
@@ -83,6 +85,8 @@ pub(crate) mod upgrade_assets;
 mod upgrade_executor;
 mod upgrade_verification;
 mod validation;
+#[doc(hidden)]
+pub mod waiting_app;
 pub mod wizard;
 
 pub use apply::data_directory;

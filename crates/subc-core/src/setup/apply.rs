@@ -448,6 +448,9 @@ impl SetupBackend {
                 )
             })?;
             super::first_app::discard(root);
+            if !checking_installed {
+                super::waiting_app::place_first(root);
+            }
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
             if !checking_installed {

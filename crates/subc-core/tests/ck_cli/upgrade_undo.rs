@@ -269,6 +269,126 @@ fn undoable_installation() -> (UpgradeFixture, PathBuf) {
     (fixture, root)
 }
 
+/// An installation that can be updated with one program, and that has version
+/// 1.2.3 of the desktop app. Returns the app's main program and its lock file.
+fn installation_with_app() -> (UpgradeFixture, PathBuf, PathBuf, PathBuf) {
+    let (fixture, root) = undoable_installation();
+    let companion = root.join("bin").join(platform_binary(COMPANION));
+    fs::remove_file(&companion).unwrap();
+    let home = fs::canonicalize(&fixture.home).unwrap();
+    let home = if cfg!(target_os = "macos") {
+        home
+    } else {
+        fixture.home.clone()
+    };
+    let (folder, lock) = if cfg!(target_os = "macos") {
+        (
+            home.join("Applications/Alfonso.app"),
+            home.join("Library/Application Support/Alfonso/io.cortexkit.alfonso.desktop.lock"),
+        )
+    } else if cfg!(windows) {
+        (
+            home.join(".local/share").join("Programs").join("Alfonso"),
+            home.join("roaming").join("Alfonso").join("running.lock"),
+        )
+    } else {
+        (
+            root.join("apps/alfonso-desktop"),
+            home.join(".config/Alfonso/running.lock"),
+        )
+    };
+    let main = folder.join(setup_desktop_app::programs()[0]);
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    fs::write(&main, b"the installed app").unwrap();
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let manifest = root.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let rows = inventory["mutations"].as_array_mut().unwrap();
+    rows.retain(|row| Path::new(row["path"].as_str().unwrap()) != companion);
+    rows.push(json!({
+        "kind": "managed-binary", "path": main, "component": setup_desktop_app::APP,
+        "version": "1.2.3", "sha256": sha256_hex(b"the installed app"),
+        "archive_sha256": "cd".repeat(32),
+    }));
+    fs::write(&manifest, subc_jsonc::to_string_pretty_sorted(&inventory)).unwrap();
+    (fixture, root, main, lock)
+}
+
+/// The release that adds a program, with or without a new version of the app.
+fn release_with_app(app: bool) -> SignedIndex {
+    serve_signed_index(|base| {
+        let (mut document, mut assets) = release(base, true, true);
+        if app {
+            let archive = setup_desktop_app::app_archive_of("1.3.0", None);
+            setup_desktop_app::add_app_version(&mut document, &mut assets, base, &archive, "1.3.0");
+        }
+        (document, assets)
+    })
+}
+
+fn undo_with_app(app_in_the_same_update: bool) {
+    let (fixture, root, main, lock) = installation_with_app();
+    let companion = root.join("bin").join(platform_binary(COMPANION));
+    let waiting = root.join("setup/app-next");
+    // The app is open all the time.
+    let held = fs::File::create(lock).unwrap();
+    held.lock().unwrap();
+    let run = |index: &SignedIndex, now: u64, args: &[&str]| {
+        let output = command(&fixture, index, args)
+            .env("APPDATA", fixture.home.join("roaming"))
+            .env("CK_TEST_UPGRADE_NOW_MS", now.to_string())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        output
+    };
+    let json = |output: Output| serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    let first = release_with_app(app_in_the_same_update);
+    run(&first, NOW, &["upgrade", "--backup"]);
+    assert!(companion.is_file());
+    assert_eq!(waiting.exists(), app_in_the_same_update);
+    let undo = ["--json", "upgrade", "--undo"];
+
+    if !app_in_the_same_update {
+        // The next update brings only the app.
+        let second = release_with_app(true);
+        run(&second, NOW + 1000, &["upgrade", "--backup"]);
+        assert!(waiting.exists());
+        let list = json(run(
+            &second,
+            NOW + 2000,
+            &["--json", "upgrade", "--undo", "--list"],
+        ));
+        assert_eq!(list["waiting_app"], "1.3.0");
+        assert_eq!(list["updates"].as_array().unwrap().len(), 1);
+        let undone = run(&second, NOW + 2000, &["upgrade", "--undo"]);
+        assert_eq!(
+            text(&undone.stdout),
+            "Alfonso 1.3.0 won't be installed. Nothing else changed. The next update offers it again.\nTo undo the update before it, run ck upgrade --undo again.\n"
+        );
+        assert!(!waiting.exists());
+        assert!(companion.is_file(), "the older update was undone as well");
+    }
+
+    let undone = json(run(&first, NOW + 3000, &undo));
+    assert_eq!(undone["updates"].as_array().unwrap().len(), 1);
+    assert!(undone.get("waiting_app_removed").is_none());
+    assert!(!companion.exists());
+    assert!(!waiting.exists());
+    assert_eq!(fs::read(main).unwrap(), b"the installed app");
+}
+
+#[test]
+fn upgrade_undo_deletes_the_app_version_that_came_with_other_parts() {
+    undo_with_app(true);
+}
+
+#[test]
+fn upgrade_undo_of_an_app_only_update_leaves_the_update_before_it() {
+    undo_with_app(false);
+}
+
 /// Service Connections is installed and current. The release adds the programs
 /// for local MCP servers, and undoing the update takes them away again.
 #[cfg(unix)]

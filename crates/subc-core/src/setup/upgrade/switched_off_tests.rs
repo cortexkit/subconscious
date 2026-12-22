@@ -99,6 +99,7 @@ impl Fixture {
                 installed_version: "0.1.0".into(),
                 installed_archive_sha256: None,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             },
         );
         backend

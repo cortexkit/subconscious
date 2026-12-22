@@ -1,6 +1,7 @@
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use subc_control::{UpgradeCheckReason, UpgradeCheckReport};
@@ -26,7 +27,7 @@ pub(crate) fn resolve_ck_path(daemon: &Path) -> Option<PathBuf> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum CheckFailure {
+pub(crate) enum CheckFailure {
     Missing,
     Timeout,
     Unreadable,
@@ -62,6 +63,25 @@ pub(super) async fn run_check(
     connection_file: &Path,
     stopped: &mut oneshot::Receiver<()>,
 ) -> Option<Result<UpgradeCheckReport, CheckFailure>> {
+    let mut args = vec![OsString::from("--subc"), connection_file.into()];
+    args.extend(["--json", "upgrade", "--check", "--report"].map(OsString::from));
+    let answer = run_ck(ck, &args, CHECK_DEADLINE, stopped).await?;
+    Some(answer.and_then(|(bytes, status)| {
+        if !status.success() {
+            return Err(CheckFailure::Unreadable);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| CheckFailure::Unreadable)
+    }))
+}
+
+/// Run the installed `ck` and read what it prints, for at most `limit`.
+/// `None` means shutdown; in every case any child has been waited on.
+pub(crate) async fn run_ck(
+    ck: Option<&Path>,
+    args: &[OsString],
+    limit: Duration,
+    stopped: &mut oneshot::Receiver<()>,
+) -> Option<Result<(Vec<u8>, ExitStatus), CheckFailure>> {
     // Command would search PATH for a bare name. Require an absolute path
     // even for injected paths, not just paths derived from current_exe().
     let Some(ck) = ck.filter(|path| path.is_absolute()) else {
@@ -69,14 +89,12 @@ pub(super) async fn run_check(
     };
     let mut command = Command::new(ck);
     command
-        .arg("--subc")
-        .arg(connection_file)
-        .args(["--json", "upgrade", "--check", "--report"])
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
 
-    let deadline = Instant::now() + CHECK_DEADLINE;
+    let deadline = Instant::now() + limit;
     #[cfg(not(windows))]
     command.stdout(Stdio::piped());
     #[cfg(windows)]
@@ -95,7 +113,7 @@ pub(super) async fn run_check(
                 reader
             }
             Ok(Err(error)) => {
-                warn!(%error, "could not open update check stdout pipe");
+                warn!(%error, "could not open a stdout pipe for ck");
                 return Some(Err(CheckFailure::Unreadable));
             }
             Err(_) => return Some(Err(CheckFailure::Timeout)),
@@ -114,7 +132,7 @@ pub(super) async fn run_check(
                 // A missing interpreter can also give NotFound when ck exists.
                 CheckFailure::Missing
             } else {
-                warn!(path = %ck.display(), %error, "could not start update check");
+                warn!(path = %ck.display(), %error, "could not start ck");
                 CheckFailure::Unreadable
             };
             return Some(Err(failure));
@@ -128,7 +146,7 @@ pub(super) async fn run_check(
         let child_stdout = Some(stdout);
         let read = async move {
             let stdout = child_stdout
-                .ok_or_else(|| CaptureError::Io(io::Error::other("check stdout was not piped")))?;
+                .ok_or_else(|| CaptureError::Io(io::Error::other("stdout of ck was not piped")))?;
             let mut bytes = Vec::new();
             stdout
                 .take(STDOUT_CAP + 1)
@@ -156,12 +174,9 @@ pub(super) async fn run_check(
         Some(Err(CaptureError::OverCap)) => Some(Err(CheckFailure::Unreadable)),
         Some(Err(CaptureError::Deadline)) => Some(Err(CheckFailure::Timeout)),
         Some(_) if Instant::now() >= deadline => Some(Err(CheckFailure::Timeout)),
-        Some(Ok((bytes, status))) if status.success() => {
-            return Some(serde_json::from_slice(&bytes).map_err(|_| CheckFailure::Unreadable));
-        }
-        Some(Ok(_)) => return Some(Err(CheckFailure::Unreadable)),
+        Some(Ok(answer)) => return Some(Ok(answer)),
         Some(Err(CaptureError::Io(error))) => {
-            warn!(%error, "could not collect update check output");
+            warn!(%error, "could not collect the output of ck");
             Some(Err(CheckFailure::Unreadable))
         }
         None => None,
@@ -172,10 +187,10 @@ pub(super) async fn run_check(
     // A descendant might still own stdout even if ck has already exited.
     // The read future above is gone; only ck is ours to kill and reap.
     if let Err(error) = child.start_kill() {
-        warn!(%error, "could not kill update check child");
+        warn!(%error, "could not kill ck");
     }
     if let Err(error) = child.wait().await {
-        warn!(%error, "could not reap update check child");
+        warn!(%error, "could not reap ck");
     }
     outcome
 }

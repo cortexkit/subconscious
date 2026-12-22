@@ -24,6 +24,13 @@ $sourcePaths = @(foreach ($binary in $binaries) {
     }
     $sourcePath
 })
+# third_party_notices.py writes these files before packaging.
+foreach ($binary in $binaries) {
+    $notices = Join-Path $SourceDirectory "notices/$binary/THIRD-PARTY-NOTICES.md"
+    if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
+        throw "Refusing to package ${binary}: missing third-party notices: $notices"
+    }
+}
 
 # Inspect exactly the files that will be archived, including cross-built and
 # non-Rust binaries, before running ck or writing any archives.
@@ -53,7 +60,8 @@ foreach ($sourcePath in $sourcePaths) {
     $sidecarPath = "$archivePath.sha256"
 
     Remove-Item -LiteralPath $archivePath, $sidecarPath -Force -ErrorAction SilentlyContinue
-    Compress-Archive -LiteralPath $sourcePath -DestinationPath $archivePath -Force
+    $notices = Join-Path $SourceDirectory "notices/$binary/THIRD-PARTY-NOTICES.md"
+    Compress-Archive -LiteralPath $sourcePath, $notices -DestinationPath $archivePath -Force
 
     $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     # Two spaces and the published basename match `shasum -a 256` sidecars.

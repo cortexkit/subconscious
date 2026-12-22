@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.68.27
+
+- `catalog.list` answers while many modules start or stop at once. Before, it refused with `backend_error` (`catalog changed during serialization`) when the catalog changed three times in a row while a reply was built.
+- With the new `key-list` feature and a configured key-list source, serve `trust.keys_get` to registered modules. The feature is off by default, and a default build neither advertises nor answers the operation.
+- On Windows, the daemon confirms the started program with the kernel's own record of its image before it lets Alfonso Desktop, a module or a manifest probe run. A module with an approved program must also run the exact file that was approved. A program that can't be confirmed is ended and the launch is refused.
+- On Windows, a module program configured without an extension is now identified and approved as the `.exe` beside it when that file exists, because that is the file Windows starts. If such a module has an approved program recorded under the name without the extension, it needs a new approval.
+
 ## 0.68.26
 
 - A freshly started module gets its first-party mark about a second after it registers, not after about 30 seconds: the service asks it early and repeatedly whether it is ready. Requests to the credential vault then hardly ever meet a route that is being replaced. Early answers other than `ok` never count as failures.

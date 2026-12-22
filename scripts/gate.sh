@@ -13,9 +13,10 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
   fast   Formatting; committed crate versions; offline locked Cargo metadata;
          path-dependency policy and its tests; CortexKit layout (every tracked
          path under .cortexkit is on the allowlist); Markdown links and
-         test citations; source-file size pins; every wire-vector generator and
-         SHA256SUMS; installer ShellCheck, Unix installer contract, and shell
-         self-tests for release and placement scripts. Fails at the first bad check.
+         test citations; source-file size pins; license notices set up for
+         every release archive; every wire-vector generator and SHA256SUMS;
+         installer ShellCheck, Unix installer contract, and shell self-tests
+         for release and placement scripts. Fails at the first bad check.
   lint   Check that Linux release builds do not enable test-support, then run
          CI's workspace all-targets and release clippy, subc-core all-targets
          clippy, then both workspace invocations for x86_64-pc-windows-gnu, and
@@ -65,7 +66,7 @@ Version comparisons:
 
 CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
-        citations, file-size, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
+        citations, file-size, notices, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
@@ -207,6 +208,9 @@ fast_check() {
     file-size)
       step 'Source file size checker tests' python3 scripts/checks/test_file_size.py
       step 'Source file size pins' python3 scripts/checks/check-file-size.py ;;
+    notices)
+      step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
+      step 'License notices script tests' python3 scripts/checks/test_release_notices.py ;;
     core-unsafe) step 'Single subc-core unsafe exception' python3 scripts/checks/check-core-unsafe.py ;;
     unbound)
       step 'Unbound-variable fail-open hazards' bash scripts/checks/no-unbound-fail-open.sh
@@ -438,7 +442,7 @@ case "$STAGE" in
   fast)
     if [ -n "$CHECK" ]; then fast_check "$CHECK" "${3:-}"; else
       step 'Pinned vector Python prerequisite' require_vector_python
-      for check in fmt versions metadata paths layout links citations file-size core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
+      for check in fmt versions metadata paths layout links citations file-size notices core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
     if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;

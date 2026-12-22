@@ -100,6 +100,12 @@ impl CheckError {
             UpdateCheckError::CacheWrite(_) => {
                 "Couldn't save the update check. Nothing was changed."
             }
+            #[cfg(all(feature = "key-list", feature = "test-support"))]
+            UpdateCheckError::KeyList(
+                super::release_index::IndexRefusal::SigningKeyUnrecognized,
+            ) => "Signing key not recognized. Check for updates.",
+            #[cfg(all(feature = "key-list", feature = "test-support"))]
+            UpdateCheckError::KeyList(_) => super::key_list::INSTALL_REFUSAL,
         };
         Self {
             detail: error.to_string(),

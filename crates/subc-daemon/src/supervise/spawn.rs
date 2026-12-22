@@ -2801,9 +2801,10 @@ pub(super) fn launch_child_in_slot(
     spawn_record_tests::after_create(&child, spec);
 
     // Bind while the child is still suspended, before job assignment resumes it.
-    // Keeping the executable handle open across CreateProcessW denies rename
-    // and deletion, so the file cannot be exchanged during spawn. Bind that
-    // file ID to the process handle returned by spawn, never a reopened PID.
+    // CreateProcessW resolved the captured path again and could have reached
+    // another file, although the captured one is held against renaming. Binding
+    // asks the kernel whether the child runs the held file and fails if not. It
+    // uses the process handle returned by spawn, never a reopened PID.
     #[cfg(windows)]
     let windows_image = match image_capture.bind_protected(&child) {
         Ok(image) => Arc::new(image),
@@ -2816,6 +2817,29 @@ pub(super) fn launch_child_in_slot(
             });
         }
     };
+    // The approved bytes were hashed through a separate handle, so also ask
+    // whether the child runs that file. Do it before anything below records
+    // the child as this module's process.
+    #[cfg(windows)]
+    if let Some(launch) = &program_launch {
+        let refused = match launch.is_run_by(&windows_image) {
+            Ok(true) => None,
+            Ok(false) => Some(SuperviseError::ConfigHeld {
+                module_id: spec.module_id.clone(),
+                code: "program_refused".into(),
+                detail: "the started program is not the approved executable".into(),
+            }),
+            Err(source) => Some(SuperviseError::Spawn {
+                program: spec.program.clone(),
+                source,
+                cgroup_path: None,
+            }),
+        };
+        if let Some(error) = refused {
+            kill_and_reap_rejected_child(&mut child);
+            return Err(error);
+        }
+    }
     #[cfg(windows)]
     let process_start_time = Some(windows_image.start_time());
     #[cfg(windows)]
@@ -3572,8 +3596,9 @@ pub(super) fn sample_after_linux_exec(
     observe()
 }
 
-/// Resolve once and spawn that exact path, so PATH lookup cannot choose a
-/// different executable after the no-delete capture was taken.
+/// Resolve the program once and hold the file found, so the PATH search is not
+/// repeated by the spawn. The spawn still opens the captured path itself;
+/// binding the child to the capture confirms that it reached the held file.
 #[cfg(windows)]
 pub(crate) fn windows_spawn_capture(spec: &ModuleSpec) -> io::Result<subc_os::ExecutableCapture> {
     if let Err(error) = require_program_search_path(spec) {
@@ -3584,15 +3609,15 @@ pub(crate) fn windows_spawn_capture(spec: &ModuleSpec) -> io::Result<subc_os::Ex
     }
     let mut program = spec.program.clone();
     if program.is_absolute() || program.components().count() > 1 {
-        // An explicit path can name a PE image with no extension. Try that
-        // exact file first, as Command does, before falling back to .exe.
-        match subc_os::ExecutableCapture::open(&program) {
-            Ok(capture) => return Ok(capture),
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound && program.extension().is_none() => {}
-            Err(error) => return Err(error),
+        // For a path with no extension the spawn runs its `.exe` sibling when
+        // that exists, and otherwise the file itself. Hold the same file, or
+        // the child would not run the captured one.
+        if program.extension().is_none() {
+            let sibling = program.with_extension("exe");
+            if sibling.is_file() {
+                program = sibling;
+            }
         }
-        program.set_extension("exe");
         return subc_os::ExecutableCapture::open(&program);
     }
     if program.extension().is_none() {
@@ -3634,6 +3659,9 @@ pub(crate) fn windows_spawn_capture(spec: &ModuleSpec) -> io::Result<subc_os::Ex
     ))
 }
 
+/// Whether the captured path still names the held file: an early exit for a
+/// program replaced while the launch was prepared. It says nothing about what
+/// the spawn will run; binding the child decides that.
 #[cfg(windows)]
 fn windows_capture_current(capture: &subc_os::ExecutableCapture) -> bool {
     subc_os::retained_file_identity(capture.file()).is_ok_and(|expected| {
@@ -3643,6 +3671,10 @@ fn windows_capture_current(capture: &subc_os::ExecutableCapture) -> bool {
             == Some(expected)
     })
 }
+
+#[cfg(all(test, windows))]
+#[path = "windows_launch_image_tests.rs"]
+mod windows_launch_image_tests;
 
 #[cfg(test)]
 pub(super) fn spawn_and_mark_running(

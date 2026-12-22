@@ -1,6 +1,6 @@
 [package]
 name = "subc-client-rs"
-version = "0.52.14"
+version = "0.52.15"
 edition = "2021"
 publish = true
 description = "Shared serve + consume client for Rust subc modules."
@@ -9,6 +9,9 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 default = []
+# `ModuleHandle::trust_keys_get`, which fetches the daemon's signed list of
+# CortexKit signing keys. No released daemon serves that operation yet.
+key-list = ["subc-protocol/key-list"]
 # A scripted stand-in daemon for a module's own tests. Enable it only in the
 # module's [dev-dependencies] entry for subc-client-rs, never in [dependencies],
 # so it can never be compiled into a shipped module.
@@ -21,8 +24,8 @@ serde_json = "1"
 sha2 = "0.10"
 subc-config = { path = "../subc-config", version = "0.2.12" }
 subc-control = { path = "../subc-control", version = "0.52.7" }
-subc-os = { path = "../subc-os", version = "0.1.75", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
+subc-os = { path = "../subc-os", version = "0.1.77", features = ["tokio"] }
+subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }

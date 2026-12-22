@@ -16,6 +16,7 @@
 //! | `scope.sync`, `scope.apply` | yes | no | no |
 //! | `scope.describe`, `scope.watch` | yes | yes | yes |
 //! | `route.authorize` | yes | no | no |
+//! | `trust.keys_get` (builds with the `key-list` feature only) | yes | yes | yes |
 //! | `supervisor.live_roots`, `scope.served_by` | yes | yes | yes |
 //! | `supervisor.agent_commands` | yes | no | no |
 //!
@@ -74,6 +75,8 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     subc_control::SCOPE_SERVED_BY_OP,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
+    #[cfg(feature = "key-list")]
+    subc_protocol::session::TRUST_KEYS_GET_OP,
 ];
 
 /// Whose authority an activity read carries, taken from the connection

@@ -103,9 +103,13 @@ impl ControlHandler {
                 self.capability_evaluator.config_generation(),
             ))
         };
-        // Full replies may span several reads; retry raced builds. A filtered
-        // reply captures its entry and generation together and can still be
-        // returned uncached if an unrelated update races with serialization.
+        // A full reply spans several reads, so a build that raced with a change
+        // is repeated. If changes keep coming, as while many modules start, the
+        // last one is returned uncached: each entry was read whole, at or after
+        // the generation that the reply names, so a client that follows the
+        // catalog reads it again. A filtered reply captures its entry and
+        // generation together and needs no repeat.
+        let mut raced = None;
         for _ in 0..3 {
             let key = revision()?;
             if cache.key != Some(key) {
@@ -130,6 +134,7 @@ impl ControlHandler {
                 if module_id.is_some() {
                     return built.map(|(body, _)| body);
                 }
+                raced = Some(built);
                 continue;
             }
             let (body, has_entry) = built?;
@@ -140,11 +145,9 @@ impl ControlHandler {
             }
             return Ok(body);
         }
-        Err(RouterError::backend(
-            0,
-            corr,
-            "catalog changed during serialization",
-        ))
+        raced
+            .expect("every attempt that didn't return was raced")
+            .map(|(body, _)| body)
     }
 
     fn build_catalog_body(

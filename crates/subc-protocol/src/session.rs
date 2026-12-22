@@ -44,6 +44,83 @@ pub const PRESENCE_REQUEST_OP: &str = "presence.request";
 pub const PRESENCE_REVIEW_ANSWER_OP: &str = "presence.review_answer";
 pub const OPERATOR_REVIEW_READY_OP: &str = "operator.review_ready";
 
+#[cfg(feature = "key-list")]
+pub const TRUST_KEYS_GET_OP: &str = "trust.keys_get";
+
+/// Request the local key list, or ask the daemon to refresh it first.
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustKeysGet {
+    op: TrustKeysGetOp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
+}
+
+#[cfg(feature = "key-list")]
+impl TrustKeysGet {
+    pub fn new(refresh: bool) -> Self {
+        Self {
+            op: TrustKeysGetOp::Get,
+            refresh,
+        }
+    }
+}
+
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum TrustKeysGetOp {
+    #[serde(rename = "trust.keys_get")]
+    Get,
+}
+
+/// A consumer must independently verify the envelope before using its keys.
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustKeysReply {
+    op: TrustKeysGetOp,
+    /// Exact UTF-8 bytes from the signed envelope, or null if none is usable.
+    pub envelope: Option<String>,
+    #[serde(flatten)]
+    pub result: TrustKeysResult,
+}
+
+#[cfg(feature = "key-list")]
+impl TrustKeysReply {
+    pub fn new(envelope: Option<String>, result: TrustKeysResult) -> Self {
+        Self {
+            op: TrustKeysGetOp::Get,
+            envelope,
+            result,
+        }
+    }
+}
+
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TrustKeysResult {
+    Local { source: TrustKeysSource },
+    Refreshed { refresh: TrustKeysRefresh },
+}
+
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustKeysSource {
+    Local,
+}
+
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustKeysRefresh {
+    Advanced,
+    Unchanged,
+    /// Even with a usable envelope, the caller must defer new installs.
+    Failed,
+}
+
 /// Ask the phone that opened the route to verify an `operator.confirm` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]

@@ -28,7 +28,8 @@
 //!   `kill` sent right after the checks; see [`Process::signal`].
 //! - Windows: creation time and forced stops use one retained process handle.
 //!   `ExecutableCapture` pins the resolved executable until a suspended spawn
-//!   binds its volume and 128-bit file ID to that handle and creation time.
+//!   binds its volume and 128-bit file ID to that handle and creation time,
+//!   after the kernel confirms that the child runs the captured file.
 //! - Anywhere else: [`Process::open`] reports [`std::io::ErrorKind::Unsupported`].
 //!
 //! For persisted PID owners, [`process_identity`] reads versioned kernel start
@@ -217,6 +218,8 @@ mod macos;
 pub use macos::owned_child_start_time;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_image;
 #[cfg(all(test, windows))]
 mod windows_tests;
 #[cfg(windows)]

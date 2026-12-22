@@ -1,0 +1,27 @@
+ck-script-runner-bun contains the unmodified Bun 1.4.4 runtime. Bun is linked
+statically with the following libraries under the GNU Lesser General Public
+License (LGPL). Their full license texts are in this file, in the entries with
+the names below.
+
+JavaScriptCore and WebCore files from WebKit (LGPL 2 or later; a few files
+LGPL 2.1 or later)
+  Source: https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5
+  To download it:
+    git init WebKit
+    cd WebKit
+    git fetch --depth 1 https://github.com/oven-sh/WebKit d6375c72affe0f70222cdcb45012b10f0bf3a9d5
+    git checkout FETCH_HEAD
+
+TinyCC (LGPL 2 or later)
+  Source: https://github.com/oven-sh/tinycc/tree/05f0fafaa3be31e31d7b4b5c17dc60f62c991171
+  Bun's change to it: https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/patches/tinycc/tcc.h.patch
+
+You can change these libraries and use the program with your version:
+
+1. Get Bun's source for this version:
+   https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30
+2. Replace WebKit or TinyCC there and build Bun. Bun describes the steps for
+   WebKit in its LICENSE.md, which is also in this file.
+3. Get the source of ck-script-runner-bun and compile it with the Bun you built:
+   https://github.com/cortexkit/subconscious (folder clients/script-runner, at the
+   tag of your release). Its README.md has the commands.

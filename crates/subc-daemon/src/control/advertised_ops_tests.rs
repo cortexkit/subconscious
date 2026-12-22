@@ -97,3 +97,31 @@ async fn staged_upgrade_capabilities_follow_the_platform_not_the_runtime() {
         .unwrap()
         .unwrap();
 }
+
+#[cfg(not(feature = "key-list"))]
+#[tokio::test]
+async fn a_default_build_neither_advertises_nor_answers_the_key_list_operation() {
+    use super::super::tests::{hello_frame, hello_via_sink, route_ctx};
+    use subc_protocol::{ModuleHelloAckBody, PROTOCOL_VERSION};
+
+    const OP: &str = "trust.keys_get";
+    let handler = ControlHandler::default();
+    let (module, mut rx) = route_ctx(crate::ConnectionId::new(1));
+    let ack = hello_via_sink(
+        &handler,
+        &module,
+        &mut rx,
+        hello_frame("fixture", PROTOCOL_VERSION, 1),
+    )
+    .await;
+    let ack: ModuleHelloAckBody = serde_json::from_slice(&ack.body).unwrap();
+    assert!(!ack.subc_ops.is_empty());
+    assert!(!ack.subc_ops.iter().any(|op| op == OP));
+    let body = serde_json::to_vec(&json!({ "op": OP })).unwrap();
+    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 2, body).unwrap();
+    let replies = handler.handle_control_frame(&module, frame).await.unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].header.ty, FrameType::Error);
+    let error: ErrorBody = serde_json::from_slice(&replies[0].body).unwrap();
+    assert_eq!(error.code, "unsupported_control_frame");
+}

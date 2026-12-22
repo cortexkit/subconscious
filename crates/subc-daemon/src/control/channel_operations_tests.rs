@@ -585,6 +585,8 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("policy_root.rotate", true),
     ("module.drain_ready", true),
     ("config.fleet_deliver", true),
+    #[cfg(feature = "key-list")]
+    ("trust.keys_get", true),
     // Connection setup, and reads a module makes as a client.
     ("claim.present", false),
     ("activity.query", false),

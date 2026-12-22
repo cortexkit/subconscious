@@ -298,6 +298,10 @@ pub(super) fn linux_image_matches(
     })
 }
 
+/// Whether the live child runs the file with identity `captured`, whose hash
+/// decided if the program is a release or development build. `image` exists
+/// only if the kernel confirmed that the child runs the file it was bound to,
+/// so this compares the running file, not a path.
 #[cfg(windows)]
 pub(super) fn windows_image_matches(
     birth: ProcessIdentity,

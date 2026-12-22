@@ -47,6 +47,12 @@ mod inline_actions;
 mod inline_views;
 #[path = "ck_cli/install_crashes.rs"]
 mod install_crashes;
+#[cfg(feature = "key-list")]
+#[path = "ck_cli/key_list.rs"]
+mod key_list;
+#[cfg(not(feature = "key-list"))]
+#[path = "ck_cli/key_list_off.rs"]
+mod key_list_off;
 #[path = "fixtures/message-bus.rs"]
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]

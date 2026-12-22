@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.15
+
+- Add `ModuleHandle::trust_keys_get(refresh)` behind the new `key-list` feature, which is off by default. It returns the daemon's stored signed list of CortexKit signing keys, or asks the daemon to refresh it first. `TrustKeysError` keeps the daemon's error code. A daemon that doesn't advertise `trust.keys_get` gets no request, and the call returns `Unsupported`.
+
 ## 0.52.14
 
 - Allow decoded settings views to retain unknown source names through `ConfigView::source_layers()`. The SDK still refuses to apply a view with an unrecognized source or pass it to a review hook.

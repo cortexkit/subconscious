@@ -1,7 +1,10 @@
 //! Windows creation handles for a desktop app awaiting handoff to its caller.
 
 use super::{spawn_app_with_jobs, Child, Environment};
-use crate::SpawnedImage;
+use crate::{
+    windows_image::{image_mismatch, mapped_image_status},
+    SpawnedImage,
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
@@ -45,17 +48,6 @@ use windows_sys::Win32::{
 const PROCESS_RIGHTS: u32 =
     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
 const THREAD_RIGHTS: u32 = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME;
-
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtQueryInformationProcess(
-        process: RawHandle,
-        class: u32,
-        information: *mut std::ffi::c_void,
-        length: u32,
-        returned: *mut u32,
-    ) -> i32;
-}
 
 /// A resolved executable held without write or delete sharing. The NT volume
 /// name is used for policy; the Win32 path is used by CreateProcessW.
@@ -245,12 +237,7 @@ impl PendingApp {
         let thread = child.primary_thread.as_ref().unwrap().as_raw_handle();
         let status = mapped_image_status(process, &image.file);
         if status != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                "could not confirm the held file matches the mapped image (NTSTATUS 0x{status:08x})"
-            ),
-            ));
+            return Err(image_mismatch(status));
         }
         let birth = Birth {
             pid: child.pid,
@@ -333,23 +320,6 @@ impl PendingApp {
             self.child.kill_on_drop = false;
         }
         Ok(actual)
-    }
-}
-
-fn mapped_image_status(process: RawHandle, file: &File) -> i32 {
-    // ProcessImageFileMapping takes a file handle as input, rather than a
-    // path to reopen. It compares with the image section already mapped.
-    let mut file = file.as_raw_handle();
-    // SAFETY: The process and file handles are live, and the input points to
-    // one handle, the size expected by ProcessImageFileMapping.
-    unsafe {
-        NtQueryInformationProcess(
-            process,
-            44,
-            (&mut file as *mut RawHandle).cast(),
-            size_of::<RawHandle>() as u32,
-            null_mut(),
-        )
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.10"
+version = "0.25.11"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -81,6 +81,7 @@ required-features = ["test-support"]
 [features]
 bench-harness = ["subc-daemon/bench-harness"]
 loom = ["subc-daemon/loom"]
+key-list = ["dep:cortexkit-trust", "subc-daemon/key-list"]
 # Enables the dedicated CLI fixture targets, never the shipped CLI test key.
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-daemon/test-support"]
 
@@ -94,11 +95,12 @@ required-features = ["bench-harness"]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
 ck-ui = { path = "../ck-ui", version = "0.9.41" }
-subc-daemon = { path = "../subc-daemon", version = "0.68.26" }
+subc-daemon = { path = "../subc-daemon", version = "0.68.27" }
 cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.0" }
+cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crc32fast = "1"
@@ -119,12 +121,12 @@ sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 subc-control = { path = "../subc-control", version = "0.52.7" }
 subc-config = { path = "../subc-config", version = "0.2.12" }
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.14" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.15" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
-subc-os = { path = "../subc-os", version = "0.1.76" }
+subc-os = { path = "../subc-os", version = "0.1.77" }
 subc-presence = { path = "../subc-presence", version = "0.2.5" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
@@ -152,7 +154,7 @@ portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.68.26", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.68.27", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
 subc-core = { path = ".", version = "0.25.0", features = ["test-support"] }
 vt100 = "0.15"

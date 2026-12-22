@@ -258,12 +258,13 @@ async fn vault_miss_spawn_failed_refusal_fence_names_variable_not_handle_or_secr
 
 #[tokio::test]
 async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behind_it() {
-    // The deadline also covers the child's start, which can take a second on a
-    // busy Windows computer.
+    // The deadline also covers the child's start. The first start of a new
+    // program took more than three seconds on Windows CI, and a call that runs
+    // out of time while the child is starting is refused with another code.
     let handler = AdapterHandler::with_resolver(
         registry(json!({"wedged": {
             "command": fixture_path(),
-            "deadline_ms": 3000,
+            "deadline_ms": 15000,
             "env": {"FIXTURE_MODE": {"value": "hang"}}
         }})),
         Arc::new(MissingResolver),
@@ -275,13 +276,13 @@ async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behin
     // and releases the per-server lane.
     let (first, second) = tokio::join!(
         tokio::time::timeout(
-            Duration::from_secs(20),
+            Duration::from_secs(60),
             refusal(&handler, "wedged", "tools/call")
         ),
         async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             tokio::time::timeout(
-                Duration::from_secs(20),
+                Duration::from_secs(60),
                 refusal(&handler, "wedged", "tools/call"),
             )
             .await

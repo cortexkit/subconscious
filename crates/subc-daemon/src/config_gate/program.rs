@@ -23,6 +23,8 @@ pub(crate) fn approved_base(snapshot: &super::GateSnapshot, module: &str) -> sub
 pub(crate) struct ProgramLaunch {
     pub(crate) spec: ModuleSpec,
     pub(crate) inputs: BTreeMap<InputKey, CapturedInput>,
+    /// The hashed files, held open. The program comes first, then the covered
+    /// files.
     pub(crate) files: Vec<File>,
     pub(crate) image: subc_os::RetainedFileIdentity,
     pub(crate) script: Option<crate::supervise::script::ScriptBytes>,
@@ -100,6 +102,17 @@ impl ProgramLaunch {
                     "approved executable witness is unavailable",
                 )
             })
+    }
+    /// Whether `image` runs the approved program: the file whose bytes were
+    /// hashed for this launch and is still held open, not whatever its path
+    /// names now.
+    #[cfg(windows)]
+    pub(crate) fn is_run_by(&self, image: &subc_os::SpawnedImage) -> std::io::Result<bool> {
+        let program = self
+            .files
+            .first()
+            .ok_or_else(|| std::io::Error::other("the approved program is not held"))?;
+        image.runs_file(program)
     }
     #[cfg(windows)]
     pub(crate) fn release_hello_handles(&mut self) {

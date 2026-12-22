@@ -1137,7 +1137,7 @@ pub(crate) fn config_test_connection_loop(
     config_test_connection_loop_with_origin(router, LocalOrigin::Local)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, feature = "key-list")))]
 pub(crate) fn config_test_module_connection_loop(
     router: Arc<Router>,
 ) -> (

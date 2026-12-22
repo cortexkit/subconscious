@@ -1,4 +1,4 @@
-use std::{env, path::Path, sync::Arc};
+use std::{env, path::Path, sync::Arc, time::Duration};
 
 use ck_ui::{model::ServiceStatus, RunExit};
 
@@ -9,6 +9,21 @@ use super::{
 pub(super) const NOT_SET_UP_MESSAGE: &str =
     "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
 pub(super) const NOT_SET_UP_CODE: &str = "not_set_up";
+
+/// Test-support builds may give local-index integration tests more time than
+/// the dashboard's production refresh budget. Shipped `ck` always uses the
+/// production constant.
+pub(super) fn bare_refresh_budget() -> Duration {
+    #[cfg(feature = "test-support")]
+    if let Some(milliseconds) = env::var("CK_TEST_BARE_REFRESH_BUDGET_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return Duration::from_millis(milliseconds);
+    }
+
+    setup::BARE_REFRESH_BUDGET
+}
 
 pub(super) fn print_not_set_up_json() {
     println!(

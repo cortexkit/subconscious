@@ -2,6 +2,7 @@
 name = "ck-script-runner-python"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 description = "Runs one approved Python script from memory with an embedded CPython 3.13."
 

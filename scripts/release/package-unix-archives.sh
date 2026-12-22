@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Package the installable subconscious binaries with convention-derived names.
+# Every archive carries THIRD-PARTY-NOTICES.md, which third_party_notices.py wrote to
+# <source-dir>/notices/<binary>/ beforehand. A macOS app already has it inside, under
+# its signature.
 set -euo pipefail
 
 OS="${1:?usage: $0 <darwin|linux> <arm64|x64> <source-dir> <dist-dir>}"
@@ -66,16 +69,23 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
       echo "missing $binary bundle: ${source_path}" >&2
       exit 1
     }
+    notices="$source_path/Contents/Resources/THIRD-PARTY-NOTICES.md"
   elif [[ ! -f "$source_path" ]]; then
     echo "missing release binary: ${source_path}" >&2
     exit 1
+  else
+    notices="${SOURCE_DIR}/notices/${binary}/THIRD-PARTY-NOTICES.md"
   fi
+  [[ -s "$notices" ]] || {
+    echo "refusing to package ${binary}: missing third-party notices: ${notices}" >&2
+    exit 1
+  }
 
   rm -f "$archive_path" "${archive_path}.sha256"
   if [[ -n "$bundle" ]]; then
     ditto -c -k --keepParent "$source_path" "$archive_path"
   else
-    zip -q -j "$archive_path" "$source_path"
+    zip -q -j "$archive_path" "$source_path" "$notices"
   fi
   # Generate from within dist so `shasum -c` receives the exact published name,
   # not a runner-local directory prefix.

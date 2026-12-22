@@ -280,6 +280,10 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
         return ck_external::dispatch_external(domain, tail, cache);
     }
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    if let Err(error) = setup::initialize_key_list() {
+        tracing::warn!(%error, "could not open the CortexKit signing key list");
+    }
     if matches!(&args.command, Command::Dashboard) {
         // A bare `ck` typed at a terminal opens the app; piped or redirected,
         // it prints the dashboard as it always has.
@@ -747,24 +751,12 @@ async fn dashboard(args: &CkArgs) -> Result<(), CkError> {
     Ok(())
 }
 
-/// Test-support builds may give local-index integration tests more time than
-/// the dashboard's production refresh budget. Shipped `ck` always uses the
-/// production constant.
-fn bare_refresh_budget() -> Duration {
-    #[cfg(feature = "test-support")]
-    if let Some(milliseconds) = env::var("CK_TEST_BARE_REFRESH_BUDGET_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-    {
-        return Duration::from_millis(milliseconds);
-    }
-
-    setup::BARE_REFRESH_BUDGET
-}
-
 async fn bare_update_line() -> DashboardUpdateLines {
     let cache = setup::UpdateCache::from_environment();
-    let budget = bare_refresh_budget();
+    let budget = ck_startup::bare_refresh_budget();
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    let source = setup::IndexReleaseSource::for_status(budget);
+    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
     let source = setup::IndexReleaseSource::from_environment(budget);
     let installed = setup::dashboard_installed_binaries().unwrap_or_default();
     let rendered = setup::dashboard_update(&cache, &source, &installed, budget)
@@ -783,6 +775,12 @@ async fn bare_update_line() -> DashboardUpdateLines {
         without_cache
     } else {
         format!("{without_cache} (run ck upgrade)")
+    };
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    let summary = if source.key_list_refresh_failed() {
+        format!("{summary} {}", setup::KEY_LIST_REFRESH_WARNING)
+    } else {
+        summary
     };
     DashboardUpdateLines {
         summary,

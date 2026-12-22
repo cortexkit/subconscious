@@ -271,6 +271,8 @@ pub struct ControlHandler {
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     updates: Arc<crate::updates::Updates>,
+    #[cfg(feature = "key-list")]
+    pub(crate) key_list_source: Option<Arc<dyn crate::bootstrap::KeyListSource>>,
     updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     scope_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
@@ -533,6 +535,8 @@ impl ControlHandler {
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
             updates: crate::updates::Updates::new(None, None, crate::clock::wall_now_ms),
+            #[cfg(feature = "key-list")]
+            key_list_source: None,
             updates_streams: Arc::default(),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
             scope_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -1039,6 +1043,16 @@ impl ControlHandler {
     }
 
     pub(crate) fn defers_privileged_control(&self, ctx: &RouteCtx, frame: &Frame) -> bool {
+        // A key-list refresh can wait 30 seconds for the network. The module's
+        // other frames, health replies included, must not wait behind it.
+        #[cfg(feature = "key-list")]
+        if frame.header.channel == 0
+            && frame.header.ty == FrameType::Request
+            && serde_json::from_slice::<ControlOpProbe>(&frame.body)
+                .is_ok_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
+        {
+            return true;
+        }
         frame.header.channel == 0
             && frame.header.ty == FrameType::Request
             && self
@@ -1541,6 +1555,13 @@ impl ControlHandler {
                         probe.op == subc_protocol::session::MODULE_DRAIN_READY_OP
                     }) {
                         return self.handle_module_drain_ready(ctx.connection_id, frame);
+                    }
+                    #[cfg(feature = "key-list")]
+                    if op
+                        .as_ref()
+                        .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
+                    {
+                        return self.handle_trust_keys_get(frame).await;
                     }
                     let request = match parse_module_control_request_from_module(&frame.body) {
                         Ok(request) => request,
@@ -3092,6 +3113,10 @@ mod scope_outcome_count_tests;
 #[cfg(test)]
 #[path = "control/control_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "key-list"))]
+#[path = "control/key_list_tests.rs"]
+mod key_list_tests;
 
 #[cfg(test)]
 #[path = "control/hello_refusal_log_tests.rs"]

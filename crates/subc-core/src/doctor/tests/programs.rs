@@ -69,7 +69,7 @@ impl Rig {
         let host = Fixture::new("doctor-program");
         let scenarios = host.data.join("doctor-fixture");
         fs::create_dir(&scenarios).unwrap();
-        let config = ProgramConfig {
+        let mut config = ProgramConfig {
             path: host.scratch.join("subc.jsonc"),
             runner: cortexkit_doctor::runner::Options::new()
                 .with_data_home(&host.data)
@@ -77,6 +77,9 @@ impl Rig {
                 .with_force_setsid(true),
             ..ProgramConfig::default()
         };
+        // A loaded machine can take seconds to start a fixture. Tests of the time
+        // limit set a short one themselves.
+        config.limits.check = FAKE_WAIT_CAP;
         Self {
             host: Arc::new(host),
             entries: BTreeMap::new(),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.79
+
+- The spending and media modules' existing consumers also receive the notice that a model
+  list was withdrawn or is trusted again (cortexkit-bus-naming 0.5.29). Their delivery
+  positions stay unchanged.
+
 ## 0.13.78
 
 - A changed leaf permission reaches the live link to the hub. Until now a link kept the

@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.78"
+version = "0.13.79"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -884,9 +884,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.28"
+version = "0.5.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8edd8032ce57de5d5e6309bd66bd963f607d6cb1b37bced9e6545be1dc60f740"
+checksum = "d62b0288dc8c70d5f010dd38804fa6c04c4fa011cab7cb302f1c5aa464fbb118"
 
 [[package]]
 name = "cortexkit-bus-nats"

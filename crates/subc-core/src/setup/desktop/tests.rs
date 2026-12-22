@@ -4,8 +4,8 @@ use crate::setup::{
     install_journal::system::SystemRecovery,
     install_lock::{InstallHold, WAIT},
     model::{
-        ComponentState, PlatformObservation, SetupObserved, SetupOperation, SetupRequest,
-        UpgradeOperation,
+        ComponentState, PlanOutcome, PlatformObservation, ReleaseAvailability, SetupObserved,
+        SetupOperation, SetupRequest, UnownedBinary, UpgradeOperation,
     },
     planner::{plan_setup, plan_upgrade},
     release_index::fetch_index_with_verifying_key,
@@ -19,7 +19,7 @@ use crate::setup::{
 };
 use base64::Engine as _;
 use cortexkit_release_index::{
-    linux::{current_generation, current_path, read_kept_pair},
+    linux::{current_generation, current_path, read_kept_pair, LinuxPaths, LINUX_APP_ID},
     verify_and_parse_with_key, RELEASE_INDEX_KEY_GENERATION,
 };
 use cortexkit_test_support::ScratchDir;
@@ -254,37 +254,70 @@ fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Resul
 }
 
 #[test]
-fn desktop_requires_an_explicit_linux_request() {
+fn desktop_needs_an_explicit_request_or_a_first_install_on_every_system() {
     let app = Component::AlfonsoDesktop;
     let install = SetupOperation::InstallComponent { component: app };
     let mut observed = SetupObserved::unconfigured_current_host();
+    // The credential vault (Claustrum) is required, and this fixture has no
+    // release for it. Mark it as installed so that it doesn't stop the plan.
+    observed.claustrum_binaries_owned = true;
+    observed
+        .components
+        .insert(Component::Claustrum, ComponentState::Correct);
     let explicit = SetupRequest::install(vec![app]);
-    for platform in [
-        AlphaTarget::LinuxX64,
-        AlphaTarget::LinuxArm64,
-        AlphaTarget::DarwinArm64,
-        AlphaTarget::WindowsX64,
-        AlphaTarget::WindowsArm64,
-    ] {
-        let linux = matches!(platform, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64);
+    let mut first = SetupRequest::install(vec![]);
+    first.first_install = true;
+    for platform in AlphaTarget::ALL {
         observed.platform = PlatformObservation::Supported(platform);
+        observed.unowned_binaries.clear();
+        observed
+            .releases
+            .insert(app, ReleaseAvailability::Available);
         observed.components.insert(app, ComponentState::Missing);
+        assert_eq!(component_binaries_for_target(app, platform), [LINUX_APP_ID]);
         let bare = plan_setup(&observed, &SetupRequest::install(vec![]));
         assert!(bare.operations.iter().all(|op| op.component() != Some(app)));
-        let plan = plan_setup(&observed, &explicit);
-        assert_eq!(plan.operations.contains(&install), linux);
-        assert_eq!(
-            !component_binaries_for_target(app, platform).is_empty(),
-            linux
-        );
-        if linux {
-            observed.components.insert(app, ComponentState::Correct);
-            assert!(plan_setup(&observed, &explicit)
-                .operations
-                .contains(&install));
-        } else {
-            assert!(plan.render().contains("not offered on this platform"));
+        for request in [&explicit, &first] {
+            assert!(plan_setup(&observed, request).operations.contains(&install));
         }
+        observed.components.insert(app, ComponentState::Correct);
+        assert!(plan_setup(&observed, &explicit)
+            .operations
+            .contains(&install));
+
+        // Without a release for this computer a first install leaves the app
+        // out, even where someone's own app is in the place it would use.
+        observed.components.insert(app, ComponentState::Missing);
+        observed.unowned_binaries.insert(
+            app,
+            vec![UnownedBinary {
+                path: "/someone/else".into(),
+                version: None,
+                release_version: None,
+            }],
+        );
+        let linux = matches!(platform, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64);
+        for (request, stops) in [(&first, true), (&explicit, !linux)] {
+            let plan = plan_setup(&observed, request);
+            assert_eq!(plan.is_authorized(), !stops, "{platform}: {plan:?}");
+            if stops {
+                assert_eq!(plan.mutation_count(), 0);
+                assert!(plan.render().contains("Move it aside"));
+            }
+        }
+        observed.releases.insert(
+            app,
+            ReleaseAvailability::NotYetPublished {
+                release_tag: "no published release".into(),
+                missing_asset: "alfonso-desktop.zip".into(),
+            },
+        );
+        let plan = plan_setup(&observed, &first);
+        assert!(plan.is_authorized(), "{platform}: {plan:?}");
+        assert!(plan.operations.iter().all(|op| op.component() != Some(app)));
+        assert!(plan.outcomes.iter().any(
+            |outcome| matches!(outcome, PlanOutcome::LeftOut { component, .. } if *component == app)
+        ));
     }
 }
 
@@ -503,7 +536,12 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     };
     let current = current_generation(&root).unwrap();
     inventory.start_transaction().unwrap();
-    super::super::uninstall::remove_desktop(&mut inventory, &mut Default::default()).unwrap();
+    super::super::uninstall::remove_desktop(
+        &mut inventory,
+        &mut SystemCommandRunner,
+        &mut Default::default(),
+    )
+    .unwrap();
     inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !page_view.exists() && !pdf.exists());
     assert!(!paths.launcher_path().exists());
@@ -565,7 +603,12 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
 
     inventory.start_transaction().unwrap();
-    super::super::uninstall::remove_desktop(&mut inventory, &mut Default::default()).unwrap();
+    super::super::uninstall::remove_desktop(
+        &mut inventory,
+        &mut SystemCommandRunner,
+        &mut Default::default(),
+    )
+    .unwrap();
     inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !page_view.exists());
     assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");

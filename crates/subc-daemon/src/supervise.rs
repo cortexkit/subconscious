@@ -409,6 +409,8 @@ struct SupervisedChild {
     registration_channel: Option<SpawnRegistrationChannel>,
     live_program_binding: Option<Arc<content_binding::LiveProgramBinding>>,
     registered_config_connection: Option<ConnectionId>,
+    /// Connection credited as ready before this child took over from the old process.
+    swap_ready_connection: Option<ConnectionId>,
     admission_base: Option<subc_config::Digest>,
     registration_declaration: Option<String>,
     _program_binding: Option<ProgramBindingPublication>,

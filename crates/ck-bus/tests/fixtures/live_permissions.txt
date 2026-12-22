@@ -109,6 +109,7 @@ allow astrocyte subscribe ck.box_goldenfixture.live.broca.step.finished.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.colliculus.usage_recorded.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.entorhinal.placement_fact.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
+allow astrocyte subscribe ck.box_goldenfixture.live.fusiform.catalog_trust.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.insula.>
 allow astrocyte subscribe ck.box_goldenfixture.live.magic-context.attribution_fact.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.prefrontal.attribution_fact.v1
@@ -229,6 +230,7 @@ allow claustrum subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.cl
 allow colliculus publish ck.box_goldenfixture.live.colliculus.>
 allow colliculus subscribe ck.box_goldenfixture.live.broca.run.ended.v1
 allow colliculus subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
+allow colliculus subscribe ck.box_goldenfixture.live.fusiform.catalog_trust.v1
 allow colliculus subscribe ck.box_goldenfixture.live.magic-context.memory_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.prefrontal.board_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1

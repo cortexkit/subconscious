@@ -8,6 +8,7 @@ pub(super) struct ActorSelectCheckpoint {
     pub(super) turn: u64,
     pub(super) registered_connection: Option<ConnectionId>,
     pub(super) next_probe_at: Option<Instant>,
+    pub(super) next_readiness_at: Option<Instant>,
     pub(super) wake_after: Option<Duration>,
 }
 
@@ -95,6 +96,25 @@ pub(super) enum SupervisorCommand {
     },
 }
 
+impl SupervisorCommand {
+    fn may_interrupt_readiness(&self) -> bool {
+        matches!(
+            self,
+            Self::ApprovedConfiguration { .. }
+                | Self::ConfigApplyRestart { .. }
+                | Self::ConfigUnstampedRestart(_)
+                | Self::ConfigExitHold { .. }
+                | Self::ConfigDeliveryFailed { .. }
+                | Self::Drain { .. }
+                | Self::Retire { .. }
+                | Self::Restart { .. }
+                | Self::Reload { .. }
+                | Self::SetEnabled { enabled: false, .. }
+                | Self::Swap { .. }
+        )
+    }
+}
+
 pub(super) async fn supervise_loop(
     mut spec: ModuleSpec,
     mut runtime: SupervisorRuntimeConfig,
@@ -139,6 +159,7 @@ pub(super) async fn supervise_loop(
     'supervision: loop {
         let active_upgrade = upgrade_events.borrow_and_update().clone();
         if let Some(key) = active_upgrade {
+            health_probe.cancel_readiness_rpc();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(index) = requeued
                 .iter()
@@ -258,6 +279,9 @@ pub(super) async fn supervise_loop(
             containment::terminate(&runtime.child_roster.containment).await;
         }
         if let Some(command) = requeued.pop_front() {
+            if command.may_interrupt_readiness() {
+                health_probe.cancel_readiness_rpc();
+            }
             if !handle_supervisor_command(
                 command,
                 &mut spec,
@@ -288,8 +312,14 @@ pub(super) async fn supervise_loop(
             {
                 lock_snapshot(&snapshot).unwrap().actor_turns += 1;
             }
-            health_probe.refresh_registration(&spec, &runtime, &registry, &snapshot);
             let active = child.as_mut().expect("child checked above");
+            health_probe.refresh_registration(
+                &spec,
+                &runtime,
+                &registry,
+                &snapshot,
+                active.swap_ready_connection,
+            );
             if active.registered_since_spawn() {
                 if let Some(delivery) = &runtime.config_delivery {
                     delivery.queue_registered(
@@ -342,6 +372,7 @@ pub(super) async fn supervise_loop(
                     turn: state.actor_turns,
                     registered_connection: health_probe.registered_connection,
                     next_probe_at: health_probe.next_probe_at,
+                    next_readiness_at: health_probe.next_readiness_at(),
                     wake_after,
                 });
             }
@@ -387,6 +418,7 @@ pub(super) async fn supervise_loop(
                     continue;
                 }
                 wait_result = active_child.wait(), if !registration_before_exit => {
+                    health_probe.end_readiness();
                     if upgrade_events.has_changed().unwrap_or(false) { continue; }
                     if let Ok(mut state) = lock_snapshot(&snapshot) {
                         state.failed_retry.uptime_reset_at(no_checks, runtime.restart_policy.window);
@@ -576,6 +608,9 @@ pub(super) async fn supervise_loop(
                         containment::terminate(&runtime.child_roster.containment).await;
                         return;
                     };
+                    if command.may_interrupt_readiness() {
+                        health_probe.cancel_readiness_rpc();
+                    }
                     if !handle_supervisor_command(
                         command,
                         &mut spec,
@@ -599,6 +634,16 @@ pub(super) async fn supervise_loop(
                 }, if wire_child => {
                     #[cfg(test)]
                     { lock_snapshot(&snapshot).unwrap().actor_select = None; }
+                }
+                answer = health_probe.wait_readiness() => {
+                    health_probe.cancel_readiness_rpc();
+                    let Some(_work) = upgrades.background_work() else { continue; };
+                    #[cfg(test)]
+                    { lock_snapshot(&snapshot).unwrap().actor_select = None; }
+                    if let Some(answer) = answer {
+                        health_probe.end_readiness();
+                        answer.apply(&spec, &runtime, &registry, &process_liveness, &snapshot, &mut child).await;
+                    }
                 }
                 _ = &mut probe_sleep => {
                     let Some(_work) = upgrades.background_work() else { continue; };
@@ -629,6 +674,7 @@ pub(super) async fn supervise_loop(
                         }
                     }
                     if health_probe.due() {
+                        health_probe.end_readiness();
                         run_health_probe_cycle(
                             &spec,
                             &runtime,
@@ -644,6 +690,8 @@ pub(super) async fn supervise_loop(
                         if child.is_some() {
                             health_probe.schedule_next(&spec, runtime.health.cadence);
                         }
+                    } else {
+                        health_probe.start_due_readiness(&spec.module_id, &runtime, &registry);
                     }
                 }
             }

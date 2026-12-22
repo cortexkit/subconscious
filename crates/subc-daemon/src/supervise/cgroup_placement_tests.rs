@@ -198,6 +198,7 @@ async fn reaping_a_child_does_not_treat_missing_cgroup_events_as_empty() {
         registration_spawn: None,
         live_program_binding: None,
         registered_config_connection: None,
+        swap_ready_connection: None,
         admission_base: None,
         registration_declaration: None,
         _program_binding: None,

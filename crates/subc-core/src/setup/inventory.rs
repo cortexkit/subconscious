@@ -113,11 +113,9 @@ impl Inventory {
     pub(super) fn read(path: PathBuf, platform: &str) -> Result<Self, String> {
         let document = match fs::read_to_string(&path) {
             Ok(contents) => Self::parse_document(&path, &contents)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => json!({
-                "schema_version": SCHEMA_VERSION,
-                "platform": platform,
-                "mutations": [],
-            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::empty(path, platform))
+            }
             Err(error) => {
                 return Err(format!(
                     "could not read inventory {}: {error}",
@@ -125,7 +123,23 @@ impl Inventory {
                 ))
             }
         };
-        let inventory = Self {
+        Ok(Self::from_document(path, platform, document))
+    }
+
+    pub(super) fn empty(path: PathBuf, platform: &str) -> Self {
+        Self::from_document(
+            path,
+            platform,
+            json!({
+                "schema_version": SCHEMA_VERSION,
+                "platform": platform,
+                "mutations": [],
+            }),
+        )
+    }
+
+    fn from_document(path: PathBuf, platform: &str, document: Value) -> Self {
+        Self {
             path,
             document,
             changed: false,
@@ -135,8 +149,7 @@ impl Inventory {
             active: None,
             #[cfg(test)]
             opened_transaction: false,
-        };
-        Ok(inventory)
+        }
     }
 
     fn parse_document(path: &Path, contents: &str) -> Result<Value, String> {
@@ -477,7 +490,6 @@ impl Inventory {
         recovery: &mut impl Recovery,
     ) -> Result<(), String> {
         let recording = self.record_upgrade_inventory();
-        #[cfg(target_os = "linux")]
         if let Err(error) = &recording {
             if self
                 .active
@@ -491,10 +503,8 @@ impl Inventory {
         }
         recording?;
         if let Some((transaction, _prior)) = self.active.take() {
-            #[cfg(target_os = "linux")]
             let desktop = transaction.has_desktop_steps();
             let result = transaction.commit(self, recovery);
-            #[cfg(target_os = "linux")]
             if result.is_err() && desktop {
                 // Commit might have failed after the ownership file was
                 // published, or while cleaning up a committed journal.
@@ -561,7 +571,6 @@ impl Inventory {
                 .chain(after.keys())
                 .collect::<std::collections::BTreeSet<_>>();
             for (kind, path) in keys {
-                #[cfg(target_os = "linux")]
                 if kind == super::desktop::LAUNCHER_KIND {
                     continue;
                 }

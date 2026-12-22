@@ -1,0 +1,265 @@
+//! Select and verify the signed core ck ZIP before opening it as an archive.
+
+pub(super) mod content;
+
+pub use content::{prepare, PreparedBootstrap, MAX_BOOTSTRAP_EXECUTABLE_BYTES};
+
+use std::{
+    fs::File,
+    io::{Read, Seek, Write},
+};
+
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use ureq::http::{header, HeaderMap, Uri};
+
+use super::{
+    bootstrap_index::{http_uri, Source},
+    model::{AlphaTarget, Component, PlatformObservation},
+    release_index::{IndexAsset, SignedIndex},
+};
+
+pub const MAX_BOOTSTRAP_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct VerifiedArchive {
+    file: File,
+    metadata: ArchiveMetadata,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ArchiveMetadata {
+    pub version: String,
+    pub root_name: &'static str,
+    pub archive_sha256: String,
+    pub executable_sha256: String,
+    /// The signed list has an Alfonso app for this computer, so the first
+    /// install will place it.
+    pub lists_app: bool,
+    /// Keep the inherited URL and test key only when this fixture source was used.
+    pub preserve_test_source: bool,
+}
+
+impl VerifiedArchive {
+    /// Returns the same private file handle supplied to `fetch`, rewound for extraction.
+    pub fn into_parts(self) -> (File, ArchiveMetadata) {
+        (self.file, self.metadata)
+    }
+}
+
+/// Uses the running build's version and target. The CLI target selects whether the
+/// loopback fixture source is permitted. The caller supplies a fresh, empty, read/write
+/// regular file in its private staging area and discards staging on any error.
+pub fn fetch(file: File, allow_test_source: bool) -> Result<VerifiedArchive, String> {
+    let PlatformObservation::Supported(target) = PlatformObservation::current() else {
+        return Err("this computer has no supported release".into());
+    };
+    let source = Source::current(allow_test_source)?;
+    fetch_for_target(file, &source, target, env!("CARGO_PKG_VERSION"))
+}
+
+fn fetch_for_target(
+    mut file: File,
+    source: &Source,
+    target: AlphaTarget,
+    bootstrap_version: &str,
+) -> Result<VerifiedArchive, String> {
+    let staged = file.metadata().map_err(|error| error.to_string())?;
+    if !staged.is_file() || staged.len() != 0 {
+        return Err("the bootstrap ZIP needs an empty private staging file".into());
+    }
+    file.rewind().map_err(|error| error.to_string())?;
+
+    let index = source.fetch_index()?;
+    let selected = select(&index, target, bootstrap_version)?;
+    let app = Component::AlfonsoDesktop.label();
+    let lists_app = index
+        .components
+        .get(app)
+        .and_then(|component| component.assets.get(target.label()))
+        .is_some_and(|assets| assets.contains_key(app));
+    let mut response = source
+        .get(&selected.url)
+        .map_err(|error| format!("could not fetch the signed ck archive: {error}"))?;
+    let length = content_length(response.headers())?;
+    read_archive(
+        response.body_mut().as_reader(),
+        &mut file,
+        length,
+        &selected,
+    )?;
+    file.rewind().map_err(|error| error.to_string())?;
+    Ok(VerifiedArchive {
+        file,
+        metadata: ArchiveMetadata {
+            version: selected.version,
+            root_name: selected.root_name,
+            archive_sha256: selected.archive_sha256,
+            executable_sha256: selected.executable_sha256,
+            lists_app,
+            preserve_test_source: source.preserves_test_source(),
+        },
+    })
+}
+
+#[derive(Debug)]
+struct SelectedArchive {
+    url: Uri,
+    version: String,
+    root_name: &'static str,
+    bytes: u64,
+    archive_sha256: String,
+    executable_sha256: String,
+}
+
+fn select(
+    index: &SignedIndex,
+    target: AlphaTarget,
+    bootstrap_version: &str,
+) -> Result<SelectedArchive, String> {
+    // The general reader's component, target and binary maps retain only the
+    // last value for a duplicate key. Refuse ambiguous ck rows by checking
+    // the authenticated index bytes before selection.
+    let selection: SelectionIndex = serde_json::from_slice(&index.bytes)
+        .map_err(|error| format!("invalid signed core ck selection: {error}"))?;
+    let core = selection.components.core;
+    let version = Version::parse(&core.version).map_err(|_| "invalid signed core version")?;
+    let bootstrap = Version::parse(bootstrap_version).map_err(|_| "invalid bootstrap version")?;
+    if core.release != format!("subc-core-v{}", core.version) {
+        return Err("the signed core release tag does not match its version".into());
+    }
+    if version.cmp_precedence(&bootstrap).is_lt() {
+        return Err("the signed core release is older than this bootstrap".into());
+    }
+    let (binaries, root_name) = match target {
+        AlphaTarget::DarwinArm64 => (core.assets.darwin_arm64, "ck"),
+        AlphaTarget::LinuxX64 => (core.assets.linux_x64, "ck"),
+        AlphaTarget::LinuxArm64 => (core.assets.linux_arm64, "ck"),
+        AlphaTarget::WindowsX64 => (core.assets.windows_x64, "ck.exe"),
+        AlphaTarget::WindowsArm64 => (core.assets.windows_arm64, "ck.exe"),
+    };
+    let ck = binaries
+        .and_then(|binaries| binaries.ck)
+        .ok_or_else(|| format!("the signed core release has no ck for {target}"))?;
+    let url = http_uri(&ck.url)?;
+    if ck.bytes == 0 || ck.bytes > MAX_BOOTSTRAP_ARCHIVE_BYTES {
+        return Err("the signed ck archive byte count is missing or out of range".into());
+    }
+    // The handoff argument and the installed ck's signed-index check use the
+    // same canonical lowercase digest. Do not select an unlaunchable release.
+    if !is_sha256(&ck.sha256) {
+        return Err("the signed ck archive digest is malformed".into());
+    }
+    let executable_sha256 = ck
+        .executable_sha256
+        .filter(|value| is_sha256(value))
+        .ok_or("the signed ck executable digest is missing or malformed")?;
+    Ok(SelectedArchive {
+        url,
+        version: core.version,
+        root_name,
+        bytes: ck.bytes,
+        archive_sha256: ck.sha256,
+        executable_sha256,
+    })
+}
+
+pub(super) fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Deserialize)]
+struct SelectionIndex {
+    components: SelectionComponents,
+}
+
+#[derive(Deserialize)]
+struct SelectionComponents {
+    core: SelectionCore,
+}
+
+#[derive(Deserialize)]
+struct SelectionCore {
+    release: String,
+    version: String,
+    assets: TargetAssets,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct TargetAssets {
+    darwin_arm64: Option<CkAsset>,
+    linux_x64: Option<CkAsset>,
+    linux_arm64: Option<CkAsset>,
+    windows_x64: Option<CkAsset>,
+    windows_arm64: Option<CkAsset>,
+}
+
+#[derive(Deserialize)]
+struct CkAsset {
+    ck: Option<IndexAsset>,
+}
+
+fn content_length(headers: &HeaderMap) -> Result<Option<u64>, String> {
+    let all = headers.get_all(header::CONTENT_LENGTH);
+    let mut values = all.iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let malformed = "the ck archive response has an invalid Content-Length";
+    let value = value.to_str().map_err(|_| malformed)?;
+    if values.next().is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed.into());
+    }
+    value.parse().map(Some).map_err(|_| malformed.to_string())
+}
+
+fn read_archive(
+    mut body: impl Read,
+    mut output: impl Write,
+    content_length: Option<u64>,
+    selected: &SelectedArchive,
+) -> Result<(), String> {
+    let mut count = 0;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        // Do not stop at the signed length or trust it as a transfer limit.
+        // Read at most one byte past the hard cap to distinguish EOF from oversend.
+        let bound = buffer
+            .len()
+            .min((MAX_BOOTSTRAP_ARCHIVE_BYTES + 1 - count) as usize);
+        let received = body
+            .read(&mut buffer[..bound])
+            .map_err(|error| format!("could not read the ck archive: {error}"))?;
+        if received == 0 {
+            break;
+        }
+        count += received as u64;
+        if count > MAX_BOOTSTRAP_ARCHIVE_BYTES {
+            return Err("the ck archive exceeds the download limit".into());
+        }
+        output
+            .write_all(&buffer[..received])
+            .map_err(|error| format!("could not stage the ck archive: {error}"))?;
+        digest.update(&buffer[..received]);
+    }
+    if content_length.is_some_and(|length| count != length) {
+        return Err("the downloaded ck archive does not match Content-Length".into());
+    }
+    if count != selected.bytes {
+        return Err("the downloaded ck archive does not match the signed byte count".into());
+    }
+    if format!("{:x}", digest.finalize()) != selected.archive_sha256 {
+        return Err("the downloaded ck archive does not match its signed SHA-256".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests;

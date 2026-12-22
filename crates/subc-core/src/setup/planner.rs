@@ -9,7 +9,7 @@ use super::{
         REQUIRED_COMPONENTS,
     },
     model::{
-        Component, ComponentState, CoreVersion, PlanOutcome, PlatformObservation,
+        AlphaTarget, Component, ComponentState, CoreVersion, PlanOutcome, PlatformObservation,
         ReleaseAvailability, RuntimeState, SetupObserved, SetupOperation, SetupRequest,
         UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget,
     },
@@ -316,19 +316,6 @@ fn plan_setup_with_text(
         return plan;
     }
 
-    // Refuse a direct request for a part this platform doesn't offer, even if
-    // one of its needs would independently be unavailable. Installing needs
-    // cannot enable it.
-    let component = Component::AlfonsoDesktop;
-    if request.optional_components.contains(&component) {
-        if let Some(message) = component.unavailable_message(*target) {
-            plan.outcomes.push(PlanOutcome::Refusal {
-                reason: message.into(),
-            });
-            return plan;
-        }
-    }
-
     if let (Some(installed), Some(release)) = (
         &observed.installed_core_version,
         &observed.available_core_version,
@@ -340,6 +327,21 @@ fn plan_setup_with_text(
                     |(component, _)| format!("{} repair isn't available on a developer install: the CortexKit service ({installed}) is newer than the latest release ({release}).", component.repair_name()),
                 ),
             });
+            return plan;
+        }
+    }
+
+    // Setup never replaces an Alfonso that it didn't install. Say so before
+    // anything changes, even in a first install that could do its other parts:
+    // the person asked for this app. An explicit request on Linux instead
+    // compares the bytes and adopts an identical app.
+    let app = Component::AlfonsoDesktop;
+    if (request.first_install || !matches!(target, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64))
+        && selected_components(request).contains(&app)
+        && observed.release(app) == ReleaseAvailability::Available
+    {
+        if let Some(reason) = unowned_binary_refusal(observed, app, stream) {
+            plan.outcomes.push(PlanOutcome::Refusal { reason });
             return plan;
         }
     }
@@ -476,12 +478,10 @@ fn plan_setup_with_text(
                 reason: format!("{component} needs {need}: {reason}"),
             })
         });
-        let refusal = if component.is_declared_unsupported_on(*target) || unavailable_need.is_none()
-        {
+        let refusal = if unavailable_need.is_none() {
             component_refusal(
                 observed,
                 component,
-                *target,
                 needs_placement,
                 core_is_being_installed,
                 stream,
@@ -757,7 +757,6 @@ fn runtime_steps(
 fn component_refusal(
     observed: &SetupObserved,
     component: Component,
-    target: super::model::AlphaTarget,
     needs_placement: bool,
     core_is_being_installed: bool,
     stream: bool,
@@ -781,12 +780,6 @@ fn component_refusal(
             });
         }
     }
-    if let Some(message) = component.unavailable_message(target) {
-        return Some(PlanOutcome::Refusal {
-            reason: message.into(),
-        });
-    }
-
     if needs_placement {
         if let Some(Err(reason)) = observed.stores.get(&component) {
             return Some(PlanOutcome::TargetRefused {

@@ -3140,6 +3140,7 @@ pub(super) fn launch_child_in_slot(
         registration_channel,
         live_program_binding: None,
         registered_config_connection: None,
+        swap_ready_connection: None,
         admission_base,
         registration_declaration,
         _program_binding: binding_publication,

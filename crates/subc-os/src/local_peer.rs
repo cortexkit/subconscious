@@ -409,6 +409,18 @@ pub fn check_dev_app_bundle(
     macos::check_dev_app_bundle(path, identifier)
 }
 
+/// Proves the current on-disk .app satisfies `requirement` and the runtime
+/// rules, and that none of its programs or other files changed since it was
+/// signed: the checks a connected app gets, for one that isn't running. The
+/// files can change after this returns, so check right before using them.
+#[cfg(target_os = "macos")]
+pub fn check_app_bundle(
+    path: &std::path::Path,
+    requirement: &str,
+) -> Result<SignedAppBundle, AppBundleError> {
+    macos::check_app_bundle(path, requirement)
+}
+
 /// Capture peer facts at accept and, on macOS, retain the private audit token
 /// for later code verification.
 #[cfg(unix)]

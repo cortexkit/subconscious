@@ -156,7 +156,12 @@ pub(super) fn remove_for_program(
     let Some(leaf) = program.file_name().and_then(|name| name.to_str()) else {
         return Ok(());
     };
-    let asset = leaf.strip_suffix(".exe").unwrap_or(leaf);
+    let asset = if component == Component::AlfonsoDesktop && leaf == super::desktop::PROGRAM {
+        // On Windows the app's file name isn't its asset name.
+        component.label()
+    } else {
+        leaf.strip_suffix(".exe").unwrap_or(leaf)
+    };
     // The inventory also contains companion files such as DLLs. Only a
     // program's stable asset name can own a notices file.
     if safe_part(asset) {

@@ -104,20 +104,6 @@ impl Component {
         }
     }
 
-    pub const fn is_declared_unsupported_on(self, target: AlphaTarget) -> bool {
-        self.unavailable_message(target).is_some()
-    }
-
-    pub const fn unavailable_message(self, target: AlphaTarget) -> Option<&'static str> {
-        match (self, target) {
-            (Self::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => None,
-            (Self::AlfonsoDesktop, _) => {
-                Some("Alfonso Desktop is not offered on this platform (Linux only)")
-            }
-            _ => None,
-        }
-    }
-
     /// A named module whose owned executable is enough for setup to upgrade it.
     pub const fn plain_name(self) -> Option<&'static str> {
         match self {
@@ -541,6 +527,9 @@ impl SetupObserved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupRequest {
     pub optional_components: Vec<Component>,
+    /// The small downloaded Alfonso started this first install, so a bare
+    /// request also installs the regular app.
+    pub first_install: bool,
     /// The positional `ck setup <module>` form without another setup mode.
     pub check_installed_program_files: bool,
     pub choose: bool,
@@ -580,6 +569,7 @@ impl SetupRequest {
     pub fn install(optional_components: Vec<Component>) -> Self {
         Self {
             optional_components,
+            first_install: false,
             check_installed_program_files: false,
             choose: false,
             uninstall: false,

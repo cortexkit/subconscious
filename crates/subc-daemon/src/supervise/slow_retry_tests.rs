@@ -628,7 +628,7 @@ async fn healthy_checks_for_the_restart_policy_window_reset_the_schedule() {
             },
             1,
             None,
-            None,
+            health_probe::HealthReportSource::Normal(None),
         )
         .await;
         assert_eq!(lock_snapshot(&snapshot).unwrap().failed_retry.attempt, 1);
@@ -649,7 +649,7 @@ async fn healthy_checks_for_the_restart_policy_window_reset_the_schedule() {
         },
         1,
         None,
-        None,
+        health_probe::HealthReportSource::Normal(None),
     )
     .await;
     assert_eq!(lock_snapshot(&snapshot).unwrap().failed_retry.attempt, 0);

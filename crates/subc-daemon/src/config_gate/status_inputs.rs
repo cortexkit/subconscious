@@ -177,8 +177,10 @@ mod tests {
             ("control/supervisor_reads_vectors.rs", 2),
             ("daemon_config.rs", 4),
             ("live_children.rs", 1),
-            // `SUBC_TEST_LINUX_APP_ENABLED`, compiled only with `test-support`.
-            ("operator_apps.rs", 1),
+            // LOCALAPPDATA locates the installed Alfonso on Windows. The others,
+            // `SUBC_TEST_LINUX_APP_ENABLED`, `SUBC_TEST_WINDOWS_APP_ENABLED` and
+            // `SUBC_TEST_WINDOWS_APP_FLOOR`, are compiled only with `test-support`.
+            ("operator_apps.rs", 4),
             // `SUBC_TEST_YAMA_PTRACE_SCOPE`, compiled only with `test-support`.
             ("operator_apps/linux_stamp.rs", 1),
             // The trust prompt shows the home folder as `~`; display only.

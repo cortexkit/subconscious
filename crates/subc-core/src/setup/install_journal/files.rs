@@ -36,7 +36,7 @@ pub(in crate::setup) fn place(
     finish_place(journal, index, content)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub(in crate::setup) fn place_local(
     journal: &mut Journal,
     target: &Path,
@@ -246,9 +246,24 @@ pub(in crate::setup) fn bootstrap(
     source: &Path,
     archive_sha256: String,
     version: String,
+    first_install_sha256: Option<&str>,
 ) -> Result<(), String> {
     let content = Content::File(source);
     let file = describe(journal, target, &content)?;
+    if let Some(expected) = first_install_sha256 {
+        if file.before.is_some() {
+            return Err(refusal(
+                target,
+                "first install cannot replace an executable",
+            ));
+        }
+        if file.after.as_deref() != Some(expected) {
+            return Err(refusal(
+                source,
+                "candidate no longer matches the verified executable",
+            ));
+        }
+    }
     let index = journal.prepare(Step {
         target: target.to_owned(),
         action: Action::Bootstrap {
@@ -308,6 +323,8 @@ fn perform(id: &str, target: &Path, file: &FileStep, content: Content<'_>) -> Re
             return Ok(());
         }
         verify_digest(target, &file.before)?;
+        #[cfg(test)]
+        super::bootstrap::desktop::tests::fail_publication(target)?;
         replace(staged, target, Some(&file.before))?;
     } else if let Some(previous) = &file.previous {
         verify_digest(target, &file.before)?;
@@ -709,6 +726,83 @@ pub(super) fn owned_stage(id: &str, dir: &Path) -> Result<bool, String> {
         ));
     }
     Ok(true)
+}
+
+/// A first install must rule out unrelated stage contents before recovery can
+/// append undo records or remove anything. Ordinary recovery may encounter
+/// more kinds of artifacts, such as a retained previous executable.
+pub(super) fn inspect_first_install_stage(
+    id: &str,
+    step: &Step,
+    cleanup_identity: Option<&str>,
+    target_present: bool,
+    restoring: bool,
+) -> Result<(), String> {
+    let file = step.action.file().expect("bootstrap file step");
+    let dir = &file.staging_directory;
+    if metadata(dir)?.is_none() {
+        return if target_present {
+            Err(refusal(dir, "missing stage for the published executable"))
+        } else {
+            Ok(())
+        };
+    }
+    super::super::install_lock::check_existing_root(dir)?;
+    if let Some(identity) = cleanup_identity {
+        if directory_identity(dir)? != identity {
+            return Err(refusal(
+                dir,
+                "staging identity differs from the cleanup record",
+            ));
+        }
+        // Cleanup removes the marker last. With no marker, only an empty
+        // directory can be left by interrupted cleanup.
+        if metadata(&dir.join(MARKER))?.is_none() {
+            return if fs::read_dir(dir)
+                .map_err(|error| refusal(dir, error))?
+                .next()
+                .is_none()
+            {
+                Ok(())
+            } else {
+                Err(refusal(dir, "unmarked staging directory is not empty"))
+            };
+        }
+    }
+    if let Err(error) = owned_stage(id, dir) {
+        return if !target_present && interrupted_empty_stage(id, dir)? {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    let mut has_next = false;
+    let mut has_undone = false;
+    for entry in fs::read_dir(dir).map_err(|error| refusal(dir, error))? {
+        let entry = entry.map_err(|error| refusal(dir, error))?;
+        let path = entry.path();
+        if entry.file_name() == MARKER {
+            continue;
+        }
+        if target_present
+            || !metadata(&path)?.is_some_and(|info| info.is_file() && !is_reparse_point(&info))
+        {
+            return Err(refusal(&path, "unexpected bootstrap staging entry"));
+        }
+        match entry.file_name().to_str() {
+            // Staging may have been interrupted while copying the candidate.
+            Some("next") => has_next = true,
+            Some("undone") if restoring && digest(&path)? == file.after => has_undone = true,
+            _ => return Err(refusal(&path, "unexpected bootstrap staging entry")),
+        }
+    }
+    if has_next && has_undone {
+        return Err(refusal(
+            dir,
+            "candidate and undone images cannot both be staged",
+        ));
+    }
+    Ok(())
 }
 
 /// An interrupted mkdir/marker write cannot have made any backups. Only

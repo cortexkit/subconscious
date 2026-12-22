@@ -1400,7 +1400,8 @@ or the kept index pair.
 
 #### Linux operator app
 
-On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
+`ck setup alfonso-desktop` is opt-in; a first install started by the small
+downloaded Alfonso includes it. On Linux it installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
 `ck upgrade` updates the app. The install path is
 `<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and upgrade place
@@ -2351,7 +2352,9 @@ section 2. The module's own HELLO `control_ops` declares the optional control
 operations it serves: every registration is treated as granting `route.bind`
 and `route.status` (`MODULE_BASELINE_CONTROL_OPS` in
 `crates/subc-daemon/src/control/module_operations.rs`), and the daemon sends `health.check` only
-to a module that lists it.
+to a module that lists it. After registration, early `health.check` requests can
+credit an `ok` reply as readiness without waiting for the normal health cadence.
+They do not count other replies or timeouts as failures.
 
 | Op | Kind | Purpose |
 | --- | --- | --- |

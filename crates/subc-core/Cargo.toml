@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.9"
+version = "0.25.10"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -68,6 +68,16 @@ name = "doctor-module-fixture"
 path = "tests/fixtures/doctor-module-fixture.rs"
 required-features = ["test-support"]
 
+[[bin]]
+name = "setup-handoff-probe"
+path = "tests/fixtures/setup-handoff-probe.rs"
+required-features = ["test-support"]
+
+[[bin]]
+name = "parked-app-fixture"
+path = "tests/fixtures/parked-app.rs"
+required-features = ["test-support"]
+
 [features]
 bench-harness = ["subc-daemon/bench-harness"]
 loom = ["subc-daemon/loom"]
@@ -84,14 +94,16 @@ required-features = ["bench-harness"]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
 ck-ui = { path = "../ck-ui", version = "0.9.41" }
-subc-daemon = { path = "../subc-daemon", version = "0.68.25" }
+subc-daemon = { path = "../subc-daemon", version = "0.68.26" }
 cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.0" }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crc32fast = "1"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"
 hex-literal = "0.4"
 plist = { version = "1", default-features = false }
@@ -110,7 +122,7 @@ subc-config = { path = "../subc-config", version = "0.2.12" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.14" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
-subc-os = { path = "../subc-os", version = "0.1.75" }
+subc-os = { path = "../subc-os", version = "0.1.76" }
 subc-presence = { path = "../subc-presence", version = "0.2.5" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
@@ -124,7 +136,7 @@ ureq = { version = "3.4", default-features = false, features = ["rustls-no-provi
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.28", default-features = false, features = ["hostname"] }
+nix = { version = "0.28", default-features = false, features = ["hostname", "process"] }
 # Safe descriptor and readiness operations without unsafe code in ck.
 rustix = { version = "1", default-features = false, features = ["event", "fs", "process"] }
 
@@ -140,7 +152,7 @@ portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.68.25", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.68.26", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
 subc-core = { path = ".", version = "0.25.0", features = ["test-support"] }
 vt100 = "0.15"

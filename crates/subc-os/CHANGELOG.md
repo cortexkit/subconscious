@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.76
+
+- Add `local_peer::check_app_bundle(path, requirement)` on macOS: the signature, runtime and nested-code checks a connected app gets, for a bundle on disk that isn't running.
+- Add `socket_peer::running_programs()` on macOS: the program path of every process this account can read.
+
 ## 0.1.75
 
 - On Windows, durable file replacement and moves to new names support ordinary paths beyond `MAX_PATH`, including when the write-through legacy move is used.

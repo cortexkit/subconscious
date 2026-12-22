@@ -314,7 +314,8 @@
       "ack_wait_secs": 30,
       "durable": "m_astrocyte_catalog",
       "filter_subjects": [
-        "ck.box_upgradegolden.event.fusiform.catalog_changed.v1"
+        "ck.box_upgradegolden.event.fusiform.catalog_changed.v1",
+        "ck.box_upgradegolden.event.fusiform.catalog_trust.v1"
       ],
       "max_ack_pending": 1000,
       "max_deliver": -1,
@@ -393,6 +394,7 @@
       "durable": "m_colliculus_events",
       "filter_subjects": [
         "ck.box_upgradegolden.event.fusiform.catalog_changed.v1",
+        "ck.box_upgradegolden.event.fusiform.catalog_trust.v1",
         "ck.box_upgradegolden.event.prefrontal.board_changed.v1",
         "ck.box_upgradegolden.event.magic-context.memory_changed.v1",
         "ck.box_upgradegolden.event.thalamus-harness.turn_ended.v1",

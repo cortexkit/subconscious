@@ -41,6 +41,13 @@ pub const RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {
+    #[cfg(all(windows, feature = "test-support"))]
+    if let Some(floor) = std::env::var("SUBC_TEST_WINDOWS_APP_FLOOR")
+        .ok()
+        .and_then(|floor| Version::parse(&floor).ok())
+    {
+        return floor;
+    }
     #[cfg(feature = "dev-desktop-approval")]
     {
         option_env!("SUBC_DEV_OPERATOR_APP_FLOOR")
@@ -103,6 +110,28 @@ pub fn meets_release_floor(version: Option<&str>, floor: &Version) -> bool {
         && version
             .and_then(|version| Version::parse(version).ok())
             .is_some_and(|version| version.cmp_precedence(floor).is_ge())
+}
+
+/// Checks an installed Alfonso bundle that isn't running, with the rule a
+/// connected Alfonso must meet: signature, team, identifier and release floor.
+#[cfg(target_os = "macos")]
+pub fn check_installed_release(bundle: &std::path::Path) -> Result<(), String> {
+    check_installed_bundle(bundle, MACOS_REQUIREMENT, &effective_release_floor())
+}
+
+/// [`check_installed_release`] with another rule, for a bundle signed by a test.
+#[cfg(target_os = "macos")]
+pub fn check_installed_bundle(
+    bundle: &std::path::Path,
+    requirement: &str,
+    floor: &Version,
+) -> Result<(), String> {
+    let code = subc_os::local_peer::check_app_bundle(bundle, requirement)
+        .map_err(subc_os::local_peer::AppBundleError::message)?;
+    if !meets_release_floor(code.short_version.as_deref(), floor) {
+        return Err("this version is below the lowest one the service trusts".into());
+    }
+    Ok(())
 }
 
 /// The platform an `app.open` decision runs for. macOS never launches through
@@ -613,6 +642,20 @@ impl OperatorAppStamp {
     }
 }
 
+/// Where setup keeps Alfonso on Windows.
+#[cfg(windows)]
+fn installed_windows_app() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|local| local.is_absolute())
+        .map(|local| {
+            local
+                .join("Programs")
+                .join("Alfonso")
+                .join(COMPILED_APP.windows_executable)
+        })
+}
+
 #[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct RecognitionEvidence {
@@ -703,8 +746,8 @@ pub(crate) struct OperatorAppPolicy {
     requirement_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     pub(crate) test_lane: Option<std::sync::Arc<crate::peer_identity_lane::PeerIdentityLane>>,
-    /// Where the installed app lives. Linux resolves its path at runtime;
-    /// the compiled Windows table does not specify a location yet.
+    /// Where the installed app lives, resolved from the person's folders when
+    /// the daemon starts.
     pub windows_path: Option<std::path::PathBuf>,
     pub linux_path: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
@@ -750,9 +793,13 @@ impl Default for OperatorAppPolicy {
         #[cfg(all(target_os = "linux", feature = "test-support"))]
         let linux_enabled = linux_enabled
             || std::env::var_os("SUBC_TEST_LINUX_APP_ENABLED").is_some_and(|value| value == "1");
+        let windows_enabled = WINDOWS_OPERATOR_APP_ENABLED;
+        #[cfg(all(windows, feature = "test-support"))]
+        let windows_enabled = windows_enabled
+            || std::env::var_os("SUBC_TEST_WINDOWS_APP_ENABLED").is_some_and(|value| value == "1");
         Self {
             macos_enabled: MACOS_OPERATOR_APP_ENABLED,
-            windows_enabled: WINDOWS_OPERATOR_APP_ENABLED,
+            windows_enabled,
             linux_enabled,
             phone_enabled: PHONE_OPERATOR_ENABLED,
             app: COMPILED_APP,
@@ -768,6 +815,9 @@ impl Default for OperatorAppPolicy {
             requirement_checks: Default::default(),
             #[cfg(test)]
             test_lane: None,
+            #[cfg(windows)]
+            windows_path: installed_windows_app(),
+            #[cfg(not(windows))]
             windows_path: COMPILED_APP.windows_path.map(std::path::PathBuf::from),
             #[cfg(target_os = "linux")]
             linux_path: paths.as_ref().map(|paths| paths.app_install_path()),
@@ -795,7 +845,10 @@ impl Default for OperatorAppPolicy {
             release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,
-            windows_breakaway: true,
+            // These differ only while the switch is closed and a test opened it
+            // through its environment. A test can run in a job that forbids
+            // breaking away.
+            windows_breakaway: windows_enabled == WINDOWS_OPERATOR_APP_ENABLED,
             linux_force_direct: false,
         }
     }

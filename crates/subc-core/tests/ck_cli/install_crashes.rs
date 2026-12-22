@@ -560,7 +560,7 @@ fn release_notices_invalid_archives_refuse_before_placement() {
     }
 }
 
-fn kill_at(mut command: Command, marker: &Path, point: &str) {
+pub(super) fn kill_at(mut command: Command, marker: &Path, point: &str) {
     // The installer's output goes to files, not pipes: nothing reads a pipe
     // while the installer runs, so a full pipe would block it before it reached
     // the crash point.

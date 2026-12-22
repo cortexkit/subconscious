@@ -1,35 +1,54 @@
-//! Journaled Linux app and launcher placement.
+//! Journaled placement of the Alfonso app, the programs beside it and its menu entry.
+//!
+//! macOS keeps one signed bundle, `~/Applications/Alfonso.app`. Windows keeps
+//! three programs in `%LOCALAPPDATA%\Programs\Alfonso` and a Start menu entry.
+//! Linux keeps the app and its helpers in the data folder and a desktop entry.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
-use cortexkit_release_index::linux::{LinuxPaths, LINUX_APP_ID};
+#[cfg(not(target_os = "macos"))]
 use serde_json::{Map, Value};
 
+#[cfg(not(target_os = "macos"))]
+use super::file_modes;
 use super::{
     components::{
-        self, ArtifactSource, PlacementDigests, ReleaseArtifactSource, OWNED_BINARY_KINDS,
+        self, ArtifactSource, FetchedCandidate, PlacementDigests, ReleaseArtifactSource,
+        OWNED_BINARY_KINDS,
     },
-    file_modes,
     install_journal::files,
     inventory::Inventory,
     model::{AlphaTarget, Component},
     release_index::SignedIndex,
 };
 
-#[cfg(test)]
+#[cfg(unix)]
+mod bundle;
+#[cfg(any(windows, test))]
+mod shortcut;
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+#[cfg(unix)]
+pub(super) use bundle::{remove_bundle, verify_bundle};
+
 pub(super) const LAUNCHER_KIND: &str = "desktop-launcher";
+const APP_ID: &str = Component::AlfonsoDesktop.label();
+
+/// `ck upgrade` replaces the app on Linux only. Elsewhere it leaves the app alone.
+pub(super) const UPGRADES_APP: bool = cfg!(target_os = "linux");
 
 struct Helper {
     name: &'static str,
+    /// Not used on macOS, where the bundle's signature covers the helpers.
+    #[cfg_attr(target_os = "macos", expect(dead_code))]
     missing_error: Option<&'static str>,
 }
 
-const HELPERS: [Helper; 2] = [
+const LINUX_HELPERS: [Helper; 2] = [
     Helper {
         name: "alfonso-desktop-page-view",
         missing_error: Some("the Alfonso Desktop page view helper is missing"),
@@ -39,11 +58,264 @@ const HELPERS: [Helper; 2] = [
         missing_error: None,
     },
 ];
+const WINDOWS_HELPERS: [Helper; 2] = [
+    Helper {
+        name: "alfonso-launcher.exe",
+        missing_error: Some("the Alfonso Desktop launcher is missing"),
+    },
+    Helper {
+        name: "alfonso-desktop-pdf.exe",
+        missing_error: Some("the Alfonso Desktop PDF helper is missing"),
+    },
+];
+
+/// The programs beside the main one where they aren't inside a bundle.
+const HELPERS: [Helper; 2] = if cfg!(windows) {
+    WINDOWS_HELPERS
+} else {
+    LINUX_HELPERS
+};
+
+/// The main program's file name at the root of the Linux and Windows archives.
+pub(super) const PROGRAM: &str = if cfg!(windows) { "Alfonso.exe" } else { APP_ID };
+
+/// The fixed places setup uses for the app on this computer.
+pub(super) struct Place {
+    /// The main program. The install manifest records the app under this path.
+    pub(super) app: PathBuf,
+    /// The entry in the Start menu or the desktop's application list.
+    #[cfg(not(target_os = "macos"))]
+    entry: PathBuf,
+    #[cfg(target_os = "linux")]
+    ck: PathBuf,
+}
+
+/// The main program's path inside the app's folder on `target`.
+pub(super) fn main_program(target: AlphaTarget) -> &'static str {
+    match target {
+        AlphaTarget::DarwinArm64 => "Contents/MacOS/alfonso-desktop",
+        AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 => APP_ID,
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => "Alfonso.exe",
+    }
+}
+
+/// Whether setup places the archive's root entry `name` on Linux or Windows.
+pub(super) fn is_program(target: AlphaTarget, name: &str) -> bool {
+    let helpers = match target {
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => &WINDOWS_HELPERS,
+        _ => &LINUX_HELPERS,
+    };
+    name == main_program(target) || helpers.iter().any(|helper| helper.name == name)
+}
+
+impl Place {
+    #[cfg(target_os = "linux")]
+    pub(super) fn from_env() -> Result<Self, String> {
+        let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            app: paths.app_install_path(),
+            entry: paths.launcher_path(),
+            ck: paths.ck_path(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn from_env() -> Result<Self, String> {
+        let applications = super::user_home()?.join("Applications");
+        Ok(Self {
+            app: super::app_bundle::AppBundle::Desktop.archive_executable(&applications),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn from_env() -> Result<Self, String> {
+        let folder = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| format!("{name} is unavailable for the Alfonso app"))
+        };
+        Ok(Self {
+            app: folder("LOCALAPPDATA")?
+                .join("Programs")
+                .join("Alfonso")
+                .join(PROGRAM),
+            entry: folder("APPDATA")?
+                .join(r"Microsoft\Windows\Start Menu\Programs")
+                .join("Alfonso.lnk"),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn bundle(&self) -> &Path {
+        super::app_bundle::AppBundle::Desktop
+            .containing_bundle(&self.app)
+            .expect("the app path is inside its bundle")
+    }
+
+    /// The folder that holds the whole app and nothing else. On macOS it is
+    /// the bundle.
+    pub(super) fn folder(&self) -> &Path {
+        #[cfg(target_os = "macos")]
+        return self.bundle();
+        #[cfg(not(target_os = "macos"))]
+        self.app.parent().expect("the app path has a folder")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn entry_contents(&self) -> Result<Vec<u8>, String> {
+        launcher(&self.ck).map(String::into_bytes)
+    }
+
+    #[cfg(windows)]
+    fn entry_contents(&self) -> Result<Vec<u8>, String> {
+        // The variable keeps the shortcut plain ASCII whatever the person's
+        // user name is. It names the same folder as `from_env`.
+        Ok(shortcut::to_program(
+            r"%LOCALAPPDATA%\Programs\Alfonso",
+            HELPERS[0].name,
+        ))
+    }
+
+    /// Something setup didn't install that is in the way of the app, if any.
+    /// A first install passes no inventory: it owns nothing yet.
+    pub(super) fn occupied(
+        &self,
+        inventory: Option<&Inventory>,
+    ) -> Result<Option<PathBuf>, String> {
+        if !inventory.is_some_and(|inventory| owns_binary(inventory, &self.app)) {
+            #[cfg(target_os = "macos")]
+            let paths = [self.bundle().to_owned()];
+            #[cfg(windows)]
+            let paths = [self.folder().to_owned()];
+            #[cfg(target_os = "linux")]
+            let paths = std::iter::once(self.app.clone()).chain(helper_paths(&self.app));
+            for path in paths {
+                if in_the_way(&path)? {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        if !inventory.is_some_and(|inventory| inventory.owns_path(LAUNCHER_KIND, &self.entry))
+            && in_the_way(&self.entry)?
+            && fs::read(&self.entry).ok() != Some(self.entry_contents()?)
+        {
+            return Ok(Some(self.entry.clone()));
+        }
+        Ok(None)
+    }
+
+    /// Whether setup's own copy is complete and still the one it recorded.
+    fn is_intact(&self, inventory: &Inventory) -> Result<bool, String> {
+        let recorded = |path: &Path, key: &str| {
+            OWNED_BINARY_KINDS
+                .iter()
+                .find_map(|kind| inventory.entry_for_path(kind, path)?.get(key)?.as_str())
+                .map(str::to_owned)
+        };
+        let matches = |path: &Path| -> Result<bool, String> {
+            let recorded = recorded(path, "sha256");
+            Ok(recorded.is_some() && files::digest(path)? == recorded)
+        };
+        if !matches(&self.app)? {
+            return Ok(false);
+        }
+        #[cfg(target_os = "macos")]
+        return Ok(super::install_journal::bundle::tree_digest(self.bundle())?
+            == recorded(&self.app, bundle::TREE_DIGEST));
+        #[cfg(not(target_os = "macos"))]
+        {
+            for helper in HELPERS {
+                let path = self.app.with_file_name(helper.name);
+                let optional = helper.missing_error.is_none() && !owns_binary(inventory, &path);
+                if !optional && !matches(&path)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn put(
+        &self,
+        source: &mut ReleaseArtifactSource,
+        inventory: &mut Inventory,
+        fetched: &FetchedCandidate,
+    ) -> Result<(), String> {
+        let staged = super::app_bundle::AppBundle::Desktop
+            .containing_bundle(&fetched.candidate)
+            .ok_or("the download did not contain Alfonso.app")?;
+        bundle::check_layout(staged)?;
+        super::install_journal::bundle::place(
+            transaction(inventory)?.journal(),
+            self.bundle(),
+            staged,
+            &mut source.runner,
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn put(
+        &self,
+        _source: &mut ReleaseArtifactSource,
+        inventory: &mut Inventory,
+        fetched: &FetchedCandidate,
+    ) -> Result<(), String> {
+        let app = &self.app;
+        let adopts = files::digest(app)?.is_some() && !owns_binary(inventory, app);
+        if !adopts {
+            transaction(inventory)?.replace(app, &fetched.candidate)?;
+        } else if files::digest(&fetched.candidate)? != files::digest(app)? {
+            return Err(super::text::unowned_binary_refusal(app));
+        }
+        place_helpers(inventory, app, &fetched.candidate)
+    }
+}
+
+fn transaction(
+    inventory: &mut Inventory,
+) -> Result<&mut super::install_journal::transaction::Transaction, String> {
+    inventory
+        .transaction()
+        .ok_or_else(|| "Alfonso Desktop placement requires an install transaction".into())
+}
+
+/// Whether something other than an empty folder or setup's own unfinished
+/// cleanup is at `path`.
+fn in_the_way(path: &Path) -> Result<bool, String> {
+    let error = |error: io::Error| format!("could not inspect {}: {error}", path.display());
+    match fs::symlink_metadata(path) {
+        Err(missing) if missing.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(failed) => return Err(error(failed)),
+        Ok(info) if !info.is_dir() => return Ok(true),
+        Ok(_) => {}
+    }
+    for entry in fs::read_dir(path).map_err(error)? {
+        let name = entry.map_err(error)?.file_name();
+        if !name.to_string_lossy().starts_with(".ck-install-") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The sentence that stops a first install when an Alfonso from elsewhere is
+/// where setup would put the app, read before anything on the computer changes.
+pub(super) fn first_install_refusal() -> Result<Option<String>, String> {
+    Ok(Place::from_env()?
+        .occupied(None)?
+        .map(|path| super::text::unowned_binary_refusal_with_text(&path, true)))
+}
 
 pub(super) fn helper_paths(app: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     HELPERS.iter().map(|helper| app.with_file_name(helper.name))
 }
 
+/// Check the programs an extracted Linux or Windows archive has beside the app.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
     for helper in HELPERS {
         let path = candidate.with_file_name(helper.name);
@@ -64,6 +336,16 @@ pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
         }
         file_modes::set_new_file_mode(&path, 0o755)?;
     }
+    #[cfg(windows)]
+    for entry in fs::read_dir(candidate.with_file_name("")).map_err(|error| error.to_string())? {
+        let name = entry.map_err(|error| error.to_string())?.file_name();
+        if name != PROGRAM && !HELPERS.iter().any(|helper| name == helper.name) {
+            return Err(format!(
+                "the Alfonso Desktop archive has an unexpected entry {}",
+                name.to_string_lossy()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -73,54 +355,55 @@ fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
         .any(|kind| inventory.owns_path(kind, path))
 }
 
+/// Install the app or repair it, and return the download it was placed from.
+/// An intact app is kept and returns none.
 pub(super) fn install(
     source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
-) -> Result<(), String> {
-    let paths = LinuxPaths::from_env().map_err(|error| error.to_string())?;
-    let app = paths.app_install_path();
-    let before = files::digest(&app)?;
-    let kept = before.is_some() && owns_binary(inventory, &app);
+) -> Result<Option<FetchedCandidate>, String> {
+    let place = Place::from_env()?;
+    let app = &place.app;
+    let component = Component::AlfonsoDesktop;
+    let kept = place.is_intact(inventory)?;
     let platform = source.target();
+    let mut placed = None;
     if !kept {
-        let component = Component::AlfonsoDesktop;
-        let fetched = source.fetch_candidate(component, LINUX_APP_ID)?;
-        if let Some(on_disk) = before {
-            if files::digest(&fetched.candidate)?.as_ref() != Some(&on_disk) {
-                return Err(super::text::unowned_binary_refusal(&app));
+        // Linux adopts an app whose bytes are the release's.
+        if !cfg!(target_os = "linux") {
+            if let Some(path) = place.occupied(Some(inventory))? {
+                return Err(super::text::unowned_binary_refusal(&path));
             }
-        } else {
-            let notices_path = super::release_notices::path(
-                inventory
-                    .manifest()
-                    .parent()
-                    .ok_or("installer manifest has no parent")?,
-                component,
-                LINUX_APP_ID,
-            )?;
-            let transaction = inventory
-                .transaction()
-                .ok_or("Alfonso Desktop placement requires an install transaction")?;
-            transaction.replace(&app, &fetched.candidate)?;
-            super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
         }
-        place_helpers(inventory, &app, &fetched.candidate)?;
+        let fetched = source.fetch_candidate(component, APP_ID)?;
+        place.put(source, inventory, &fetched)?;
+        let notices_path = super::release_notices::path(
+            inventory
+                .manifest()
+                .parent()
+                .ok_or("installer manifest has no parent")?,
+            component,
+            APP_ID,
+        )?;
+        super::release_notices::place(
+            transaction(inventory)?,
+            &notices_path,
+            fetched.notices.as_deref(),
+        )?;
         fault("placement")?;
-        let acceptance = source.acceptance(component, LINUX_APP_ID)?;
-        source.verify(&app, &acceptance)?;
-        let index = source.loaded_index()?;
-        let version = version(index)?;
+        let acceptance = source.acceptance(component, APP_ID)?;
+        source.verify(app, &acceptance)?;
+        let version = version(source.loaded_index()?)?;
         // A missing file can leave an ownership row behind. Replace that
         // receipt with the digests of the image that was actually restored.
         for kind in OWNED_BINARY_KINDS {
-            inventory.remove_owned_path(kind, &app);
+            inventory.remove_owned_path(kind, app);
         }
         components::record_placement(
             component,
-            LINUX_APP_ID,
-            &app,
+            APP_ID,
+            app,
             PlacementDigests {
-                binary_sha256: files::digest(&app)?
+                binary_sha256: files::digest(app)?
                     .ok_or("the installed Alfonso Desktop app is missing")?,
                 archive_sha256: fetched.archive_sha256.clone(),
             },
@@ -128,17 +411,21 @@ pub(super) fn install(
             Some(version),
             inventory,
         )?;
+        #[cfg(target_os = "macos")]
+        inventory.update_owned_string(
+            "managed-binary",
+            app,
+            bundle::TREE_DIGEST,
+            super::install_journal::bundle::tree_digest(place.bundle())?
+                .ok_or("the installed Alfonso Desktop app is missing")?,
+        )?;
+        placed = Some(fetched);
     }
-    finish(
-        &paths,
-        &app,
-        source.loaded_index()?,
-        platform,
-        !kept,
-        inventory,
-    )
+    finish(&place, source.loaded_index()?, platform, !kept, inventory)?;
+    Ok(placed)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn place_helpers(
     inventory: &mut Inventory,
     app: &Path,
@@ -157,6 +444,7 @@ pub(super) fn place_helpers(
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn place_helper(
     inventory: &mut Inventory,
     destination: &Path,
@@ -170,10 +458,7 @@ fn place_helper(
     {
         return Err(super::text::unowned_binary_refusal(destination));
     }
-    inventory
-        .transaction()
-        .ok_or("Alfonso Desktop placement requires an install transaction")?
-        .replace(destination, source)?;
+    transaction(inventory)?.replace(destination, source)?;
     if inventory.owns_path("managed-binary", destination) {
         return inventory.update_owned_string("managed-binary", destination, "sha256", digest);
     }
@@ -181,7 +466,7 @@ fn place_helper(
         "managed-binary",
         destination,
         Map::from_iter([
-            ("component".into(), Value::String(LINUX_APP_ID.into())),
+            ("component".into(), Value::String(APP_ID.into())),
             ("sha256".into(), Value::String(digest)),
         ]),
     );
@@ -191,7 +476,7 @@ fn place_helper(
 pub(super) fn version(index: &SignedIndex) -> Result<&str, String> {
     index
         .components
-        .get(LINUX_APP_ID)
+        .get(APP_ID)
         .and_then(|component| component.version.as_deref())
         .ok_or_else(|| "the signed index has no Alfonso Desktop version".into())
 }
@@ -199,11 +484,20 @@ pub(super) fn version(index: &SignedIndex) -> Result<&str, String> {
 fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Result<(), String> {
     let expected = index
         .components
-        .get(LINUX_APP_ID)
+        .get(APP_ID)
         .and_then(|entry| entry.assets.get(platform.label()))
-        .and_then(|assets| assets.get(LINUX_APP_ID))
-        .and_then(|asset| asset.executable_sha256.as_deref())
-        .ok_or("the signed Alfonso Desktop asset is missing executable_sha256")?;
+        .and_then(|assets| assets.get(APP_ID))
+        .and_then(|asset| asset.executable_sha256.as_deref());
+    let Some(expected) = expected else {
+        // The index names a program's digest only when the program sits at the
+        // archive's root under the asset's own name, as it does on Linux. On
+        // the other systems the archive's signed digest covers every file.
+        return if cfg!(target_os = "linux") {
+            Err("the signed Alfonso Desktop asset is missing executable_sha256".into())
+        } else {
+            Ok(())
+        };
+    };
     let actual = files::digest(app)?.ok_or("the installed Alfonso Desktop app is missing")?;
     if !actual.eq_ignore_ascii_case(expected) {
         return Err("Alfonso Desktop executable_sha256 does not match the installed app".into());
@@ -212,24 +506,22 @@ fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Resu
 }
 
 pub(super) fn finish(
-    paths: &LinuxPaths,
-    app: &Path,
+    place: &Place,
     index: &SignedIndex,
     platform: AlphaTarget,
     placed: bool,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
     if placed {
-        verify_digest(app, index, platform)?;
+        verify_digest(&place.app, index, platform)?;
     }
-    write_launcher(paths, inventory)?;
-    let transaction = inventory
-        .transaction()
-        .ok_or("Alfonso Desktop placement requires an install transaction")?;
-    transaction.finish_desktop();
+    #[cfg(not(target_os = "macos"))]
+    write_entry(place, inventory)?;
+    transaction(inventory)?.finish_desktop();
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn launcher(ck: &Path) -> Result<String, String> {
     let path = ck
         .to_str()
@@ -250,33 +542,31 @@ fn launcher(ck: &Path) -> Result<String, String> {
             _ => quoted.push(ch),
         }
     }
-    Ok(format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{quoted}\" app open {LINUX_APP_ID}\nTerminal=false\n"))
+    Ok(format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{quoted}\" app open {APP_ID}\nTerminal=false\n"))
 }
 
-fn write_launcher(paths: &LinuxPaths, inventory: &mut Inventory) -> Result<(), String> {
-    let path = paths.launcher_path();
-    let entry = launcher(&paths.ck_path())?;
-    if !inventory.owns_path(LAUNCHER_KIND, &path)
-        && files::digest(&path)?.is_some()
-        && fs::read(&path).map_err(|error| error.to_string())? != entry.as_bytes()
+#[cfg(not(target_os = "macos"))]
+fn write_entry(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
+    let path = &place.entry;
+    let entry = place.entry_contents()?;
+    if !inventory.owns_path(LAUNCHER_KIND, path)
+        && files::digest(path)?.is_some()
+        && fs::read(path).map_err(|error| error.to_string())? != entry
     {
         return Err(format!(
             "Alfonso Desktop launcher already exists without inventory ownership: {}",
             path.display()
         ));
     }
-    let transaction = inventory
-        .transaction()
-        .ok_or("Alfonso Desktop launcher requires an install transaction")?;
-    // The launcher sits in the desktop's applications folder, outside the
+    // The entry sits in the system's applications menu, outside the
     // CortexKit data folder that `ck upgrade --undo` restores. This install
     // transaction restores it on failure; a later upgrade undo does not.
     files::place_local(
-        transaction.journal(),
-        &path,
-        files::Content::Bytes(entry.as_bytes(), 0o644),
+        transaction(inventory)?.journal(),
+        path,
+        files::Content::Bytes(&entry, 0o644),
     )?;
-    inventory.record(LAUNCHER_KIND, &path, Map::new());
+    inventory.record(LAUNCHER_KIND, path, Map::new());
     Ok(())
 }
 

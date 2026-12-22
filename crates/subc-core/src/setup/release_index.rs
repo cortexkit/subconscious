@@ -218,7 +218,7 @@ pub(super) fn fetch_index_for_report(
     )
 }
 
-const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
+pub(super) const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
 
 fn fetch_index_at(
     url: &str,
@@ -402,7 +402,7 @@ fn signature_from_dump_header(contents: &str) -> Option<String> {
     found.filter(|value| !value.is_empty())
 }
 
-fn verify_fresh_index(
+pub(super) fn verify_fresh_index(
     index_bytes: &[u8],
     signature_base64: &str,
     url: &str,
@@ -521,7 +521,7 @@ impl Drop for IndexWorkspace {
     }
 }
 
-fn unix_now_ms() -> u64 {
+pub(super) fn unix_now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

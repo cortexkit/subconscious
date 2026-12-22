@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::{
     listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
 };
-use crate::setup::{Component, SetupChecklist, SetupChoiceError};
+use crate::setup::{first_app::InstalledApp, Component, SetupChecklist, SetupChoiceError};
 
 const MAX_LINE: usize = 64 * 1024;
 const BAD_COMMAND: &str = "That command is not valid for the current setup step.";
@@ -62,6 +62,7 @@ struct State {
     queued: Vec<(&'static str, Value)>,
     early_bad: [u64; 2],
     pending: Option<Pending>,
+    installed_app: Option<InstalledApp>,
 }
 
 struct Pending {
@@ -172,6 +173,7 @@ impl SetupStream {
                 queued: Vec::new(),
                 early_bad: [0; 2],
                 pending: None,
+                installed_app: None,
             }),
             input: Condvar::new(),
         }))
@@ -179,6 +181,20 @@ impl SetupStream {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().expect("setup stream lock poisoned")
+    }
+
+    pub(in crate::setup) fn enable_log(&self) -> Result<(), String> {
+        let mut state = self.state();
+        if !state.started && state.log.is_none() {
+            state.log = Some(SetupLog::create()?);
+        }
+        Ok(())
+    }
+
+    /// Name the app that this first install placed in the line that ends a
+    /// successful run.
+    pub fn set_installed_app(&self, app: Option<&InstalledApp>) {
+        self.state().installed_app = app.cloned();
     }
 
     pub fn start(&self, version: Option<&str>) {
@@ -565,7 +581,11 @@ impl State {
         if let Some(log) = self.log.as_mut() {
             let _ = log.flush();
         }
-        self.write("end", json!({"exit_code": exit_code}));
+        let mut end = json!({"exit_code": exit_code});
+        if let Some(app) = self.installed_app.take().filter(|_| exit_code == 0) {
+            end["installed_app"] = json!(app);
+        }
+        self.write("end", end);
         self.ended = true;
     }
 

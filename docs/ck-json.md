@@ -842,7 +842,7 @@ older `ck` without the stream.
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). |
-| `end` | `exit_code`, the process exit code. |
+| `end` | `exit_code`, the process exit code. After a successful first install that the small downloaded Alfonso started (`--bootstrap-desktop`) and that placed the regular app, also `installed_app`: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `search_unavailable` and `components`. Draw an unrecognized question using
@@ -915,6 +915,38 @@ Exit codes: 0 finished or nothing changed; 1 a part failed, setup stopped
 part-way, or `--choose` requires an installed, running setup in working order;
 2 refused before applying changes; 130 interrupted. Recorded samples
 are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
+
+### `ck.app.open_after_setup/v1`
+
+```text
+ck app open alfonso-desktop --after-setup <index_pair_sha256> --json [--bootstrap-desktop]
+```
+
+Checks the Alfonso that a first install placed and opens it. The argument is the
+`index_pair_sha256` from the last line of that install's
+[setup stream](#cksetupeventv1): 64 lowercase hexadecimal digits. The small
+downloaded Alfonso runs its own `ck` with `--bootstrap-desktop`. That `ck` hands
+over to the installed one if the kept signed release list names it.
+
+On success the object has `opened: true` and the exit code is 0. That includes an
+Alfonso that was already open. Otherwise it has `opened: false`, a `reason` and a
+plain `sentence`, and the exit code is 1. A refusal changes nothing, so the same
+command can be repeated. Show an unknown reason by its sentence.
+
+| `reason` | Meaning |
+|---|---|
+| `busy` | Another command is changing the installation. |
+| `timed_out` | The checks took longer than 40 seconds. |
+| `not_this_install` | The release list, the kept record or the installed `ck` isn't from the install that the argument names. |
+| `already_opened` | Alfonso was opened before and isn't running, and the kept download is gone. The person opens it by hand. |
+| `download_missing` | Setup has no kept download to compare the app with. |
+| `download_changed` | The kept download isn't the one in the signed release list. |
+| `files_differ` | The installed app isn't what the download contains. `files` lists up to five paths in the app's folder. |
+| `signature_rejected` | macOS: the app's signature, team, identifier or version wasn't accepted. |
+| `other_copy_running` | macOS: a copy of Alfonso from another folder is open. |
+| `open_failed` | The checks passed but the app didn't open. |
+
+The command ends within 90 seconds. Samples are in `vectors/ck-app-open-after-setup-v1`.
 
 ### `ck.doctor.from/v1`
 

@@ -1,4 +1,4 @@
-use super::jittered_health_delay;
+use super::{health_probe::readiness_delays, jittered_health_delay};
 use std::{collections::HashSet, time::Duration};
 
 /// Module ids drawn from a real fleet, so the dispersal claim is about names
@@ -95,4 +95,16 @@ fn zero_cadence_yields_zero_delay() {
         jittered_health_delay("aft", 0, Duration::ZERO),
         Duration::ZERO
     );
+}
+
+#[test]
+fn readiness_offsets_spread_simultaneous_registrations() {
+    let delays = |module| readiness_delays(module).collect::<Vec<_>>();
+    let a = delays("fixture-a");
+    let b = delays("fixture-b");
+    assert_eq!(a, delays("fixture-a"));
+    for (a, b) in a.into_iter().zip(b) {
+        assert_ne!(a, b, "separate modules should not all probe on one tick");
+        assert!(a.abs_diff(b) < Duration::from_millis(100));
+    }
 }

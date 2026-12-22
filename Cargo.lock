@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.78"
+version = "0.13.79"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -884,9 +884,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.28"
+version = "0.5.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8edd8032ce57de5d5e6309bd66bd963f607d6cb1b37bced9e6545be1dc60f740"
+checksum = "d62b0288dc8c70d5f010dd38804fa6c04c4fa011cab7cb302f1c5aa464fbb118"
 
 [[package]]
 name = "cortexkit-bus-nats"
@@ -1561,7 +1561,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1986,7 +1986,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3749,7 +3749,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4265,7 +4265,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.9"
+version = "0.25.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4277,8 +4277,10 @@ dependencies = [
  "cortexkit-paths",
  "cortexkit-release-index",
  "cortexkit-test-support",
+ "crc32fast",
  "crossterm",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.3",
  "hex-literal",
  "nix",
@@ -4319,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.25"
+version = "0.68.26"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4419,7 +4421,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.75"
+version = "0.1.76"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4581,7 +4583,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -137,7 +137,19 @@ async fn setup_command_inner(
     .map_err(CkError::Message)?;
     let result = {
         let _events = session.event_scope();
-        run_setup(program, request, ckni, json, &session, connection, level).await
+        run_setup(
+            program,
+            request,
+            &session,
+            SetupRunOptions {
+                ckni,
+                json,
+                connection,
+                level,
+                expected_archive: None,
+            },
+        )
+        .await
     };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
@@ -148,27 +160,48 @@ async fn setup_command_inner(
     result
 }
 
+struct SetupRunOptions<'a> {
+    ckni: bool,
+    json: bool,
+    connection: Option<&'a Path>,
+    level: Option<SafetyLevel>,
+    expected_archive: Option<&'a str>,
+}
+
 async fn run_setup(
     program: &Path,
     request: &setup::SetupRequest,
-    ckni: bool,
-    json: bool,
     session: &subc_core::setup::presentation::SetupSession,
-    connection: Option<&Path>,
-    level: Option<SafetyLevel>,
+    options: SetupRunOptions<'_>,
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation::{self, SetupEvent};
 
+    let SetupRunOptions {
+        ckni,
+        json,
+        connection,
+        level,
+        expected_archive,
+    } = options;
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();
-    let mut backend = setup::SetupBackend::current_for_request(program, request, connection)
-        .map_err(|error| {
-            if request.choose {
-                choice_preflight_error(stream, error)
-            } else {
-                setup_preflight_error(stream, error)
-            }
-        })?;
+    let mut backend = match (expected_archive, stream) {
+        (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
+            program,
+            archive,
+            stream,
+            env!("CARGO_BIN_NAME") == "ck-under-test",
+        ),
+        (None, _) => setup::SetupBackend::current_for_request(program, request, connection),
+        (Some(_), None) => unreachable!("only stream setup parses an expected archive"),
+    }
+    .map_err(|error| {
+        if request.choose {
+            choice_preflight_error(stream, error)
+        } else {
+            setup_preflight_error(stream, error)
+        }
+    })?;
     backend.set_rescan_preview(preview_rescan_restart_required);
     if stream.is_none() {
         backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
@@ -398,6 +431,9 @@ async fn run_setup(
             .check()
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
+    }
+    if let Some(stream) = stream {
+        stream.set_installed_app(backend.installed_app());
     }
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
@@ -662,6 +698,15 @@ fn setup_preflight_error(
     error: String,
 ) -> CkError {
     if let Some(stream) = stream {
+        if error.starts_with(setup::SetupBackend::BOOTSTRAP_EXPECTATION_REFUSAL) {
+            setup::presentation::log(error);
+            stream.error(
+                "bootstrap_release_mismatch",
+                "Setup could not verify that this installation matches the expected CortexKit release.",
+                false,
+            );
+            return CkError::RenderedExit { exit_code: 2 };
+        }
         let refusal = if error.starts_with("refusal: another installer command") {
             Some(("setup_running", "Another installer is changing this installation. Wait for it to finish, then try again."))
         } else if error.starts_with("refusal:")

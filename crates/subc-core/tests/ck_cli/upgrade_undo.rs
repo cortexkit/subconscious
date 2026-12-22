@@ -463,6 +463,13 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     let mut expected_after_undo = installation(&fixture, &root, Some(&db));
 
     let new = serve_signed_index(|base| release(base, true, upgrade_has_notice));
+    // A first install's kept app download is of no use after either command.
+    let kept = root.join("setup/first-app");
+    let keep = || {
+        fs::create_dir_all(kept.join("pair")).unwrap();
+        fs::write(kept.join("pair/app.zip"), b"download").unwrap();
+    };
+    keep();
     let upgrade = if configured_off {
         let dry_run = command(&fixture, &new, &["--json", "upgrade", "--dry-run"])
             .env_remove("CK_TEST_SETUP_MODULES")
@@ -496,6 +503,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     drop(daemon);
     fixture.connection_file = offline_connection;
     assert_exit(&upgrade, 0);
+    assert!(!kept.exists());
     expect_kept_history(&mut expected_after_undo, &root, &new);
     assert!(
         fs::read(&binary).unwrap() != old_binary,
@@ -542,6 +550,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     writer.execute_batch("ALTER TABLE notes ADD COLUMN upgraded INTEGER; INSERT INTO notes VALUES (3, 'lost on undo', 1);").unwrap();
     drop(writer);
 
+    keep();
     let list = command(&fixture, &new, &["--json", "upgrade", "--undo", "--list"])
         .output()
         .unwrap();
@@ -550,6 +559,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         report(&list, "list")["updates"][0]["stores"][0],
         json!({"path":db.canonicalize().unwrap(), "snapshot_time":NOW})
     );
+    assert!(kept.join("pair/app.zip").is_file());
     let forget = command(&fixture, &new, &["--json", "upgrade", "--undo", "--forget"])
         .stdin(std::process::Stdio::null())
         .output()
@@ -599,6 +609,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         !companion_notice.exists(),
         "undo must remove notices absent before the upgrade"
     );
+    assert!(!kept.exists());
     let stderr = text(&undone.stderr);
     assert!(
         stderr.starts_with(

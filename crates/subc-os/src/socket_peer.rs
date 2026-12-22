@@ -16,6 +16,9 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub use macos::running_programs;
+
 /// The process holding the connecting end of a loopback TCP connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocketPeer {

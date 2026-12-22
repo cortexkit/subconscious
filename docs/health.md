@@ -114,6 +114,11 @@ path is the entire point (it proves the path consumers use).
 
 - Per-module cadence (default 30s, config-overridable), jittered so probes
   don't synchronize. Probe deadline default 5s.
+- After a wire module registers, the supervisor can ask it whether it is ready
+  before the first normal probe. An `ok` reply counts as health and readiness;
+  anything else is ignored. The normal probe still starts one cadence plus
+  jitter after registration and is the first scheduled probe that can count a
+  failure.
 - `consecutive_failures >= threshold` (default 3) ⇒ L2-unresponsive ⇒ the
   module enters `Unresponsive` state and the configured action fires.
 - Probes do NOT consume data-plane flow-control credits (they are control

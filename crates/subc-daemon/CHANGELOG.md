@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.68.26
+
+- A freshly started module gets its first-party mark about a second after it registers, not after about 30 seconds: the service asks it early and repeatedly whether it is ready. Requests to the credential vault then hardly ever meet a route that is being replaced. Early answers other than `ok` never count as failures.
+- Add `operator_apps::check_installed_release(bundle)` on macOS, so `ck` can check an installed Alfonso with the daemon's own rule before opening it.
+- On Windows the daemon knows where setup installs Alfonso (`%LOCALAPPDATA%\Programs\Alfonso\Alfonso.exe`). The daemon still opens no Alfonso release on Windows, so `app.open` answers as before.
+
 ## 0.68.25
 
 - Add staged in-place upgrades on Linux and macOS: `prepare` asks the operator before anything is replaced, and `commit` uses that approval once, on the connection that received it, after checking the placed program. An expired, revoked or undelivered approval can't be used. Both requests are Direct-only. The one-call upgrade is unchanged.

@@ -258,10 +258,12 @@ async fn vault_miss_spawn_failed_refusal_fence_names_variable_not_handle_or_secr
 
 #[tokio::test]
 async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behind_it() {
+    // The deadline also covers the child's start, which can take a second on a
+    // busy Windows computer.
     let handler = AdapterHandler::with_resolver(
         registry(json!({"wedged": {
             "command": fixture_path(),
-            "deadline_ms": 400,
+            "deadline_ms": 3000,
             "env": {"FIXTURE_MODE": {"value": "hang"}}
         }})),
         Arc::new(MissingResolver),

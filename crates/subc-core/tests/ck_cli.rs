@@ -51,6 +51,10 @@ mod install_crashes;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[path = "ck_cli/setup_desktop_app.rs"]
+mod setup_desktop_app;
+#[path = "ck_cli/setup_desktop_bootstrap.rs"]
+mod setup_desktop_bootstrap;
 #[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
@@ -2182,6 +2186,12 @@ impl SetupFixture {
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.data_home)
+            .env("APPDATA", self.home.join("AppData").join("Roaming"))
+            // Test bundles are signed without a certificate.
+            .env(
+                "CK_TEST_MACOS_APP_REQUIREMENT",
+                "identifier \"io.cortexkit.alfonso.desktop\"",
+            )
             .env("XDG_DATA_HOME", &self.data_home)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_RUNTIME_DIR", self._root.path().join("runtime"))
@@ -2284,8 +2294,6 @@ struct SignedIndex {
     public_key: String,
     body: Vec<u8>,
     signature: String,
-    // Only Unix tests assert which URLs were fetched.
-    #[cfg_attr(not(unix), allow(dead_code))]
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -2299,19 +2307,44 @@ fn serve_signed_index_after(
     index_delay: Duration,
     build: impl FnOnce(&str) -> (Value, BTreeMap<String, Vec<u8>>),
 ) -> SignedIndex {
+    serve_signed_index_versions(index_delay, build, None)
+}
+
+fn serve_signed_index_versions(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (Value, BTreeMap<String, Vec<u8>>),
+    second: Option<Value>,
+) -> SignedIndex {
+    serve_signed_index_observed(index_delay, |base| (build(base), second), |_| {})
+}
+
+type FixtureRelease = (Value, BTreeMap<String, Vec<u8>>);
+
+fn serve_signed_index_observed(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
+    mut observe: impl FnMut(&str) + Send + 'static,
+) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (document, assets) = build(&base);
+    let ((document, assets), second) = build(&base);
     let body = serde_json::to_vec(&document).unwrap();
     let signing = SigningKey::from_bytes(&[0x42; 32]);
     let signature =
         base64::engine::general_purpose::STANDARD.encode(signing.sign(&body).to_bytes());
+    let second = second.map(|document| {
+        let body = serde_json::to_vec(&document).unwrap();
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(signing.sign(&body).to_bytes());
+        (body, signature)
+    });
     let public_key = base64::engine::general_purpose::STANDARD.encode(signing.verifying_key());
     let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let served_requests = requests.clone();
     let served_body = body.clone();
     let served_signature = signature.clone();
     std::thread::spawn(move || {
+        let mut served_index = false;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else {
                 continue;
@@ -2325,11 +2358,18 @@ fn serve_signed_index_after(
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
+            observe(path);
             let (response, signature_header) = if path == "/index.json" {
                 if !index_delay.is_zero() {
                     std::thread::sleep(index_delay);
                 }
-                (&served_body, Some(served_signature.as_str()))
+                let alternate = served_index.then_some(second.as_ref()).flatten();
+                served_index = true;
+                let (body, signature) = alternate
+                    .map_or((&served_body, &served_signature), |(body, signature)| {
+                        (body, signature)
+                    });
+                (body, Some(signature.as_str()))
             } else if let Some(asset) = assets.get(path) {
                 (asset, None)
             } else {
@@ -10352,6 +10392,7 @@ fn isolate_ck_command(command: &mut Command) {
         .env("XDG_CONFIG_HOME", kept_temp_dir("ck-config-home"))
         .env("XDG_RUNTIME_DIR", kept_temp_dir("ck-runtime-dir"))
         .env("LOCALAPPDATA", kept_temp_dir("ck-local-app-data"))
+        .env("APPDATA", kept_temp_dir("ck-roaming-app-data"))
         .env("CK_PROFILE_PATH", home.join(".profile"))
         .env("CK_TEST_NO_DESKTOP_SESSION", "1")
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")

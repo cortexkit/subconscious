@@ -159,6 +159,17 @@ pub fn uninstall<R: CommandRunner>(
                         .find(|c| c.label() == label)
                 });
             #[cfg(unix)]
+            if super::app_bundle::AppBundle::Desktop
+                .containing_bundle(&path)
+                .is_some()
+            {
+                super::desktop::remove_bundle(kind, &path, inventory, runner, &mut report)?;
+                if let Some(component) = component.filter(|_| !inventory.owns_path(kind, &path)) {
+                    super::release_notices::remove_for_program(inventory, component, &path)?;
+                }
+                continue;
+            }
+            #[cfg(unix)]
             if platform == RuntimePlatform::Macos {
                 if let Some(bundle) = super::daemon_bundle::containing_bundle(&path)
                     .or_else(|| menu_lifecycle::menu_bundle(&path))
@@ -200,25 +211,28 @@ pub fn uninstall<R: CommandRunner>(
         }
     }
 
-    #[cfg(target_os = "linux")]
     remove_desktop_launchers(inventory, &mut report)?;
 
     Ok(report)
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn remove_desktop(
     inventory: &mut Inventory,
+    runner: &mut impl CommandRunner,
     report: &mut UninstallReport,
 ) -> Result<(), String> {
-    let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
-        .map_err(|error| error.to_string())?;
-    let app = paths.app_install_path();
+    let app = super::desktop::Place::from_env()?.app;
     let app_was_owned = super::components::OWNED_BINARY_KINDS
         .iter()
         .any(|kind| inventory.owns_path(kind, &app));
     for path in std::iter::once(app.clone()).chain(super::desktop::helper_paths(&app)) {
         for kind in super::components::OWNED_BINARY_KINDS {
+            #[cfg(target_os = "macos")]
+            if path == app && inventory.owns_path(kind, &path) {
+                super::desktop::remove_bundle(kind, &path, inventory, runner, report)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = &runner;
             remove_owned_path(kind, &path, inventory, report)?;
         }
     }
@@ -230,13 +244,12 @@ pub(super) fn remove_desktop(
         super::release_notices::remove(
             inventory,
             super::model::Component::AlfonsoDesktop,
-            cortexkit_release_index::linux::LINUX_APP_ID,
+            super::model::Component::AlfonsoDesktop.label(),
         )?;
     }
     remove_desktop_launchers(inventory, report)
 }
 
-#[cfg(target_os = "linux")]
 fn remove_desktop_launchers(
     inventory: &mut Inventory,
     report: &mut UninstallReport,

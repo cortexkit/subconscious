@@ -496,6 +496,9 @@ impl Environment for System<'_> {
         } else {
             "ck window revert"
         })?;
+        if upgrade {
+            crate::setup::first_app::discard(self.windows.root());
+        }
         #[cfg(feature = "test-support")]
         if upgrade && std::env::var_os("CK_TEST_UPGRADE_UNDO_STACK_OK").is_some() {
             return Ok(Box::new(FixtureStack { _lock: locked }));

@@ -7,13 +7,15 @@ use std::{
     time::Duration,
 };
 
+#[path = "setup_stream/bootstrap_expectation.rs"]
+mod bootstrap_expectation;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "setup_stream/choose.rs"]
 mod choose;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-struct SetupRun {
+pub(super) struct SetupRun {
     child: Child,
     input: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
@@ -21,7 +23,7 @@ struct SetupRun {
 }
 
 impl SetupRun {
-    fn new(command: &mut Command) -> Self {
+    pub(super) fn new(command: &mut Command) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -61,7 +63,7 @@ impl SetupRun {
         writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
     }
 
-    fn answer(&mut self, question: &Value, choice: Option<usize>) {
+    pub(super) fn answer(&mut self, question: &Value, choice: Option<usize>) {
         self.send(json!({"type":"answer", "id":question["id"], "choice":choice}));
     }
 
@@ -96,13 +98,13 @@ impl SetupRun {
         self.until(|value| value["type"] == kind)
     }
 
-    fn question(&mut self, kind: &str) -> Value {
+    pub(super) fn question(&mut self, kind: &str) -> Value {
         let question = self.event("question");
         assert_eq!(question["kind"], kind, "{:?}", self.captured);
         question
     }
 
-    fn finish(self, code: i32, sample: Option<&str>) -> Vec<Value> {
+    pub(super) fn finish(self, code: i32, sample: Option<&str>) -> Vec<Value> {
         self.finish_recording(code, sample, false)
     }
 

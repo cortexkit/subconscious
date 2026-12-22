@@ -1,5 +1,7 @@
 use super::{files, sync_parent, Action, FileStep, Journal, Step};
-use crate::setup::{app_bundle::AppBundle, daemon_bundle, menu_bundle, runtime::CommandRunner};
+use crate::setup::{
+    app_bundle::AppBundle, daemon_bundle, desktop, menu_bundle, runtime::CommandRunner,
+};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
@@ -18,7 +20,27 @@ const VERIFIERS: &[(&str, Verifier)] = &[
     (AppBundle::Menu.name(), |bundle, runner| {
         menu_bundle::verify_bundle(bundle, runner)
     }),
+    (AppBundle::Desktop.name(), |bundle, runner| {
+        desktop::verify_bundle(bundle, runner)
+    }),
 ];
+
+/// Checks the tree a replacement moves aside or puts back. Setup repairs a
+/// damaged Alfonso by replacing it, so the old tree can have a broken signature;
+/// the journal's digest of that tree still decides what is put back.
+fn verify_replaced(
+    target: &Path,
+    bundle: &Path,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    if target
+        .file_name()
+        .is_some_and(|name| name == AppBundle::Desktop.name())
+    {
+        return Ok(());
+    }
+    verify(target, bundle, runner)
+}
 
 fn verify(target: &Path, bundle: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let (_, verify) = VERIFIERS
@@ -38,7 +60,7 @@ pub(in crate::setup) fn place(
     let before = tree_digest(target)?;
     let after = tree_digest(candidate)?.ok_or_else(|| error(candidate, "bundle is missing"))?;
     if before.is_some() {
-        verify(target, target, runner)?;
+        verify_replaced(target, target, runner)?;
     }
     let parent = target
         .parent()
@@ -58,6 +80,8 @@ pub(in crate::setup) fn place(
             staging_directory,
         }),
     })?;
+    #[cfg(feature = "test-support")]
+    super::crash_hook("bundle-write-ahead");
     let step = journal.step(index);
     let file = step.action.file().unwrap();
     super::super::file_modes::ensure_private_parents(parent)?;
@@ -76,6 +100,8 @@ pub(in crate::setup) fn place(
     verify(target, staged, runner)?;
     sync_tree(staged)?;
     publish(step)?;
+    #[cfg(feature = "test-support")]
+    super::crash_hook("bundle-act");
     journal.done(index)
 }
 
@@ -219,7 +245,7 @@ pub(in crate::setup) fn undo(
         file.staged.as_deref().unwrap()
     };
     verify_digest(retained, &file.before)?;
-    verify(&step.target, retained, runner)?;
+    verify_replaced(&step.target, retained, runner)?;
     if actual.is_none() {
         return move_bundle(retained, &step.target);
     }

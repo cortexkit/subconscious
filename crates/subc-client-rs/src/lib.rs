@@ -21,6 +21,12 @@ mod operator_app;
 mod operator_review;
 mod permission_setup;
 pub use permission_setup::*;
+#[cfg(feature = "key-list")]
+mod trust_keys;
+#[cfg(feature = "key-list")]
+pub use trust_keys::{
+    TrustKeysError, TrustKeysRefresh, TrustKeysReply, TrustKeysResult, TrustKeysSource,
+};
 #[cfg(test)]
 mod operator_review_test_support;
 mod presence_review;
@@ -719,6 +725,8 @@ struct ModuleHandleState {
     pending_agent_commands: HashMap<u64, oneshot::Sender<Frame>>,
     pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
     pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
+    #[cfg(feature = "key-list")]
+    pending_trust_keys: HashMap<u64, oneshot::Sender<Frame>>,
     current_provides: Option<Vec<ProviderRole>>,
     catalog_changes: VecDeque<CatalogChange>,
     upgrade: live_upgrade::UpgradeState,
@@ -857,6 +865,8 @@ impl ModuleHandleShared {
                 pending_agent_commands: HashMap::new(),
                 pending_drain_ready: HashMap::new(),
                 pending_permission_setup: HashMap::new(),
+                #[cfg(feature = "key-list")]
+                pending_trust_keys: HashMap::new(),
                 current_provides: None,
                 catalog_changes: VecDeque::new(),
                 upgrade: live_upgrade::UpgradeState::default(),
@@ -919,6 +929,26 @@ impl ModuleHandle {
             .daemon_capabilities
             .iter()
             .any(|advertised| advertised == capability)
+    }
+
+    /// Fetch the daemon's stored signed list of CortexKit signing keys, or with
+    /// `refresh` ask the daemon to look for a newer list first.
+    ///
+    /// The caller must verify the envelope itself before using any key in it.
+    /// `envelope` is `None` when the daemon has no usable list. A refresh the
+    /// daemon could not complete is not an error here: the reply says
+    /// [`TrustKeysRefresh::Failed`], possibly with the older list, and the
+    /// caller must then put off new installs.
+    ///
+    /// The call waits up to 10 seconds, or 45 seconds with `refresh`, because
+    /// the daemon may spend 30 seconds on the network. Dropping the future
+    /// forgets the reply. Nothing is sent again after a lost connection, and
+    /// nothing is sent if this connection's HELLO_ACK does not list
+    /// `trust.keys_get`, as on every released daemon and on a module registered
+    /// under another module's ID prefix.
+    #[cfg(feature = "key-list")]
+    pub async fn trust_keys_get(&self, refresh: bool) -> Result<TrustKeysReply, TrustKeysError> {
+        trust_keys::get(self, refresh).await
     }
 
     /// Resolves once this module's connection to the daemon has closed: after a
@@ -1634,6 +1664,15 @@ impl ModuleHandle {
             let _ = reply.send(frame);
             return true;
         }
+        #[cfg(feature = "key-list")]
+        if let Some(reply) = shared
+            .lock_inner()
+            .pending_trust_keys
+            .remove(&frame.header.corr)
+        {
+            let _ = reply.send(frame);
+            return true;
+        }
         if let Some(reply) = shared
             .lock_inner()
             .pending_drain_ready
@@ -1876,6 +1915,8 @@ impl ModuleHandleShared {
             inner.pending_scope_served_by.clear();
             inner.pending_drain_ready.clear();
             inner.pending_permission_setup.clear();
+            #[cfg(feature = "key-list")]
+            inner.pending_trust_keys.clear();
             inner.pending_config_calls.clear();
             inner.pending_agent_commands.clear();
             inner.pending_claim_calls.clear();

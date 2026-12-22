@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.27
+
+- With the new `key-list` feature and a configured key-list source, serve `trust.keys_get` to registered modules. The feature is off by default, and a default build neither advertises nor answers the operation.
+
 ## 0.68.26
 
 - A freshly started module gets its first-party mark about a second after it registers, not after about 30 seconds: the service asks it early and repeatedly whether it is ready. Requests to the credential vault then hardly ever meet a route that is being replaced. Early answers other than `ok` never count as failures.

@@ -115,8 +115,28 @@ pub enum CgroupPlacementConfig {
     Root(PathBuf),
 }
 
+/// Supplies the exact UTF-8 envelope for registered modules to verify themselves.
+/// The daemon calls this source on blocking workers, not its async I/O threads.
+#[cfg(feature = "key-list")]
+pub trait KeyListSource: std::fmt::Debug + Send + Sync + 'static {
+    /// `Ok(None)` means no list has been stored, not that it could not be read.
+    fn local(&self) -> Result<Option<String>, KeyListReadError>;
+    fn refresh(&self) -> (Option<String>, subc_protocol::session::TrustKeysRefresh);
+}
+
+#[cfg(feature = "key-list")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyListReadError {
+    /// The store lock could not be acquired within its wait budget.
+    Busy,
+    /// The stored list could not be read and verified.
+    LocalStateDamaged,
+}
+
 #[derive(Debug, Clone)]
 pub struct BootstrapConfig {
+    #[cfg(feature = "key-list")]
+    key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(feature = "test-support")]
     shutdown_intent_window: Duration,
     pub operator_queue_wait: Duration,
@@ -221,6 +241,13 @@ struct UpgradeBinary {
 }
 
 impl BootstrapConfig {
+    /// Enable `trust.keys_get` for registered modules.
+    #[cfg(feature = "key-list")]
+    pub fn with_key_list_source(mut self, source: Arc<dyn KeyListSource>) -> Self {
+        self.key_list_source = Some(source);
+        self
+    }
+
     /// Register the service executable's build identity and an image handle
     /// opened at process entry, before an upgrade can replace its pathname.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -278,6 +305,8 @@ impl BootstrapConfig {
 
     pub fn new(connection_file_path: impl Into<PathBuf>, port: u16) -> Self {
         Self {
+            #[cfg(feature = "key-list")]
+            key_list_source: None,
             #[cfg(feature = "test-support")]
             shutdown_intent_window: Duration::from_secs(120),
             connection_file_path: connection_file_path.into(),
@@ -1045,6 +1074,8 @@ async fn run_with_config_inner(
         .and_then(|path| crate::updates::resolve_ck_path(&path));
     #[cfg(all(test, unix))]
     let updates_ck = config.test_updates_ck.clone().or(updates_ck);
+    #[cfg(feature = "key-list")]
+    let key_list_source = config.key_list_source.clone();
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -1103,6 +1134,8 @@ async fn run_with_config_inner(
                 terminal_journal_path,
                 privacy_trampoline,
                 updates_ck,
+                #[cfg(feature = "key-list")]
+                key_list_source,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 upgrade,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1179,6 +1212,8 @@ fn load_bootstrap_authority(
         local_listener: config.local_listener,
         live_children_path: config.live_children_path,
         privacy_trampoline: config.privacy_trampoline,
+        #[cfg(feature = "key-list")]
+        key_list_source: config.key_list_source,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         upgrade_binary: config.upgrade_binary,
         #[cfg(feature = "test-support")]
@@ -1388,6 +1423,7 @@ async fn serve_bound_daemon(
     terminal_journal_path: Option<PathBuf>,
     privacy_trampoline: Option<PathBuf>,
     updates_ck: Option<PathBuf>,
+    #[cfg(feature = "key-list")] key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] upgrade: Option<UpgradeStartup>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] resume: Option<resume::Resume>,
     #[cfg(all(test, feature = "test-support"))] test_control: Option<
@@ -1751,6 +1787,10 @@ async fn serve_bound_daemon(
                 .map(|module| (module.module_id.clone(), module.enabled)),
             reserved_capabilities,
         );
+    #[cfg(feature = "key-list")]
+    {
+        control.key_list_source = key_list_source;
+    }
     #[cfg(windows)]
     {
         let config = daemon_config_path.clone();

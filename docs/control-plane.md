@@ -2366,6 +2366,7 @@ They do not count other replies or timeouts as failures.
  | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
+| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. Served and listed only by a daemon built with the `key-list` feature and given a key-list source; released daemons have neither. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |

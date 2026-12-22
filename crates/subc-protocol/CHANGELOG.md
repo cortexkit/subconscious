@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.9
+
+- Add the `trust.keys_get` request and reply bodies behind the new `key-list` feature, which is off by default. The reply carries the exact bytes of the signed key-list envelope and the outcome of a requested refresh.
+
 ## 0.40.8
 
 - Decode and round-trip unrecognized settings source layers in `ConfigView`. The existing `sources` map still holds known layers; `source_layers()` also reports retained unknown names.

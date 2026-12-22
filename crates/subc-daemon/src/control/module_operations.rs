@@ -1630,7 +1630,7 @@ impl ControlHandler {
         let ack = ModuleHelloAckBody {
             resume_token: resume_token.map(str::to_owned),
             negotiated_ver,
-            subc_ops: module_subc_ops(),
+            subc_ops: self.module_subc_ops(),
             subc_capabilities: self.module_hello_capabilities(advertise_app_launch),
             storage: self
                 .storage_config
@@ -1660,6 +1660,77 @@ impl ControlHandler {
 }
 
 impl ControlHandler {
+    #[cfg(feature = "key-list")]
+    pub(super) async fn handle_trust_keys_get(
+        &self,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use crate::bootstrap::KeyListReadError;
+        use subc_protocol::session::{
+            TrustKeysGet, TrustKeysReply, TrustKeysResult, TrustKeysSource,
+        };
+
+        let Ok(request) = serde_json::from_slice::<TrustKeysGet>(&frame.body) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_control_body",
+                "malformed trust.keys_get request",
+            )?]);
+        };
+        let Some(source) = self.key_list_source.clone() else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "not_available",
+                "no signing key list source is configured",
+            )?]);
+        };
+        // Every waiting refresh holds a thread of the runtime's shared blocking
+        // pool, so only a few may wait at once. Later ones queue here instead.
+        static REFRESHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+        let permit = if request.refresh {
+            Some(REFRESHES.acquire().await.expect("never closed"))
+        } else {
+            None
+        };
+        let response = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if request.refresh {
+                let (envelope, refresh) = source.refresh();
+                Ok(TrustKeysReply::new(
+                    envelope,
+                    TrustKeysResult::Refreshed { refresh },
+                ))
+            } else {
+                Ok(TrustKeysReply::new(
+                    source.local()?,
+                    TrustKeysResult::Local {
+                        source: TrustKeysSource::Local,
+                    },
+                ))
+            }
+        })
+        .await
+        .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                let (code, message) = match error {
+                    KeyListReadError::Busy => ("busy", "the signing key list store is busy"),
+                    KeyListReadError::LocalStateDamaged => (
+                        "local_state_damaged",
+                        "the stored signing key list could not be verified",
+                    ),
+                };
+                return Ok(vec![control_error_frame(&frame, code, message)?]);
+            }
+        };
+        Ok(vec![control_response_body_frame(
+            &frame,
+            &response,
+            "trust.keys_get",
+        )?])
+    }
+
     pub(super) fn handle_module_drain_ready(
         &self,
         connection_id: ConnectionId,
@@ -2171,14 +2242,19 @@ impl ControlHandler {
     }
 }
 
-fn module_subc_ops() -> Vec<String> {
-    SUBC_CONTROL_OPS
-        .iter()
-        .chain(advertised_ops::setup_advertisement())
-        .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
-        .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter())
-        .map(|op| (*op).to_string())
-        .collect()
+impl ControlHandler {
+    fn module_subc_ops(&self) -> Vec<String> {
+        let ops = SUBC_CONTROL_OPS
+            .iter()
+            .chain(advertised_ops::setup_advertisement())
+            .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
+            .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter());
+        #[cfg(feature = "key-list")]
+        let ops = ops.filter(|&&op| {
+            op != subc_protocol::session::TRUST_KEYS_GET_OP || self.key_list_source.is_some()
+        });
+        ops.map(|op| (*op).to_string()).collect()
+    }
 }
 
 #[cfg(test)]

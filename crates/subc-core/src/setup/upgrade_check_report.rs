@@ -104,6 +104,14 @@ pub async fn check_upgrade_report(
         Err(error) => return index_unavailable(report, error, cached.and_then(Result::err)),
     };
     report.index.signed_at_ms = index.as_ref().map(|index| index.generated_at_ms);
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    if source.key_list_refresh_failed() {
+        report.index.reason = Some(UpgradeCheckReason {
+            code: "key_list_refresh_failed".into(),
+            message: super::key_list::REFRESH_WARNING.into(),
+            extra: BTreeMap::new(),
+        });
+    }
     let observed = super::observed_upgrade_targets(
         &metadata,
         &discovered,
@@ -171,6 +179,18 @@ fn index_unavailable(
         }
         Some(IndexRefusal::SignatureInvalid { .. }) => "signature_invalid",
         Some(IndexRefusal::Malformed { .. }) => "index_invalid",
+        #[cfg(all(feature = "key-list", feature = "test-support"))]
+        Some(IndexRefusal::KeyListRefreshFailed) => {
+            return unavailable(
+                report,
+                "key_list_refresh_failed",
+                super::key_list::REFRESH_WARNING.into(),
+            );
+        }
+        #[cfg(all(feature = "key-list", feature = "test-support"))]
+        Some(IndexRefusal::SigningKeyUnrecognized | IndexRefusal::ListSignatureInvalid { .. }) => {
+            "signature_invalid"
+        }
     };
     let message = refusal.map_or_else(|| error.to_string(), |refusal| refusal.to_string());
     unavailable(report, code, message)

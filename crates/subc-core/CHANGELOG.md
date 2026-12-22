@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.11
+
+- On Windows, a log folder that already exists keeps your own access entries, both what they allow and what they deny. Only access for other people and accounts is removed. Before, the folder's whole access list was replaced. Logs can also be written to folders whose path is longer than 260 characters.
+- Builds with both the `key-list` and `test-support` features refresh a signed list of CortexKit signing keys before they read the release index over the network. They pick the index key from that list, and install nothing if the refresh fails. Shipped builds have neither feature: they still use the fixed release-index key, write no key list and request none.
+
 ## 0.25.10
 
 - After a first install that Alfonso started, setup keeps the verified app download until the person presses Continue, and the last line of the setup stream names the app it placed in `installed_app`.

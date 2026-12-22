@@ -7,15 +7,20 @@ use std::{
 
 #[cfg(test)]
 use base64::Engine;
-use cortexkit_release_index::{
-    release_index_pubkey, verify_and_parse_with_key, VerifyError, RELEASE_INDEX_KEY_GENERATION,
-};
+#[cfg(not(all(feature = "key-list", feature = "test-support")))]
+use cortexkit_release_index::release_index_pubkey;
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
+use cortexkit_release_index::RELEASE_INDEX_KEY_GENERATION;
+use cortexkit_release_index::{verify_and_parse_with_key, VerifyError};
 pub(super) use cortexkit_release_index::{IndexAsset, ReleaseIndex};
 #[cfg(test)]
 use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
 use std::collections::BTreeMap;
 
 use super::{file_modes, model::Component, release_stores, runtime::powershell_command};
+
+#[cfg(all(feature = "key-list", feature = "test-support"))]
+pub(super) mod key_list_http;
 
 pub const DEFAULT_RELEASE_INDEX_URL: &str = "https://cortexkit.io/releases/v1/index.json";
 
@@ -133,10 +138,30 @@ impl ReleaseIndexStores for ReleaseIndex {
 /// Typed refusals for a signed index. None of them install anything.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IndexRefusal {
-    Unreachable { url: String, reason: String },
-    SignatureInvalid { url: String, key_generation: u32 },
-    Malformed { url: String, reason: String },
-    Stale { url: String, generated_at_ms: u64 },
+    Unreachable {
+        url: String,
+        reason: String,
+    },
+    SignatureInvalid {
+        url: String,
+        key_generation: u32,
+    },
+    Malformed {
+        url: String,
+        reason: String,
+    },
+    Stale {
+        url: String,
+        generated_at_ms: u64,
+    },
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    KeyListRefreshFailed,
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    SigningKeyUnrecognized,
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    ListSignatureInvalid {
+        url: String,
+    },
 }
 
 impl fmt::Display for IndexRefusal {
@@ -162,6 +187,16 @@ impl fmt::Display for IndexRefusal {
                 formatter,
                 "index_stale: {url} (generated_at_ms={generated_at_ms})"
             ),
+            #[cfg(all(feature = "key-list", feature = "test-support"))]
+            Self::KeyListRefreshFailed => formatter.write_str(super::key_list::INSTALL_REFUSAL),
+            #[cfg(all(feature = "key-list", feature = "test-support"))]
+            Self::SigningKeyUnrecognized => {
+                formatter.write_str("Signing key not recognized. Check for updates.")
+            }
+            #[cfg(all(feature = "key-list", feature = "test-support"))]
+            Self::ListSignatureInvalid { url } => {
+                write!(formatter, "index_signature_invalid: {url}")
+            }
         }
     }
 }
@@ -176,16 +211,21 @@ pub fn index_url() -> String {
         .unwrap_or_else(|| DEFAULT_RELEASE_INDEX_URL.to_string())
 }
 
-/// Download `index.json` in one request, read the Ed25519 signature from the
-/// `X-CortexKit-Signature-Ed25519` response header, verify it against the
-/// embedded generation-1 key, parse, and refuse a stale document.
+/// Download and authenticate the index before it can authorize installation.
 pub fn fetch_index(url: &str, deadline: Duration) -> Result<SignedIndex, IndexRefusal> {
-    fetch_index_with_verifying_key(
-        url,
-        &release_index_pubkey(),
-        RELEASE_INDEX_KEY_GENERATION,
-        deadline,
-    )
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    {
+        super::key_list::system_index(url, deadline, unix_now_ms(), false).map(|(index, _)| index)
+    }
+    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
+    {
+        fetch_index_with_verifying_key(
+            url,
+            &release_index_pubkey(),
+            RELEASE_INDEX_KEY_GENERATION,
+            deadline,
+        )
+    }
 }
 
 /// How long an installer may wait for the index. Generous: an install is an
@@ -194,6 +234,7 @@ pub const INSTALL_INDEX_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Same resolver `ck` uses, with an injected verifying key so tests can
 /// exercise the accept path without the production private key.
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 pub fn fetch_index_with_verifying_key(
     url: &str,
     pubkey: &[u8; 32],
@@ -207,19 +248,28 @@ pub(super) fn fetch_index_for_report(
     url: &str,
     deadline: Duration,
     now_ms: u64,
-) -> Result<SignedIndex, IndexRefusal> {
-    fetch_index_at(
-        url,
-        &release_index_pubkey(),
-        RELEASE_INDEX_KEY_GENERATION,
-        now_ms,
-        deadline,
-        false,
-    )
+) -> Result<(SignedIndex, bool), IndexRefusal> {
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    {
+        super::key_list::system_index(url, deadline, now_ms, true)
+    }
+    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
+    {
+        fetch_index_at(
+            url,
+            &release_index_pubkey(),
+            RELEASE_INDEX_KEY_GENERATION,
+            now_ms,
+            deadline,
+            false,
+        )
+        .map(|index| (index, false))
+    }
 }
 
 pub(super) const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
 
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn fetch_index_at(
     url: &str,
     pubkey: &[u8; 32],
@@ -290,6 +340,7 @@ fn fetch_index_at(
 /// hanging source until the source gives up; on Windows a child that
 /// outlives `ck` also keeps the inherited stdio handles open, so whoever ran
 /// `ck` waits with it. Bounding the child bounds everything downstream.
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn download_index(
     url: &str,
     body_path: &Path,
@@ -299,11 +350,17 @@ fn download_index(
 ) -> Result<Option<String>, String> {
     let body = body_path.to_string_lossy().into_owned();
     let headers = header_path.to_string_lossy().into_owned();
-    let mut command = if cfg!(windows) {
+    let command = if cfg!(windows) {
         windows_index_download_command(url, &body, &headers, deadline, follow_redirects)
     } else {
         unix_index_download_command(url, &body, &headers, deadline, follow_redirects)
     };
+    run_download(command, url)?;
+    let header_text = fs::read_to_string(header_path).unwrap_or_default();
+    Ok(signature_from_dump_header(&header_text))
+}
+
+fn run_download(mut command: Command, url: &str) -> Result<(), String> {
     let output = command
         .output()
         .map_err(|error| format!("could not download {url}: {error}"))?;
@@ -313,8 +370,7 @@ fn download_index(
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         return Err(format!("could not download {url}: {stderr} {stdout}"));
     }
-    let header_text = fs::read_to_string(header_path).unwrap_or_default();
-    Ok(signature_from_dump_header(&header_text))
+    Ok(())
 }
 
 /// Fixed PowerShell script texts: every value that can contain a quote or a
@@ -323,10 +379,12 @@ fn download_index(
 /// (a user named `O'Neil` puts one in every temp path) would otherwise end
 /// a `'...'` segment early, and a value containing `'; ...` would run as
 /// PowerShell.
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 const INDEX_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; $opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
 
 const ASSET_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
 
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn windows_index_download_command(
     url: &str,
     body: &str,
@@ -334,24 +392,31 @@ fn windows_index_download_command(
     deadline: Duration,
     follow_redirects: bool,
 ) -> Command {
+    let mut command =
+        windows_header_download_command(url, body, headers, deadline, INDEX_DOWNLOAD_SCRIPT);
+    command.env(
+        "CK_INDEX_SINGLE_REQUEST",
+        if follow_redirects { "0" } else { "1" },
+    );
+    command
+}
+
+fn windows_header_download_command(
+    url: &str,
+    body: &str,
+    headers: &str,
+    deadline: Duration,
+    script: &str,
+) -> Command {
     // Invoke-WebRequest takes whole seconds and treats 0 as infinite, so the
     // floor is one second.
     let timeout_seconds = deadline.as_secs().max(1).to_string();
     let mut command = powershell_command();
     command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            INDEX_DOWNLOAD_SCRIPT,
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("CK_URL", url)
         .env("CK_BODY", body)
         .env("CK_HEADERS", headers)
-        .env(
-            "CK_INDEX_SINGLE_REQUEST",
-            if follow_redirects { "0" } else { "1" },
-        )
         .env("CK_TIMEOUT_SECS", timeout_seconds);
     command
 }
@@ -388,6 +453,7 @@ fn unix_index_download_command(
 
 /// Last matching header wins so a redirected dump still yields the final
 /// response's signature rather than an intermediate hop's.
+#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn signature_from_dump_header(contents: &str) -> Option<String> {
     let mut found = None;
     for line in contents.lines() {
@@ -410,13 +476,26 @@ pub(super) fn verify_fresh_index(
     key_generation: u32,
     now_ms: u64,
 ) -> Result<ReleaseIndex, IndexRefusal> {
+    verify_fresh_index_with_refusal(index_bytes, signature_base64, url, pubkey, now_ms, || {
+        IndexRefusal::SignatureInvalid {
+            url: url.to_string(),
+            key_generation,
+        }
+    })
+}
+
+pub(super) fn verify_fresh_index_with_refusal(
+    index_bytes: &[u8],
+    signature_base64: &str,
+    url: &str,
+    pubkey: &[u8; 32],
+    now_ms: u64,
+    invalid_signature: impl FnOnce() -> IndexRefusal,
+) -> Result<ReleaseIndex, IndexRefusal> {
     let index =
         verify_and_parse_with_key(index_bytes, signature_base64, pubkey).map_err(|error| {
             match error {
-                VerifyError::SignatureInvalid => IndexRefusal::SignatureInvalid {
-                    url: url.to_string(),
-                    key_generation,
-                },
+                VerifyError::SignatureInvalid => invalid_signature(),
                 VerifyError::Malformed(error) => IndexRefusal::Malformed {
                     url: url.to_string(),
                     reason: error.to_string(),

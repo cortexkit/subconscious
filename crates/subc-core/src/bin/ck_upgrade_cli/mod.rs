@@ -326,6 +326,12 @@ async fn apply_command(
     }
     let cache = setup::UpdateCache::from_environment();
     let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    let source = if check {
+        setup::IndexReleaseSource::for_status(setup::TARGET_CHECK_BUDGET)
+    } else {
+        source
+    };
     let upgrade_roster = discovered
         .iter()
         .map(|item| item.target)
@@ -359,6 +365,10 @@ async fn apply_command(
     let index = source
         .cloned_index()
         .map_err(|error| CkError::Message(error.to_string()))?;
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    if source.key_list_refresh_failed() {
+        line!("{}", setup::KEY_LIST_REFRESH_WARNING);
+    }
     let planning_index = if check { None } else { Some(&index.index) };
     let supervised_ids = roster
         .as_ref()

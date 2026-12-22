@@ -27,7 +27,14 @@ mod local_mcp;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
+#[cfg(all(feature = "key-list", feature = "test-support"))]
+mod key_list;
 pub(crate) use inventory::{undo_rows, UndoRow};
+#[cfg(all(feature = "key-list", feature = "test-support"))]
+#[doc(hidden)]
+pub use key_list::{
+    daemon_key_list_source, initialize_key_list, REFRESH_WARNING as KEY_LIST_REFRESH_WARNING,
+};
 #[cfg(unix)]
 mod menu_bundle;
 pub(crate) mod menu_lifecycle;

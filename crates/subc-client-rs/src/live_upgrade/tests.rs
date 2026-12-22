@@ -46,6 +46,38 @@ pub(crate) fn owner_of_claims_during_upgrade(window: Duration) -> ModuleHandle {
     handle
 }
 
+#[cfg(feature = "key-list")]
+#[tokio::test]
+async fn an_announced_upgrade_refuses_trust_keys_get_before_sending() {
+    // The next daemon may serve an operation this one doesn't, so the caller is
+    // told to come back after the upgrade in both cases.
+    for ops in [vec!["trust.keys_get".to_owned()], vec![]] {
+        let ack = ModuleHelloAckBody {
+            negotiated_ver: PROTOCOL_VERSION,
+            subc_ops: ops,
+            subc_capabilities: vec![],
+            machine_id: None,
+            storage: None,
+            resume_token: None,
+        };
+        let (tx, mut wire) = mpsc::channel(1);
+        let runtime = tokio::runtime::Handle::current();
+        let handle = ModuleHandle::new(&ack, tx, 1, CancellationToken::new(), runtime);
+        handle.shared().lock_inner().upgrade.manifest =
+            Some(ModuleManifest::builder("upgrading", "1").build());
+        let reconnect_by = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + BUDGET;
+        handle
+            .announce_upgrade(reconnect_by.as_millis() as u64)
+            .expect("the upgrade is announced");
+        let result = timeout(BUDGET, handle.trust_keys_get(true)).await.unwrap();
+        let Err(TrustKeysError::Refused(refusal)) = result else {
+            panic!("expected the upgrade refusal, got {result:?}");
+        };
+        assert_eq!(refusal, Box::new(upgrade_refusal()));
+        assert!(wire.try_recv().is_err());
+    }
+}
+
 #[test]
 fn hello_advertises_presence_request_only_for_the_manifest_opt_in() {
     let manifest = |capability: Option<&str>| {

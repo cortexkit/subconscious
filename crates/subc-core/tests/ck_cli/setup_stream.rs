@@ -181,11 +181,14 @@ fn app_text_problem(text: &str) -> Option<&'static str> {
         return Some("contains a command-line flag");
     }
     let mut words = text.split_whitespace().peekable();
+    let mut previous = "";
     while let Some(word) = words.next() {
         let word = word.trim_matches(|ch| "\"'`([".contains(ch));
-        if word == "ck" && words.peek().is_some() {
+        // "A program named ck" says what is in the way; it asks for no command.
+        if word == "ck" && previous != "named" && words.peek().is_some() {
             return Some("contains a ck command");
         }
+        previous = word;
     }
     if text.split_whitespace().any(|word| {
         let word = word.trim_start_matches(|ch| "\"'`([{".contains(ch));
@@ -223,7 +226,9 @@ fn check_app_text_fields(value: &Value, location: &str, problems: &mut Vec<Strin
     match value {
         Value::Object(fields) => {
             for (key, value) in fields {
-                if key == "every_setting" {
+                // An error's `detail` is the technical text that the app shows
+                // only on request. The person reads `sentence`.
+                if key == "every_setting" || (key == "detail" && fields["type"] == "error") {
                     continue;
                 }
                 let location = format!("{location}.{key}");
@@ -1033,12 +1038,17 @@ fn setup_stream_search_unavailable_and_join_are_follow_ups() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_imports_recovery_words_only_on_child_stdin() {
-    recovery_word_fixture(false).await;
+    recovery_word_fixture(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_stop_during_import_restarts_the_vault_before_end() {
-    recovery_word_fixture(true).await;
+    recovery_word_fixture(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_pending_recovery_import_reports_the_unfinished_change() {
+    recovery_word_fixture(false, true).await;
 }
 
 fn no_module_approval() -> (Value, Value) {
@@ -1048,7 +1058,7 @@ fn no_module_approval() -> (Value, Value) {
     )
 }
 
-async fn recovery_word_fixture(stop_during_import: bool) {
+async fn recovery_word_fixture(stop_during_import: bool, pending_import: bool) {
     let fixture = installed("setup-stream-secret");
     let index = serve_signed_index(|base| setup_index(base, None));
     let key_id = "12".repeat(16);
@@ -1073,6 +1083,7 @@ case "$1" in
     if [ "$words" = "$CK_TEST_IMPORT_WORDS" ]; then
         : > "$CK_TEST_IMPORT_RECEIVED"
         if [ "$CK_TEST_BLOCK_IMPORT" = 1 ]; then exec sleep 60; fi
+        if [ "$CK_TEST_PENDING_IMPORT" = 1 ]; then exit 26; fi
     else
         exit 15
     fi ;;
@@ -1081,7 +1092,11 @@ esac
 "#
         ),
     );
-    let attempts = if stop_during_import { 1 } else { 2 };
+    let attempts = if stop_during_import || pending_import {
+        1
+    } else {
+        2
+    };
     let mut daemon = ScriptedDaemon::start_sessions(
         "setup-stream-secret",
         (0..=attempts)
@@ -1122,6 +1137,10 @@ esac
             "CK_TEST_BLOCK_IMPORT",
             if stop_during_import { "1" } else { "0" },
         )
+        .env(
+            "CK_TEST_PENDING_IMPORT",
+            if pending_import { "1" } else { "0" },
+        )
         .env("CK_TEST_IMPORT_WORDS", &words)
         .env("CK_TEST_IMPORT_RECEIVED", &marker);
     let mut run = SetupRun::new(&mut command);
@@ -1134,7 +1153,7 @@ esac
         event = run.event("secret_needed");
     }
     assert_eq!(event["word_count"], 24);
-    if !stop_during_import {
+    if !stop_during_import && !pending_import {
         run.send(json!({"type":"secret", "id":event["id"], "words":wrong}));
         let retry = run.event("secret_needed");
         assert_ne!(retry["id"], event["id"]);
@@ -1154,15 +1173,42 @@ esac
         run.event("stopping");
         run.finish(130, Some("stopped-recovery"))
     } else {
-        let lines = run.finish(0, Some("recovery-words"));
+        let lines = run.finish(
+            0,
+            if pending_import {
+                None
+            } else {
+                Some("recovery-words")
+            },
+        );
         assert!(lines.iter().any(|value| value["kind"] == "join_computers"));
-        assert!(lines.iter().any(|value| value["type"] == "summary_note"
-            && value["kind"] == "text"
-            && value["text"] == "Recovery key: imported"));
+        if pending_import {
+            let notes = lines
+                .iter()
+                .filter(|value| value["type"] == "summary_note" && value["kind"] == "recovery_key")
+                .collect::<Vec<_>>();
+            assert_eq!(notes.len(), 1, "{lines:?}");
+            assert_eq!(
+                notes[0]["text"],
+                "A recovery key change isn't finished yet. Open Sign-ins & keys in Alfonso to see it."
+            );
+            assert!(lines
+                .iter()
+                .all(|value| !value.to_string().contains("ck auth status")));
+        } else {
+            assert!(lines.iter().any(|value| value["type"] == "summary_note"
+                && value["kind"] == "text"
+                && value["text"] == "Recovery key: imported"));
+        }
         lines
     };
     assert!(marker.exists());
     let log = fs::read_to_string(start["log_path"].as_str().unwrap()).unwrap();
+    if pending_import {
+        assert!(log.contains("Recovery key: not set up"), "{log}");
+        assert!(!log.contains("Recovery key: kept already"), "{log}");
+        assert!(log.contains("unfinished recovery key change"), "{log}");
+    }
     for phrase in ["fixture-word", "fixture-mismatch"] {
         assert!(!log.contains(phrase));
         assert!(lines

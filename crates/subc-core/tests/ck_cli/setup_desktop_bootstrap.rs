@@ -43,7 +43,7 @@ impl EntryFixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
         configure(&mut command, self.root.path(), &self.index);
         let output = command.args(args).output().unwrap();
-        assert_stream_refusal(output, "setup_unavailable", args);
+        assert_stream_refusal(output, "setup_too_new", true, args);
         assert_eq!(*self.index.requests.lock().unwrap(), ["/index.json"]);
         self.assert_no_files(args);
     }
@@ -72,7 +72,7 @@ fn configure(command: &mut Command, root: &Path, index: &SignedIndex) {
         .env_remove("CK_BOOTSTRAP_PROFILE_KIND");
 }
 
-fn assert_stream_refusal(output: Output, code: &str, args: &[&str]) {
+fn assert_stream_refusal(output: Output, code: &str, retry: bool, args: &[&str]) {
     assert_exit(&output, 2);
     assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
     let stdout = text(&output.stdout);
@@ -88,7 +88,7 @@ fn assert_stream_refusal(output: Output, code: &str, args: &[&str]) {
     }
     assert!(events[0]["log_path"].is_null(), "{args:?}: {stdout}");
     assert_eq!(events[1]["code"], code, "{args:?}: {stdout}");
-    assert_eq!(events[1]["retry"], false, "{args:?}: {stdout}");
+    assert_eq!(events[1]["retry"], retry, "{args:?}: {stdout}");
     assert_eq!(events[2]["exit_code"], 2, "{args:?}: {stdout}");
 }
 
@@ -143,7 +143,7 @@ fn setup_desktop_bootstrap_refuses_all_other_args_before_setup() {
         &["--", "stray"],
     ] {
         let args = [&ENTRY[..], extra].concat();
-        assert_stream_refusal(fixture.run(&args), "bad_args", &args);
+        assert_stream_refusal(fixture.run(&args), "bad_args", false, &args);
     }
     for prefix in [
         &["--help"][..],
@@ -155,11 +155,11 @@ fn setup_desktop_bootstrap_refuses_all_other_args_before_setup() {
         &["--bootstrap-desktop"],
     ] {
         let args = [prefix, &ENTRY].concat();
-        assert_stream_refusal(fixture.run(&args), "bad_args", &args);
+        assert_stream_refusal(fixture.run(&args), "bad_args", false, &args);
     }
 
     let (_link, mut ckni) = ckni_command(if cfg!(windows) { "ckni.exe" } else { "ckni" });
-    assert_stream_refusal(fixture.run_with(&mut ckni, &ENTRY), "ckni", &ENTRY);
+    assert_stream_refusal(fixture.run_with(&mut ckni, &ENTRY), "ckni", false, &ENTRY);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn setup_desktop_bootstrap_checks_one_windows_parent_window_pair() {
         &["--parent-window", "42", "--parent-window", "43"],
     ] {
         let args = [&ENTRY[..], pair].concat();
-        assert_stream_refusal(fixture.run(&args), "bad_args", &args);
+        assert_stream_refusal(fixture.run(&args), "bad_args", false, &args);
     }
     let args = [
         "setup",
@@ -187,7 +187,7 @@ fn setup_desktop_bootstrap_checks_one_windows_parent_window_pair() {
     if cfg!(windows) {
         fixture.assert_reaches_bootstrap(&args);
     } else {
-        assert_stream_refusal(fixture.run(&args), "bad_args", &args);
+        assert_stream_refusal(fixture.run(&args), "bad_args", false, &args);
     }
 }
 

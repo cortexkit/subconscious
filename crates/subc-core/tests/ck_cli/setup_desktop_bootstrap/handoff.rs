@@ -223,12 +223,17 @@ fn signed_but_unlaunchable_ck_is_committed_and_reports_installed_setup_guidance(
     assert_eq!(events[0]["type"], "start");
     assert_eq!(events[1]["type"], "error");
     assert_eq!(events[1]["retry"], false);
-    let sentence = events[1]["sentence"].as_str().unwrap();
-    assert!(
-        sentence.contains("Run installed ck setup --stream."),
-        "{sentence}"
+    assert_eq!(events[1]["code"], "setup_unavailable");
+    assert_eq!(
+        events[1]["sentence"],
+        "Setup couldn't start on this computer."
     );
-    assert!(!sentence.contains("--bootstrap-desktop"), "{sentence}");
+    let detail = events[1]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Run installed ck setup --stream."),
+        "{detail}"
+    );
+    assert!(!detail.contains("--bootstrap-desktop"), "{detail}");
     assert_eq!(events[2]["type"], "end");
     assert_eq!(events[2]["exit_code"], 1);
     let installed = fixture.installed();
@@ -361,7 +366,7 @@ fn an_alfonso_from_elsewhere_stops_the_first_install_before_ck_is_placed() {
         let (_, output) = fixture.run("", &[]);
         assert_eq!(fs::read(&other).unwrap(), b"someone else's Alfonso");
         if listed {
-            assert_stream_refusal(output.clone(), "setup_unavailable", &[]);
+            assert_stream_refusal(output.clone(), "other_app", true, &[]);
             let said = text(&output.stdout);
             assert!(
                 said.contains("Move it aside, then try again. Nothing was changed."),

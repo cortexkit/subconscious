@@ -266,7 +266,8 @@ async fn catalog_complete_is_false_while_a_removed_module_is_still_listed() {
 
     handler
         .reconcile_supervised_modules(&supervisor, kept, false, Principal::Direct)
-        .await;
+        .await
+        .unwrap();
     let (listed, complete, _) = read_completeness(&handler);
     assert_eq!(listed, [COMPLETE_BUS]);
     assert!(complete);

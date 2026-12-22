@@ -90,33 +90,24 @@ fn launch(
 ) -> Result<i32, Failure> {
     let command =
         platform::InstalledCommand::new(path, &args, preserve_test_source).map_err(|error| {
-            Failure::Partial(BootstrapError::from_io(
-                format!(
-                    "Could not prepare the launch of ck at {}: {error}",
-                    path.display()
-                ),
-                &error,
-            ))
+            Failure::Partial(BootstrapError::unavailable(format!(
+                "Could not prepare the launch of ck at {}: {error}",
+                path.display()
+            )))
         })?;
     if !path.is_absolute()
         || !matches!(files::digest(path), Ok(Some(digest)) if digest == executable_sha256)
     {
-        return Err(Failure::Partial(BootstrapError::new(
-            BootstrapErrorClass::DownloadDamaged,
-            format!(
-                "Installed ck at {} failed verification before launch.",
-                path.display()
-            ),
-        )));
+        return Err(Failure::Partial(BootstrapError::unavailable(format!(
+            "Installed ck at {} failed verification before launch.",
+            path.display()
+        ))));
     }
     command.launch().map_err(|error| {
-        Failure::Partial(BootstrapError::from_io(
-            format!(
-                "Could not launch verified ck at {}: {error}. Run installed `ck setup --stream`.",
-                path.display()
-            ),
-            &error,
-        ))
+        Failure::Partial(BootstrapError::unavailable(format!(
+            "Could not launch verified ck at {}: {error}. Run installed `ck setup --stream`.",
+            path.display()
+        )))
     })
 }
 

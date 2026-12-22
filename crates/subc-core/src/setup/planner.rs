@@ -3780,6 +3780,37 @@ mod tests {
         assert!(executor.applied.is_empty());
     }
 
+    #[test]
+    fn configuration_refusal_stream_text_hides_the_raw_reason_but_terminal_keeps_it() {
+        const RAW: &str = "raw transport conflict: run ck setup only after reviewing it";
+        let mut observed = observed_setup();
+        observed
+            .configuration_refusals
+            .insert(Component::Core, RAW.into());
+        let request = SetupRequest::install(vec![Component::Aft]);
+
+        let terminal = plan_setup(&observed, &request);
+        assert!(terminal.outcomes.iter().any(|outcome| matches!(
+            outcome,
+            PlanOutcome::Refusal { reason } if reason.contains(RAW)
+        )));
+
+        let app = plan_setup_for_stream(&observed, &request);
+        let reason = app
+            .outcomes
+            .iter()
+            .find_map(|outcome| match outcome {
+                PlanOutcome::Refusal { reason } => Some(reason),
+                _ => None,
+            })
+            .expect("configuration refusal");
+        assert_eq!(
+            reason,
+            "core settings need review. See the log, then try again."
+        );
+        assert!(!reason.contains(RAW));
+    }
+
     /// After an uninstall that failed partway, no component detects (the
     /// daemon binary and config rows are gone) but the manifest still owns
     /// files on disk. The retry must plan a removal for them, and an empty

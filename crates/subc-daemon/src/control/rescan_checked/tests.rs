@@ -870,6 +870,8 @@ async fn a_candidate_with_a_changed_top_level_section_reports_restart_required()
 async fn flow_scope_authority_changes_are_restart_required_and_not_applied() {
     let dir = ScratchDir::new("rescan-checked-flow-scope-authority");
     let rig = Rig::new(&dir.join("subc.jsonc"), "flow-scope-authority");
+    let started_with = rig.handler.flow_scope_authority_owners.clone();
+    assert_ne!(started_with, ["flow-owner"]);
     let mut candidate: Value = serde_json::from_str(&doc(json!({}))).unwrap();
     candidate["flow_scope_authority_owners"] = json!(["flow-owner"]);
 
@@ -878,7 +880,7 @@ async fn flow_scope_authority_changes_are_restart_required_and_not_applied() {
         .await
         .expect("the candidate previews");
     assert_eq!(preview.restart_required, ["flow_scope_authority_owners"]);
-    assert!(rig.handler.flow_scope_authority_owners.is_empty());
+    assert_eq!(rig.handler.flow_scope_authority_owners, started_with);
 
     rig.write(&candidate.to_string());
     let applied = rig
@@ -886,7 +888,7 @@ async fn flow_scope_authority_changes_are_restart_required_and_not_applied() {
         .await
         .expect("the rescan applies its ordinary changes");
     assert_eq!(applied.restart_required, ["flow_scope_authority_owners"]);
-    assert!(rig.handler.flow_scope_authority_owners.is_empty());
+    assert_eq!(rig.handler.flow_scope_authority_owners, started_with);
 }
 
 #[tokio::test]

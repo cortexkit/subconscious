@@ -23,6 +23,345 @@ fn review() -> OperatorReview {
     }
 }
 
+#[test]
+fn operator_review_daemon_refusal_table() {
+    use OperatorConfirmError as Confirm;
+    use OperatorReviewError as Review;
+
+    const DECLINED: &str = "operator_declined";
+    const PRESENCE: &str = "operator_presence_unavailable";
+    const REVIEW_INVALID: &str = "operator_review_invalid";
+    let refused = |path: Option<&str>| Review::Refused {
+        code: REVIEW_INVALID.into(),
+        path: path.map(str::to_owned),
+    };
+    let cases = [
+        (
+            DECLINED,
+            Some("person"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Declined),
+        ),
+        (
+            DECLINED,
+            Some("backoff"),
+            Some(2_001),
+            None,
+            Review::NotConfirmed(Confirm::Backoff {
+                retry_after_ms: Some(2_001),
+            }),
+        ),
+        (
+            DECLINED,
+            Some("backoff"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Backoff {
+                retry_after_ms: None,
+            }),
+        ),
+        (
+            DECLINED,
+            Some("caller_cancelled"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Declined),
+        ),
+        (
+            DECLINED,
+            Some("future_reason"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Declined),
+        ),
+        (
+            DECLINED,
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Declined),
+        ),
+        (
+            PRESENCE,
+            Some("unsupported_platform"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnsupportedPlatform),
+        ),
+        (
+            PRESENCE,
+            Some("timeout"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceTimedOut),
+        ),
+        (
+            PRESENCE,
+            Some("operator_prompt_setup_required"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceSetupRequired),
+        ),
+        (
+            PRESENCE,
+            Some("module_limit"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceBusy),
+        ),
+        (
+            PRESENCE,
+            Some("queue_full"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceBusy),
+        ),
+        (
+            PRESENCE,
+            Some("provider_stuck"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceBusy),
+        ),
+        (
+            PRESENCE,
+            Some("provider_error"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            PRESENCE,
+            Some("no_presence"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            PRESENCE,
+            Some("root_user"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            PRESENCE,
+            Some("queue_wait"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            PRESENCE,
+            Some("app_only"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceAppOnly),
+        ),
+        (
+            PRESENCE,
+            Some("no_key"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceNoKey),
+        ),
+        (
+            PRESENCE,
+            Some("not_connected"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceNotConnected),
+        ),
+        (
+            PRESENCE,
+            Some("timed_out"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceTimedOut),
+        ),
+        (
+            PRESENCE,
+            Some("withdrawn"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceWithdrawn),
+        ),
+        (
+            PRESENCE,
+            Some("review_unsupported"),
+            None,
+            None,
+            Review::NoReviewSurface,
+        ),
+        (
+            PRESENCE,
+            Some("fixture-private-reason"),
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            PRESENCE,
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::PresenceUnavailable),
+        ),
+        (
+            "operator_summary_invalid",
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::SummaryInvalid),
+        ),
+        (
+            "operator_request_not_permitted",
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::NotPermitted),
+        ),
+        (
+            "not_registered",
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::NotPermitted),
+        ),
+        (
+            "unsupported_control_frame",
+            None,
+            None,
+            None,
+            Review::NotConfirmed(Confirm::Unsupported),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("type_invalid"),
+            None,
+            Some("review"),
+            refused(Some("review")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("unknown_member"),
+            None,
+            Some("review.sections[0].entries[0]"),
+            refused(Some("review.sections[0].entries[0]")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("format"),
+            None,
+            Some("review.format"),
+            refused(Some("review.format")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("summary_mismatch"),
+            None,
+            Some("review.title"),
+            refused(Some("review.title")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("no_sections"),
+            None,
+            Some("review.sections"),
+            refused(Some("review.sections")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("too_many_sections"),
+            None,
+            Some("review.sections"),
+            refused(Some("review.sections")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("too_many_entries"),
+            None,
+            Some("review.sections[0].entries"),
+            refused(Some("review.sections[0].entries")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("text_invalid"),
+            None,
+            Some("review.sections[0].entries[0].detail"),
+            refused(Some("review.sections[0].entries[0].detail")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("text_too_long"),
+            None,
+            Some("review.sections[0].entries[0].label"),
+            refused(Some("review.sections[0].entries[0].label")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("too_large"),
+            None,
+            Some("review"),
+            refused(Some("review")),
+        ),
+        (
+            REVIEW_INVALID,
+            Some("future_review_reason"),
+            None,
+            Some("review"),
+            refused(Some("review")),
+        ),
+        (
+            "dangerous_from_terminal",
+            None,
+            None,
+            None,
+            Review::Refused {
+                code: "dangerous_from_terminal".into(),
+                path: None,
+            },
+        ),
+        (
+            "future_code",
+            Some("timeout"),
+            None,
+            Some("review.title"),
+            Review::Refused {
+                code: "future_code".into(),
+                path: Some("review.title".into()),
+            },
+        ),
+    ];
+
+    for (code, reason, retry_after_ms, path, expected) in cases {
+        let mut body = json!({"code": code, "message": "fixture-private-message"});
+        if reason.is_some() || retry_after_ms.is_some() || path.is_some() {
+            body["detail"] = json!({"private_detail": "fixture-private-detail"});
+        }
+        if let Some(reason) = reason {
+            body["detail"]["reason"] = json!(reason);
+        }
+        if let Some(retry_after_ms) = retry_after_ms {
+            body["detail"]["retry_after_ms"] = json!(retry_after_ms);
+        }
+        if let Some(path) = path {
+            body["detail"]["path"] = json!(path);
+        }
+        let error = decode_confirmation(frame(FrameType::Error, 1, &body)).unwrap_err();
+        assert_eq!(error, expected, "{code} with reason {reason:?}");
+        let rendered = format!("{error:?} {error}");
+        assert!(!rendered.contains("fixture-private-message"));
+        assert!(!rendered.contains("fixture-private-detail"));
+        assert!(!rendered.contains("fixture-private-reason"));
+    }
+    assert_eq!(
+        Review::NoReviewSurface.to_string(),
+        "no operator review surface is available"
+    );
+}
+
 #[tokio::test]
 async fn operator_review_older_daemon_never_gets_a_review_or_summary_retry() {
     let mut served =
@@ -254,16 +593,31 @@ fn operator_review_module_replays_all_samples() {
                 match step["type"].as_str().unwrap() {
                     "ERROR" => {
                         body["message"] = json!("fixture-private-message");
+                        body["detail"]["private_detail"] = json!("fixture-private-detail");
                         let error =
                             decode_confirmation(frame(FrameType::Error, corr, &body)).unwrap_err();
-                        assert!(!format!("{error:?}").contains("fixture-private-message"));
-                        assert_eq!(
-                            error,
-                            OperatorReviewError::Refused {
-                                code: body["code"].as_str().unwrap().to_owned(),
+                        let rendered = format!("{error:?} {error}");
+                        assert!(!rendered.contains("fixture-private-message"));
+                        assert!(!rendered.contains("fixture-private-detail"));
+                        let code = body["code"].as_str().unwrap();
+                        let reason = body["detail"]["reason"].as_str();
+                        let expected = match (code, reason) {
+                            ("operator_review_invalid", _) => OperatorReviewError::Refused {
+                                code: code.to_owned(),
                                 path: body["detail"]["path"].as_str().map(str::to_owned),
+                            },
+                            ("operator_declined", Some("person")) => {
+                                OperatorConfirmError::Declined.into()
                             }
-                        );
+                            ("operator_presence_unavailable", Some("timeout")) => {
+                                OperatorConfirmError::PresenceTimedOut.into()
+                            }
+                            ("operator_presence_unavailable", Some("review_unsupported")) => {
+                                OperatorReviewError::NoReviewSurface
+                            }
+                            _ => panic!("unclassified module review refusal: {body}"),
+                        };
+                        assert_eq!(error, expected);
                     }
                     "RESPONSE" => {
                         let reply =

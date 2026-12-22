@@ -72,23 +72,34 @@ impl Drop for Rig {
     }
 }
 
+/// A new link to `folder`, directly in the system's temp folder. Only the link
+/// is there; every file of the test stays in its own scratch folder.
+fn short_link(folder: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let link = std::env::temp_dir().join(format!(
+        "mc{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(folder, &link).unwrap();
+    link
+}
+
 impl Rig {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = cortexkit_test_support::ScratchDir::new("mcp-confined");
         let real_root = root.path().canonicalize().unwrap();
-        let link = std::env::temp_dir().join(format!(
-            "mc{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(&real_root, &link).unwrap();
         let rig = Self {
             _root: root,
+            link: short_link(&real_root),
             real_root,
-            link,
         };
+        rig.fill();
+        rig
+    }
+
+    fn fill(&self) {
         for folder in [
             "selected",
             "neighbour",
@@ -97,7 +108,7 @@ impl Rig {
             "h/.gnupg",
             "h/.local/share/cortexkit/run",
         ] {
-            std::fs::create_dir_all(rig.path(folder)).unwrap();
+            std::fs::create_dir_all(self.path(folder)).unwrap();
         }
         for file in [
             "neighbour/open.txt",
@@ -110,16 +121,15 @@ impl Rig {
             "h/.local/share/cortexkit/other/store.db",
             "h/.local/share/cortexkit/mcp-stdio-adapter/servers/second/tmp/secret",
         ] {
-            rig.write(file);
+            self.write(file);
         }
         // The adapter keeps its server folders private and refuses others.
         let servers = "h/.local/share/cortexkit/mcp-stdio-adapter/servers";
         std::fs::set_permissions(
-            rig.path(servers),
+            self.path(servers),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        rig
     }
 
     fn path(&self, name: &str) -> PathBuf {

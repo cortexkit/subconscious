@@ -227,10 +227,14 @@ vocabulary! {
     }
 }
 
-opaque_id!(/// An opaque request ID scoped to a service epoch.
-    PermissionSetupRequestId);
-opaque_id!(/// An opaque ID for a verified installation, not an authority token.
-    PermissionSetupInstallId);
+opaque_id!(
+    /// An opaque request ID scoped to a service epoch.
+    PermissionSetupRequestId
+);
+opaque_id!(
+    /// An opaque ID for a verified installation, not an authority token.
+    PermissionSetupInstallId
+);
 
 /// One row of the closed macOS permission table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

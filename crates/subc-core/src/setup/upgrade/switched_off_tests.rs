@@ -318,3 +318,41 @@ fn switched_off_recovery_restores_the_original_without_starting_it() {
         .unwrap();
     assert_recovery_left_stopped(fixture);
 }
+
+#[test]
+fn switched_off_needs_the_switch_itself_to_be_off() {
+    let row = |state: &str, enabled: bool, live: bool| json!({"state": state, "enabled": enabled, "live": live});
+    assert!(module_is_switched_off(&row("stopped", false, false)));
+    assert!(module_is_switched_off(&row("disabled", false, false)));
+    // A module that crashed or exited by itself is down with its switch still on.
+    assert!(!module_is_switched_off(&row("stopped", true, false)));
+    // Being switched off, but not down yet.
+    assert!(!module_is_switched_off(&row("stopped", false, true)));
+    assert!(!module_is_switched_off(&row("running", false, false)));
+    assert!(!module_is_switched_off(
+        &json!({"state": "stopped", "live": false})
+    ));
+}
+
+#[test]
+fn switched_off_module_fails_verification_when_its_new_program_was_changed() {
+    let mut fixture = Fixture::new("stopped");
+    let target = fixture.aft;
+    fixture.backend.create_rollback_copy(target).unwrap();
+    fixture.backend.replace_destination(target).unwrap();
+    fixture
+        .backend
+        .initiate_module_restart(target, Duration::from_secs(30))
+        .unwrap();
+    assert!(fixture.backend.module_left_stopped(target));
+    // Nothing starts this program now, so only its digest can show the change.
+    write_executable(
+        &fixture.root.join("bin").join(target.label()),
+        b"#!/bin/sh\necho 'fixture 0.2.0' # changed\n",
+    );
+    let error = fixture.backend.post_verify(target).unwrap_err();
+    assert!(
+        error.contains("no longer matches the verified replacement"),
+        "{error}"
+    );
+}

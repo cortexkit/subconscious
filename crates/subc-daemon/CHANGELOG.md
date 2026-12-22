@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.68.28
+
+- On Linux, settings of a module that hides its program file can be changed again. The credential vault hides it to protect its memory, so the service refused every settings change for it (`program_refused`), and the safety level Locked couldn't be applied. The service now uses the file it saw itself when it started that same process.
+- On macOS, the question whether to trust an Alfonso development build names the program that asks, also on a busy computer. Before, it could say "Unknown local program".
+
 ## 0.68.27
 
 - `catalog.list` answers while many modules start or stop at once. Before, it refused with `backend_error` (`catalog changed during serialization`) when the catalog changed three times in a row while a reply was built.

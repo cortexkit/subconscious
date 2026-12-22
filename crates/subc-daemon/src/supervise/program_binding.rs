@@ -346,6 +346,35 @@ impl Drop for ProgramBindingPublication {
     }
 }
 
+/// The program file of a process that hides it.
+///
+/// A program that holds secrets, such as the credential vault, tells Linux
+/// that nobody may read its memory. Linux then hides its program file from
+/// this daemon too, although the start time stays readable. The daemon read
+/// the file itself right after it started the process, so that observation
+/// counts while pid and start time are the same.
+///
+/// It can't show a program that later replaced itself with another one and
+/// hid that. Only the approved program's own code can do so.
+#[cfg(target_os = "linux")]
+pub(super) fn hidden_image(
+    child: &SupervisedModule,
+    pid: u32,
+    start_time: u64,
+) -> Option<subc_os::FileIdentity> {
+    let (seen, access) = subc_os::Process::open(pid)
+        .ok()
+        .flatten()?
+        .observe_with_executable_access()?;
+    if seen.start_time != start_time || access != subc_os::ExecutableAccess::PermissionDenied {
+        return None;
+    }
+    child
+        .inner
+        .retained
+        .image_at_start(&child.inner.module_id, pid, start_time)
+}
+
 impl SupervisorHandle {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn hold_program_review_after_image_for_test(
@@ -725,7 +754,7 @@ impl SupervisorHandle {
         Ok(())
     }
 
-    fn check_review_running_image(
+    pub(super) fn check_review_running_image(
         &self,
         module: &str,
         expected_image: Option<subc_os::RetainedFileIdentity>,
@@ -746,13 +775,14 @@ impl SupervisorHandle {
         }
         #[cfg(unix)]
         {
-            let observed = status
-                .pid
-                .and_then(observe_spawned_image)
-                .ok_or_else(refused)?;
+            let pid = status.pid.ok_or_else(refused)?;
+            let observed = observe_spawned_image(pid).ok_or_else(refused)?;
             if Some(observed.start_time) != status.process_start_time {
                 return Err(refused());
             }
+            let running = observed.executable;
+            #[cfg(target_os = "linux")]
+            let running = running.or_else(|| hidden_image(&child, pid, observed.start_time));
             let expected = if let Some(expected) = expected_image {
                 expected
             } else if nonce_binding {
@@ -766,7 +796,7 @@ impl SupervisorHandle {
                 let (spec, _) = child.configuration().map_err(|_| refused())?;
                 crate::config_gate::program::capture(&spec, &[])?.image
             };
-            if observed.executable != Some(expected) {
+            if running != Some(expected) {
                 return Err(refused());
             }
         }

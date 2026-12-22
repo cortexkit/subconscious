@@ -472,6 +472,29 @@ impl Default for ChildRoster {
 pub(crate) struct RetainedView(std::sync::Weak<RosterInner>);
 
 impl RetainedView {
+    /// The program file this daemon saw running when it started the process.
+    /// `None` unless a live row has exactly this module, pid and start time.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn image_at_start(
+        &self,
+        module_id: &str,
+        pid: u32,
+        start_time: u64,
+    ) -> Option<subc_os::FileIdentity> {
+        lock(&self.0.upgrade()?.live)
+            .values()
+            .find(|entry| {
+                entry.module_id == module_id
+                    && entry.pid == pid
+                    && entry.recorded.start_time == Some(start_time)
+            })
+            .and_then(|entry| entry.recorded.executable)
+            .map(|image| subc_os::FileIdentity {
+                device: image.device,
+                inode: image.inode,
+            })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn blocks_upgrade(&self) -> bool {
         self.0.upgrade().is_none_or(|inner| {

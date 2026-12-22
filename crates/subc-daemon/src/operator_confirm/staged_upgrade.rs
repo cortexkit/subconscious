@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 const APPROVAL_WINDOW_NS: u64 = 300_000_000_000;
 
+/// The clock an approval expires on. It keeps counting while the computer
+/// sleeps, so five minutes are five minutes of elapsed time; Linux's
+/// CLOCK_MONOTONIC and tokio's timers stop during suspend. The `ck`
+/// command that drives a staged upgrade must read the same clock.
 #[derive(Clone, Default)]
 pub(crate) struct Clock {
     #[cfg(test)]
@@ -25,7 +29,7 @@ impl Clock {
         if let Some(read) = &self.read {
             return read();
         }
-        subc_os::child_spawn::monotonic_ns().ok()
+        u64::try_from(subc_uptime::suspend_inclusive_now().as_nanos()).ok()
     }
 
     #[cfg(test)]

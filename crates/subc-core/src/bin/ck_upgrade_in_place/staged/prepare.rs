@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
@@ -10,7 +11,6 @@ use subc_control::{
     ClientControlRequest, DaemonCommitUpgradeRequest, DaemonPrepareUpgradeReply,
     DaemonPrepareUpgradeRequest,
 };
-use subc_os::child_spawn::monotonic_ns;
 use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
     connection_file::{read_for_client, ConnectionInfo},
@@ -25,20 +25,27 @@ use tokio::{
 use super::super::super::{
     authenticate_client, AUTH_DEADLINE, CONNECT_TIMEOUT, CONTROL_RESPONSE_TIMEOUT,
 };
-use super::Options;
+use super::{serving::Installation, Options};
 
 const PREPARE_WAIT: Duration = Duration::from_secs(300);
 const GRANT_NS: u64 = 300_000_000_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super::super) enum Failure {
-    Refused(String),
+    Refused {
+        code: String,
+        /// The service's `detail.reason`, for example which work made it busy.
+        detail: Option<String>,
+    },
     Unknown(&'static str),
 }
 
 impl Failure {
     fn refused(code: &str) -> Self {
-        Self::Refused(code.into())
+        Self::Refused {
+            code: code.into(),
+            detail: None,
+        }
     }
 }
 
@@ -129,17 +136,45 @@ impl PinnedClient {
     }
 }
 
-pub(in super::super::super) async fn prepare(options: Options) -> Result<Prepared, Failure> {
+/// The clock approvals expire on, in nanoseconds. It must be the service's
+/// clock, which keeps counting while the computer sleeps.
+pub(super) fn approval_clock() -> Result<u64, &'static str> {
+    u64::try_from(subc_uptime::suspend_inclusive_now().as_nanos())
+        .map_err(|_| "monotonic_clock_unavailable")
+}
+
+/// `installation` receives the running service as soon as it is identified, so
+/// the caller can still say what is running after a refusal. `parent_gone`
+/// resolves when nobody is left to act on an approval; the connection then
+/// closes, which withdraws the prompt.
+pub(in super::super::super) async fn prepare(
+    options: Options,
+    installation: &mut Option<Installation>,
+    parent_gone: impl Future<Output = &'static str>,
+) -> Result<Prepared, Failure> {
     let mut client = PinnedClient::connect(options.path).await?;
     let describe = client.request_frame(&ClientControlRequest::ServerDescribe {})?;
     let reply = round_trip(&mut client.stream, &describe, CONTROL_RESPONSE_TIMEOUT).await?;
-    let identity = describe_identity(reply, client.info.pid)?;
+    let description = decode_description(&reply)?;
+    let identity = startup_identity(&description, client.info.pid);
+    *installation = identity.as_ref().map(|identity| {
+        Installation::new(
+            client.path.clone(),
+            identity,
+            options.request.executable_sha256(),
+        )
+    });
+    check_capabilities(&description)?;
+    let identity = identity.ok_or_else(|| Failure::refused("invalid_daemon_identity"))?;
     client.check_record()?;
     let frame = client.request_frame(&options.request)?;
-    let approval = request_approval(&mut client.stream, &frame, &options.request, || {
-        monotonic_ns().map_err(|_| Failure::Unknown("monotonic_clock_unavailable"))
-    })
-    .await?;
+    let approval = tokio::select! {
+        biased;
+        reason = parent_gone => return Err(Failure::Unknown(reason)),
+        approval = request_approval(&mut client.stream, &frame, &options.request, || {
+            approval_clock().map_err(Failure::Unknown)
+        }) => approval?,
+    };
     Ok(Prepared {
         client,
         identity,
@@ -147,7 +182,7 @@ pub(in super::super::super) async fn prepare(options: Options) -> Result<Prepare
     })
 }
 
-fn describe_identity(reply: Frame, record_pid: u32) -> Result<StartupIdentity, Failure> {
+fn decode_description(reply: &Frame) -> Result<Value, Failure> {
     if reply.header.ty != FrameType::Response {
         return Err(Failure::refused("server_describe_refused"));
     }
@@ -156,6 +191,10 @@ fn describe_identity(reply: Frame, record_pid: u32) -> Result<StartupIdentity, F
     if description["op"] != "server.describe" {
         return Err(Failure::refused("invalid_server_description"));
     }
+    Ok(description)
+}
+
+fn check_capabilities(description: &Value) -> Result<(), Failure> {
     let ops = description["subc_ops"].as_array();
     if !ops.is_some_and(|ops| {
         [
@@ -167,23 +206,22 @@ fn describe_identity(reply: Frame, record_pid: u32) -> Result<StartupIdentity, F
     }) {
         return Err(Failure::refused("staged_upgrade_unsupported"));
     }
-    let invalid_identity = || Failure::refused("invalid_daemon_identity");
-    let identity: StartupIdentity =
-        serde_json::from_value(description["counters"]["daemon_identity"].clone())
-            .map_err(|_| invalid_identity())?;
-    if identity.pid == 0
-        || identity.pid != record_pid
-        || !identity.executable.is_absolute()
-        || identity.core_version.trim().is_empty()
-        || identity
+    Ok(())
+}
+
+fn startup_identity(description: &Value, record_pid: u32) -> Option<StartupIdentity> {
+    let identity =
+        StartupIdentity::deserialize(&description["counters"]["daemon_identity"]).ok()?;
+    let valid = identity.pid != 0
+        && identity.pid == record_pid
+        && identity.executable.is_absolute()
+        && !identity.core_version.trim().is_empty()
+        && identity
             .build_git_sha
             .as_ref()
-            .is_some_and(|sha| sha.trim().is_empty())
-        || DaemonPrepareUpgradeRequest::new(identity.executable_sha256.as_str()).is_err()
-    {
-        return Err(invalid_identity());
-    }
-    Ok(identity)
+            .is_none_or(|sha| !sha.trim().is_empty())
+        && DaemonPrepareUpgradeRequest::new(identity.executable_sha256.as_str()).is_ok();
+    valid.then_some(identity)
 }
 
 async fn request_approval<S: AsyncRead + AsyncWrite + Unpin>(
@@ -258,6 +296,17 @@ pub(super) fn bounded_code(code: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+/// The bounded `detail.reason` of a service error, if it has one.
+pub(super) fn detail_reason(error: &ErrorBody) -> Option<String> {
+    error
+        .detail
+        .as_ref()?
+        .get("reason")?
+        .as_str()
+        .filter(|reason| bounded_code(reason))
+        .map(str::to_owned)
+}
+
 fn validate_approval(
     reply: &Frame,
     corr: u64,
@@ -285,7 +334,10 @@ fn validate_approval(
             if !bounded_code(&error.code) {
                 return Err(malformed());
             }
-            return Err(Failure::Refused(error.code));
+            return Err(Failure::Refused {
+                detail: detail_reason(&error),
+                code: error.code,
+            });
         }
         FrameType::Response => (),
         _ => return Err(malformed()),

@@ -96,7 +96,7 @@ fn assert_refusal(result: Output, reason: &str) {
     assert!(result.stderr.is_empty());
     assert_eq!(
         result.stdout,
-        format!("{{\"state\":\"final\",\"phase\":\"prepare\",\"outcome\":\"refused\",\"attempt_id\":null,\"reason\":\"{reason}\"}}\n").into_bytes()
+        format!("{{\"state\":\"final\",\"phase\":\"prepare\",\"outcome\":\"refused\",\"attempt_id\":null,\"reason\":\"{reason}\",\"detail\":null,\"serving\":\"unknown\"}}\n").into_bytes()
     );
 }
 
@@ -225,7 +225,7 @@ async fn ck_staged_prepare_signals_and_sends_one_commit_on_the_issuing_connectio
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let listener = tokio::net::TcpListener::from_std(spy.listener).unwrap();
-    let service = async {
+    let connection = async || {
         let (mut socket, _) = listener.accept().await.unwrap();
         authenticate_server(
             &mut socket,
@@ -237,10 +237,15 @@ async fn ck_staged_prepare_signals_and_sends_one_commit_on_the_issuing_connectio
         .await
         .unwrap();
         exchange(&mut socket, 1, json!({"op":"server.describe"}), FrameType::Response, json!({
-            "op":"server.describe", "subc_ops":["daemon.prepare_upgrade","daemon.commit_upgrade"],
+            "op":"server.describe", "pid":record.pid,
+            "subc_ops":["daemon.prepare_upgrade","daemon.commit_upgrade"],
             "counters":{"daemon_identity":{"pid":record.pid,"executable":executable,
                 "executable_sha256":"a".repeat(64),"core_version":"1.0.0","build_git_sha":null}},
         })).await;
+        socket
+    };
+    let service = async {
+        let mut socket = connection().await;
         // Timestamp the decision only after reading PREPARE, as the serving daemon does.
         let prepare = request(
             &mut socket,
@@ -249,10 +254,14 @@ async fn ck_staged_prepare_signals_and_sends_one_commit_on_the_issuing_connectio
         )
         .await;
         send_reply(&mut socket, &prepare, FrameType::Response, json!({"outcome":"approved","attempt_id":A,
-            "executable_sha256":D,"expires_at_monotonic_ns":subc_os::child_spawn::monotonic_ns().unwrap() + 300_000_000_000})).await;
+            "executable_sha256":D,"expires_at_monotonic_ns":subc_uptime::suspend_inclusive_now().as_nanos() as u64 + 300_000_000_000})).await;
         exchange(&mut socket, 3, json!({"op":"daemon.commit_upgrade","attempt_id":A,"executable_sha256":D}),
             FrameType::Error, json!({"code":"upgrade_executable_mismatch","message":"fixture refused","detail":{"attempt_id":A}})).await;
         assert!(read_frame(&mut socket).await.unwrap().is_none());
+        // The final line needs one more look at what is running, on a
+        // connection of its own.
+        let mut last = connection().await;
+        assert!(read_frame(&mut last).await.unwrap().is_none());
     };
     let parent = async {
         let mut line = String::new();
@@ -267,7 +276,7 @@ async fn ck_staged_prepare_signals_and_sends_one_commit_on_the_issuing_connectio
         input.write_all(b"commit\n").await.unwrap();
         line.clear();
         output.read_to_string(&mut line).await.unwrap();
-        assert_eq!(line, format!("{{\"state\":\"final\",\"phase\":\"commit\",\"outcome\":\"rejected\",\"attempt_id\":\"{A}\",\"reason\":\"upgrade_executable_mismatch\"}}\n"));
+        assert_eq!(line, format!("{{\"state\":\"final\",\"phase\":\"commit\",\"outcome\":\"rejected\",\"attempt_id\":\"{A}\",\"reason\":\"upgrade_executable_mismatch\",\"detail\":null,\"serving\":\"original\"}}\n"));
         let result = child.wait_with_output().await.unwrap();
         assert_eq!(result.status.code(), Some(7));
         assert!(result.stderr.is_empty());
@@ -320,4 +329,52 @@ fn ck_staged_prepare_exits_unknown_when_final_stdout_is_closed() {
     .unwrap();
     assert_eq!(result.status.code(), Some(5));
     assert!(result.stderr.is_empty());
+}
+
+/// Some runtimes give a child sockets instead of pipes. The parent then has no
+/// final line to read, so the refusal must be readable on stderr.
+#[test]
+fn ck_staged_prepare_says_on_stderr_that_it_needs_pipes() {
+    let root = tempfile::tempdir().unwrap();
+    let spy = Spy::new(root.path(), "named.json", 7);
+    let args = [
+        "--subc",
+        spy.record.to_str().unwrap(),
+        "daemon",
+        "upgrade",
+        "--in-place",
+        "--staged-sha256",
+        D,
+    ];
+    let run = |stdin: Stdio, stdout: Stdio| {
+        let child_root = tempfile::tempdir_in(root.path()).unwrap();
+        ck_command(child_root.path(), None, &args)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap()
+    };
+
+    let result = run(Stdio::null(), Stdio::piped());
+    assert_eq!(result.status.code(), Some(3));
+    assert!(String::from_utf8(result.stdout)
+        .unwrap()
+        .contains("\"reason\":\"staged_upgrade_requires_pipes\""));
+    assert!(String::from_utf8(result.stderr)
+        .unwrap()
+        .contains("staged_upgrade_requires_pipes"));
+
+    let (mut parent, child) = std::os::unix::net::UnixStream::pair().unwrap();
+    let result = run(Stdio::piped(), Stdio::from(OwnedFd::from(child)));
+    assert_eq!(result.status.code(), Some(5));
+    let mut line = String::new();
+    std::io::Read::read_to_string(&mut parent, &mut line).unwrap();
+    assert!(line.is_empty(), "{line}");
+    assert!(String::from_utf8(result.stderr)
+        .unwrap()
+        .contains("staged_upgrade_requires_pipes"));
+    spy.assert_not_contacted();
 }

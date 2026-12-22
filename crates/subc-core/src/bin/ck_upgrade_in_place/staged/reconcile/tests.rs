@@ -26,7 +26,7 @@ fn commit(original: &StartupIdentity) -> Commit<'_> {
         digest: D,
         original,
         called_at_ms: CALLED,
-        expected: None,
+        promise: None,
     }
 }
 
@@ -57,6 +57,15 @@ fn receipt() -> Value {
         "refusals_unconfirmed": 0, "settled_in_time": true,
         "unacknowledged_connections": 0, "unacknowledged_tasks": 0,
     })
+}
+
+fn promise(receipt: Value) -> Promise {
+    let Some(ReplyEvidence::Receipt(promise)) =
+        reply_evidence(&frame(FrameType::Response, 0, CORR, receipt), A)
+    else {
+        panic!("expected a receipt, not completion");
+    };
+    promise
 }
 
 fn frame(ty: FrameType, channel: u16, corr: u64, body: Value) -> Frame {
@@ -142,14 +151,10 @@ fn staged_reconciliation_rejects_ambiguous_module_evidence() {
 fn staged_reconciliation_requires_digest_and_expected_build_even_with_receipt() {
     let original = startup();
     let mut commit = commit(&original);
-    let Some(ReplyEvidence::Receipt(build)) =
-        reply_evidence(&frame(FrameType::Response, 0, CORR, receipt()), A)
-    else {
-        panic!("expected a receipt, not completion");
-    };
-    assert_eq!(build.core_version, "1.1.0");
-    assert_eq!(build.build_git_sha, None);
-    commit.expected = Some(build);
+    let promise = promise(receipt());
+    assert_eq!(promise.build.core_version, "1.1.0");
+    assert_eq!(promise.build.build_git_sha, None);
+    commit.promise = Some(promise);
     assert!(matches!(
         describe_evidence(&described(), &commit, CALLED),
         Some(PollEvidence::CheckRoster(_))
@@ -216,7 +221,10 @@ fn staged_reconciliation_distinguishes_rejection_handover_and_blocked_health() {
     for (code, expected) in [
         (
             "upgrade_executable_mismatch",
-            Completion::Rejected("upgrade_executable_mismatch".into()),
+            Completion::Rejected {
+                code: "upgrade_executable_mismatch".into(),
+                detail: None,
+            },
         ),
         (
             UPGRADE_FAILED,
@@ -248,13 +256,139 @@ fn staged_reconciliation_distinguishes_rejection_handover_and_blocked_health() {
     reply["counters"]["last_upgrade"]["modules"][0]["disposition"] = json!("blocked");
     assert!(matches!(
         describe_evidence(&reply, &commit, CALLED),
-        Some(PollEvidence::Final(Completion::HealthFailed("blocked")))
+        Some(PollEvidence::Blocked)
     ));
     reply["counters"]["last_upgrade"]["outcome"] = json!("failed");
     reply["counters"]["last_upgrade"]["stage"] = json!("resume");
     assert!(
         matches!(describe_evidence(&reply, &commit, CALLED), Some(PollEvidence::Final(Completion::HandoverFailed(stage))) if stage == "resume")
     );
+}
+
+#[test]
+fn only_refusals_known_to_precede_the_handover_are_final() {
+    let evidence = |code: &str, detail: Value| {
+        let mut detail = detail;
+        detail["attempt_id"] = json!(A);
+        reply_evidence(
+            &frame(
+                FrameType::Error,
+                0,
+                CORR,
+                json!({"code": code, "message": "fixture", "detail": detail}),
+            ),
+            A,
+        )
+    };
+    for (code, reason) in [
+        (UPGRADE_BUSY, Some("settings")),
+        (UPGRADE_BUSY, Some("module_lifecycle")),
+        (UPGRADE_BUSY, Some("retained_children")),
+        (UPGRADE_BUSY, Some("correlation")),
+        (UPGRADE_NOT_PREPARED, None),
+        (UPGRADE_IN_PLACE_UNSUPPORTED, None),
+        (UPGRADE_EXECUTABLE_MISMATCH, None),
+        (UPGRADE_SIGNATURE_MISMATCH, None),
+        (UPGRADE_TARGET_INCOMPATIBLE, None),
+        ("unsupported_control_frame", None),
+        ("config_gated", None),
+    ] {
+        let detail = reason.map_or(json!({}), |reason| json!({"reason": reason}));
+        let Some(ReplyEvidence::Final(completion)) = evidence(code, detail) else {
+            panic!("{code}/{reason:?} must be final");
+        };
+        assert_eq!(
+            completion,
+            Completion::Rejected {
+                code: code.into(),
+                detail: reason.map(str::to_owned),
+            }
+        );
+    }
+    // Another upgrade or a shutdown is already changing what runs, and nobody
+    // knows what the others mean.
+    for (code, detail) in [
+        (UPGRADE_BUSY, json!({"reason": "upgrade"})),
+        (UPGRADE_BUSY, json!({"reason": "shutdown"})),
+        (UPGRADE_BUSY, json!({"reason": "added_in_a_later_version"})),
+        (UPGRADE_BUSY, json!({})),
+        ("added_in_a_later_version", json!({"reason": "settings"})),
+    ] {
+        assert!(
+            evidence(code, detail.clone()).is_none(),
+            "{code} {detail} must be polled for"
+        );
+    }
+}
+
+#[test]
+fn every_module_of_the_receipt_must_come_back_running() {
+    let original = startup();
+    let mut commit = commit(&original);
+    let mut wider = receipt();
+    wider["restarting"] = json!(["other"]);
+    commit.promise = Some(promise(wider));
+    let report = |rows: Value| {
+        let mut reply = described();
+        reply["counters"]["last_upgrade"]["modules"] = rows;
+        describe_evidence(&reply, &commit, CALLED)
+    };
+    let row = |id: &str, disposition: &str| json!({"id": id, "disposition": disposition});
+    for active in ["resumed", "restarted"] {
+        let Some(PollEvidence::CheckRoster(cohort)) =
+            report(json!([row("active", active), row("other", "restarted")]))
+        else {
+            panic!("a complete report must go on to the live list");
+        };
+        // The live list must have all of them too.
+        let live = |ids: &[&str]| {
+            let modules: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"module_id": id, "state": "running", "live": true}))
+                .collect();
+            roster_live(
+                &cohort,
+                &json!({"op": "supervisor.list", "modules": modules}),
+            )
+        };
+        assert!(live(&["active", "other"]));
+        assert!(!live(&["active"]));
+        assert!(!live(&["other"]));
+    }
+    for rows in [
+        json!([]),
+        json!([row("active", "resumed")]),
+        json!([row("other", "restarted")]),
+        json!([row("active", "resumed"), row("other", "stopped")]),
+    ] {
+        assert!(report(rows.clone()).is_none(), "{rows}");
+    }
+}
+
+#[test]
+fn module_health_is_ignored_until_the_running_program_is_identified() {
+    let original = startup();
+    let mut commit = commit(&original);
+    commit.promise = Some(promise(receipt()));
+    let mut blocked = described();
+    blocked["counters"]["last_upgrade"]["modules"][0]["disposition"] = json!("blocked");
+    assert!(matches!(
+        describe_evidence(&blocked, &commit, CALLED),
+        Some(PollEvidence::Blocked)
+    ));
+    for (field, wrong) in [
+        ("executable_sha256", json!("0".repeat(64))),
+        ("executable_sha256", Value::Null),
+        ("core_version", json!("1.0.0")),
+        ("pid", json!(PID + 1)),
+    ] {
+        let mut reply = blocked.clone();
+        reply["counters"]["daemon_identity"][field] = wrong;
+        assert!(
+            describe_evidence(&reply, &commit, CALLED).is_none(),
+            "wrong {field}"
+        );
+    }
 }
 
 #[test]

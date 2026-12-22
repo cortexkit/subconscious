@@ -13,6 +13,9 @@ mod prepare;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod reconcile;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod serving;
+
 pub(in super::super) struct Options {
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     path: PathBuf,

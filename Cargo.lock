@@ -4305,6 +4305,7 @@ dependencies = [
  "subc-presence 0.2.5",
  "subc-protocol",
  "subc-transport",
+ "subc-uptime",
  "tempfile",
  "terminal_size",
  "tokio",

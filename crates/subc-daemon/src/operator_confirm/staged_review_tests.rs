@@ -31,6 +31,8 @@ struct Staged {
     image: PathBuf,
     marker: PathBuf,
     owner: Ownership,
+    /// An upgrade is refused once the supervisor's child list is gone.
+    _supervisor: crate::supervise::Supervisor,
 }
 
 impl Staged {
@@ -81,6 +83,7 @@ impl Staged {
             image,
             marker,
             owner: Ownership::default(),
+            _supervisor: supervisor,
         }
     }
 

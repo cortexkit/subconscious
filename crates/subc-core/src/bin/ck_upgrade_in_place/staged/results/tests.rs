@@ -54,7 +54,10 @@ async fn staged_results_before_approval_emit_only_final_with_no_id() {
             3,
         ),
         (
-            Final::prepare_failed(Failure::Refused("operator_denied".into())),
+            Final::prepare_failed(Failure::Refused {
+                code: "operator_denied".into(),
+                detail: None,
+            }),
             "operator_denied",
             "refused",
             3,
@@ -75,7 +78,7 @@ async fn staged_results_before_approval_emit_only_final_with_no_id() {
         assert_output(
             final_line,
             None,
-            &format!(r#"{{"state":"final","phase":"prepare","outcome":"{outcome}","attempt_id":null,"reason":"{reason}"}}"#),
+            &format!(r#"{{"state":"final","phase":"prepare","outcome":"{outcome}","attempt_id":null,"reason":"{reason}","detail":null,"serving":"unknown"}}"#),
             exit,
         )
         .await;
@@ -95,7 +98,10 @@ async fn staged_results_after_approval_keep_the_approved_id_in_every_row() {
             6,
         ),
         (
-            reconcile(Completion::Rejected("upgrade_executable_mismatch".into())),
+            reconcile(Completion::Rejected {
+                code: "upgrade_executable_mismatch".into(),
+                detail: None,
+            }),
             "commit",
             "rejected",
             r#""upgrade_executable_mismatch""#,
@@ -142,7 +148,10 @@ async fn staged_results_after_approval_keep_the_approved_id_in_every_row() {
         assert_output(
             final_line,
             Some(APPROVED),
-            &format!(r#"{{"state":"final","phase":"{phase}","outcome":"{outcome}","attempt_id":"{A}","reason":{reason}}}"#),
+            &format!(
+                r#"{{"state":"final","phase":"{phase}","outcome":"{outcome}","attempt_id":"{A}","reason":{reason},"detail":null,"serving":{}}}"#,
+                if exit == 0 { "null" } else { r#""unknown""# },
+            ),
             exit,
         )
         .await;
@@ -188,4 +197,64 @@ async fn staged_results_full_output_pipe_returns_unknown_without_a_partial_line(
     let mut observed = Vec::new();
     reader.read_to_end(&mut observed).unwrap();
     assert_eq!(observed, vec![b'x'; filled]);
+}
+
+#[tokio::test]
+async fn a_busy_refusal_names_its_cause_before_and_after_approval() {
+    assert_output(
+        Final::prepare_failed(Failure::Refused {
+            code: "upgrade_busy".into(),
+            detail: Some("module_lifecycle".into()),
+        })
+        .with_serving(Serving::Original),
+        None,
+        r#"{"state":"final","phase":"prepare","outcome":"refused","attempt_id":null,"reason":"upgrade_busy","detail":"module_lifecycle","serving":"original"}"#,
+        3,
+    )
+    .await;
+    assert_output(
+        Signalled::after_approved_line(&approval())
+            .reconciled(Completion::Rejected {
+                code: "upgrade_busy".into(),
+                detail: Some("settings".into()),
+            })
+            .with_serving(Serving::Original),
+        Some(APPROVED),
+        &format!(r#"{{"state":"final","phase":"commit","outcome":"rejected","attempt_id":"{A}","reason":"upgrade_busy","detail":"settings","serving":"original"}}"#),
+        7,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_changed_connection_is_not_sent_only_while_the_original_program_serves() {
+    use Serving::*;
+    for (reason, may_have_changed) in [
+        (CONNECTION_LOST, true),
+        (CONNECTION_FILE_CHANGED, true),
+        ("staged_approval_expired", false),
+        ("staged_input_eof", false),
+    ] {
+        for (serving, name) in [
+            (Original, "original"),
+            (Candidate, "candidate"),
+            (Other, "other"),
+            (Unknown, "unknown"),
+        ] {
+            let (outcome, exit) = if may_have_changed && serving != Original {
+                ("unknown", 5)
+            } else {
+                ("not_sent", 6)
+            };
+            assert_output(
+                Signalled::after_approved_line(&approval())
+                    .not_sent(reason)
+                    .with_serving(serving),
+                Some(APPROVED),
+                &format!(r#"{{"state":"final","phase":"placement","outcome":"{outcome}","attempt_id":"{A}","reason":"{reason}","detail":null,"serving":"{name}"}}"#),
+                exit,
+            )
+            .await;
+        }
+    }
 }

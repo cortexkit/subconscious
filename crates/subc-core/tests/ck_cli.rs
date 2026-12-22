@@ -76,6 +76,7 @@ use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, V
 
 // Only the Unix owner-socket handshake below still uses the short read.
 #[cfg(unix)]
+#[cfg(target_os = "linux")]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 

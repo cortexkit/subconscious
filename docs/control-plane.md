@@ -2214,8 +2214,16 @@ the full validated record (including daemon ID and ordered endpoints), the
 service identity, and the original file. Keep authentication data private. Stop
 if this binding cannot be assured.
 
-**Approval and dispatch.** Use dedicated local Unix stdin/stdout pipes and read
-bounded JSON lines from stdout. On one authenticated connection ck checks both
+**Pipes.** ck's stdin and stdout must each be a pipe (a FIFO), and a dedicated
+one. A socket, a file or a terminal is refused before the service is contacted.
+Some runtimes, Node among them, give a child process sockets by default. With
+the wrong stdin, the parent reads the ordinary refusal line with the reason
+`staged_upgrade_requires_pipes` and sees exit 3. With the wrong stdout ck can't
+write that line, so the parent reads nothing and sees exit 5. ck prints the same
+refusal on stderr in both cases.
+
+**Approval and dispatch.** Read bounded JSON lines from stdout. On one
+authenticated connection ck checks both
 advertised operations, `daemon.prepare_upgrade` and `daemon.commit_upgrade`,
 then prepares with the candidate digest. Only a complete matching line
 `{"state":"approved","attempt_id":"A","executable_sha256":"D"}` permits
@@ -2226,43 +2234,107 @@ unexpectedly, do not place or commit. The parent alone places the candidate;
 after placement it sends the seven bytes `commit\n` once as the first stdin
 line. No shell, command, executable path, key, or token is accepted on stdin.
 
+The service refuses a prepare for everything it would refuse a commit for:
+another upgrade, a shutdown or planned restart, a settings change or open
+settings approval, a module that is starting, stopping or being replaced, and a
+module process it could not yet settle. It checks before asking anyone and again
+before issuing the approval, with the same code and `detail.reason` as a commit.
+Such a refusal changes nothing, so a later prepare can be tried once the cause
+is gone. Work that starts after the approval can still refuse the commit. The
+service checks its own startup path too: if the parent replaced the file and the
+commit was refused, the original file must be back before another prepare.
+
 The prepare request has a 300-second deadline including send. The separate
-grant lifetime starts at the winning decision, **not** at the approved line.
-Placement and dispatch have only the remaining time. Keep reading stdout;
-closing its reader, closing stdin before the full line, or losing the binding
-before dispatch can prevent the commit. Once a send may have begun, loss of a
+grant lifetime starts at the winning decision, **not** at the approved line. It
+lasts five minutes of elapsed time, including time the computer spends asleep;
+`expires_at_monotonic_ns` is on the clock that counts sleep (`CLOCK_BOOTTIME` on
+Linux, `CLOCK_MONOTONIC` on macOS).
+Placement and dispatch have only the remaining time. Keep reading stdout, and
+keep stdin open: if either pipe closes while the prompt is open, ck closes its
+connection and the service withdraws the prompt, so a later answer has no
+effect. Closing one later, or losing the binding, before dispatch can prevent
+the commit. Once a send may have begun, loss of a
 pipe or connection cannot cancel it. Describe, prepare and commit each use a
 fresh correlation on the issuing connection; see the
 [control channel reuse rule](wire-contract.md#1-envelope).
 
-**Reconciliation.** ck reads at most one commit receipt (120-second deadline),
+**Last check before the switch.** The service hashes the placed file again and
+checks that its startup path still names that file, then starts it. On macOS the
+start itself uses the path, so a program running as the same user that replaces
+the file in the instant between the check and the start could still have its
+file started. The one-call upgrade has the same tiny window. The new program
+measures its own digest before it takes over and starts cold if it isn't the
+verified one, and `server.describe` reports only the digest it measured.
+
+**Reconciliation.** ck reads at most one commit reply (120-second deadline),
 then polls read-only for up to 60 seconds when it needs completion evidence.
 It rereads only the original connection-file path and authenticates to its
 current first loopback endpoint. An `exec_started` receipt is not success.
 Success needs the exact approved attempt ID, original PID and startup path,
 the candidate digest in the live identity, the expected build if a matching
-receipt supplied one, and no blocked modules in the upgrade report. Modules
+receipt supplied one, and no blocked modules in the upgrade report. Every module
+the receipt named as carried or restarting must be in that report as resumed or
+restarted; a carried one may have been restarted instead. Modules
 that the report says resumed or restarted must also be running and live in
-`supervisor.list`. A cold failure
+`supervisor.list`. A missing module, like any incomplete evidence, is polled for
+until the deadline and then reported as unknown. A blocked module may still
+recover, so it too is reported only at the deadline. A cold failure
 needs a different PID, startup at or after the commit call, and a matching
 failed `daemon_restarted_cold` attempt. An unrelated report, even a newer
 success, is not evidence for the approved attempt.
 
-Expect exactly one terminal stdout line:
-`{"state":"final","phase":"…","outcome":"…","attempt_id":…, "reason":…}`.
-The ID is null before approval and is otherwise the exact approved ID. The
-reason is a nonempty diagnostic on failure and null on success.
+A commit error is final only when the service is certain to send it before any
+hand-over: `upgrade_not_prepared`, `upgrade_in_place_unsupported`,
+`upgrade_executable_mismatch`, `upgrade_signature_mismatch`,
+`upgrade_target_incompatible`, `config_gated`, `unsupported_control_frame`, and
+`upgrade_busy` with `detail.reason` `settings`, `module_lifecycle`,
+`retained_children` or `correlation`. `upgrade_failed` reports a hand-over that
+failed. Any other error, including `upgrade_busy` with `upgrade` or `shutdown`
+and codes ck doesn't know, is polled for instead.
 
-| Phase / outcome | Exit | Meaning |
-| --- | ---: | --- |
-| `prepare / refused` | 3 | Known preflight or explicit prepare refusal; no placement. |
-| `prepare / unknown` | 5 | No usable approval; no placement. |
-| `placement / not_sent` | 6 | Approved but no commit sent; files may have changed. |
-| `commit / rejected` | 7 | Matching explicit refusal; placement may have occurred. |
-| `handover / failed` | 4 | Matching handover failure, including attributed cold startup. |
-| `health / failed` | 4 | Matching upgraded attempt with confirmed blocked cohort. |
-| `commit / unknown` | 5 | Dispatch possible; no conclusive matching evidence. |
-| `health / upgraded` | 0 | All completion checks passed. |
+Expect exactly one terminal stdout line:
+`{"state":"final","phase":"…","outcome":"…","attempt_id":…,"reason":…,"detail":…,"serving":…}`.
+The ID is null before approval and is otherwise the exact approved ID. The
+reason is a nonempty diagnostic on failure and null on success. `detail` is the
+service's `detail.reason` for a refusal that had one, for example `settings`
+for `upgrade_busy`, and otherwise null.
+
+`serving` says what runs at the end. It is null on success. On every other line
+it comes from one last read-only `server.describe` on a fresh connection, judged
+by PID and executable digest together:
+
+| `serving` | Meaning |
+| --- | --- |
+| `original` | The same process as before, running the same program. |
+| `candidate` | The program that was to be installed, in the same or a new process. |
+| `other` | Anything else, including a new process running the original program. |
+| `unknown` | No service answered with its own digest within about 10 seconds, or ck stopped before it had identified the service. |
+
+**What the parent may do.** It may put the old files back only when `serving` is
+`original`. It never restarts or starts a service on its own because of an exit
+code. For any other value, stop and leave the installation to a person.
+
+| Phase / outcome | Exit | Usual `serving` | Meaning |
+| --- | ---: | --- | --- |
+| `prepare / refused` | 3 | `original` | Known preflight or explicit prepare refusal; no placement. |
+| `prepare / unknown` | 5 | `original` | No usable approval; no placement. |
+| `placement / not_sent` | 6 | `original` | Approved but no commit sent; files may have changed. |
+| `placement / unknown` | 5 | not `original` | No commit sent, but the connection was lost or its file changed after approval, and the original program isn't known to be running. The service may have been restarted into the placed file. |
+| `commit / rejected` | 7 | `original` | Refused before any hand-over; placement may have occurred. |
+| `handover / failed` | 4 | `original` | The old program couldn't hand over and kept running. |
+| `handover / failed`, reason `daemon_restarted_cold` | 4 | `candidate` | The hand-over failed after the switch, and the service then started from its startup path. The new program runs, but it didn't take over the running modules. |
+| `health / failed` | 4 | `candidate` | The new program runs, but at least one module is still blocked. |
+| `commit / unknown` | 5 | any | Dispatch possible; no conclusive matching evidence. |
+| `health / upgraded` | 0 | null | The new program serves and all its modules run. |
+
+The third column is what to expect, not a guarantee: decide by the value on the
+line. A connection that was lost after approval is `not_sent` with exit 6 only
+when the last look finds the original program still running.
+
+Exit 0 means that the new program serves and that every module it took over or
+restarted is running and registered. It doesn't mean that all modules are
+healthy: a running module can still report failing health. Check module health
+separately if the installation requires it.
 
 If the terminal line cannot be delivered, ck exits 5. Missing, truncated,
 inconsistent or unexpected output or exit means stop for reconciliation. No

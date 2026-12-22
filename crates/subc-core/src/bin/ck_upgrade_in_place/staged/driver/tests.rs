@@ -29,7 +29,15 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 
-impl Fixture {
+/// A connection file with a listener behind it, before anything connects.
+struct Unanswered {
+    listener: TcpListener,
+    record: ConnectionInfo,
+    path: PathBuf,
+    root: tempfile::TempDir,
+}
+
+impl Unanswered {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -53,43 +61,66 @@ impl Fixture {
             daemon_ver: "fixture".into(),
         };
         write_atomic(&path, &record).unwrap();
-        let executable = root.path().join("private-daemon");
-        std::fs::write(&executable, b"original fixture").unwrap();
+        std::fs::write(root.path().join("private-daemon"), b"original fixture").unwrap();
+        Self {
+            listener,
+            record,
+            path,
+            root,
+        }
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            path: self.path.clone(),
+            request: DaemonPrepareUpgradeRequest::new(D).unwrap(),
+        }
+    }
+
+    /// Accept one connection and answer everything up to the approval.
+    async fn peer_waiting_for_a_decision(&self) -> TcpStream {
+        let record = &self.record;
+        let (mut peer, _) = self.listener.accept().await.unwrap();
+        authenticate_server(
+            &mut peer,
+            &record.key,
+            &record.daemon_id,
+            &record.daemon_ver,
+            BUDGET,
+        )
+        .await
+        .unwrap();
+        expect_request(&mut peer, 1, json!({"op":"server.describe"})).await;
+        reply(&mut peer, 1, FrameType::Response, json!({
+            "op":"server.describe", "subc_ops":["daemon.prepare_upgrade","daemon.commit_upgrade"],
+            "counters": {"daemon_identity": {"pid":record.pid,
+                "executable":self.root.path().join("private-daemon"),
+                "executable_sha256":"a".repeat(64), "core_version":"1.0.0", "build_git_sha":null}}
+        })).await;
+        expect_request(
+            &mut peer,
+            2,
+            json!({"op":"daemon.prepare_upgrade","executable_sha256":D}),
+        )
+        .await;
+        peer
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let service = Unanswered::new().await;
         let serve = async {
-            let (mut peer, _) = listener.accept().await.unwrap();
-            authenticate_server(
-                &mut peer,
-                &record.key,
-                &record.daemon_id,
-                &record.daemon_ver,
-                BUDGET,
-            )
-            .await
-            .unwrap();
-            expect_request(&mut peer, 1, json!({"op":"server.describe"})).await;
-            reply(&mut peer, 1, FrameType::Response, json!({
-                "op":"server.describe", "subc_ops":["daemon.prepare_upgrade","daemon.commit_upgrade"],
-                "counters": {"daemon_identity": {"pid":record.pid, "executable":executable,
-                    "executable_sha256":"a".repeat(64), "core_version":"1.0.0", "build_git_sha":null}}
-            })).await;
-            expect_request(
-                &mut peer,
-                2,
-                json!({"op":"daemon.prepare_upgrade","executable_sha256":D}),
-            )
-            .await;
-            let approval =
-                DaemonPrepareUpgradeReply::new(A, D, monotonic_ns().unwrap() + 300_000_000_000)
-                    .unwrap();
+            let mut peer = service.peer_waiting_for_a_decision().await;
+            let expires = prepare::approval_clock().unwrap() + 300_000_000_000;
+            let approval = DaemonPrepareUpgradeReply::new(A, D, expires).unwrap();
             reply(&mut peer, 2, FrameType::Response, json!(approval)).await;
             peer
         };
+        let mut installation = None;
         let (prepared, peer) = time::timeout(BUDGET, async {
             tokio::join!(
-                prepare::prepare(Options {
-                    path: path.clone(),
-                    request: DaemonPrepareUpgradeRequest::new(D).unwrap(),
-                }),
+                prepare::prepare(service.options(), &mut installation, std::future::pending()),
                 serve
             )
         })
@@ -98,9 +129,9 @@ impl Fixture {
         Self {
             prepared: prepared.unwrap(),
             peer,
-            record,
-            path,
-            _root: root,
+            record: service.record,
+            path: service.path,
+            _root: service.root,
         }
     }
 }
@@ -199,6 +230,7 @@ fn assert_final(final_line: &Final, phase: &str, outcome: &str, id: Option<&str>
         serde_json::to_value(final_line).unwrap(),
         json!({
             "state":"final", "phase":phase, "outcome":outcome, "attempt_id":id, "reason":reason,
+            "detail":null, "serving":"unknown",
         })
     );
 }
@@ -349,7 +381,7 @@ async fn staged_pipe_checks_full_record_after_each_writability_or_input_wait() {
             time::timeout(BUDGET, task).await.unwrap()
         };
         let (phase, outcome, id) = if after_signal {
-            ("placement", "not_sent", Some(A))
+            ("placement", "unknown", Some(A))
         } else {
             ("prepare", "unknown", None)
         };
@@ -444,9 +476,23 @@ async fn staged_pipe_loss_of_issuing_socket_prevents_dispatch() {
         parent_in,
     } = Pipes::new();
     let now = clock(&prepared);
+    // A second handle on ck's socket shows when the loss has reached it. On a
+    // busy machine that can be after `drop` returns, and a commit sent before
+    // then is correctly treated as possibly delivered.
+    let issuing = rustix::io::dup(&prepared.client.stream).unwrap();
     let parent = async {
         read_approval(&parent_out).await;
         drop(peer);
+        time::timeout(BUDGET, async {
+            while poll_events(PollFd::new(&issuing, PollFlags::IN))
+                .unwrap()
+                .is_empty()
+            {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
         rustix::io::write(&parent_in, COMMIT_LINE).unwrap();
     };
     let (result, ()) = tokio::join!(
@@ -456,7 +502,7 @@ async fn staged_pipe_loss_of_issuing_socket_prevents_dispatch() {
     assert_final(
         &result.unwrap(),
         "placement",
-        "not_sent",
+        "unknown",
         Some(A),
         "staged_connection_lost",
     );
@@ -511,4 +557,66 @@ async fn staged_pipe_output_loss_after_commit_still_reconciles_matching_reply() 
             .await,
         5
     );
+}
+
+#[tokio::test]
+async fn a_parent_that_goes_away_withdraws_the_open_prompt() {
+    for (close_input, reason) in [
+        (true, "staged_input_eof"),
+        (false, "staged_output_unavailable"),
+    ] {
+        let service = Unanswered::new().await;
+        let Pipes {
+            input,
+            output,
+            parent_out,
+            parent_in,
+        } = Pipes::new();
+        let mut installation = None;
+        let prepare = prepare::prepare(
+            service.options(),
+            &mut installation,
+            parent_gone(&input, &output),
+        );
+        let service = async {
+            let mut peer = service.peer_waiting_for_a_decision().await;
+            // Bytes that arrive early are not a parent that went away.
+            rustix::io::write(&parent_in, b"com").unwrap();
+            assert!(
+                time::timeout(WATCH_INTERVAL * 4, read_frame(&mut peer))
+                    .await
+                    .is_err(),
+                "the prompt was withdrawn while the parent was still there"
+            );
+            // Close one end only: either alone must be noticed.
+            let _still_open: Box<dyn Send> = if close_input {
+                drop(parent_in);
+                Box::new(parent_out)
+            } else {
+                drop(parent_out);
+                Box::new(parent_in)
+            };
+            // The service withdraws its prompt when this connection closes.
+            assert_no_commit(&mut peer).await;
+        };
+        let (result, ()) = time::timeout(BUDGET, async { tokio::join!(prepare, service) })
+            .await
+            .unwrap();
+        assert_eq!(result.err(), Some(Failure::Unknown(reason)));
+        assert!(installation.is_some());
+    }
+}
+
+/// The clock jumps while tokio's timers stand still, as they do on Linux when
+/// the computer sleeps.
+#[test]
+fn time_asleep_counts_against_the_approval() {
+    let now = Cell::new(1_000);
+    let clock = || Ok(now.get());
+    let deadline = Deadline::new(1_000 + 300_000_000_000, &clock).unwrap();
+    now.set(1_000 + 299_999_999_999);
+    assert!(deadline.check().is_ok());
+    now.set(1_000 + 300_000_000_000);
+    assert!(Instant::now() < deadline.until, "no timer has run out");
+    assert_eq!(deadline.check(), Err(EXPIRED));
 }

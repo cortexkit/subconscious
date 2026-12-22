@@ -295,15 +295,24 @@ pub struct Terminal {
     pub attempt_id: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub reason: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub detail: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub serving: Option<String>,
 }
 
 impl Terminal {
+    /// The contract's only permission to put the old files back.
+    pub fn allows_undo(&self) -> bool {
+        self.serving.as_deref() == Some("original")
+    }
+
     pub fn checked(line: &[u8], status: Option<i32>, approved_id: Option<&str>) -> Result<Self> {
         require(line.ends_with(b"\n"), "truncated terminal output")?;
         let result: Self = serde_json::from_slice(line)?;
         let expected = match (result.phase.as_str(), result.outcome.as_str()) {
             ("prepare", "refused") => 3,
-            ("prepare" | "commit", "unknown") => 5,
+            ("prepare" | "placement" | "commit", "unknown") => 5,
             ("placement", "not_sent") => 6,
             ("commit", "rejected") => 7,
             ("handover" | "health", "failed") => 4,
@@ -316,12 +325,16 @@ impl Terminal {
                 && (result.phase == "prepare") == approved_id.is_none()
                 && status == Some(expected)
                 && if expected == 0 {
-                    result.reason.is_none()
+                    result.reason.is_none() && result.detail.is_none() && result.serving.is_none()
                 } else {
                     result
                         .reason
                         .as_ref()
                         .is_some_and(|reason| !reason.trim().is_empty())
+                        && matches!(
+                            result.serving.as_deref(),
+                            Some("original" | "candidate" | "other" | "unknown")
+                        )
                 },
             "inconsistent staged output and exit",
         )?;
@@ -414,8 +427,16 @@ impl Ck {
     }
 
     pub async fn terminal(mut self) -> Result<Terminal> {
-        // Abandon an unspent approval without putting a commit on stdin.
-        self.input = None;
+        // Abandon an unspent approval without putting a commit on stdin. Before
+        // an approval, closing stdin would withdraw the prompt instead.
+        if self.approval.is_some() {
+            self.input = None;
+        }
+        self.unprompted_terminal().await
+    }
+
+    /// The final line of a ck that stops by itself. Stdin stays open.
+    pub async fn unprompted_terminal(mut self) -> Result<Terminal> {
         let line = self.line().await?;
         require(
             self.output.fill_buf().await?.is_empty(),

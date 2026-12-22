@@ -1,9 +1,15 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+};
 
 use serde_json::Value;
 use subc_control::{
-    upgrade_in_place::UPGRADE_FAILED, ClientControlRequest, DaemonUpgradeExpectedBuild,
-    DaemonUpgradeReceipt,
+    upgrade_in_place::{
+        UPGRADE_BUSY, UPGRADE_EXECUTABLE_MISMATCH, UPGRADE_FAILED, UPGRADE_IN_PLACE_UNSUPPORTED,
+        UPGRADE_NOT_PREPARED, UPGRADE_SIGNATURE_MISMATCH, UPGRADE_TARGET_INCOMPATIBLE,
+    },
+    ClientControlRequest, DaemonUpgradeExpectedBuild, DaemonUpgradeReceipt,
 };
 use subc_protocol::{ErrorBody, Frame, FrameType};
 use tokio::{
@@ -16,22 +22,33 @@ use super::super::{
     cohort_live, read, unix_ms, ModuleDisposition, POLL_INTERVAL, POLL_WAIT, REPLY_WAIT,
 };
 use super::prepare::{
-    bounded_code, read_correlated, round_trip, PinnedClient, Prepared, StartupIdentity,
+    bounded_code, detail_reason, read_correlated, round_trip, PinnedClient, Prepared,
+    StartupIdentity,
 };
 
 mod strict_json;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super::super) enum Completion {
-    Rejected(String),
+    Rejected {
+        code: String,
+        detail: Option<String>,
+    },
     HandoverFailed(String),
     HealthFailed(&'static str),
     Unknown(&'static str),
     Upgraded,
 }
 
+/// What a matching receipt promised: the build to expect, and every module the
+/// service was keeping or restarting when it handed over.
+struct Promise {
+    build: DaemonUpgradeExpectedBuild,
+    cohort: BTreeSet<String>,
+}
+
 enum ReplyEvidence {
-    Receipt(DaemonUpgradeExpectedBuild),
+    Receipt(Promise),
     Final(Completion),
 }
 
@@ -40,7 +57,7 @@ struct Commit<'a> {
     digest: &'a str,
     original: &'a StartupIdentity,
     called_at_ms: u64,
-    expected: Option<DaemonUpgradeExpectedBuild>,
+    promise: Option<Promise>,
 }
 
 /// Reconcile once the commit write may have begun, even when it returned an error.
@@ -52,9 +69,9 @@ pub(in super::super::super) async fn after_dispatch(
 ) -> Completion {
     let attempt_id = prepared.approval.attempt_id();
     let reply = receive_reply(&mut prepared.client.stream, commit_corr, attempt_id).await;
-    let expected = match reply {
+    let promise = match reply {
         Some(ReplyEvidence::Final(completion)) => return completion,
-        Some(ReplyEvidence::Receipt(build)) => Some(build),
+        Some(ReplyEvidence::Receipt(promise)) => Some(promise),
         None => None,
     };
     let path = prepared.client.path().to_owned();
@@ -64,7 +81,7 @@ pub(in super::super::super) async fn after_dispatch(
         digest: prepared.approval.executable_sha256(),
         original: &prepared.identity,
         called_at_ms,
-        expected,
+        promise,
     };
     poll_until(&path, &commit).await
 }
@@ -99,7 +116,14 @@ fn reply_evidence(frame: &Frame, attempt_id: &str) -> Option<ReplyEvidence> {
             {
                 return None;
             }
-            Some(ReplyEvidence::Receipt(receipt.expected))
+            Some(ReplyEvidence::Receipt(Promise {
+                build: receipt.expected,
+                cohort: receipt
+                    .carried
+                    .into_iter()
+                    .chain(receipt.restarting)
+                    .collect(),
+            }))
         }
         FrameType::Error => {
             let body = strict_json::decode(&frame.body)?;
@@ -110,14 +134,41 @@ fn reply_evidence(frame: &Frame, attempt_id: &str) -> Option<ReplyEvidence> {
             if !bounded_code(&error.code) {
                 return None;
             }
+            let detail = detail_reason(&error);
             let completion = if error.code == UPGRADE_FAILED {
                 Completion::HandoverFailed(reason(&body["detail"]["stage"], UPGRADE_FAILED))
+            } else if refused_before_handover(&error.code, detail.as_deref()) {
+                Completion::Rejected {
+                    code: error.code,
+                    detail,
+                }
             } else {
-                Completion::Rejected(error.code)
+                return None;
             };
             Some(ReplyEvidence::Final(completion))
         }
         _ => None,
+    }
+}
+
+/// Whether the service sends this error only before a hand-over can begin, so
+/// that nothing more can happen to the attempt. Everything else must be polled
+/// for: another upgrade or a shutdown is already replacing or ending the
+/// service, and an error `ck` doesn't know may describe a hand-over that began.
+fn refused_before_handover(code: &str, detail: Option<&str>) -> bool {
+    match code {
+        UPGRADE_BUSY => matches!(
+            detail,
+            Some("settings" | "module_lifecycle" | "retained_children" | "correlation")
+        ),
+        UPGRADE_NOT_PREPARED
+        | UPGRADE_IN_PLACE_UNSUPPORTED
+        | UPGRADE_EXECUTABLE_MISMATCH
+        | UPGRADE_SIGNATURE_MISMATCH
+        | UPGRADE_TARGET_INCOMPATIBLE
+        | "unsupported_control_frame"
+        | "config_gated" => true,
+        _ => false,
     }
 }
 
@@ -131,16 +182,29 @@ fn reason(stage: &Value, fallback: &str) -> String {
 
 enum PollEvidence {
     Final(Completion),
+    /// The new program runs, but it holds at least one module back. A held
+    /// module can still recover, so this isn't final before the deadline.
+    Blocked,
     CheckRoster(Vec<ModuleDisposition>),
+}
+
+enum Poll {
+    Final(Completion),
+    Blocked,
+    Pending,
 }
 
 async fn poll_until(path: &Path, commit: &Commit<'_>) -> Completion {
     let deadline = crate::ck_upgrade_in_place::staged_clock::deadline(POLL_WAIT);
+    // What the last finished poll saw.
+    let mut blocked = false;
     let result = time::timeout_at(deadline, async {
         while Instant::now() < deadline {
-            if let Some(completion) = poll_once(path, commit).await {
-                return Some(completion);
-            }
+            blocked = match poll_once(path, commit).await.unwrap_or(Poll::Pending) {
+                Poll::Final(completion) => return Some(completion),
+                Poll::Blocked => true,
+                Poll::Pending => false,
+            };
             time::sleep(POLL_INTERVAL).await;
         }
         None
@@ -151,24 +215,32 @@ async fn poll_until(path: &Path, commit: &Commit<'_>) -> Completion {
             return completion;
         }
     }
-    Completion::Unknown("upgrade_completion_unconfirmed")
+    if blocked {
+        Completion::HealthFailed("blocked")
+    } else {
+        Completion::Unknown("upgrade_completion_unconfirmed")
+    }
 }
 
-async fn poll_once(path: &Path, commit: &Commit<'_>) -> Option<Completion> {
+async fn poll_once(path: &Path, commit: &Commit<'_>) -> Option<Poll> {
     // Exec can replace both the address and authentication data. Only the path
     // remains pinned; connect reads that file anew and tries its first endpoint.
     let mut client = PinnedClient::connect(path.to_owned()).await.ok()?;
     let described = observation(&mut client, ClientControlRequest::ServerDescribe {}).await?;
     match describe_evidence(&described, commit, unix_ms())? {
-        PollEvidence::Final(completion) => Some(completion),
+        PollEvidence::Final(completion) => Some(Poll::Final(completion)),
+        PollEvidence::Blocked => Some(Poll::Blocked),
         PollEvidence::CheckRoster(cohort) => {
             let roster = observation(&mut client, ClientControlRequest::SupervisorList {}).await?;
-            roster_live(&cohort, &roster).then_some(Completion::Upgraded)
+            roster_live(&cohort, &roster).then_some(Poll::Final(Completion::Upgraded))
         }
     }
 }
 
-async fn observation(client: &mut PinnedClient, request: ClientControlRequest) -> Option<Value> {
+pub(super) async fn observation(
+    client: &mut PinnedClient,
+    request: ClientControlRequest,
+) -> Option<Value> {
     let frame = client.request_frame(&request).ok()?;
     let reply = round_trip(&mut client.stream, &frame, CONTROL_RESPONSE_TIMEOUT)
         .await
@@ -231,22 +303,42 @@ fn describe_evidence(described: &Value, commit: &Commit<'_>, now_ms: u64) -> Opt
         _ => return None,
     }
 
+    // Establish which program answers before believing what it says about its
+    // modules: until then the report could belong to another program.
+    let identity: StartupIdentity = read(&counters["daemon_identity"])?;
+    let same_image = identity.pid == commit.original.pid
+        && identity.executable == commit.original.executable
+        && identity.executable_sha256 == commit.digest;
+    let expected_build = commit.promise.as_ref().is_none_or(|Promise { build, .. }| {
+        identity.core_version == build.core_version && identity.build_git_sha == build.build_git_sha
+    });
+    if !same_image || !expected_build {
+        return None;
+    }
+
     let modules: Vec<ModuleDisposition> = read(&attempt["modules"])?;
     let mut ids = HashSet::new();
     if !modules.iter().all(|module| ids.insert(&module.id)) {
         return None;
     }
     if modules.iter().any(|module| module.disposition == "blocked") {
-        return Some(PollEvidence::Final(Completion::HealthFailed("blocked")));
+        return Some(PollEvidence::Blocked);
     }
-    let identity: StartupIdentity = read(&counters["daemon_identity"])?;
-    let same_image = identity.pid == commit.original.pid
-        && identity.executable == commit.original.executable
-        && identity.executable_sha256 == commit.digest;
-    let expected_build = commit.expected.as_ref().is_none_or(|build| {
-        identity.core_version == build.core_version && identity.build_git_sha == build.build_git_sha
-    });
-    (same_image && expected_build).then_some(PollEvidence::CheckRoster(modules))
+    // A module the service was still running at the hand-over must come out of
+    // it running too. Kept modules may have been restarted instead. The roster
+    // check that follows covers only modules in this report, so one missing
+    // here would otherwise be forgotten.
+    let accounted_for = commit
+        .promise
+        .as_ref()
+        .is_none_or(|Promise { cohort, .. }| {
+            cohort.iter().all(|id| {
+                modules.iter().any(|module| {
+                    module.id == *id && matches!(&*module.disposition, "resumed" | "restarted")
+                })
+            })
+        });
+    accounted_for.then_some(PollEvidence::CheckRoster(modules))
 }
 
 #[cfg(test)]

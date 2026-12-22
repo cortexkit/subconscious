@@ -3,6 +3,7 @@
 ## 0.25.9
 
 - Add a private staged form of the in-place service upgrade for macOS and Linux, driven by a parent program over stdin and stdout. It asks for approval before any file is replaced, sends at most one commit, and reports an unclear outcome as unknown instead of as a failure. `ck daemon upgrade --in-place` is unchanged.
+- Every final line of the staged form that isn't a success says which program is running (`serving`), and a refusal carries the service's own reason (`detail`). The parent may put the old files back only when `serving` is `original`. If the parent goes away while the prompt is open, the prompt is withdrawn.
 - Add `ck config fleet [<module>]` to show settings for all computers, the values and sources this computer uses, and the states of records stored here. This command makes no changes.
 - `ck setup` and `ck upgrade` keep the open-source license notices shipped with each program. Undoing an upgrade restores the notices for the version you return to.
 - `ck upgrade --undo` says in plain words what is lost before you confirm, and that sign-ins renewed since the upgrade may need to be done again when it puts an older Credential Vault back.

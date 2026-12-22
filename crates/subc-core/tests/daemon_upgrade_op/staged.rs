@@ -1,5 +1,5 @@
 use super::{common, wait_for_daemon, Daemon, ShortRoot, UPGRADE_WAIT, WAIT};
-use crate::staged_parent::{describe, isolated_command, Image, Installation, Terminal};
+use crate::staged_parent::{describe, isolated_command, Ck, Image, Installation, Pinned, Terminal};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Stdio, time::Duration};
 use subc_transport::read_for_client;
@@ -8,7 +8,42 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-fn daemon_command(daemon: &Daemon) -> Command {
+/// Start `ck` and wait until the service asks for approval. A service that has
+/// just started refuses for a moment while it delivers its modules' settings.
+/// That refusal changes nothing, so it is safe to start again.
+pub(super) async fn wait_for_prompt(
+    pinned: &Pinned<'_>,
+    candidate: &Image,
+    command: impl Fn() -> Command,
+    events: &Path,
+) -> std::io::Result<Ck> {
+    let shown = || {
+        fs::read_to_string(events)
+            .unwrap_or_default()
+            .matches("prompt_shown")
+            .count()
+    };
+    let before = shown();
+    timeout(UPGRADE_WAIT, async {
+        loop {
+            let mut ck = pinned.start(command(), candidate).await?;
+            while ck.waiting().await.is_ok() {
+                if shown() > before {
+                    return Ok(ck);
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            let terminal = ck.terminal().await?;
+            if terminal.detail.as_deref() != Some("settings") {
+                return Err(std::io::Error::other(format!("no prompt: {terminal:?}")));
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?
+}
+
+pub(super) fn daemon_command(daemon: &Daemon) -> Command {
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -125,25 +160,21 @@ async fn exercise(case: Case) {
     .unwrap_or_else(|_| panic!("could not bind daemon: {}", daemon.timeout_diagnostics()));
     assert_ne!(pinned.original.digest, candidate.digest);
     let root = tempfile::tempdir_in(daemon.root.path()).unwrap();
-    let mut command = if case == Case::Timeout {
-        isolated_command(
-            &cortexkit_test_support::ckdev_binary(env!("CARGO_BIN_EXE_ck-under-test")),
-            root.path(),
-        )
-    } else {
-        isolated_command(&common::ckdev_ck(), root.path())
-    };
-    if case == Case::Timeout {
-        command.env("CK_FIXTURE_STAGED_PREPARE_WAIT_MS", "6000");
-    }
-    let mut ck = pinned.start(command, &candidate).await.unwrap();
-    timeout(UPGRADE_WAIT, async {
-        while !fs::read_to_string(&events).is_ok_and(|text| text.contains("prompt_shown")) {
-            sleep(Duration::from_millis(10)).await;
+    let command = || {
+        if case == Case::Timeout {
+            let mut command = isolated_command(
+                &cortexkit_test_support::ckdev_binary(env!("CARGO_BIN_EXE_ck-under-test")),
+                root.path(),
+            );
+            command.env("CK_FIXTURE_STAGED_PREPARE_WAIT_MS", "6000");
+            command
+        } else {
+            isolated_command(&common::ckdev_ck(), root.path())
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no staged prompt: {}", daemon.timeout_diagnostics()));
+    };
+    let mut ck = wait_for_prompt(&pinned, &candidate, command, &events)
+        .await
+        .unwrap_or_else(|error| panic!("{error}: {}", daemon.timeout_diagnostics()));
     ck.waiting().await.unwrap();
     assert_eq!(Image::at(&install.path).unwrap(), pinned.original);
     assert_eq!(
@@ -165,6 +196,7 @@ async fn exercise(case: Case) {
         };
         assert_eq!(terminal.outcome, outcome);
         assert_eq!(terminal.reason.as_deref(), Some(reason));
+        assert!(terminal.allows_undo(), "{terminal:?}");
         assert_eq!(Image::at(&install.path).unwrap(), pinned.original);
         assert_eq!(Image::at(&staged).unwrap(), candidate);
         assert_eq!(daemon.process.id(), Some(pid));
@@ -225,6 +257,9 @@ async fn exercise(case: Case) {
         assert_ne!(current.pid, pid);
         assert_eq!((&*result.phase, &*result.outcome), ("handover", "failed"));
         assert_eq!(result.reason.as_deref(), Some("daemon_restarted_cold"));
+        // The service manager started the file that was placed.
+        assert_eq!(result.serving.as_deref(), Some("candidate"));
+        assert!(!result.allows_undo());
         assert_eq!(report["outcome"], "failed");
         // The cold daemon kept the original process running rather than terminating it.
         // After its resume is refused the module can exit on its own.

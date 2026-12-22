@@ -334,3 +334,109 @@ async fn flushed_grant_expires_without_a_followup_request() {
     rig.wire.assert_spent(3, reply.attempt_id(), D).await;
     rig.wire.close().await;
 }
+
+/// The clock jumps while tokio's timers stand still, as they do on Linux when
+/// the computer sleeps.
+#[tokio::test]
+async fn time_asleep_counts_against_the_approval() {
+    for (asleep, live) in [(299_999_999_999, true), (300_000_000_000, false)] {
+        let mut rig = Rig::new(control());
+        let owner = rig.prepare(1).await;
+        let (now, clock) = test_clock();
+        owner
+            .commands
+            .send(Action::Approve(clock, 300_000_000_100))
+            .unwrap();
+        let on_wire = rig.wire.recv(1, FrameType::Response).await;
+        let reply: DaemonPrepareUpgradeReply = serde_json::from_slice(&on_wire.body).unwrap();
+        now.fetch_add(asleep, Ordering::SeqCst);
+        if live {
+            // The approval is found, and only then refused for the missing runtime.
+            rig.wire.send(commit_for(2, reply.attempt_id())).await;
+            rig.wire.code(2, UPGRADE_IN_PLACE_UNSUPPORTED).await;
+        } else {
+            rig.wire.assert_spent(2, reply.attempt_id(), D).await;
+        }
+        rig.wire.close().await;
+    }
+}
+
+#[test]
+fn approvals_use_the_clock_that_keeps_counting_during_sleep() {
+    let nanos = || u64::try_from(subc_uptime::suspend_inclusive_now().as_nanos()).unwrap();
+    let before = nanos();
+    let read = Clock::default().now().unwrap();
+    assert!((before..=nanos()).contains(&read));
+}
+
+/// Takes the first write and then never finishes a flush.
+struct StalledFlush {
+    entered: Option<oneshot::Sender<()>>,
+    written: Arc<AtomicU64>,
+}
+
+impl AsyncWrite for StalledFlush {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.written.fetch_add(bytes.len() as u64, Ordering::SeqCst);
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(entered) = self.entered.take() {
+            entered.send(()).unwrap();
+        }
+        Poll::Pending
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_earlier_flush_ends_the_stream_at_the_approval_deadline() {
+    let (tx, rx) = mpsc::channel(3);
+    let sink = FrameSink::new(tx);
+    let owner = sink.control_ownership();
+    let task = owner.start_prepare(1).unwrap();
+    let earlier = frame(FrameType::Pong, 2, Vec::new());
+    let earlier_bytes = (subc_protocol::HEADER_LEN + earlier.body.len()) as u64;
+    // Queue both before the writer runs, so the earlier reply is still
+    // buffered when the approval's turn comes.
+    sink.send(earlier).await.unwrap();
+    let (_, flush) = start_flush(sink.clone(), &task, 1_000_000_100, test_clock().1);
+    tokio::task::yield_now().await;
+    let (entered, stalled) = oneshot::channel();
+    let written = Arc::new(AtomicU64::new(0));
+    let started = tokio::time::Instant::now();
+    let writer = tokio::spawn(drain_writer(
+        StalledFlush {
+            entered: Some(entered),
+            written: written.clone(),
+        },
+        rx,
+    ));
+    timeout(Duration::from_millis(500), stalled)
+        .await
+        .expect("the earlier reply must be flushed first")
+        .unwrap();
+    timeout(WAIT, owner.approval_write_failed()).await.unwrap();
+    let error = timeout(WAIT, writer).await.unwrap().unwrap().unwrap_err();
+    assert!(
+        format!("{error:?}").contains("staged approval write expired"),
+        "{error:?}"
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(
+        written.load(Ordering::SeqCst),
+        earlier_bytes,
+        "approval bytes were written after the stall"
+    );
+    assert!(flush.await.unwrap().is_err());
+    assert!(owner.take_commit(3).approved.is_none());
+    assert!(owner.start_prepare(4).is_err(), "the stream has ended");
+}

@@ -31,15 +31,24 @@ mod ck_upgrade_in_place {
 
         pub(crate) fn deadline(wait: Duration) -> Instant {
             // Change only the RPC budget, not the clock that measures grant expiry.
+            let override_ms = |variable: &str| {
+                std::env::var(variable)
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(Duration::from_millis)
+            };
+            // The last look at what is running may also take longer than
+            // shipped: a debug daemon on a busy runner starts slowly.
+            if wait.as_secs() == 10 {
+                let wait = override_ms("CK_FIXTURE_STAGED_SERVING_WAIT_MS").unwrap_or(wait);
+                return crate::ck::ck_upgrade_in_place::staged_clock::deadline(wait);
+            }
             let variable = match wait.as_secs() {
                 300 => "CK_FIXTURE_STAGED_PREPARE_WAIT_MS",
                 60 => "CK_FIXTURE_STAGED_POLL_WAIT_MS",
                 _ => return crate::ck::ck_upgrade_in_place::staged_clock::deadline(wait),
             };
-            let wait = std::env::var(variable)
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .map_or(wait, |ms| wait.min(Duration::from_millis(ms)));
+            let wait = override_ms(variable).map_or(wait, |shorter| wait.min(shorter));
             crate::ck::ck_upgrade_in_place::staged_clock::deadline(wait)
         }
     }

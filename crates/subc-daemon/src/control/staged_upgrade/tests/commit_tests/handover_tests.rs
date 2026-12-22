@@ -42,7 +42,7 @@ impl OperatorProvider for Presence {
 
 struct Service {
     root: ScratchDir,
-    _supervisor: Supervisor,
+    supervisor: Option<Supervisor>,
     runtime: Arc<Runtime>,
     handler: Arc<ControlHandler>,
     presence: Arc<Presence>,
@@ -100,7 +100,7 @@ impl Service {
         let (_, client, reader) = config_test_connection_loop(router);
         Self {
             root,
-            _supervisor: supervisor,
+            supervisor: Some(supervisor),
             runtime,
             handler,
             presence,
@@ -226,7 +226,17 @@ async fn review_time_blocker_and_candidate_mismatch_each_spend_authority() {
     timeout(WAIT, reviewing).await.unwrap().unwrap();
     let settings = service.handler.upgrade_settings_guard().unwrap().unwrap();
     allow.send(()).unwrap();
+    // Work that began while the person was deciding refuses the approval, so
+    // no file is ever replaced for it.
+    assert_eq!(
+        service.wire.code(1, UPGRADE_BUSY).await.detail.unwrap(),
+        json!({"reason": "settings"})
+    );
+    drop(settings);
+
+    service.send_prepare(1).await;
     let id = service.approval(1).await;
+    let settings = service.handler.upgrade_settings_guard().unwrap().unwrap();
     service.commit(2, &id).await;
     assert_eq!(
         service.wire.code(2, UPGRADE_BUSY).await.detail.unwrap(),
@@ -294,7 +304,7 @@ async fn review_time_blocker_and_candidate_mismatch_each_spend_authority() {
         })
     );
     assert_eq!(fs::read(&service.startup).unwrap(), RUNNING);
-    assert_eq!(service.presence.prompts.load(Ordering::SeqCst), 3);
+    assert_eq!(service.presence.prompts.load(Ordering::SeqCst), 4);
     service.place();
     service.wire.assert_spent(7, &fresh, &service.digest).await;
     service.wire.close().await;
@@ -344,4 +354,101 @@ async fn prepared_id_is_used_for_receipt_and_handover_failure() {
         assert_eq!(service.presence.prompts.load(Ordering::SeqCst), 1);
         service.wire.close().await;
     }
+}
+
+/// Something that refuses an upgrade, for as long as the returned value lives.
+type Block = fn(&mut Service) -> Box<dyn std::any::Any>;
+
+fn blockers() -> [(&'static str, Block); 7] {
+    [
+        ("shutdown", |service| {
+            // This one can't be taken back, so its cases run on new services.
+            service.handler.daemon_shutdown.set_for_test();
+            Box::new(())
+        }),
+        ("shutdown", |service| {
+            service.handler.supervisor.announce_daemon_restart();
+            Box::new(())
+        }),
+        ("settings", |service| {
+            Box::new(service.handler.upgrade_settings_guard().unwrap().unwrap())
+        }),
+        ("upgrade", |service| {
+            Box::new(service.handler.supervisor.begin_upgrade().unwrap())
+        }),
+        ("module_lifecycle", |service| {
+            let operation = service.handler.supervisor.operation_lock();
+            Box::new(operation.try_lock_owned().unwrap())
+        }),
+        ("retained_children", |service| {
+            // Without the list of children, none can be shown to be gone.
+            drop(service.supervisor.take());
+            Box::new(())
+        }),
+        // Two at once report the same one in the same order at both steps.
+        ("settings", |service| {
+            let operation = service.handler.supervisor.operation_lock();
+            Box::new((
+                service.handler.upgrade_settings_guard().unwrap().unwrap(),
+                operation.try_lock_owned().unwrap(),
+            ))
+        }),
+    ]
+}
+
+#[tokio::test]
+async fn whatever_would_refuse_the_commit_refuses_the_prepare_first() {
+    for (reason, block) in blockers() {
+        let refused = |error: ErrorBody| {
+            let mut detail = error.detail.unwrap();
+            detail.as_object_mut().unwrap().remove("attempt_id");
+            assert_eq!(detail, json!({"reason": reason}));
+        };
+
+        // Already blocked: nobody is asked.
+        let mut service = Service::new(false).await;
+        let blocked = block(&mut service);
+        service.send_prepare(1).await;
+        refused(service.wire.code(1, UPGRADE_BUSY).await);
+        assert_eq!(service.presence.prompts.load(Ordering::SeqCst), 0);
+        drop(blocked);
+        service.wire.close().await;
+
+        // Blocked while the person decides: the approval isn't issued.
+        let mut service = Service::new(false).await;
+        let (entered, reviewing) = oneshot::channel();
+        let (allow, decision) = oneshot::channel();
+        *service.presence.pause.lock().unwrap() = Some((entered, decision));
+        service.send_prepare(1).await;
+        timeout(WAIT, reviewing).await.unwrap().unwrap();
+        let blocked = block(&mut service);
+        allow.send(()).unwrap();
+        refused(service.wire.code(1, UPGRADE_BUSY).await);
+        drop(blocked);
+        service.wire.close().await;
+
+        // Blocked only after the approval: the commit gives the same answer.
+        let mut service = Service::new(false).await;
+        service.send_prepare(1).await;
+        let id = service.approval(1).await;
+        let blocked = block(&mut service);
+        service.commit(2, &id).await;
+        refused(service.wire.code(2, UPGRADE_BUSY).await);
+        assert_eq!(fs::read(&service.startup).unwrap(), RUNNING);
+        drop(blocked);
+        service.wire.close().await;
+    }
+}
+
+#[tokio::test]
+async fn checking_for_blockers_keeps_nothing_locked() {
+    let service = Service::new(false).await;
+    for _ in 0..2 {
+        assert!(service.runtime.blocker(&service.handler).is_none());
+        assert!(!service.handler.supervisor.upgrade_active());
+        drop(service.handler.upgrade_settings_guard().unwrap().unwrap());
+        let operation = service.handler.supervisor.operation_lock();
+        drop(operation.try_lock_owned().unwrap());
+    }
+    drop(service.handler.supervisor.begin_upgrade().unwrap());
 }

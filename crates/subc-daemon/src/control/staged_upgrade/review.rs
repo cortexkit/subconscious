@@ -85,6 +85,17 @@ impl ControlHandler {
             )
             .await
         };
+        // The commit happens after the parent has replaced the installed file.
+        // Refuse here for everything the commit would refuse for, so nobody
+        // approves an update that can't start.
+        let blocker = || -> Result<Option<ErrorBody>, RouterError> {
+            Ok(self
+                .staged_refusal(ctx, frame, DaemonPrepareUpgradeRequest::OP)?
+                .or_else(|| runtime.blocker(self)))
+        };
+        if let Some(refusal) = blocker()? {
+            return refuse(refusal);
+        }
         if let Err(refusal) = check_path().await {
             return refuse(refusal);
         }
@@ -150,13 +161,22 @@ impl ControlHandler {
             return unavailable("approval_expired");
         };
         match tokio::time::timeout(Duration::from_nanos(ns), check_path()).await {
-            Ok(Ok(())) if remaining().is_some() => Ok(PrepareReview::Reviewed(ReviewedPrepare {
-                request,
-                boot,
-                expires_at_monotonic_ns,
-            })),
-            Ok(Err(refusal)) => refuse(refusal),
-            _ => unavailable("approval_expired"),
+            Ok(Ok(())) => (),
+            Ok(Err(refusal)) => return refuse(refusal),
+            Err(_) => return unavailable("approval_expired"),
         }
+        // Work may have started while the person was deciding. This is the last
+        // check before the approval is issued.
+        if let Some(refusal) = blocker()? {
+            return refuse(refusal);
+        }
+        if remaining().is_none() {
+            return unavailable("approval_expired");
+        }
+        Ok(PrepareReview::Reviewed(ReviewedPrepare {
+            request,
+            boot,
+            expires_at_monotonic_ns,
+        }))
     }
 }

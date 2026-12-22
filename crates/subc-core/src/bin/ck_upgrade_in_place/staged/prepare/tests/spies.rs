@@ -44,6 +44,10 @@ fn options(path: PathBuf) -> Options {
     }
 }
 
+async fn prepare_only(options: Options) -> Result<Prepared, Failure> {
+    prepare(options, &mut None, std::future::pending()).await
+}
+
 async fn described_peer(
     listener: &TcpListener,
     info: &ConnectionInfo,
@@ -97,7 +101,7 @@ async fn prepare_keeps_the_authenticated_connection_and_full_record() {
     let peer = async {
         let mut peer = described_peer(&listener, &info, description(info.pid)).await;
         received_prepare(&mut peer).await;
-        let expires = monotonic_ns().unwrap() + GRANT_NS;
+        let expires = approval_clock().unwrap() + GRANT_NS;
         let mut old = approved(expires);
         old["attempt_id"] = json!("c".repeat(32));
         write_frame(&mut peer, &frame(FrameType::Response, 1, old))
@@ -108,7 +112,7 @@ async fn prepare_keeps_the_authenticated_connection_and_full_record() {
             .unwrap();
         peer
     };
-    let (result, mut peer) = tokio::join!(prepare(options(path.clone())), peer);
+    let (result, mut peer) = tokio::join!(prepare_only(options(path.clone())), peer);
     let mut prepared = result.unwrap();
     assert_eq!(prepared.identity.pid, info.pid);
     assert_eq!(
@@ -188,7 +192,7 @@ async fn prepare_requires_both_ops_and_a_valid_startup_identity_before_review() 
                 "unexpected prepare for {code}"
             );
         };
-        let (result, ()) = tokio::join!(prepare(options(path.clone())), peer);
+        let (result, ()) = tokio::join!(prepare_only(options(path.clone())), peer);
         assert_eq!(result.err(), Some(Failure::refused(code)));
     }
 }
@@ -203,12 +207,12 @@ async fn no_matching_prepare_reply_cannot_adopt_an_abandoned_approval() {
     let only_abandoned = async {
         let mut peer = described_peer(&listener, &info, description(info.pid)).await;
         received_prepare(&mut peer).await;
-        let expires = monotonic_ns().unwrap() + GRANT_NS;
+        let expires = approval_clock().unwrap() + GRANT_NS;
         write_frame(&mut peer, &frame(FrameType::Response, 1, approved(expires)))
             .await
             .unwrap();
     };
-    let (result, ()) = tokio::join!(prepare(options(path)), only_abandoned);
+    let (result, ()) = tokio::join!(prepare_only(options(path)), only_abandoned);
     assert_eq!(
         result.err(),
         Some(Failure::Unknown("control_connection_closed"))
@@ -229,7 +233,7 @@ async fn refuses_nonloopback_first_and_never_tries_the_loopback_second() {
             .remove(0),
     );
     write_atomic(&path, &info).unwrap();
-    let result = prepare(options(path.clone())).await;
+    let result = prepare_only(options(path.clone())).await;
     assert_eq!(
         result.err(),
         Some(Failure::refused("first_endpoint_not_loopback"))
@@ -248,7 +252,7 @@ async fn refuses_nonloopback_first_and_never_tries_the_loopback_second() {
         .endpoints
         .remove(0);
     write_atomic(&path, &info).unwrap();
-    let result = prepare(options(path)).await;
+    let result = prepare_only(options(path)).await;
     assert_eq!(
         result.err(),
         Some(Failure::refused("named_daemon_unreachable"))

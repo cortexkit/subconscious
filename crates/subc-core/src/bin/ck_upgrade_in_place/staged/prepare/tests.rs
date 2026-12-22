@@ -132,7 +132,15 @@ fn only_a_correlated_well_formed_error_is_an_explicit_refusal() {
     let error = json!({"code": "operator_declined", "message": "declined", "detail": {"reason": "cancelled"}});
     assert_eq!(
         verify(&frame(FrameType::Error, 2, error.clone())).err(),
-        Some(Failure::refused("operator_declined"))
+        Some(Failure::Refused {
+            code: "operator_declined".into(),
+            detail: Some("cancelled".into()),
+        })
+    );
+    let unbounded = json!({"code": "upgrade_busy", "message": "busy", "detail": {"reason": "a b"}});
+    assert_eq!(
+        verify(&frame(FrameType::Error, 2, unbounded)).err(),
+        Some(Failure::refused("upgrade_busy"))
     );
     for reply in [
         frame(FrameType::Error, 1, error),

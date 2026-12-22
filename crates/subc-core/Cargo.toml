@@ -114,6 +114,7 @@ subc-os = { path = "../subc-os", version = "0.1.75" }
 subc-presence = { path = "../subc-presence", version = "0.2.5" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.8" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
+subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

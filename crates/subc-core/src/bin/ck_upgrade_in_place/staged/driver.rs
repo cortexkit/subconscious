@@ -7,13 +7,13 @@ use std::{
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use serde::Serialize;
 use subc_control::DaemonCommitUpgradeRequest;
-use subc_os::child_spawn::monotonic_ns;
 use tokio::time::{self, Instant};
 
 use super::{
     prepare::{self, Failure, PinnedClient, Prepared},
     reconcile,
-    results::{pipe::Pipe, Final, Signalled},
+    results::{pipe::Pipe, Final, Signalled, CONNECTION_FILE_CHANGED, CONNECTION_LOST},
+    serving::{Installation, Serving},
     Options,
 };
 
@@ -26,19 +26,45 @@ pub(super) async fn run(options: Options) -> Final {
         Pipe::input(io::stdin().as_fd()),
         Pipe::new(io::stdout().as_fd()),
     ) else {
+        // Without a pipe on stdout the final line can't be written at all, so
+        // the parent would see only an exit code. Say why where it can be read.
+        eprintln!(
+            "ck: staged upgrade refused (staged_upgrade_requires_pipes): stdin and stdout must \
+             both be pipes, not sockets, files or a terminal"
+        );
         return Final::refused("staged_upgrade_requires_pipes");
     };
     if let Err(reason) = check_output(&output) {
         return Final::refused(reason);
     }
-    match prepare::prepare(options).await {
-        Ok(prepared) => {
-            drive(prepared, &input, &output, &|| {
-                monotonic_ns().map_err(|_| "monotonic_clock_unavailable")
-            })
-            .await
+    let mut installation = None;
+    let result =
+        match prepare::prepare(options, &mut installation, parent_gone(&input, &output)).await {
+            Ok(prepared) => drive(prepared, &input, &output, &prepare::approval_clock).await,
+            Err(failure) => Final::prepare_failed(failure),
+        };
+    name_what_is_running(result, installation.as_ref()).await
+}
+
+/// The issuing connection is closed by now. A line that isn't a success ends
+/// with one more read-only look at the service.
+async fn name_what_is_running(result: Final, installation: Option<&Installation>) -> Final {
+    match installation {
+        Some(installation) if !result.succeeded() => {
+            result.with_serving(installation.serving().await)
         }
-        Err(failure) => Final::prepare_failed(failure),
+        // The service was never identified, so there is nothing to compare with.
+        _ => result.with_serving(Serving::Unknown),
+    }
+}
+
+/// Resolves once the parent has closed its end of stdin or stdout.
+async fn parent_gone(input: &Pipe, output: &Pipe) -> &'static str {
+    loop {
+        if let Err(reason) = check_output(output).and_then(|()| check_input(input)) {
+            return reason;
+        }
+        time::sleep(WATCH_INTERVAL).await;
     }
 }
 
@@ -148,7 +174,7 @@ async fn dispatch(
         check_live(client, output, deadline)?;
         match time::timeout_at(deadline.next_check(), client.stream.writable()).await {
             Err(_) => continue,
-            Ok(Err(_)) => return Err("staged_connection_lost"),
+            Ok(Err(_)) => return Err(CONNECTION_LOST),
             Ok(Ok(())) => (),
         }
         check_binding(client, output, deadline)?;
@@ -188,9 +214,7 @@ fn check_binding(
     output: &Pipe,
     deadline: &Deadline<'_, impl Fn() -> Result<u64, &'static str>>,
 ) -> Result<(), &'static str> {
-    client
-        .check_record()
-        .map_err(|_| "connection_file_changed")?;
+    client.check_record().map_err(|_| CONNECTION_FILE_CHANGED)?;
     check_live(client, output, deadline)
 }
 
@@ -204,7 +228,7 @@ fn check_live(
     if !poll_events(PollFd::new(&client.stream, PollFlags::IN))
         .is_some_and(|events| events.is_empty())
     {
-        return Err("staged_connection_lost");
+        return Err(CONNECTION_LOST);
     }
     check_output(output)?;
     deadline.check()
@@ -218,6 +242,16 @@ fn check_output(output: &Pipe) -> Result<(), &'static str> {
         .is_some_and(|events| !events.intersects(failed))
         .then_some(())
         .ok_or("staged_output_unavailable")
+}
+
+/// Input that arrives early stays in the pipe for later. Only a closed writer
+/// counts here, because no commit can follow it.
+fn check_input(input: &Pipe) -> Result<(), &'static str> {
+    let failed = PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
+    poll_events(PollFd::new(input, PollFlags::IN))
+        .is_some_and(|events| !events.intersects(failed))
+        .then_some(())
+        .ok_or("staged_input_eof")
 }
 
 fn poll_events(fd: PollFd<'_>) -> Option<PollFlags> {
@@ -260,5 +294,5 @@ impl<'a, C: Fn() -> Result<u64, &'static str>> Deadline<'a, C> {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

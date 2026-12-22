@@ -144,9 +144,16 @@ impl QueuedApproval {
             return Ok(false);
         }
         // Flush earlier frames separately. A queued approval may be revoked
-        // while the writer is blocked on those bytes.
+        // while the writer is blocked on those bytes. The approval's deadline
+        // covers this flush too, or a peer that stopped reading could hold the
+        // writer here long after the approval expired.
         if !writer.buffer().is_empty() {
-            writer.flush().await.map_err(FrameIoError::Io)?;
+            let flushed = timeout_at(self.deadline.timer, writer.flush())
+                .await
+                .unwrap_or_else(|_| Err(write_expired()));
+            if let Err(error) = flushed {
+                return Err(self.end_stream(error));
+            }
         }
         let reservation = self.reservation.as_ref().expect("queued approval owner");
         let mut socket = ApprovalSocket {
@@ -164,21 +171,28 @@ impl QueuedApproval {
             Ok(Ok(())) if self.deadline.is_live() => Ok(true),
             Ok(Err(_)) if socket.skipped => Ok(false),
             Ok(Err(error)) => Err(error),
-            Ok(Ok(())) => Err(FrameIoError::Io(write_expired())),
-            Err(_) if socket.started => Err(FrameIoError::Io(write_expired())),
-            Err(_) => Ok(false),
+            Ok(Ok(())) | Err(_) => Err(FrameIoError::Io(write_expired())),
         };
         match result {
             Ok(true) => self.reservation = None,
             Ok(false) => (),
-            Err(_) => {
-                // The peer might have received a partial frame. Do not write
-                // anything else or leave the read half of this stream active.
-                reservation.owner.close();
-                reservation.owner.1.notify_one();
-            }
+            Err(_) => self.close_stream(),
         }
         result
+    }
+
+    fn end_stream(&self, error: io::Error) -> FrameIoError {
+        self.close_stream();
+        FrameIoError::Io(error)
+    }
+
+    /// The peer might have received a partial frame, or stopped reading. Do not
+    /// write anything else or leave the read half of this stream active.
+    fn close_stream(&self) {
+        if let Some(reservation) = &self.reservation {
+            reservation.owner.close();
+            reservation.owner.1.notify_one();
+        }
     }
 }
 

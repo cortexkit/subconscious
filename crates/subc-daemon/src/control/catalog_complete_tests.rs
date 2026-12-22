@@ -235,6 +235,46 @@ async fn catalog_complete_stays_false_from_the_first_removal_to_the_last_additio
     }
 }
 
+/// A rescan that only removes: every configured module is listed all the time, but
+/// so is the removed one until it has ended.
+#[tokio::test]
+async fn catalog_complete_is_false_while_a_removed_module_is_still_listed() {
+    let root = ScratchDir::new("catalog-complete-removal");
+    let registry = Arc::new(Registry::default());
+    let (handler, supervisor) = installed_daemon(&registry);
+    let both = complete_config(
+        root.path(),
+        &[
+            (COMPLETE_BUS, json!({"enabled": false})),
+            (COMPLETE_NOTES, json!({})),
+        ],
+    );
+    let kept = complete_config(root.path(), &[(COMPLETE_BUS, json!({"enabled": false}))]);
+    declare_complete_config(&registry, &both);
+    for module in &both {
+        supervisor
+            .supervise_configured(module.module_spec(), module.enabled)
+            .unwrap();
+    }
+    assert!(read_completeness(&handler).1);
+
+    // The settings no longer name it, and nothing has ended yet.
+    declare_complete_config(&registry, &kept);
+    let (listed, complete, _) = read_completeness(&handler);
+    assert_eq!(listed, [COMPLETE_BUS, COMPLETE_NOTES]);
+    assert!(!complete);
+
+    handler
+        .reconcile_supervised_modules(&supervisor, kept, false, Principal::Direct)
+        .await;
+    let (listed, complete, _) = read_completeness(&handler);
+    assert_eq!(listed, [COMPLETE_BUS]);
+    assert!(complete);
+    for module in handler.supervisor.list() {
+        module.stop().await.unwrap();
+    }
+}
+
 /// The settings reader refuses such an entry, so only a daemon that is given
 /// its modules directly gets here. The module is configured all the same.
 #[tokio::test]

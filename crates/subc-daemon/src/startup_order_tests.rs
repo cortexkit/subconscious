@@ -397,6 +397,34 @@ async fn catalog_is_complete_when_connection_file_is_published() {
     assert_eq!(reply.catalog_complete, Some(true));
 }
 
+/// In recovery the daemon can't read which modules are configured. Its empty list
+/// must not look like a computer without modules.
+#[tokio::test(flavor = "current_thread")]
+async fn catalog_stays_incomplete_in_recovery() {
+    let (_dir, path) = temp_connection_file_path("catalog-in-recovery");
+    let (entered, _release) = startup_publication_hook::install(&path);
+    let config = BootstrapConfig {
+        configuration_unavailable: true,
+        ..BootstrapConfig::new(&path, 0)
+    };
+    let daemon = tokio::spawn(run_with_config(config));
+    timeout(Duration::from_secs(10), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = client(&path).await;
+    let reply = rpc_body(
+        &mut stream,
+        ClientControlRequest::CatalogList { module_id: None },
+    )
+    .await;
+    daemon.abort();
+    assert!(daemon.await.unwrap_err().is_cancelled());
+    let reply: subc_control::CatalogListReply = serde_json::from_slice(&reply).unwrap();
+    assert!(reply.modules.is_empty());
+    assert_eq!(reply.catalog_complete, Some(false));
+}
+
 /// A configured non-wire child never registers over HELLO, so its first spawn
 /// must persist its kernel identity without relying on module registration.
 #[cfg(unix)]

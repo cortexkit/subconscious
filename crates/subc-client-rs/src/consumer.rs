@@ -91,7 +91,7 @@ mod cancellation;
 mod error;
 pub use error::{ConsumerError, ReconnectError};
 mod identity;
-use identity::{activity_read_body, CONSUMER_IDENTITY_CONFLICT};
+use identity::activity_read_body;
 mod reconnect;
 #[cfg(test)]
 use reconnect::is_reconnect_transient;
@@ -99,7 +99,7 @@ use reconnect::ReconnectWaiter;
 #[cfg(test)]
 mod reconnect_request_tests;
 mod route_open;
-use route_open::{RouteOpenCapabilities, CAPABILITY_PROBE_TIMEOUT};
+use route_open::{ends_route_open_retries, RouteOpenCapabilities, CAPABILITY_PROBE_TIMEOUT};
 mod slots;
 use slots::*;
 mod pinned;
@@ -2236,7 +2236,9 @@ impl SubcConsumer {
     /// route opens returns [`CallError::DaemonTooOld`]; one that can open routes
     /// but lacks `route-open-expect-target/v1` returns `NotSent` with
     /// [`NotSentCause::RouteTargetPinUnsupported`]. Both compatibility refusals
-    /// are local. No refusal falls back to an unpinned open.
+    /// are local. No refusal falls back to an unpinned open. If the daemon has
+    /// not yet said what it supports, the call returns `NotSent` with
+    /// [`NotSentCause::BeforeQueue`], and the next pinned call asks it again.
     pub async fn call_with_target_pin(
         &self,
         target: RouteTarget,
@@ -4351,10 +4353,7 @@ impl Shared {
                 Err(CallError::NotSent(source))
                     if source
                         .downcast_ref::<NotSentSource>()
-                        .is_some_and(|source| {
-                            source.message == CONSUMER_IDENTITY_CONFLICT
-                                || source.cause == NotSentCause::RouteTargetPinUnsupported
-                        }) =>
+                        .is_some_and(ends_route_open_retries) =>
                 {
                     return Err(CallError::NotSent(source));
                 }

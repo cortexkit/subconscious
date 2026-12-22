@@ -1,3 +1,4 @@
+use super::identity::CONSUMER_IDENTITY_CONFLICT;
 use super::*;
 use subc_control::{
     RouteOpenRequestExt, ROUTE_CLOSE_REASONS_CAPABILITY, ROUTE_OPEN_EXPECT_TARGET_CAPABILITY,
@@ -26,7 +27,10 @@ impl SubcConsumer {
     /// Pin checks and refusals are the same as in [`Self::call_with_target_pin`].
     /// A daemon too old to open routes fails locally as [`CallError::DaemonTooOld`];
     /// one missing only the pin capability fails locally as [`CallError::NotSent`]
-    /// with [`NotSentCause::RouteTargetPinUnsupported`].
+    /// with [`NotSentCause::RouteTargetPinUnsupported`]. A daemon that has not yet
+    /// said what it supports, for example because it is busy starting, also fails
+    /// locally as [`CallError::NotSent`], but with [`NotSentCause::BeforeQueue`]:
+    /// the next pinned open asks it again.
     pub async fn open_route_with_target_pin(
         &self,
         target: RouteTarget,
@@ -131,30 +135,67 @@ impl SubcConsumer {
 // Leave time after an unresponsive description for opens that do not need extensions.
 pub(super) const CAPABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+// After an unanswered description, opens without a pin go on without the
+// optional extensions for this long, so that a daemon which stays silent does
+// not delay each of them by CAPABILITY_PROBE_TIMEOUT.
+pub(super) const UNANSWERED_DESCRIPTION_PAUSE: Duration = Duration::from_secs(30);
+
+pub(super) const DAEMON_NOT_DESCRIBED: &str =
+    "the daemon has not described itself yet (server.describe got no answer), so route.open \
+     cannot be pinned to a target; it was not sent and the call is safe to repeat";
+
+/// What one connection's daemon supports. The default is an answer that
+/// advertises no extension.
 #[derive(Clone, Copy, Default)]
 pub(super) struct RouteOpenCapabilities {
     close_reasons: bool,
     expect_target: bool,
+    /// When the last description ended without any answer. Silence says nothing
+    /// about support, so the capabilities above are then unknown, not absent.
+    /// `None` means the daemon answered, and its answer holds for the connection.
+    unanswered_since: Option<Instant>,
 }
 
 impl RouteOpenCapabilities {
     fn from_description(reply: Result<TerminalFrame, CallError>) -> Self {
-        // A refused, malformed or unanswered description does not prove support.
-        let Ok(TerminalFrame::Response { body, .. }) = reply else {
-            return Self::default();
+        let body = match reply {
+            Ok(TerminalFrame::Response { body, .. }) => body,
+            // An older daemon refuses the question. That is its answer.
+            Ok(_) => return Self::default(),
+            Err(_) => {
+                return Self {
+                    unanswered_since: Some(Instant::now()),
+                    ..Self::default()
+                };
+            }
         };
+        // A malformed description does not prove support, and asking the same
+        // daemon again would not improve it.
         let Ok(ClientControlResponse::ServerDescribe { capabilities, .. }) =
             serde_json::from_slice::<ClientControlResponse>(&body)
         else {
             return Self::default();
         };
+        let advertises = |name: &str| capabilities.iter().any(|cap| cap == name);
         Self {
-            close_reasons: capabilities
-                .iter()
-                .any(|cap| cap == ROUTE_CLOSE_REASONS_CAPABILITY),
-            expect_target: capabilities
-                .iter()
-                .any(|cap| cap == ROUTE_OPEN_EXPECT_TARGET_CAPABILITY),
+            close_reasons: advertises(ROUTE_CLOSE_REASONS_CAPABILITY),
+            expect_target: advertises(ROUTE_OPEN_EXPECT_TARGET_CAPABILITY),
+            unanswered_since: None,
+        }
+    }
+
+    /// Whether an open that began at `began` can proceed (`Ok`) or fail (`Err`)
+    /// on what is already known. `None` means the daemon must be asked first.
+    fn settle_open(self, pinned: bool, began: Instant) -> Option<Result<(), CallError>> {
+        let Some(since) = self.unanswered_since else {
+            return Some(Ok(()));
+        };
+        if pinned {
+            // Opens that waited together for one unanswered description share
+            // that result; otherwise each would wait for its own in turn.
+            (since > began).then(|| Err(CallError::not_sent(DAEMON_NOT_DESCRIBED)))
+        } else {
+            (since.elapsed() < UNANSWERED_DESCRIPTION_PAUSE).then_some(Ok(()))
         }
     }
 
@@ -164,6 +205,13 @@ impl RouteOpenCapabilities {
         body: &mut serde_json::Value,
         expect_target: Option<&RouteTargetPin>,
     ) -> Result<(), CallError> {
+        if expect_target.is_some() && self.unanswered_since.is_some() {
+            // A pinned open gets here only after an answer, so this silence
+            // belongs to a newer connection. The open's next attempt asks it.
+            return Err(CallError::not_sent(
+                "connection changed before route.open capability discovery",
+            ));
+        }
         if expect_target.is_some() && !self.expect_target {
             return Err(CallError::not_sent_with_cause(
                 format!("daemon does not advertise {ROUTE_OPEN_EXPECT_TARGET_CAPABILITY}; cannot pin route.open target"),
@@ -183,6 +231,15 @@ impl RouteOpenCapabilities {
     }
 }
 
+/// Whether a route.open failure is final, rather than retried until the open's
+/// deadline. An unanswered description is final because the caller can repeat
+/// the call at once, while retrying here could hold it for the whole deadline.
+pub(super) fn ends_route_open_retries(source: &NotSentSource) -> bool {
+    source.message == CONSUMER_IDENTITY_CONFLICT
+        || source.message == DAEMON_NOT_DESCRIBED
+        || source.cause == NotSentCause::RouteTargetPinUnsupported
+}
+
 impl Shared {
     /// One route.open exchange, paced by [`MAX_ROUTE_OPENS_IN_FLIGHT`]. The
     /// wait for a free slot ends at `deadline` like the exchange itself.
@@ -193,6 +250,7 @@ impl Shared {
         reverse_requests: Option<ReverseRequestRegistry>,
         expect_target: Option<&RouteTargetPin>,
     ) -> Result<TerminalFrame, CallError> {
+        let began = Instant::now();
         let _slot = match timeout_at(deadline, self.route_open_slots.acquire()).await {
             Ok(Ok(permit)) => permit,
             Ok(Err(_)) => return Err(CallError::not_sent("consumer closed")),
@@ -211,7 +269,8 @@ impl Shared {
                 });
             }
         }
-        self.describe_route_open_capabilities(deadline).await?;
+        self.describe_route_open_capabilities(deadline, expect_target.is_some(), began)
+            .await?;
         let mut request = RequestSend::control(body, deadline);
         request.retain_late_route_open = true;
         request.route_open_reverse_requests = reverse_requests;
@@ -225,34 +284,54 @@ impl Shared {
         .await
     }
 
+    /// Make sure the connection's capabilities are known well enough for an open
+    /// that began at `began`, asking the daemon if they are not.
     async fn describe_route_open_capabilities(
         self: &Arc<Self>,
         deadline: Instant,
+        pinned: bool,
+        began: Instant,
     ) -> Result<(), CallError> {
-        let _lookup = timeout_at(deadline, self.route_description.lock())
-            .await
-            .map_err(|_| CallError::not_sent("deadline waiting for server.describe"))?;
+        let mut lookup = None;
         loop {
             self.ensure_connected_for_call(deadline).await?;
             let generation = {
                 let inner = self.lock_inner();
-                if inner.route_open_capabilities.is_some() {
-                    return Ok(());
+                if let Some(settled) = inner
+                    .route_open_capabilities
+                    .and_then(|known| known.settle_open(pinned, began))
+                {
+                    return settled;
                 }
                 inner.generation
             };
+            if lookup.is_none() {
+                let guard = timeout_at(deadline, self.route_description.lock())
+                    .await
+                    .map_err(|_| CallError::not_sent("deadline waiting for server.describe"))?;
+                lookup = Some(guard);
+                // The open that held the lock may have settled this one too.
+                continue;
+            }
             let reply = self
                 .send_request(RequestSend::control(
                     br#"{"op":"server.describe"}"#.to_vec(),
                     deadline.min(Instant::now() + CAPABILITY_PROBE_TIMEOUT),
                 ))
                 .await;
-            let supported = RouteOpenCapabilities::from_description(reply);
+            let described = RouteOpenCapabilities::from_description(reply);
             let mut inner = self.lock_inner();
-            if inner.generation == generation {
-                inner.route_open_capabilities = Some(supported);
+            if inner.generation != generation {
+                continue;
+            }
+            inner.route_open_capabilities = Some(described);
+            if !pinned || described.unanswered_since.is_none() {
                 return Ok(());
             }
+            if inner.writer.is_some() {
+                return Err(CallError::not_sent(DAEMON_NOT_DESCRIBED));
+            }
+            // The connection ended before it could answer. Ask on the next one.
         }
     }
 }

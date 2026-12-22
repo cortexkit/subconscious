@@ -7,6 +7,7 @@
 - After `Restored`, whatever its cause, feeds do what they already did after a lost connection: subscribe again, get new route handles, and check a call that ended as `OutcomeUnknown` before repeating it.
 - Add typed permission setup requests and a Desktop snapshot watch. The SDK sends them only on the connection that advertised the operation, never replays them across reconnects, and exposes daemon refusal codes without message or detail fields.
 - Re-export the `permission.status` management bodies for peers. They refuse unknown and repeated fields. No handler or consumer helper is added.
+- Fix target-pinned opens failing with `RouteTargetPinUnsupported` for the rest of a connection after one slow `server.describe` reply. Only a daemon that answers without the capability gets that cause now. While the daemon has not answered, a pinned open asks again and otherwise fails as `NotSent` with `NotSentCause::BeforeQueue`, which is safe to repeat; opens without a pin go on as before and ask again after 30 seconds.
 
 ## 0.52.13
 

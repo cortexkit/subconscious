@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.12
+
+- Setup says what to do when the Linux keyring isn't open: log out, log in with your password and run `ck setup` again.
+- When a program can't start on Windows, setup and `ck upgrade` say why, for example that a DLL it needs is missing on this computer. Before, they printed only a number.
+
 ## 0.25.11
 
 - Every download includes `THIRD-PARTY-NOTICES.md` with the license texts of the open-source software inside it. A release isn't published if one is missing or wrong.

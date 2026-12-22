@@ -587,7 +587,14 @@ async fn upgrade_with_hub_steps(steps: Vec<ScriptedControlStep>) -> (Output, Scr
     (output, daemon)
 }
 
-fn seed_update(root: &Path, id: &str, title: &str, at: u64, stores: &[&str]) -> Vec<PathBuf> {
+fn seed_update(
+    root: &Path,
+    id: &str,
+    title: &str,
+    at: u64,
+    store_module: &str,
+    stores: &[&str],
+) -> Vec<PathBuf> {
     let dir = root.join("windows").join(id);
     fs::create_dir_all(&dir).unwrap();
     let mut file = create_private_journal(&dir.join("journal"));
@@ -628,7 +635,7 @@ fn seed_update(root: &Path, id: &str, title: &str, at: u64, stores: &[&str]) -> 
                 transaction: None,
                 state: ChangeState::Done,
                 action: ChangeAction::AbsentStore {
-                    module: "worker".into(),
+                    module: store_module.into(),
                     data_folder: data_folder.clone(),
                     relative: (*store).into(),
                     captured_ms: at,
@@ -702,9 +709,17 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
         &older,
         "Updated Older Worker",
         at - 1000,
+        "claustrum",
         &["old.db"],
     );
-    let new_paths = seed_update(&root, &newer, "Updated Worker", at, &["a.db", "b.db"]);
+    let new_paths = seed_update(
+        &root,
+        &newer,
+        "Updated Worker",
+        at,
+        "worker",
+        &["a.db", "b.db"],
+    );
     let offset = time.format("%:z");
     let store_line = |path: &Path, second: u8| {
         format!(
@@ -759,7 +774,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     } else {
         "Modules will be told the stack is restarting and may keep long-running work."
     };
-    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\nWrites since these store snapshots will be discarded:\n{new_store_lines}"));
+    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\nEverything saved after these copies were made will be lost:\n{new_store_lines}"));
     assert_eq!(
         text(&undone.stdout),
         format!("Undid Updated Worker.\nStores rolled back:\n{new_store_lines}")
@@ -768,6 +783,10 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
 
     let undone = run(&["--json", "upgrade", "--undo"]);
     assert_exit(&undone, 0);
+    // Only an update that puts an older vault back says this.
+    assert!(text(&undone.stderr).ends_with(&format!(
+        "will be lost:\n{old_store_line}Sign-ins renewed since then may need to be done again.\n"
+    )));
     json_report(
         &undone,
         expected("undo", json!([oldest]), json!(old_paths), Value::Null),

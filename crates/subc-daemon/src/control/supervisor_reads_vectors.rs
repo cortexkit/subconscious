@@ -38,6 +38,9 @@ impl Samples {
         match node {
             Value::Object(fields) => {
                 let module_row = fields.contains_key("restart_count");
+                // It depends on how this computer is set up. The samples in
+                // `server-describe-operator-prompt-v1` show it.
+                fields.remove("operator_prompt");
                 for (key, value) in fields {
                     match key.as_str() {
                         "pid" | "parent_pid" if value.as_u64().is_some_and(|pid| pid != 0) => {

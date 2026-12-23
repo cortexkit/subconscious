@@ -43,8 +43,8 @@ pub(super) async fn run(
         client: tokio::sync::Mutex::new(client),
         module: module.into(),
         gauges: std::sync::Mutex::new(None),
-        // Without following, no progress line is on the screen.
-        inline: inline && not_following.is_none(),
+        inline,
+        shows_progress: inline && not_following.is_none(),
     };
     if let Some(reason) = not_following {
         source.send(kind, module, drain_timeout_ms).await?;
@@ -137,6 +137,8 @@ struct CliAction<'a> {
     module: String,
     gauges: std::sync::Mutex<Option<Vec<String>>>,
     inline: bool,
+    /// A line with the progress may be on the screen.
+    shows_progress: bool,
 }
 
 impl ActionSource for CliAction<'_> {
@@ -231,7 +233,7 @@ impl ActionSource for CliAction<'_> {
             } else {
                 module_drain_response_timeout(&mut client, &module).await?
             };
-            if self.inline && ck_terminal_confirm::asks_here_first() {
+            if self.shows_progress && ck_terminal_confirm::asks_here_first() {
                 // The question then begins on a line of its own.
                 print!("\r\x1b[2K");
                 let _ = io::stdout().flush();

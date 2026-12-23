@@ -140,7 +140,7 @@ impl BoundHelper {
             });
         }
         Ok(Self {
-            child: command.spawn()?,
+            child: crate::child_spawn::spawn(&mut command)?,
         })
     }
 

@@ -2125,10 +2125,17 @@ fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_note
         !stdout.contains("The fixture state needs repair."),
         "{stdout}"
     );
+    // How the app would be verified is for whoever asks for every detail.
+    assert!(!stdout.contains("Alfonso Desktop ("), "{stdout}");
 
     let verbose = rig.output(&["doctor", "--verbose"]);
     assert_eq!(verbose.status.code(), output.status.code());
     let stdout = text(&verbose.stdout);
+    assert_eq!(
+        stdout.contains("Alfonso Desktop ("),
+        cfg!(any(windows, target_os = "linux")),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("  notes: The fixture state needs repair.\n"),
         "{stdout}"

@@ -38,6 +38,37 @@ fn main() {
         err.join().expect("stderr burst thread");
     }
 
+    if env::args().nth(1).as_deref() == Some("--hold-for-doctor-log") {
+        // A supervised module that writes its own fleet log segment through
+        // the shared logger, then stays alive until the test releases it.
+        let module_id = env::var("SUBC_MODULE_ID").expect("SUBC_MODULE_ID for module log");
+        let logger = cortexkit_log::init(cortexkit_log::Config::for_module(&module_id))
+            .expect("init module logger");
+        let message = env::var("LOG_CHILD_OWN_LOG_MESSAGE").expect("LOG_CHILD_OWN_LOG_MESSAGE");
+        logger.emit_at(
+            std::time::SystemTime::now(),
+            tracing::Level::INFO,
+            &module_id,
+            &message,
+            &[],
+        );
+        assert_eq!(
+            logger.swallowed_writes(),
+            0,
+            "module log line reached its file"
+        );
+        if let Some(pid_path) = env::var_os("FAKE_AFT_PID_PATH") {
+            let _ = fs::write(pid_path, std::process::id().to_string());
+        }
+        if let Some(done) = env::var_os("LOG_CHILD_EXIT_WHEN_EXISTS").map(PathBuf::from) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while !done.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            return;
+        }
+    }
+
     if let Some(path) = env::var_os("LOG_CHILD_ENV_PATH").map(PathBuf::from) {
         // One line per knob the daemon owes the child, so a test can assert each
         // by name and an absent one reads as "absent" rather than as nothing.

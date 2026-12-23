@@ -574,12 +574,31 @@ uses the following fields (`?` here denotes an optional key):
 
 `--report <file>` adds `log_tails:[Tail]` to the same document in an owner-only,
 unsanitized file. The report path names the actual file; an occupied name is
-never replaced and can acquire a numbered suffix. A `Tail` is
+never replaced and can acquire a numbered suffix. This file holds unsanitized
+log lines of the modules, which can contain names of folders and projects
+(and file paths). A `Tail` is
 `{module:string, source:"stderr_tail"|"log_file", status:string,
 reason:string|null, dropped_lines:number|null, truncated:boolean, entries:[TailEntry]}`.
-Finding previews have at most five log lines per module. Full tails are bounded
-to 20 lines per module; daemon tails share a 64 KiB request budget. Local log
-tails read at most 8,000 bytes from the end of each active file.
+Finding previews have at most five log lines per module. Full `stderr_tail`
+tails are bounded to 20 lines per module and share a 64 KiB daemon request
+budget; each supervised module also gets one `log_file` `Tail` for its own log
+folder (`<data home>/cortexkit/<module>/logs`), read with the same `log_reader`
+as `ck module logs` so dated segments, rotated files, harness lanes and the
+shared line grammars merge the same way. Without a daemon, `log_tails` holds
+the offline local `log_file` records only. With a connection override
+(`--subc` or `SUBC_CONNECTION_FILE`), online `log_file` records have status
+`not_read` because local files need not belong to that daemon.
+
+Full `log_file` records hold at most 20 lines and at most 8,000 bytes of line
+text per module, dropping the oldest lines first. Each file is read from a
+tail window of up to 8,000 bytes at its end, within a 4 MiB cap on total file
+bytes read per module, newest segments first. Reads run in parallel on their
+own local workers within the pass's module cutoff (3 seconds per module
+budget by default). Unfinished reads after the deadline get status `not_read`;
+a slow or unreadable log never adds a finding or delays the pass past its
+budget. Only regular files directly inside the module's non-symlink `logs`
+folder are opened without following symlinks; symlinked files and folders
+are refused.
 
 A daemon-observed module failure yields an error finding with ID
 `module.observed_unhealthy`. The summary gives the reason in plain words and
@@ -590,10 +609,16 @@ A daemon-observed module failure yields an error finding with ID
   reason, an unknown tag or a request error when applicable. `dropped_lines`
   comes from the daemon and is null without a reply. The record's `truncated`
   is false; a line can carry its own truncation flag.
-- Local log statuses: `read`, `absent`, `unreadable`, `not_read`. The reason can
-  carry a read error or a run-folder warning; `dropped_lines` is null.
-  `truncated` indicates that the byte window started mid-file or held no
-  complete line. An empty successful read is distinct from a failed or absent one.
+- Local log statuses: `read`, `absent`, `unreadable`, `not_read`. `absent`
+  means no log source existed, including a folder holding only symlinks.
+  `not_read` means the deadline left the module unread or a connection
+  override skipped local files; its reason says which. Otherwise `reason`
+  is null or a non-fatal partial-read warning when other files were read,
+  and `dropped_lines` is null. `truncated: true` on a `read` record indicates
+  that the byte or line window cut the local reading short (oldest lines
+  dropped first); a file larger than its read window still has status `read`.
+  An empty successful read (`read` with no entries) is distinct from a failed
+  or absent one.
 - `TailEntry` is `{kind:"line", text:string, at_ms?:number, truncated:boolean}`,
   `{kind:"process_start"}` or `{kind:"unknown"}`. Local log text retains its
   original timestamp, with no separate `at_ms` and with `truncated:false` on

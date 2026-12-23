@@ -398,11 +398,11 @@ pub struct LogTailRecord {
     pub source: TailSource,
     /// Read or capture status.
     pub status: TailStatus,
-    /// Capture reason, read error, or non-fatal warning, if any.
+    /// Capture reason, read error, truncation note, or non-fatal warning, if any.
     pub reason: Option<String>,
     /// Lines omitted by the daemon, if reported.
     pub dropped_lines: Option<u64>,
-    /// Whether the local byte window cut the file reading short.
+    /// Whether a local read bound or byte window cut the file reading short.
     pub truncated: bool,
     /// Entries in the order received or read.
     pub entries: Vec<TailEntry>,

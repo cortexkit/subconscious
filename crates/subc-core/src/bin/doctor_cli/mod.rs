@@ -43,7 +43,7 @@ usage:
 
   --verbose        include every diagnostic note in plain text
   --json           print one JSON document; for a completed run, stderr is used only if the report cannot be written
-  --report <file>  save a private, unsanitized report with bounded log tails
+  --report <file>  save a private, unsanitized report with module log lines, which can contain names of folders and projects
   --full           run deep checks one module at a time (up to 30 minutes each)
   --fix            attempt to undo an update when offered, or ask to apply module fixes
   --issue          save sanitized module reports and ask before filing publicly
@@ -598,6 +598,10 @@ fn write_human(
     }
     if let Some(saved) = &report.report {
         writeln!(out, "Saved unsanitized report to {}", saved.path.display())?;
+        writeln!(
+            out,
+            "It holds module log lines, which can contain names of folders and projects."
+        )?;
     } else if let Some(path) = incomplete {
         writeln!(out, "Report at {} is incomplete.", path.display())?;
     }
@@ -715,6 +719,26 @@ mod tests {
             assert_eq!(error.exit_code(), 2, "{tail:?}");
             assert!(!target.exists(), "{tail:?}");
         }
+    }
+
+    #[test]
+    fn report_help_and_saved_line_disclose_module_log_folder_and_project_names() {
+        assert!(HELP.contains("module log lines"), "{HELP}");
+        assert!(HELP.contains("names of folders and projects"), "{HELP}");
+        let mut document = diagnostic(0).document;
+        document.report = Some(ReportFile {
+            path: PathBuf::from("private-doctor.json"),
+            sanitized: false,
+        });
+        let mut out = Vec::new();
+        write_human(&mut out, &document, None, plain::Options::default()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(
+                "It holds module log lines, which can contain names of folders and projects."
+            ),
+            "{text}"
+        );
     }
 
     #[test]

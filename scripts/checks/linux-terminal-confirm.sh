@@ -198,7 +198,8 @@ def refused(text):
 
 
 # The service, in the account's own systemd. It asks before every `ck module rescan`.
-settings = {"version": 1, "privileged_operator_prompt": "enforce", "modules": {}}
+# Its own port leaves an installed CortexKit alone.
+settings = {"version": 1, "port": 28757, "privileged_operator_prompt": "enforce", "modules": {}}
 code, text = plain(
     "mkdir -p ~/.config/cortexkit && cat > ~/.config/cortexkit/subc.jsonc <<'S'\n"
     + json.dumps(settings) + "\nS\n"

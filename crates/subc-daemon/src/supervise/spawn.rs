@@ -3373,9 +3373,15 @@ pub(super) fn launch_child_in_slot(
     if let Some(publication) = proof_publication {
         #[cfg(target_os = "linux")]
         if let Some(((exec, stamp, true), birth)) = descriptor_exec.zip(process_identity) {
+            let seen_at_start =
+                roster
+                    .retained_view()
+                    .image_at_start(&spec.module_id, birth.pid, birth.start_time);
             tokio::task::spawn_blocking(move || {
-                let verified = running_image::linux_image_matches(birth, &exec, stamp)
-                    && subc_os::child_exit::observe(birth.pid).is_ok_and(|status| status.is_none());
+                let verified =
+                    running_image::linux_image_matches(birth, &exec, stamp, seen_at_start)
+                        && subc_os::child_exit::observe(birth.pid)
+                            .is_ok_and(|status| status.is_none());
                 publication.finish(verified);
             });
         } else {

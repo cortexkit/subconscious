@@ -137,8 +137,9 @@ pub(super) fn derive_resumed(
     // macOS proves the image in the launch trampoline. A lookup by name
     // during resume would only identify whatever file is now at that path.
     if !observe_birth(birth, crate::provenance::process_start_time, || {
+        // The previous daemon verified this image for this same process.
         #[cfg(target_os = "linux")]
-        return subc_os::opened_process_executable_identity(birth.pid).ok() == Some(identity);
+        return runs_image(birth, identity, Some(identity));
         #[cfg(target_os = "macos")]
         true
     }) {
@@ -291,11 +292,29 @@ pub(super) fn linux_image_matches(
     birth: ProcessIdentity,
     exec: &subc_os::child_spawn::DescriptorExecutable,
     stamp: FileStamp,
+    seen_at_start: Option<subc_os::FileIdentity>,
 ) -> bool {
     observe_birth(birth, subc_os::start_time, || {
-        let image = subc_os::opened_process_executable_identity(birth.pid).ok();
-        image == Some(stamp.identity) && stamp.unchanged(exec.file())
+        runs_image(birth, stamp.identity, seen_at_start) && stamp.unchanged(exec.file())
     })
+}
+
+/// Whether the process runs the file `expected`. When the process hides its
+/// file, as the credential vault does, an earlier look at the same process
+/// decides; see [`super::program_binding::hidden_image`] for what that proves.
+#[cfg(target_os = "linux")]
+pub(super) fn runs_image(
+    birth: ProcessIdentity,
+    expected: subc_os::FileIdentity,
+    seen_earlier: Option<subc_os::FileIdentity>,
+) -> bool {
+    match subc_os::opened_process_executable_identity(birth.pid) {
+        Ok(image) => image == expected,
+        Err(_) => {
+            seen_earlier == Some(expected)
+                && super::program_binding::hides_image(birth.pid, birth.start_time)
+        }
+    }
 }
 
 /// Whether the live child runs the file with identity `captured`, whose hash

@@ -757,7 +757,6 @@ async fn safety_setup_uses_daemon_answer_state_and_prints_card_copy_before_revie
             "  Third item.",
             "  Fourth item.",
             "  Last item.",
-            "  daemon /setting: 1 → 3",
         ]
     );
     let marker = safety_asked_path(&directory);

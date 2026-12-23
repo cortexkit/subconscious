@@ -5,6 +5,7 @@
 - On Linux, modules start again after the service's systemd unit gets another name. A record from the old unit blocked each of its modules for ever, because the service refuses to touch a folder outside its own unit. Now it looks whether the recorded folder still exists. When the folder and the recorded process are both gone, the row is dropped. A folder that still exists is left alone and keeps the module blocked. (issue #179)
 - When such a record still blocks a module, `ck module status` and `ck module list` name the module, the record file and the recorded folder, and say what to do.
 - A planned stop waits until the last change to `live-children.json` is on disk. Before, the process could end between writing the new file and putting it in place, so the next start found stopped modules in the record. The wait stays inside the existing time limit for a stop. The next start removes temporary record files left by earlier versions.
+- On Linux, the Credential Vault is recognised as CortexKit's own program. It hides its program file from every other process, so the service couldn't prove what it runs, other modules could refuse some of its functions, and `ck doctor` warned about it. The service now uses what it saw itself when it started that same process.
 - Built with subc-cgroup 0.1.11.
 
 ## 0.68.35

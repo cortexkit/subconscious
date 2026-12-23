@@ -196,6 +196,65 @@ async fn carried_origin_rejects_mismatched_running_image() {
     child.wait().await.unwrap();
 }
 
+/// The credential vault hides its program file from its first moment on. It is
+/// CortexKit's own program all the same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgrade() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgrade"
+    )) else {
+        return;
+    };
+    let program = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    sign(&sandbox, &program);
+    let (_rig, owner, supervisor) = launch_rig();
+    let (go, log) = (sandbox.join("go"), sandbox.join("log"));
+    fs::write(&go, "").unwrap();
+    let args = [
+        "hide-sleep".into(),
+        go.display().to_string(),
+        log.display().to_string(),
+    ];
+    let mut child = launch(&supervisor, &image_spec(program.clone(), args.into())).await;
+    let authority = mark_image_for_recheck(&owner, &child).await;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !log.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the program must hide its file");
+    let birth = child.process_identity.unwrap();
+    let own = subc_os::file_identity(&program).unwrap();
+    let other = subc_os::file_identity(&std::env::current_exe().unwrap()).unwrap();
+    assert!(running_image::runs_image(birth, own, Some(own)));
+    if !rustix::process::geteuid().is_root() {
+        assert!(!running_image::runs_image(birth, own, None));
+        assert!(!running_image::runs_image(birth, own, Some(other)));
+        let mut reused = birth;
+        reused.start_time += 1;
+        assert!(!running_image::runs_image(reused, own, Some(own)));
+    }
+
+    let evidence = authority.carried_unstamped_origin().unwrap();
+    assert_eq!(
+        running_image::derive_resumed("release-image", birth, evidence)
+            .unwrap()
+            .candidate,
+        Some(CallerOrigin::Release)
+    );
+    let _ = child.start_admission_kill();
+    child.wait().await.unwrap();
+}
+
 #[tokio::test]
 async fn origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_running_v2() {
     let Some(sandbox) = release_test_sandbox(concat!(

@@ -58,7 +58,13 @@ pub(super) async fn run(
             }
         }
     }
-    text::plans(&plans, print);
+    if compare {
+        // The person picked this level from a list that shows what it changes. The
+        // settings' own names help only whoever reads the setup log.
+        text::plans(&plans, &|line| super::setup::presentation::log(line));
+    } else {
+        text::plans(&plans, print);
+    }
     Attempt::Done(apply(client, &plans, level, print).await)
 }
 

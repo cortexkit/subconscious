@@ -39,6 +39,12 @@
     "description": "Keeps your keys, tokens and logins, and hands them out under your rules."
   },
   {
+    "id": "engram",
+    "repository": "cortexkit/engram",
+    "name": "Backup and Restore",
+    "description": "Keeps an encrypted backup of your CortexKit data and helps you get it back."
+  },
+  {
     "id": "synapse",
     "repository": "cortexkit/synapse",
     "name": "Local AI Engine",
@@ -76,6 +82,12 @@
     "description": "Runs CortexKit's own agents against AI models."
   },
   {
+    "id": "thalamus-harness",
+    "repository": "cortexkit/thalamus",
+    "name": "Third-Party Harnesses",
+    "description": "Runs CortexKit's agents inside OpenCode 2, Pi, Claude Code and Antigravity."
+  },
+  {
     "id": "cingulate",
     "repository": "cortexkit/cingulate",
     "name": "Approvals",
@@ -85,7 +97,13 @@
     "id": "entorhinal",
     "repository": "cortexkit/entorhinal",
     "name": "Fonsos and Projects",
-    "description": "Keeps the list of your projects, workspaces and agents on every computer."
+    "description": "Keeps the list of your projects, workspaces and Fonsos on every computer."
+  },
+  {
+    "id": "prefrontal",
+    "repository": "cortexkit/prefrontal",
+    "name": "Agent Coordination",
+    "description": "Runs your Fonsos, hands their work to workers and keeps it in order."
   },
   {
     "id": "cerebellum",
@@ -116,5 +134,11 @@
     "repository": "cortexkit/occipital",
     "name": "Chat Views",
     "description": "Serves chat history to the desktop and phone apps."
+  },
+  {
+    "id": "colliculus",
+    "repository": "cortexkit/colliculus",
+    "name": "Voice and Media",
+    "description": "Turns speech into text, and text into speech, images and video."
   }
 ]

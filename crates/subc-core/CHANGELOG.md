@@ -3,6 +3,7 @@
 ## 0.25.18
 
 - `ck stack stop` and `ck stack start` say in a sentence why "Verify it's you" couldn't be asked, for example that it needs `ck setup operator-prompt` first. They showed internal words such as `SetupRequired`. A cancelled Touch ID window counts as declined.
+- The private report of `ck doctor --report <file>` now also has the last lines of each module's own log file while the service runs. It had only what modules print to stderr, which for most is almost nothing. The new entries have `source: "log_file"`. The lines are not cleaned and can name folders and projects, so look at the report before you send it. `--json` without `--report` and `--issue` don't contain them.
 
 ## 0.25.17
 

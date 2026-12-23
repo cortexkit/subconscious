@@ -260,6 +260,11 @@ impl Kit {
         self.root.path()
     }
 
+    /// The daemon's data home (`XDG_DATA_HOME` of the daemon and its modules).
+    pub fn data_home(&self) -> &Path {
+        self.data_home.path()
+    }
+
     /// The folder every `ck` this kit runs uses as its HOME, temp and XDG
     /// root.
     pub fn client_root(&self) -> PathBuf {

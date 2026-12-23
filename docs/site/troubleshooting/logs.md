@@ -80,4 +80,4 @@ When you look for the cause of a problem, start with `ERROR` and `WARN` lines ar
 ck module logs <id> --level warn --since 1h
 ```
 
-If you send a log to someone, check it first: logs can contain file paths and project names. `ck doctor --issue` prepares a cleaned-up report for you; see [Send a report](./send-a-report.md).
+If you send a log to someone, check it first: logs can contain file paths and project names. `ck doctor --issue` prepares a cleaned-up report for you; see [Send a report](./send-a-report.md). `ck doctor --report <file>` saves a private, unsanitized report that includes these module log lines and can contain names of folders and projects.

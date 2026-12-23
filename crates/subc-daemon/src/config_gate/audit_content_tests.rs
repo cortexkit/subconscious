@@ -52,7 +52,17 @@ async fn superseded_program_exit_cannot_park_under_a_different_current_program_h
         .owner
         .complete_authority_exit_for_test(generation)
         .unwrap();
-    let admission = fixture.owner.prepare_spawn(&spec(&fixture.rig)).unwrap();
+    // The running supervisor also uses the settings owner. A launch that finds
+    // it in use is deferred and asked again, so this one does the same.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let admission = loop {
+        match fixture.owner.prepare_spawn(&spec(&fixture.rig)) {
+            Err(error) if error.code == "config_delivery_deferred" && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            admission => break admission.unwrap(),
+        }
+    };
     let new_base = admission.approved_base().unwrap().clone();
     assert!(fixture
         .owner

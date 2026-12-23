@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.22
+
+- Linux: `ck harness` can ask for your password in the terminal, too, when it installs a chat program on a computer without a screen.
+
 ## 0.25.21
 
 - Linux: `ck setup operator-prompt` without a terminal ends with an error after it has printed the commands for the administrator, because nothing is set up until somebody runs them. When it's set up already, it says so.

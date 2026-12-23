@@ -29,6 +29,7 @@ const HANDED_OVER: &[&str] = &[
     "agents",
     "auth",
     "callosum",
+    "harness",
     "packages",
     "plexus-admin",
     "projects",

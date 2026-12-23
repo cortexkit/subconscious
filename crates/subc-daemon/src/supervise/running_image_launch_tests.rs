@@ -377,6 +377,17 @@ async fn an_unsigned_program_that_hides_first_gets_no_start_record() {
         &program,
     )
     .unwrap();
+    // Without any release list the program may still turn out to be a release when the first
+    // list appears, so its start is recorded.
+    let own = subc_os::file_identity(&program).unwrap();
+    for record in start_records_of_early_hiders(&sandbox, 4).await {
+        assert_eq!(record, (Some(own), CallerOrigin::Other));
+    }
+    publish(
+        &sandbox.join("data/cortexkit/release-index"),
+        &serde_json::json!({}),
+        true,
+    );
     for record in start_records_of_early_hiders(&sandbox, 4).await {
         assert_eq!(record, (None, CallerOrigin::Other));
     }

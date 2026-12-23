@@ -1,4 +1,5 @@
 mod app_bundle;
+mod app_glibc;
 mod app_lock;
 mod apply;
 #[doc(hidden)]

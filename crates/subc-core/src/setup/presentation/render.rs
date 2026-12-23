@@ -820,7 +820,7 @@ pub(super) fn plain_part_line(
             (spinner.to_string(), working_text(part, phrase))
         }
         PartState::Done { result } => (mark("ok"), result.clone()),
-        PartState::Skipped { reason } => (mark("-"), reason.clone()),
+        PartState::Skipped { reason, .. } => (mark("-"), reason.clone()),
         PartState::Limited { reason } => (mark("!"), reason.clone()),
         PartState::Failed { reason } => (mark("x"), reason.clone()),
     };

@@ -273,6 +273,9 @@ pub(in super::super) fn last(output: JsonOutput) -> Result<(), CkError> {
     let words = match (&run.state, run.reason.as_deref()) {
         (State::Running, _) => "It is running.",
         (_, Some("up_to_date")) => "Everything was up to date.",
+        (_, Some(setup::waiting_app::APP_NEEDS_NEWER_SYSTEM)) => {
+            "The new version of Alfonso needs a newer Linux than this one. Everything else was up to date."
+        }
         (_, Some("not_approved")) => "Nothing was changed, because it wasn't approved.",
         (State::Succeeded, _) => "It succeeded.",
         _ => run

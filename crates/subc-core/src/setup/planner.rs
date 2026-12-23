@@ -1669,6 +1669,10 @@ fn plan_app_upgrade(
         return None;
     };
     let refusal = match observed.release(target) {
+        // The last update has already downloaded this version and looked.
+        ReleaseAvailability::Available if observed.app_needs_newer_system.is_some() => {
+            observed.app_needs_newer_system.clone()
+        }
         ReleaseAvailability::Available => upgrade_core_floor_refusal(observed, target),
         ReleaseAvailability::DeclaredUnavailable { message } => Some(message),
         ReleaseAvailability::Unresolvable { reason } => Some(reason),
@@ -4548,6 +4552,7 @@ mod tests {
             skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: [aft].into_iter().collect(),
             desktop_repair: false,
+            app_needs_newer_system: None,
             supervised_modules,
             daemon_unreachable_reason: None,
         });

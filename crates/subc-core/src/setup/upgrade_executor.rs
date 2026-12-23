@@ -22,6 +22,7 @@ pub const RESTART_COMPLETION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MESSAGE_BUS_STAGE: &str = "message bus";
 pub(super) const LOCAL_MCP_STAGE: &str = "local MCP servers";
 pub(super) const KEEP_APP_STAGE: &str = "app-download";
+const APP_REFUSED_STAGE: &str = "app-needs-newer-system";
 const FAILED: &str = "failed: ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +67,15 @@ impl UpgradeExecutionReport {
             .find_map(|step| step.detail.strip_prefix(FAILED))
     }
 
+    /// What the person reads when the app's new version can't run on this
+    /// computer. That is no failure: the installed version stays.
+    pub fn app_needs_newer_system(&self) -> Option<&str> {
+        self.evidence
+            .iter()
+            .find(|step| step.stage == APP_REFUSED_STAGE)
+            .map(|step| step.detail.as_str())
+    }
+
     pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.left_stopped
             .iter()
@@ -107,7 +117,9 @@ pub trait UpgradeExecutionBackend {
         Err("Alfonso Desktop repair is not implemented by this backend".into())
     }
     /// Download and verify a new version of the desktop app and keep it.
-    fn keep_app(&mut self, _target: UpgradeTarget) -> Result<String, String> {
+    /// Returns whether it was kept. A version that needs a newer system isn't,
+    /// and the text is for the person then.
+    fn keep_app(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
         Err("keeping a new app version is not implemented by this backend".into())
     }
     fn configure_message_hub(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
@@ -310,9 +322,10 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::RepairDesktop { target } => {
                 (*target, "desktop-repair", backend.repair_desktop(*target))
             }
-            UpgradeOperation::KeepApp { target } => {
-                (*target, KEEP_APP_STAGE, backend.keep_app(*target))
-            }
+            UpgradeOperation::KeepApp { target } => match backend.keep_app(*target) {
+                Ok((false, sentence)) => (*target, APP_REFUSED_STAGE, Ok(sentence)),
+                kept => (*target, KEEP_APP_STAGE, kept.map(|(_, detail)| detail)),
+            },
             UpgradeOperation::CreateRollbackCopy { target } => (
                 *target,
                 "rollback-copy",
@@ -611,6 +624,7 @@ mod tests {
         fail_service_restart: bool,
         fail_verify: bool,
         fail_bus: bool,
+        app_refusal: Option<&'static str>,
         rollback: bool,
         maintenance_changes: bool,
         bus_changes: bool,
@@ -750,6 +764,28 @@ mod tests {
         assert!(run(operations.split_off(2)).nothing_changed());
     }
 
+    /// An app that needs a newer system is no failure and no change.
+    #[test]
+    fn upgrade_reports_an_app_that_needs_a_newer_system() {
+        let mut backend = RecordingBackend {
+            app_refusal: Some("Alfonso needs a newer Linux than this one."),
+            ..Default::default()
+        };
+        let plan = UpgradePlan {
+            operations: vec![UpgradeOperation::KeepApp {
+                target: upgrade_target("alfonso-desktop"),
+            }],
+            outcomes: vec![],
+        };
+        let report = execute_upgrade(&plan, &mut backend).unwrap();
+        assert_eq!(
+            report.app_needs_newer_system(),
+            Some("Alfonso needs a newer Linux than this one.")
+        );
+        assert_eq!(report.app_failure(), None);
+        assert!(report.nothing_changed());
+    }
+
     #[test]
     fn upgrade_defers_message_bus_failure_without_rollback_and_reports_later_failure_too() {
         let bus = upgrade_target("ck-bus");
@@ -839,6 +875,11 @@ mod tests {
         }
         fn failure_rollback_target(&self) -> Option<UpgradeTarget> {
             self.open_transaction_target
+        }
+        fn keep_app(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
+            self.app_refusal
+                .map(|sentence| (false, sentence.into()))
+                .ok_or_else(|| "keeping an app is not implemented by this backend".into())
         }
         fn configure_message_hub(
             &mut self,

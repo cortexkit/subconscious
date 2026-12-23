@@ -659,6 +659,9 @@ pub fn dashboard_installed_binaries() -> Result<BTreeMap<String, InstalledBinary
             if let Some(waiting) = root.and_then(super::waiting_app::find) {
                 version = waiting.record.version;
                 archive_sha256 = Some(waiting.record.archive_sha256);
+            } else if let Some(refused) = root.and_then(super::waiting_app::refused) {
+                // Neither is a version offered that can't run on this computer.
+                archive_sha256 = Some(refused.archive_sha256);
             }
         }
         installed.insert(
@@ -994,6 +997,14 @@ pub fn observed_upgrade_targets(
             observed
                 .targets
                 .insert(item.target.label().into(), UpgradeState::Current);
+        } else if item.target.component == Component::AlfonsoDesktop {
+            observed.app_needs_newer_system = super::data_directory()
+                .ok()
+                .and_then(|root| super::waiting_app::refused(&root))
+                .filter(|refused| {
+                    listed.is_some_and(|sha| sha.eq_ignore_ascii_case(&refused.archive_sha256))
+                })
+                .map(|refused| refused.sentence);
         }
     }
     let platform = components::host_alpha_target();
@@ -2148,10 +2159,21 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.close_upgrade_journal(true)
     }
 
-    fn keep_app(&mut self, target: UpgradeTarget) -> Result<String, String> {
+    fn keep_app(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
         // Before placing the version, its record is compared with this list.
         let version = super::desktop::version(self.assets.signed_index())?.to_owned();
         let prepared = self.prepare_download(target)?;
+        if let Some(unmet) = super::app_glibc::unmet_by(&prepared.candidate) {
+            let root = self.inventory.manifest().parent();
+            let sentence = super::waiting_app::refuse(
+                root.ok_or("the install manifest has no folder")?,
+                &version,
+                &prepared.archive_sha256,
+                unmet,
+            );
+            prepared.cleanup();
+            return Ok((false, sentence));
+        }
         let kept = (|| {
             // The kept record names this release list.
             self.publish_index_once()?;
@@ -2176,7 +2198,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         kept?;
         let root = self.inventory.manifest().parent();
         super::waiting_app::kept(root.ok_or("the install manifest has no folder")?);
-        Ok(super::waiting_app::ready(&version))
+        Ok((true, super::waiting_app::ready(&version)))
     }
 
     #[cfg(target_os = "linux")]

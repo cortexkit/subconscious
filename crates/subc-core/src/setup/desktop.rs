@@ -465,6 +465,9 @@ pub(super) enum Installed {
     /// download of the listed version is there unless that version already
     /// waits.
     Left(Option<FetchedCandidate>, StillWaiting),
+    /// The listed app can't run on this computer, so nothing was changed. The
+    /// text is for the person.
+    NeedsNewerSystem(String),
 }
 
 /// Install the app or repair it.
@@ -507,6 +510,22 @@ pub(super) fn install(
             }
         }
         let fetched = source.fetch_candidate(component, APP_ID)?;
+        if let Some(unmet) = super::app_glibc::unmet_by(&fetched.candidate) {
+            let sentence = if intact {
+                waiting_app::refuse(
+                    inventory
+                        .manifest()
+                        .parent()
+                        .ok_or("the install manifest has no folder")?,
+                    version(source.loaded_index()?)?,
+                    &fetched.archive_sha256,
+                    unmet,
+                )
+            } else {
+                unmet.left_out()
+            };
+            return Ok(Installed::NeedsNewerSystem(sentence));
+        }
         let lock = if intact {
             // Another version for an app that works is an update and not a
             // repair. Its files don't change while something may use them.

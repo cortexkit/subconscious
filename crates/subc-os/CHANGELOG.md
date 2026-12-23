@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.84
+
+- Add `glibc_version()`: the version of the GNU C library that the program runs with on Linux, such as `2.35`.
+
 ## 0.1.83
 
 - Add `release_free_memory()`: on Linux it gives back the memory that a program has freed. Without it a module that once read the whole model list holds hundreds of megabytes for as long as it runs. It does nothing on other systems.

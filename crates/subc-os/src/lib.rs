@@ -151,9 +151,11 @@ pub mod user_scope;
 #[cfg(windows)]
 pub use loopback_connect::connect_loopback;
 mod free_memory;
+mod glibc_version;
 pub mod named_pipe;
 pub mod privacy_identity;
 pub use free_memory::release_free_memory;
+pub use glibc_version::glibc_version;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

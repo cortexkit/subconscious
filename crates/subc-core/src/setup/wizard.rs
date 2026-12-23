@@ -67,6 +67,8 @@ struct Ready {
 struct CheckDetails {
     raw: Vec<String>,
     refusal_body: Option<String>,
+    /// See [`UpgradeObserved::app_needs_newer_system`].
+    app_needs_newer_system: Option<String>,
 }
 
 #[derive(Debug)]
@@ -232,6 +234,7 @@ impl SetupUpgradeService {
         if refusal.is_some() {
             details.refusal_body = Some(plan_refusal_body(&plan).into());
         }
+        details.app_needs_newer_system = observed.app_needs_newer_system.clone();
         let check = UpgradeCheck {
             rows: plan_rows(&discovered, &observed, &plan),
             refusal,
@@ -412,9 +415,10 @@ impl SetupUpgradeService {
             }
             super::waiting_app::place_first(&root);
         }
+        let mut details = CheckDetails::default();
         let (check, ready) = match self
             .runtime
-            .block_on(self.plan(&mut CheckDetails::default(), Some(decision)))
+            .block_on(self.plan(&mut details, Some(decision)))
         {
             Ok(planned) => planned,
             Err(error) => return stopped(error.detail),
@@ -425,14 +429,18 @@ impl SetupUpgradeService {
         }
         let Some(ready) = ready else {
             if let Some(run) = run {
-                run.up_to_date();
+                run.up_to_date(details.app_needs_newer_system.as_deref());
             }
             return UpgradeOutcome::default();
         };
         let mut recorder = run.zip(ready.preview.as_ref()).map(|(run, preview)| {
             run.start(Some(&preview.digest), preview.version.as_deref());
             run.plan(preview);
+            if let Some(sentence) = &details.app_needs_newer_system {
+                run.notice(sentence);
+            }
             super::update_run::Recorder::new(run.clone(), &ready.plan, preview)
+                .holds_app(details.app_needs_newer_system.is_some())
         });
         let connection = self.daemon.connection_path();
         // This update makes no backup, but it has to know whose data changes.
@@ -507,8 +515,10 @@ impl SetupUpgradeService {
         backend.finish_menu_upgrade(&ready.plan, &result);
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
+            let refused = report.app_needs_newer_system().map(str::to_owned);
             for line in app
                 .into_iter()
+                .chain(refused)
                 .chain(super::waiting_app::place_after_upgrade())
             {
                 super::messages::notice(line);
@@ -856,10 +866,14 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
             backend.repair_desktop(target)
         })
     }
-    fn keep_app(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        self.stage(Some(target), super::upgrade_executor::KEEP_APP_STAGE, |b| {
-            b.keep_app(target)
-        })
+    fn keep_app(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        let mut kept = false;
+        let detail = self.stage(Some(target), super::upgrade_executor::KEEP_APP_STAGE, |b| {
+            let result = b.keep_app(target)?;
+            kept = result.0;
+            Ok(result.1)
+        })?;
+        Ok((kept, detail))
     }
     fn configure_message_hub(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
         let mut changed = false;

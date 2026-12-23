@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.13
+
+- Add `AppPlaceReason::AppNeedsNewerSystem` (`app_needs_newer_system`): a new version of the app was not installed because the computer's Linux is too old for it. `UpdateRun::reason` has the same value when that was the only update.
+
 ## 0.52.12
 
 - Add `UpdateRun`, one run of `ck upgrade` with its state, result, reason and error. The upgrade check report carries the newest one as the optional member `apply` (`UpgradeCheckReport::apply`), and `UpdatesStatus::new` repeats it in its own `apply`, which was always null before.

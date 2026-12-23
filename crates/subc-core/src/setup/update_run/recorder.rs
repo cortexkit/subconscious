@@ -7,7 +7,7 @@ use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
 use serde::Serialize;
 use subc_control::UpdateRunResult;
 
-use super::{Phase, UpdateRun};
+use super::{unchanged_reason, Phase, UpdateRun};
 use crate::setup::{
     model::{Component, UpgradeOperation},
     upgrade_executor::{KEEP_APP_STAGE, LOCAL_MCP_STAGE},
@@ -125,6 +125,10 @@ pub struct Recorder {
     /// Modules that are off and stay off.
     stay_off: BTreeSet<&'static str>,
     app_kept: bool,
+    /// What the person reads when the app's new version can't run here.
+    pub(super) app_refused: Option<String>,
+    /// An earlier run found that, so the app isn't in this plan.
+    app_held: bool,
 }
 
 impl Recorder {
@@ -164,7 +168,16 @@ impl Recorder {
             prefetched: false,
             stay_off: BTreeSet::new(),
             app_kept: false,
+            app_refused: None,
+            app_held: false,
         }
+    }
+
+    /// Whether the plan leaves out a version of the app that can't run on this
+    /// computer.
+    pub fn holds_app(mut self, held: bool) -> Self {
+        self.app_held = held;
+        self
     }
 
     /// The engine finds every download done.
@@ -293,9 +306,14 @@ impl Recorder {
     ) -> i32 {
         let has_app = self.rows.iter().any(|row| row.component == APP);
         let app = has_app.then(waiting_app::state).flatten();
+        let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
+        self.app_refused = report.app_needs_newer_system().map(str::to_owned);
         let result = match result {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
-                self.run.nothing_changed("up_to_date");
+                self.leave_app();
+                self.run.nothing_changed(unchanged_reason(
+                    self.app_refused.is_some() || self.app_held,
+                ));
                 UpdateRunResult::NothingChanged
             }
             Ok(report) => self.succeeded(app.as_ref(), report.app_failure().is_some()),
@@ -314,6 +332,17 @@ impl Recorder {
         code
     }
 
+    /// Say that the app stays at its version, if the new one can't run here.
+    fn leave_app(&mut self) {
+        let Some(sentence) = &self.app_refused else {
+            return;
+        };
+        if let Some(row) = self.rows.iter_mut().find(|row| row.component == APP) {
+            row.progress = Progress::Settled;
+            self.run.app_needs_newer_system(APP, sentence);
+        }
+    }
+
     /// The engine has done everything. `app` is what became of the app's own new
     /// version, and `app_failed` tells that it couldn't be downloaded.
     pub(super) fn succeeded(
@@ -321,7 +350,11 @@ impl Recorder {
         app: Option<&AppState>,
         app_failed: bool,
     ) -> UpdateRunResult {
+        self.leave_app();
         for part in 0..self.rows.len() {
+            if self.rows[part].progress == Progress::Settled {
+                continue;
+            }
             if self.rows[part].component != APP {
                 self.done(part);
                 continue;
@@ -360,9 +393,10 @@ impl Recorder {
         detail: &str,
     ) -> UpdateRunResult {
         self.run.log(detail);
+        self.leave_app();
         let part = self.part_of.get(target).copied();
         for (at, row) in self.rows.iter_mut().enumerate() {
-            if row.progress == Progress::Done {
+            if matches!(row.progress, Progress::Done | Progress::Settled) {
                 continue;
             }
             row.progress = Progress::Settled;
@@ -421,7 +455,8 @@ impl Recorder {
             self.run.error("update_failed", sentence, true, detail);
             return UpdateRunResult::Failed;
         }
-        if let Some((names, one)) = names(rows(false)) {
+        let refused = |row: &&Row| row.component == APP && self.app_refused.is_some();
+        if let Some((names, one)) = names(rows(false).filter(|row| !refused(row))) {
             let has = if one { "has" } else { "have" };
             sentence += &format!("{names} still {has} the old version. ");
         }

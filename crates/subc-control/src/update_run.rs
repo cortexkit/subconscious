@@ -68,7 +68,9 @@ pub struct UpdateRun {
     /// Null until the run is finished, and for an interrupted one.
     #[serde(deserialize_with = "required_option")]
     pub result: Option<UpdateRunResult>,
-    /// Why nothing changed: `up_to_date` or `not_approved`. Null otherwise.
+    /// Why nothing changed: `up_to_date`, `not_approved`, or
+    /// `app_needs_newer_system` if the only update was a version of the app
+    /// that can't run on this computer. Null otherwise.
     #[serde(deserialize_with = "required_option")]
     pub reason: Option<String>,
     #[serde(deserialize_with = "required_option")]

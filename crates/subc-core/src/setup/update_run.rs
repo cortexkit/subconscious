@@ -24,6 +24,7 @@ use super::{
     presentation::{sorted, technical_detail, SetupLog},
     upgrade_backup::now_ms,
     upgrade_preview::{plan_error_sentence, UpgradePreview},
+    waiting_app::APP_NEEDS_NEWER_SYSTEM,
     Recovered,
 };
 
@@ -44,6 +45,16 @@ const TEXT: usize = 300;
 /// How long a start waits for another start.
 const START_LIMIT: Duration = Duration::from_secs(20);
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
+
+/// Why a run without an error changed nothing. `app_refused` says that the only
+/// thing to update was an app that can't run on this computer.
+fn unchanged_reason(app_refused: bool) -> &'static str {
+    if app_refused {
+        APP_NEEDS_NEWER_SYSTEM
+    } else {
+        "up_to_date"
+    }
+}
 
 /// What a run is doing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,6 +251,16 @@ impl UpdateRun {
         );
     }
 
+    /// The app stays at its version, because the new one can't run on this
+    /// computer. `text` is the sentence for the person.
+    fn app_needs_newer_system(&self, component: &str, text: &str) {
+        self.write(
+            "part",
+            json!({"component": component, "state": "skipped", "text": person_text(text),
+                "reason": APP_NEEDS_NEWER_SYSTEM}),
+        );
+    }
+
     pub fn notice(&self, text: &str) {
         self.write("notice", json!({"text": person_text(text)}));
     }
@@ -275,9 +296,13 @@ impl UpdateRun {
         self.state().ended
     }
 
-    /// End a run that had nothing to do.
-    pub fn up_to_date(&self) {
-        self.nothing_changed("up_to_date");
+    /// End a run that had nothing to do. `app_refused` is what the person reads
+    /// when there is a version of the app that can't run on this computer.
+    pub fn up_to_date(&self, app_refused: Option<&str>) {
+        if let Some(sentence) = app_refused {
+            self.notice(sentence);
+        }
+        self.nothing_changed(unchanged_reason(app_refused.is_some()));
         self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
     }
 

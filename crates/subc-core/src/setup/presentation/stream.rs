@@ -742,9 +742,16 @@ impl State {
         done_bytes: Option<u64>,
         total_bytes: Option<u64>,
     ) {
+        let code = match state {
+            PartState::Skipped { code, .. } => code,
+            _ => None,
+        };
         let (state, text) = part_text(&state);
         let mut fields =
             json!({"component": component.label(), "state": state, "text": plain(text, 500)});
+        if let Some(code) = code {
+            fields["reason"] = json!(code);
+        }
         if matches!(state, "working" | "model_download") {
             fields["done_bytes"] = json!(done_bytes);
             fields["total_bytes"] = json!(total_bytes);
@@ -759,7 +766,7 @@ fn part_text(state: &PartState) -> (&'static str, &str) {
         PartState::Working { phrase } => ("working", phrase),
         PartState::ModelDownload { phrase } => ("model_download", phrase),
         PartState::Done { result } => ("done", result),
-        PartState::Skipped { reason } => ("skipped", reason),
+        PartState::Skipped { reason, .. } => ("skipped", reason),
         PartState::Limited { reason } => ("limited", reason),
         PartState::Failed { reason } => ("failed", reason),
     }

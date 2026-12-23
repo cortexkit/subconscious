@@ -351,7 +351,7 @@ impl ScreenRenderer {
                 (Mark::Working, working_text(part, phrase))
             }
             PartState::Done { result } => (Mark::Done, result.clone()),
-            PartState::Skipped { reason } => (Mark::Skipped, reason.clone()),
+            PartState::Skipped { reason, .. } => (Mark::Skipped, reason.clone()),
             PartState::Limited { reason } => (Mark::Limited, reason.clone()),
             PartState::Failed { reason } => (Mark::Failed, reason.clone()),
         };
@@ -392,7 +392,7 @@ impl ScreenRenderer {
                 )];
                 for part in &self.parts {
                     match self.states.get(&part.component) {
-                        Some(PartState::Skipped { reason }) => {
+                        Some(PartState::Skipped { reason, .. }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Plain))
                         }
                         Some(PartState::Limited { reason }) => {

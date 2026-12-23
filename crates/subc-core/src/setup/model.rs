@@ -1121,6 +1121,9 @@ pub struct UpgradeObserved {
     pub(super) skipped_for_unknown_version: BTreeMap<UpgradeTarget, UpgradeTarget>,
     pub(super) registration_channels_to_add: BTreeSet<UpgradeTarget>,
     pub(super) desktop_repair: bool,
+    /// What the person reads when the listed version of the app was refused
+    /// before and still can't run on this computer.
+    pub app_needs_newer_system: Option<String>,
     pub supervised_modules: BTreeSet<String>,
     pub daemon_unreachable_reason: Option<String>,
 }
@@ -1145,6 +1148,7 @@ impl UpgradeObserved {
             skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: BTreeSet::new(),
             desktop_repair: false,
+            app_needs_newer_system: None,
             supervised_modules: BTreeSet::new(),
             daemon_unreachable_reason: None,
         }

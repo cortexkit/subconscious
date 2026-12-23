@@ -72,6 +72,8 @@ pub struct SetupBackend {
         Option<components::FetchedCandidate>,
         super::waiting_app::StillWaiting,
     )>,
+    /// Why the listed app can't run on this computer, for the person.
+    app_needs_newer_system: Option<String>,
     /// The small Alfonso started this setup on an existing installation, so
     /// the person continues in the regular app also if it was already placed.
     continues_first_install: bool,
@@ -537,6 +539,7 @@ impl SetupBackend {
             placed_app: None,
             installed_app: None,
             left_app: None,
+            app_needs_newer_system: None,
             continues_first_install,
         })
     }
@@ -2055,6 +2058,7 @@ impl SetupBackend {
                 }
             }
             Installed::Left(download, why) => self.left_app = Some((download, why)),
+            Installed::NeedsNewerSystem(sentence) => self.app_needs_newer_system = Some(sentence),
         }
         Ok(())
     }
@@ -3123,6 +3127,7 @@ mod tests {
             placed_app: None,
             installed_app: None,
             left_app: None,
+            app_needs_newer_system: None,
             continues_first_install: false,
         }
     }
@@ -3245,6 +3250,7 @@ mod adoption_tests {
             placed_app: None,
             installed_app: None,
             left_app: None,
+            app_needs_newer_system: None,
             continues_first_install: false,
         };
 
@@ -3324,6 +3330,7 @@ mod adoption_tests {
             placed_app: None,
             installed_app: None,
             left_app: None,
+            app_needs_newer_system: None,
             continues_first_install: false,
         };
 

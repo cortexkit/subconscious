@@ -546,6 +546,14 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
+            if let Some(sentence) = self.app_needs_newer_system.take() {
+                // Continue checks the app that the list names, and that one
+                // isn't here.
+                super::super::first_app::discard(&self.paths.data_dir);
+                self.active_part = None;
+                super::super::presentation::app_needs_newer_system(sentence);
+                continue;
+            }
             self.keep_first_app();
             let left = component == Component::AlfonsoDesktop && self.finish_continued_app();
             if let Some(choice) = &mut choice {

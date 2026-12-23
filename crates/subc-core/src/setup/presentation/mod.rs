@@ -33,6 +33,7 @@ use std::{
 use super::{
     model::{Component, ComponentState, PlanOutcome, SetupObserved, SetupOperation, SetupRequest},
     planner::SetupPlan,
+    waiting_app::APP_NEEDS_NEWER_SYSTEM,
 };
 
 /// A part in the setup plan, using the same display names as other ck screens.
@@ -55,12 +56,26 @@ pub struct SetupPart {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PartState {
     Waiting,
-    Working { phrase: String },
-    ModelDownload { phrase: String },
-    Done { result: String },
-    Skipped { reason: String },
-    Limited { reason: String },
-    Failed { reason: String },
+    Working {
+        phrase: String,
+    },
+    ModelDownload {
+        phrase: String,
+    },
+    Done {
+        result: String,
+    },
+    Skipped {
+        reason: String,
+        /// The stream's code for a reason that a reader can act on.
+        code: Option<&'static str>,
+    },
+    Limited {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 fn summary_count(
@@ -349,8 +364,24 @@ pub(super) fn skipped(component: Component, reason: impl Into<String>) {
         component,
         state: PartState::Skipped {
             reason: reason.into(),
+            code: None,
         },
     });
+}
+
+/// Setup leaves the app out, because this computer's system is too old for it.
+pub(super) fn app_needs_newer_system(reason: String) {
+    if is_listening() {
+        emit(SetupEvent::Part {
+            component: Component::AlfonsoDesktop,
+            state: PartState::Skipped {
+                reason,
+                code: Some(APP_NEEDS_NEWER_SYSTEM),
+            },
+        });
+    } else {
+        crate::cli_output::println!("{reason}");
+    }
 }
 
 #[doc(hidden)]

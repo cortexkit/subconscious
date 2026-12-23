@@ -276,6 +276,16 @@ async fn start_records_of_early_hiders(
 ) -> Vec<(Option<subc_os::FileIdentity>, CallerOrigin)> {
     let (_rig, _owner, supervisor) = launch_rig();
     let root = sandbox.to_path_buf();
+    // A second round in the same folder must wait for its own programs.
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|kind| kind == "go" || kind == "log")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
     // The daemon has read the child's start time here, but not yet its file.
     supervisor.set_admission_hook_for_test(move |module, stage, _| {
         if stage == "before_image_binding" {

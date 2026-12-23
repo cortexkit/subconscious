@@ -72,6 +72,9 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     {
         return None;
     }
+    if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return None;
+    }
     let mut out = io::stdout();
     let mut refuse = |refusal, detail: Option<&str>| {
         let plan = value(tail, "--plan").filter(|plan| is_digest(plan));
@@ -82,6 +85,18 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     }
     // Flags before the command, such as --json, don't go with a stream.
     let Some(request) = (verb == 0).then(|| parse(tail)).flatten() else {
+        // The lines on stdout are for a program. A person who typed this gets
+        // the way to the help.
+        let command = if tail.iter().any(|arg| arg == FOLLOW) {
+            FOLLOW
+        } else {
+            STREAM
+        };
+        let typed: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+        eprintln!(
+            "`ck {}` isn't complete or has something that doesn't belong there. See `ck upgrade {command} --help`.",
+            typed.join(" ")
+        );
         return Some(refuse(Refusal::BadArgs, None));
     };
     let Some(install) = setup::current_install() else {

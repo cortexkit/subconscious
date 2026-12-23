@@ -253,8 +253,10 @@ must use their own stdout/stderr rather than inherit the leader's capture
 pipes, and must exit on EOF of their daemon connection.
 
 After a daemon crash, a recorded cgroup is touched only under the daemon's
-current trusted delegation. If that root is unavailable, inspection fails, or
-members remain, module status reports the retained container and fresh starts
+current trusted delegation. A recorded cgroup of another systemd unit is only
+looked at: once its folder and the recorded process are gone, the record is
+dropped and the module starts. If the trusted root is unavailable, that other
+folder still exists, inspection fails, or members remain, module status reports the retained container and fresh starts
 stay blocked. Periodic rechecks lift the block only after the whole subtree is
 confirmed empty. An empty cgroup directory awaiting removal does not block.
 

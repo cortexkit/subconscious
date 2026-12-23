@@ -562,3 +562,75 @@ async fn linux_cgroup_cpu_survives_child_reap() {
     assert!(after >= child_cpu);
     eprintln!("EXECUTED linux_cgroup_cpu_survives_child_reap: {before} -> {after}");
 }
+
+/// Two units: the record names the first one's cgroup, the daemon runs in the
+/// second. Runs only where a delegated cgroup is available.
+#[tokio::test]
+async fn linux_a_record_of_a_removed_unit_no_longer_blocks_the_module() {
+    use crate::live_children::{
+        read_record, sweep_orphans_with_placement, write_record, AdoptedPids, ContainerIdentity,
+        LiveChild, SweepBounds, SweepDecision,
+    };
+    let (Some(old), Some(new)) = (
+        KernelCgroup::new("record-old-unit"),
+        KernelCgroup::new("record-new-unit"),
+    ) else {
+        return;
+    };
+    let folder = old.placement.module_path("recorded").unwrap();
+    let mut member = std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    fs::write(folder.join("cgroup.procs"), member.id().to_string()).unwrap();
+    let observed = subc_os::Process::open(member.id())
+        .unwrap()
+        .unwrap()
+        .observe()
+        .unwrap();
+    let row = LiveChild {
+        module_id: "recorded".into(),
+        pid: member.id(),
+        protocol: ModuleProtocol::None,
+        start_time: Some(observed.start_time),
+        executable: observed.executable.map(Into::into),
+        cgroup_name: Some("recorded".into()),
+        container: Some(ContainerIdentity {
+            cgroup_path: Some(folder.clone()),
+            ..ContainerIdentity::test_metadata()
+        }),
+    };
+    let dir = ScratchDir::new("record-of-removed-unit");
+    let record = dir.join("live-children.json");
+    write_record(&record, std::slice::from_ref(&row)).unwrap();
+    let owner = crate::run_dir_lock::RunDirLock::acquire(&record).unwrap();
+    let none = AdoptedPids::none();
+    let sweep = || {
+        sweep_orphans_with_placement(&owner, &none, SweepBounds::default(), Some(&new.placement))
+    };
+    let decisions = sweep().await;
+    assert!(
+        matches!(decisions[..], [(_, SweepDecision::Unverifiable(_))]),
+        "{decisions:?}"
+    );
+    assert!(
+        member.try_wait().unwrap().is_none(),
+        "a process of another unit is never signalled"
+    );
+    assert!(
+        fs::remove_dir(&folder).is_err(),
+        "the kernel keeps a cgroup with a live process"
+    );
+    assert!(
+        fs::rename(&folder, folder.with_file_name("m-renamed")).is_err(),
+        "the kernel renames no cgroup"
+    );
+    member.kill().unwrap();
+    member.wait().unwrap();
+    drop(old);
+    assert!(!folder.exists());
+    let decisions = sweep().await;
+    assert_eq!(decisions, [(row, SweepDecision::Gone)]);
+    assert!(read_record(&record).unwrap().is_empty());
+    eprintln!("EXECUTED record of a removed unit against real cgroups");
+}

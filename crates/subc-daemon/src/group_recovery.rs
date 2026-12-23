@@ -723,7 +723,7 @@ mod tests {
                 }),
             };
             assert_eq!(
-                live_children::recheck_container(&entry, None),
+                live_children::recheck_container(&entry, None, &path),
                 None,
                 "a boot mismatch clears even when the old delegation is unavailable"
             );

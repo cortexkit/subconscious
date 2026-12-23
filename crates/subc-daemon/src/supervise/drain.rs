@@ -96,7 +96,8 @@ const DAEMON_SHUTDOWN_TOOL_CALL_BUDGET: Duration = Duration::from_secs(20);
 
 /// How long a graceful stop can take before signalling children that remain.
 /// The tail adds up to 4.75 s: 0.5 s from TERM to KILL, 0.25 s to reap, 2 s to
-/// drain process-group pipes, and 2 s to flush the terminal journal. At most
+/// drain process-group pipes, and 2 s to flush the terminal journal. The last
+/// write of the live-children record shares those 2 s with the journal. At most
 /// 29 + 4.75 = 33.75 s leaves 1.25 s under `DAEMON_STOP_TIMEOUT_SECS` (35 s),
 /// the launchd and systemd stop timeout set in `crates/subc-core/src/setup/runtime.rs`.
 #[cfg(unix)]
@@ -510,24 +511,59 @@ impl Supervisor {
         // If the second SIGTERM arrived during GOODBYE delivery, `escalate` has
         // already completed and must not be polled again; the child shutdown
         // wait is told it is escalated and gets a future that never fires.
-        let escalated_here = escalated && !already_escalated;
+        let (escalation, escalation_seen) = tokio::sync::watch::channel(escalated);
         let remaining_escalate = async move {
-            if escalated_here {
+            if escalated {
                 std::future::pending::<()>().await;
             } else {
                 escalate.await;
+                escalation.send_replace(true);
             }
         };
+        tokio::pin!(remaining_escalate);
         crate::child_roster::end_children_for_daemon_shutdown(
             &self.child_roster,
             drain_started.map(|started| started + DAEMON_SHUTDOWN_SIGNAL_BUDGET),
             escalated,
-            remaining_escalate,
+            remaining_escalate.as_mut(),
         )
         .await;
-        if let Some(journal) = &self.terminal_journal {
-            journal.flush_shutdown().await;
+        // The process may exit as soon as this returns, so wait for the last
+        // write of the live-children record. A stop that finished early may use
+        // what is left of its signal budget. In every other case, also after a
+        // second SIGTERM, the wait runs beside the journal flush and is no
+        // longer than that flush may take, so the whole stop keeps its limit.
+        let journal_deadline = Instant::now() + crate::terminal_journal::SHUTDOWN_FLUSH_BUDGET;
+        let mut record_deadline = journal_deadline;
+        if let Some(started) = drain_started.filter(|_| !*escalation_seen.borrow()) {
+            record_deadline = record_deadline.max(started + DAEMON_SHUTDOWN_SIGNAL_BUDGET);
         }
+        let finish_record = async {
+            let writes = self.child_roster.finish_record_writes();
+            tokio::pin!(writes);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = writes.as_mut() => return,
+                    () = tokio::time::sleep_until(record_deadline) => {
+                        warn!(
+                            path = ?self.child_roster.record_path(),
+                            "the time for stopping ran out before the record of running modules was saved; the next start checks the older record"
+                        );
+                        return;
+                    }
+                    () = remaining_escalate.as_mut(), if record_deadline > journal_deadline => {
+                        record_deadline = journal_deadline;
+                    }
+                }
+            }
+        };
+        let flush_journal = async {
+            if let Some(journal) = &self.terminal_journal {
+                journal.flush_shutdown().await;
+            }
+        };
+        tokio::join!(finish_record, flush_journal);
     }
 }
 

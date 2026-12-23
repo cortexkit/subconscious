@@ -4229,7 +4229,7 @@ dependencies = [
 
 [[package]]
 name = "subc-cgroup"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "cortexkit-test-support",
  "tokio",
@@ -4341,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.68.35"
+version = "0.68.36"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",

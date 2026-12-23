@@ -493,6 +493,7 @@ pub fn manifest() -> ModuleManifest {
         .expect("inspect module name is valid")
         .icon("activity")
         .expect("inspect icon name is valid")
+        .hosts_third_party_code(false)
         .capabilities(Some(CapabilityDeclarations {
             provides: vec!["flow-scopes/v1".into(), "doctor/v1".into()],
             requires: vec![],

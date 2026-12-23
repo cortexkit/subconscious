@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.50
+
+- The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.
+
 ## 0.2.49
 
 - When the CortexKit service can't be reached, the refusal for the model says "The CortexKit service is not running" instead of "CortexKit's daemon", and asks the person to start it with `ck setup`.

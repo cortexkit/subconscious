@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.30
+
+- The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.
+
 ## 0.5.29
 
 - Process inspection refusals now say "the service" instead of "the daemon" when they mean the CortexKit service.

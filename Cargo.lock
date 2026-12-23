@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.86"
+version = "0.13.87"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.29"
+version = "0.5.30"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.49"
+version = "0.2.50"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

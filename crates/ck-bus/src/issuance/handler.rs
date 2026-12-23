@@ -108,6 +108,7 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
         .expect("ck-bus display name is valid")
         .module_name(Some("ck-bus".into()))
         .expect("ck-bus module name is valid")
+        .hosts_third_party_code(false)
         .icon("network")
         .expect("ck-bus icon name is valid")
         .capabilities(Some(CapabilityDeclarations {
@@ -653,5 +654,6 @@ mod advertise_tests {
         assert_eq!(manifest.display_name.as_deref(), Some("Message Bus"));
         assert_eq!(manifest.module_name.as_deref(), Some("ck-bus"));
         assert_eq!(manifest.icon.as_deref(), Some("network"));
+        assert_eq!(manifest.hosts_third_party_code, Some(false));
     }
 }

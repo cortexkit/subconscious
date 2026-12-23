@@ -519,7 +519,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(manager.starts, 1);
-        assert!(error.contains("the daemon did not stay running"), "{error}");
+        assert!(
+            error.contains("the service did not stay running"),
+            "{error}"
+        );
         assert!(
             error.contains("process absent")
                 && error.contains("Ready")
@@ -590,7 +593,7 @@ mod tests {
             .unwrap_err();
             assert_eq!(manager.starts, 1);
             assert!(
-                error.contains("the daemon did not stay running")
+                error.contains("the service did not stay running")
                     && error.contains("process absent"),
                 "{error}"
             );

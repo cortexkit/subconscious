@@ -10,7 +10,7 @@ use std::{
 use crate::setup::release_index;
 
 use super::{
-    auth::Login,
+    auth::{Login, WARN_BEFORE_CLAUDE_PLAN},
     pins::{node_archive, NodeArchive, NODE_DIST},
 };
 
@@ -197,7 +197,11 @@ impl Host for System {
     }
 
     fn login(&self) -> Result<Option<Login>, String> {
-        Login::ask(&mut io::stdin().lock(), &mut io::stderr())
+        Login::ask(
+            &mut io::stdin().lock(),
+            &mut io::stderr(),
+            WARN_BEFORE_CLAUDE_PLAN,
+        )
     }
 
     fn node_dist(&self) -> String {

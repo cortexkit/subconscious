@@ -314,11 +314,14 @@ pub(crate) fn undo_update(
     after: &Path,
     backup: Option<&Path>,
 ) -> Result<(), String> {
+    // The update brought the first list of this computer. It stays: the service
+    // recognises CortexKit's own modules by it, and without a list the ones that
+    // the update left in place would lose their rights until the next check.
+    let Some(before) = before else {
+        return Ok(());
+    };
     let root = install.join("release-index");
     let live = current(&root)?;
-    let Some(before) = before else {
-        return replace(&root, Some(after), None);
-    };
     let backup = backup.ok_or("the previous release index had no verified pair to restore")?;
     let saved = kept::read_generation(&backup_root(window), backup)
         .map_err(|error| format!("could not verify the backed up release index: {error}"))?;

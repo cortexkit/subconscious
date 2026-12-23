@@ -41,9 +41,13 @@ impl Login {
         }
     }
 
-    /// Asks which sign-in to use; `None` cancels. A Claude plan is only used after the person has read what it can
-    /// cost them: Anthropic forbids its plans in other companies' apps and blocks accounts for it.
-    pub fn ask(input: &mut impl BufRead, output: &mut impl Write) -> Result<Option<Self>, String> {
+    /// Asks which sign-in to use; `None` cancels. With `warn`, a Claude plan is only used after the person has read
+    /// what it can cost them: Anthropic forbids its plans in other companies' apps and blocks accounts for it.
+    pub fn ask(
+        input: &mut impl BufRead,
+        output: &mut impl Write,
+        warn: bool,
+    ) -> Result<Option<Self>, String> {
         let Some(login) = question(
             input,
             output,
@@ -57,7 +61,7 @@ impl Login {
         .and_then(Self::choose) else {
             return Ok(None);
         };
-        if !matches!(login, Self::Claude) {
+        if !warn || !matches!(login, Self::Claude) {
             return Ok(Some(login));
         }
         let answer = question(input, output, CLAUDE_PLAN_WARNING)?;
@@ -76,6 +80,10 @@ impl Login {
         args
     }
 }
+
+/// Off for the alpha release, where the sign-in stays as it is. The vault, the apps and the Claude plugin have the same
+/// warning behind switches of their own; they all go on together.
+pub(super) const WARN_BEFORE_CLAUDE_PLAN: bool = false;
 
 /// The first paragraph is the text that the vault and Alfonso show before the same sign-in.
 const CLAUDE_PLAN_WARNING: &str = "

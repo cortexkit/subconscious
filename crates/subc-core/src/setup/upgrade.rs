@@ -2244,15 +2244,15 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 self.close_upgrade_journal(true)?;
             }
             let detail = if repaired {
-                "Updated the hub server to use its configuration in Local"
+                "The message hub uses its settings in the Local folder now"
             } else {
-                "Installed idle nats-hub entry"
+                "Prepared the message hub"
             }
             .to_string();
             self.lines.completed(detail.clone());
             Ok((true, detail))
         } else {
-            let detail = "Message hub entry: nothing changed (existing entry kept)".to_string();
+            let detail = "Message hub: nothing changed".to_string();
             self.lines.completed(detail.clone());
             Ok((false, detail))
         }
@@ -2293,7 +2293,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if self.person_stopped() {
             return Ok((
                 false,
-                "message key grants need a running stack; run ck setup to finish".into(),
+                "CortexKit is stopped, so the message bus could not be given its keys. Run ck setup to finish".into(),
             ));
         }
         let auth = self.target(target)?.destination.clone();
@@ -2314,7 +2314,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if self.person_stopped() {
             return Ok((
                 false,
-                "message bus configuration needs a running stack; run ck setup to finish".into(),
+                "CortexKit is stopped, so the message bus could not be set up. Run ck setup to finish".into(),
             ));
         }
         self.publish_index_once()?;

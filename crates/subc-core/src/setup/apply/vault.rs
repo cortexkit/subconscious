@@ -264,7 +264,7 @@ impl Auth<'_> {
         }
         // A lost reply could have added the grant even when the second call
         // reports that it was already present.
-        Ok(retried || uncertain || result.stdout.trim() != "already granted (no change)")
+        Ok(retried || uncertain || !crate::setup::message_plane::already_granted(&result.stdout))
     }
 
     pub fn ensure_component(&mut self, component: Component) -> Result<bool, String> {

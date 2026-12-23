@@ -571,11 +571,12 @@ fn pin_and_real_pi_fixtures_agree() {
 
 #[test]
 fn a_claude_plan_is_only_used_after_its_warning_and_a_typed_yes() {
-    let ask = |typed: &str| {
+    let ask_with = |typed: &str, warn| {
         let mut shown = Vec::new();
-        let login = Login::ask(&mut typed.as_bytes(), &mut shown).unwrap();
+        let login = Login::ask(&mut typed.as_bytes(), &mut shown, warn).unwrap();
         (login, String::from_utf8(shown).unwrap())
     };
+    let ask = |typed: &str| ask_with(typed, true);
     let warning = "Anthropic doesn't allow using a Claude plan in other companies' apps";
     for (typed, expected) in [
         ("1\nyes\n", "Some(Claude)"),
@@ -599,6 +600,9 @@ fn a_claude_plan_is_only_used_after_its_warning_and_a_typed_yes() {
         assert_eq!(format!("{login:?}"), expected, "{typed:?}");
         assert!(!shown.contains(warning), "{shown}");
     }
+    let (login, shown) = ask_with("1\n", false);
+    assert_eq!(format!("{login:?}"), "Some(Claude)");
+    assert!(!shown.contains(warning), "{shown}");
 }
 
 #[test]

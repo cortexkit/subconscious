@@ -2413,7 +2413,7 @@ mod removal_tests {
             .unwrap_err();
 
         assert!(
-            failure.contains("Other module changes are waiting for the daemon"),
+            failure.contains("Other module changes are waiting for the CortexKit service"),
             "{failure}"
         );
         assert_restored_removal_files(root.path());

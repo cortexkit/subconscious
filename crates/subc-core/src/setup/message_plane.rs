@@ -4,9 +4,17 @@ use serde_json::json;
 
 use super::{apply::vault::Auth, config, runtime::CommandRunner};
 
-pub(super) const GRANT_STEP: &str = "Let the message module use this computer's message-plane keys";
-pub(super) const HUB_STEP: &str = "Install an idle message hub entry";
+pub(super) const GRANT_STEP: &str = "Allow the message bus to use its keys";
+pub(super) const HUB_STEP: &str = "Prepare the message hub";
 const MESSAGE_SIGNING_KEY: &str = "signing:msgsig";
+
+/// Whether `ck auth grant` says that it changed nothing. Newer vaults name the
+/// grant after these words and add a line about what it reaches.
+pub(super) fn already_granted(stdout: &str) -> bool {
+    stdout
+        .trim_start()
+        .starts_with("already granted (no change)")
+}
 
 /// Individual signing and opening keys require the operator's grants, not a module's
 /// declaration. The vault CLI owns idempotence, including on older vaults.
@@ -72,10 +80,6 @@ pub(super) fn grant_keys(
         ),
     ]);
     let mut changed = minted;
-    let mut lines = Vec::new();
-    if minted {
-        lines.push(format!("Ensured message-signing key {MESSAGE_SIGNING_KEY}"));
-    }
     for (principal, kind, selector, operation) in selectors {
         let args = [
             "grant",
@@ -100,14 +104,14 @@ pub(super) fn grant_keys(
             ));
         }
         let output = result.stdout.trim();
-        changed |= output != "already granted (no change)";
-        lines.push(output.to_string());
+        changed |= !already_granted(output);
     }
     let detail = if changed {
-        format!("{}\nMessage-plane grants applied", lines.join("\n"))
+        "The message bus may use its keys now"
     } else {
-        "Message-plane grants: nothing changed (all already granted)".into()
-    };
+        "Message bus keys: nothing changed"
+    }
+    .to_string();
     Ok((changed, detail))
 }
 
@@ -140,7 +144,7 @@ pub(super) fn wait_for_vault(
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
-            return Err("The vault is not running. Run ck module start claustrum, then rerun ck setup or ck upgrade to grant the message-plane keys.".into());
+            return Err("The vault is not running. Run ck module start claustrum, then rerun ck setup or ck upgrade to let the message bus use its keys.".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -339,7 +343,7 @@ mod tests {
                echo 'vault refused the operator grant' >&2; exit 7\n\
              fi\n\
              if [ -f '{seen}' ] && /usr/bin/grep -Fxq -- \"$*\" '{seen}'; then\n\
-               echo 'already granted (no change)'\n\
+               echo \"already granted (no change) $3\"; echo '  reaches 1 credential'\n\
              else\n\
                printf '%s\\n' \"$*\" >> '{seen}'\n\
                echo \"granted $*\"\n\
@@ -360,7 +364,7 @@ mod tests {
         let mut runner = super::super::runtime::SystemCommandRunner;
         let first = grant_keys(&auth, &mut runner).unwrap();
         assert!(first.0);
-        assert!(first.1.contains("granted grant"));
+        assert_eq!(first.1, "The message bus may use its keys now");
         let expected = [
             "grant --principal reserved:ckbus --selector-kind exact --selector signing:bus-leaf:1 --operation read",
             "grant --principal reserved:ckbus --selector-kind exact --selector signing:bus-leaf:1 --operation sign",
@@ -389,7 +393,7 @@ mod tests {
         let grants = fs::read(root.join("grants")).unwrap();
         let second = grant_keys(&auth, &mut runner).unwrap();
         assert!(!second.0);
-        assert!(second.1.contains("nothing changed"), "{second:?}");
+        assert_eq!(second.1, "Message bus keys: nothing changed");
         assert_eq!(fs::read(root.join("grants")).unwrap(), grants);
         assert_eq!(
             fs::read_to_string(root.join("calls")).unwrap(),
@@ -402,10 +406,9 @@ mod tests {
     fn message_plane_resolves_mint_exit_five_by_listing_before_granting() {
         let root = ScratchDir::new("message-grants-uncertain-mint");
         let auth = fake_vault(&root, false, 5);
-        let (changed, detail) =
+        let (changed, _) =
             grant_keys(&auth, &mut super::super::runtime::SystemCommandRunner).unwrap();
         assert!(changed);
-        assert!(detail.contains("Ensured message-signing key signing:msgsig"));
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         assert!(
             calls.starts_with(

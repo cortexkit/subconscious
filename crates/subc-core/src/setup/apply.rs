@@ -2214,12 +2214,12 @@ impl SetupExecutor for SetupBackend {
                         .or_default()
                         .message_hub_change = Some(change);
                     if repaired {
-                        println!("  updated the hub server to use its configuration in Local");
+                        println!("  The message hub uses its settings in the Local folder now");
                     } else {
-                        println!("  added idle nats-hub entry");
+                        println!("  Prepared the message hub");
                     }
                 } else {
-                    println!("  Message hub entry: nothing changed (existing entry kept)");
+                    println!("  Message hub: nothing changed");
                 }
                 Ok(())
             }

@@ -783,7 +783,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\nEverything saved after these copies were made will be lost:\n{new_store_lines}"));
     assert_eq!(
         text(&undone.stdout),
-        format!("Undid Updated Worker.\nStores rolled back:\n{new_store_lines}")
+        format!("Undone: Updated Worker.\nStores rolled back:\n{new_store_lines}")
     );
     assert!(new_paths.iter().all(|path| !path.exists()));
 

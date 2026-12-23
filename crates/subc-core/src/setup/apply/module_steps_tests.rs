@@ -84,7 +84,7 @@ impl CommandRunner for Fake {
 #[test]
 fn fresh_module_grant_steps_use_only_the_declared_tuples() {
     let mut runner = Fake {
-        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 25]),
+        answers: VecDeque::from(vec![(0, "already granted (no change) reserved:prefrontal read exact:x\n  reaches 1 credential\n"); 25]),
         ..Default::default()
     };
     let mut auth = vault::Auth {

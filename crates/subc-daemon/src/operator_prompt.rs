@@ -81,7 +81,7 @@ mod tests {
             Arc,
         },
     };
-    use subc_control::{ops, ClientControlResponse};
+    use subc_control::{operator_prompt::ServerDescribeReply, ops, ClientControlResponse};
 
     /// One sample for every answer this service can give, and one without it.
     #[test]
@@ -118,8 +118,8 @@ mod tests {
                 pid: Some(4242),
                 uptime_ms: Some(90_123),
                 disk: None,
-                operator_prompt: readiness.map(describe).map(Box::new),
             };
+            let response = ServerDescribeReply::new(response, readiness.map(describe));
             let bytes = serde_json::to_vec(&response).unwrap();
             let path = directory.join(name);
             if std::env::var_os("UPDATE_GOLDEN").is_some() {
@@ -133,7 +133,7 @@ mod tests {
                 "{name}; regenerate with UPDATE_GOLDEN=1"
             );
             assert_eq!(
-                serde_json::from_slice::<ClientControlResponse>(&committed).unwrap(),
+                serde_json::from_slice::<ServerDescribeReply>(&committed).unwrap(),
                 response
             );
             names.push(name.to_owned());

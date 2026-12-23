@@ -776,7 +776,6 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 pid: None,
                 uptime_ms: None,
                 disk: None,
-                operator_prompt: None,
             },
         ),
         (
@@ -812,7 +811,6 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 pid: Some(4242),
                 uptime_ms: Some(90_123),
                 disk: None,
-                operator_prompt: None,
             },
         ),
         (
@@ -834,7 +832,6 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 pid: None,
                 uptime_ms: None,
                 disk: None,
-                operator_prompt: None,
             },
         ),
         (

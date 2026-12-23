@@ -43,7 +43,8 @@ pub(super) async fn run(
         client: tokio::sync::Mutex::new(client),
         module: module.into(),
         gauges: std::sync::Mutex::new(None),
-        inline,
+        // Without following, no progress line is on the screen.
+        inline: inline && not_following.is_none(),
     };
     if let Some(reason) = not_following {
         source.send(kind, module, drain_timeout_ms).await?;

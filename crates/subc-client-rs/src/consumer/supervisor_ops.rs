@@ -17,8 +17,9 @@
 use std::sync::Arc;
 
 use subc_control::{
-    ops, CapabilityRequirementStatus, ChildMemoryKind, ClientControlRequest, ClientControlResponse,
-    RescanExpect, SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
+    operator_prompt::ServerDescribeReply, ops, CapabilityRequirementStatus, ChildMemoryKind,
+    ClientControlRequest, ClientControlResponse, RescanExpect,
+    SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
     SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorHealthReports, SupervisorLogEvent,
     SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
     SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
@@ -536,10 +537,10 @@ impl SubcConsumer {
     /// The daemon's description of itself (`server.describe`).
     pub async fn server_describe(&self) -> Result<ServerDescription, CallError> {
         const OP: &str = "server.describe";
-        match self
+        let reply: ServerDescribeReply = self
             .control_request(&ClientControlRequest::ServerDescribe {}, OP, true)
-            .await?
-        {
+            .await?;
+        match reply.describe {
             ClientControlResponse::ServerDescribe {
                 protocol_ver,
                 subc_ops,
@@ -552,7 +553,6 @@ impl SubcConsumer {
                 machine_id,
                 config_path,
                 disk,
-                operator_prompt,
                 ..
             } => Ok(ServerDescription {
                 protocol_ver,
@@ -566,7 +566,7 @@ impl SubcConsumer {
                 machine_id,
                 config_path,
                 disk: disk.map(|disk| *disk),
-                operator_prompt: operator_prompt.map(|prompt| *prompt),
+                operator_prompt: reply.operator_prompt,
             }),
             _ => Err(unexpected(OP)),
         }

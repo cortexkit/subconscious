@@ -212,8 +212,8 @@ async fn inspect_missing_module_is_a_single_actionable_refusal() {
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(
             stderr.contains("inspect is not installed or running")
-                && stderr.contains("ck setup")
-                && stderr.contains("config"),
+                && stderr.contains("A normal installation doesn't have this module")
+                && stderr.contains("ck module status <id>"),
             "{stderr}"
         );
     }
@@ -390,7 +390,6 @@ async fn describe_status_dashboard_uses_reply_pid_and_uptime() {
                 pid: Some(u32::MAX),
                 uptime_ms: Some(90_123),
                 disk: None,
-                operator_prompt: None,
             },
         ),
         (

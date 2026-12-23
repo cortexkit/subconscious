@@ -1559,7 +1559,6 @@ impl WireDaemon {
                     pid: None,
                     uptime_ms: None,
                     disk: None,
-                    operator_prompt: None,
                 },
                 Request::SupervisorList {} => Response::SupervisorList {
                     generation: 1,

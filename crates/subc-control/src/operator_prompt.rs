@@ -6,6 +6,31 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ClientControlResponse;
+
+/// The whole `server.describe` reply. It stays outside the exhaustive control
+/// enums, whose `ServerDescribe` variant lacks `operator_prompt`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ServerDescribeReply {
+    /// A [`ClientControlResponse::ServerDescribe`].
+    #[serde(flatten)]
+    pub describe: ClientControlResponse,
+    /// Whether "Verify it's you" can be asked on the daemon's computer. Absent
+    /// from older daemons, and when it couldn't be read in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_prompt: Option<OperatorPrompt>,
+}
+
+impl ServerDescribeReply {
+    pub fn new(describe: ClientControlResponse, operator_prompt: Option<OperatorPrompt>) -> Self {
+        Self {
+            describe,
+            operator_prompt,
+        }
+    }
+}
+
 /// Sets the check up on Linux. The texts below name it.
 pub const SETUP_COMMAND: &str = "ck setup operator-prompt";
 

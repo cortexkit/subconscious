@@ -193,15 +193,8 @@ const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\
 
 #[tokio::main]
 pub(crate) async fn main() {
-    // The install script hands setup /dev/tty.
-    #[cfg(target_os = "macos")]
-    let _ = subc_os::name_the_input_terminal();
     let argv = env::args_os().collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
-    if ck_startup::may_change_apps(&argv) {
-        // Without it, ck still works where the terminal may manage apps.
-        let _ = subc_os::answer_for_itself();
-    }
+    ck_startup::prepare(&argv);
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
     ck_help::dispatch_early(&argv, ckni).await;
     let result = run(argv).await;

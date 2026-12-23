@@ -32,10 +32,26 @@ pub(super) fn print_not_set_up_json() {
     );
 }
 
+/// What the system needs before `ck` reads a key or changes an app; today only
+/// macOS does. No step may stop `ck`: most commands work without them.
+pub(super) fn prepare(argv: &[std::ffi::OsString]) {
+    #[cfg(target_os = "macos")]
+    {
+        // The install script hands setup /dev/tty.
+        let _ = subc_os::name_the_input_terminal();
+        if may_change_apps(argv) {
+            // Without it, ck still works where the terminal may manage apps.
+            let _ = subc_os::answer_for_itself();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = argv;
+}
+
 /// Whether this command can place or repair an app, the service's own included,
 /// and an app is there already. See `subc_os::answer_for_itself`.
 #[cfg(target_os = "macos")]
-pub(super) fn may_change_apps(argv: &[std::ffi::OsString]) -> bool {
+fn may_change_apps(argv: &[std::ffi::OsString]) -> bool {
     let command = argv
         .iter()
         .skip(1)

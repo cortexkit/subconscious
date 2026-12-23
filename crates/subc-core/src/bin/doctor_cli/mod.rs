@@ -472,8 +472,32 @@ struct FullReport<'a> {
 }
 
 fn write_full_report(file: &mut impl Write, report: &FullReport<'_>) -> io::Result<()> {
-    serde_json::to_writer_pretty(&mut *file, report)?;
+    // A saved problem report is copied to other people and tools. A pending
+    // account deletion is private, so it stays out of the file even though
+    // the live plain and `--json` reports above show it to the person here.
+    let mut document = serde_json::to_value(report.document)?;
+    strip_account_deletion_value(&mut document);
+    if let Some(map) = document.as_object_mut() {
+        map.insert("log_tails".into(), serde_json::to_value(report.log_tails)?);
+    }
+    serde_json::to_writer_pretty(&mut *file, &document)?;
     writeln!(file)
+}
+
+fn strip_account_deletion(findings: &mut Vec<subc_core::doctor::Finding>) {
+    findings.retain(|finding| finding.id != "account.deletion_pending");
+}
+
+fn strip_account_deletion_value(document: &mut serde_json::Value) {
+    if let Some(findings) = document.get_mut("findings").and_then(|v| v.as_array_mut()) {
+        findings.retain(|finding| finding["id"] != "account.deletion_pending");
+    }
+    if let Some(before) = document
+        .pointer_mut("/fix/findings_before")
+        .and_then(|v| v.as_array_mut())
+    {
+        before.retain(|finding| finding["id"] != "account.deletion_pending");
+    }
 }
 
 struct Completion<'a> {
@@ -529,6 +553,12 @@ fn complete<'a>(
                 "Could not write doctor report {:?}: {message}",
                 target.path
             );
+        }
+    }
+    if issues.is_some() {
+        strip_account_deletion(&mut result.document.findings);
+        if let Some(fix) = result.document.fix.as_mut() {
+            strip_account_deletion(&mut fix.findings_before);
         }
     }
     let printed = (|| {
@@ -731,6 +761,106 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains(reason), "{out}");
         assert!(!out.contains("ck stack start"), "{out}");
+    }
+
+    #[test]
+    fn doctor_problem_report_outputs_omit_account_deletion_but_live_outputs_keep_it() {
+        use subc_core::doctor::{Finding, Layer, Severity};
+
+        let deletion = || {
+            Finding::sample_observation(
+                "account.deletion_pending",
+                Layer::Service,
+                Severity::Warning,
+                "ck",
+                "Your CortexKit account will be deleted, not before Friday 14:00. To keep it: `ck account delete --cancel`",
+                serde_json::json!({"execute_after_ms": 1_800_172_800_000_u64, "when": "Friday 14:00", "command": "ck account delete --cancel"}),
+            )
+        };
+        let mut doc = diagnostic(0).document;
+        doc.findings = vec![
+            deletion(),
+            Finding::sample_observation(
+                "disk.folder_permissions",
+                Layer::Disk,
+                Severity::Warning,
+                "ck",
+                "folder permissions",
+                serde_json::json!({}),
+            ),
+        ];
+
+        // The full report file written by `--report` and rescue sessions.
+        let mut saved = Vec::new();
+        write_full_report(
+            &mut saved,
+            &FullReport {
+                document: &doc,
+                log_tails: &[],
+            },
+        )
+        .unwrap();
+        let saved_text = String::from_utf8(saved.clone()).unwrap();
+        assert!(
+            !saved_text.contains("account.deletion_pending"),
+            "{saved_text}"
+        );
+        assert!(!saved_text.contains("will be deleted"), "{saved_text}");
+        assert!(
+            saved_text.contains("disk.folder_permissions"),
+            "{saved_text}"
+        );
+        let saved_value: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved_value["log_tails"], serde_json::json!([]));
+
+        // Live plain doctor keeps it, at the top.
+        let mut plain_out = Vec::new();
+        let mut stderr = Vec::new();
+        let run = DoctorRun {
+            document: doc,
+            log_tails: Vec::new(),
+            exit_code: 0,
+        };
+        complete(
+            run,
+            None,
+            JsonOutput::for_command(&Command::Doctor(Options::default()), false, false).unwrap(),
+            &mut plain_out,
+            &mut stderr,
+            |_, _| unreachable!("no report target"),
+        )
+        .unwrap();
+        let plain_text = String::from_utf8(plain_out).unwrap();
+        assert!(
+            plain_text.contains("Your CortexKit account will be deleted"),
+            "{plain_text}"
+        );
+
+        // `--issue` output (`issues` present) strips it from its plain summary too.
+        let mut issue_doc = diagnostic(0).document;
+        issue_doc.findings = vec![deletion()];
+        let mut issue_out = Vec::new();
+        complete(
+            Completion {
+                run: DoctorRun {
+                    document: issue_doc,
+                    log_tails: Vec::new(),
+                    exit_code: 0,
+                },
+                issues: Some(issue::Rows::default()),
+                interrupt: None,
+                plain: plain::Options::default(),
+            },
+            None,
+            JsonOutput::for_command(&Command::Doctor(Options::default()), false, false).unwrap(),
+            &mut issue_out,
+            &mut stderr,
+            |_, _| unreachable!("no report target"),
+        )
+        .unwrap();
+        let issue_text = String::from_utf8(issue_out).unwrap();
+        assert!(!issue_text.contains("will be deleted"), "{issue_text}");
+        assert!(!issue_text.contains("--cancel"), "{issue_text}");
     }
 
     #[tokio::test]

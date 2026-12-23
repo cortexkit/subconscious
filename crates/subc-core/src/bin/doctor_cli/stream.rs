@@ -773,6 +773,59 @@ mod tests {
     }
 
     #[test]
+    fn doctor_stream_includes_account_deletion_finding_as_attention_with_next_command() {
+        let when = "Friday 14:00";
+        let report = DoctorReport {
+            schema: "ck.doctor.report/v1",
+            ok: true,
+            daemon_answered: true,
+            connection_override: None,
+            findings: vec![Finding::sample_observation(
+                "account.deletion_pending",
+                Layer::Service,
+                Severity::Warning,
+                "ck",
+                &format!("Your CortexKit account will be deleted, not before {when}. To keep it: `ck account delete --cancel`"),
+                json!({"execute_after_ms": 1_800_172_800_000_u64, "when": when, "command": "ck account delete --cancel"}),
+            )],
+            offer: None,
+            report: None,
+            fix: None,
+            modules: None,
+            module_names: Default::default(),
+        };
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        let mut check = Check::new(&mut events, None, false, false);
+        check.stack(&report, None).unwrap();
+        assert_eq!(check.counts.attention, 1);
+        assert_eq!(check.counts.fine, 0);
+        assert!(!check.errors);
+        let frames: Vec<serde_json::Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let findings: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["type"] == "finding")
+            .collect();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["group"], "service");
+        assert_eq!(findings[0]["finding"]["id"], "account.deletion_pending");
+        assert_eq!(findings[0]["finding"]["section"], "attention");
+        assert_eq!(findings[0]["finding"]["severity"], "warning");
+        assert_eq!(
+            findings[0]["finding"]["sentence"],
+            format!("Your CortexKit account will be deleted, not before {when}.")
+        );
+        assert_eq!(
+            findings[0]["finding"]["next"],
+            json!([{"label":"To keep it","command":"ck account delete --cancel"}])
+        );
+    }
+
+    #[test]
     fn doctor_stream_sentence_is_one_line_and_capped_by_characters() {
         assert_eq!(
             sentence("First\r\nSecond\u{2028}Third"),

@@ -469,3 +469,38 @@ fn doctor_plain_unrecognized_module_says_what_to_do_for_each_reader() {
     );
     assert!(!output.contains("abab"), "{output}");
 }
+
+#[test]
+fn doctor_plain_account_deletion_leads_attention_with_copyable_command() {
+    let ms = 1_800_172_800_000_u64;
+    let deletion = crate::doctor::account_checks::finding(ms).unwrap();
+    let other = Finding::new(
+        "install.binary_missing",
+        Layer::Install,
+        Severity::Error,
+        "missing ck-subc",
+        serde_json::json!({"binary": "ck-subc"}),
+    );
+    let mut findings = vec![other, deletion];
+    Finding::sort(&mut findings);
+    let report = report(true, findings, &[]);
+    let text = String::from_utf8(render(&report, Some(3), false)).unwrap();
+
+    let when = chrono::DateTime::from_timestamp_millis(ms as i64)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%A, %-d %B, %H:%M")
+        .to_string();
+    let expected_first = format!(
+        "2 things need attention\n  ! Your CortexKit account will be deleted, not before {when}.\n      To keep it: ck account delete --cancel\n"
+    );
+    assert!(
+        text.contains(&expected_first),
+        "expected first attention block {expected_first:?} in:\n{text}"
+    );
+    assert!(!text.contains("--cancel."), "period after command: {text}");
+    assert!(!text.contains('`'), "backticks in plain output: {text}");
+    let first_bang = text.find("  ! ").unwrap();
+    let first_cancel = text.find("To keep it: ck account delete --cancel").unwrap();
+    assert!(first_bang < first_cancel);
+}

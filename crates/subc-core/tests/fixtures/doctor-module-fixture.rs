@@ -73,6 +73,9 @@ fn main() {
         fake_gh();
         return;
     }
+    if name == "ck-account" {
+        fake_ck_account();
+    }
     #[cfg(windows)]
     if name == "node" {
         fake_node(&executable);
@@ -255,6 +258,68 @@ fn fake_node(executable: &std::path::Path) {
         }
         _ => process::exit(99),
     }
+}
+
+fn fake_ck_account() -> ! {
+    use io::Read as _;
+
+    let dir = PathBuf::from(env::var_os("CK_ACCOUNT_FAKE_DIR").expect("CK_ACCOUNT_FAKE_DIR"));
+    let args: Vec<String> = env::args().skip(1).collect();
+    fs::write(dir.join("pid"), process::id().to_string()).unwrap();
+    fs::write(dir.join("args"), format!("{}\n", args.join("\n"))).unwrap();
+    fs::write(
+        dir.join("confirm-env"),
+        env::var("CORTEXKIT_TERMINAL_CONFIRM").unwrap_or_default(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("marker-env"),
+        env::var("CK_ACCOUNT_MARKER").unwrap_or_default(),
+    )
+    .unwrap();
+
+    // With closed (null) stdin this returns EOF at once. If a caller left an
+    // open pipe attached to stdin, this blocks and doctor's deadline fires.
+    let mut byte = [0u8; 1];
+    let stdin_read = io::stdin().read(&mut byte);
+    fs::write(
+        dir.join("stdin"),
+        match stdin_read {
+            Ok(0) => "eof".to_owned(),
+            Ok(_) => "data".to_owned(),
+            Err(error) => format!("error: {error}"),
+        },
+    )
+    .unwrap();
+
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
+    let sleep_ms = config["sleep_ms"].as_u64().unwrap_or(0);
+    if sleep_ms > 0 {
+        thread::sleep(Duration::from_millis(sleep_ms));
+    }
+    fs::write(dir.join("after-sleep"), b"reached").unwrap();
+
+    if let Some(hex) = config["stdout_hex"].as_str() {
+        let raw = hex.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len() / 2);
+        for pair in raw.chunks(2) {
+            let text = std::str::from_utf8(pair).unwrap();
+            bytes.push(u8::from_str_radix(text, 16).unwrap());
+        }
+        io::stdout().write_all(&bytes).unwrap();
+        io::stdout().flush().unwrap();
+    } else if let Some(text) = config["stdout"].as_str() {
+        println!("{text}");
+        io::stdout().flush().unwrap();
+    }
+    eprintln!(
+        "{}",
+        config["stderr"]
+            .as_str()
+            .unwrap_or("PRIVATE_ACCOUNT_STDERR_SENTINEL")
+    );
+    process::exit(config["exit"].as_i64().unwrap_or(0) as i32);
 }
 
 fn fake_gh() {

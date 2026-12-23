@@ -2,6 +2,8 @@
 
 ## 0.25.22
 
+- `ck setup share-keys` also lets Model Runner read a deployment key that this computer already has, for example because the vaults exchanged it by themselves. Before, a Fonso from the other computer couldn't be read here until you gave the permission by hand.
+- While your CortexKit account is scheduled for deletion, `ck doctor` says so first and names `ck account delete --cancel` to keep it.
 - `ck upgrade` and its undo name what they changed by the names people know ("Updated CortexKit and Credential Vault at 20:16"), give the size of a backup in MB or GB, and no longer mention the message hub on a computer without Connected Devices.
 - When an update can't be undone because a part has saved data that its previous version can't read, `ck upgrade --undo` says so in one sentence, with the technical detail below it.
 - `ck setup` starts its last page with "Not finished:" when a part failed, no longer with "Done."

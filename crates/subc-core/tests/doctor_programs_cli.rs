@@ -163,6 +163,49 @@ impl Rig {
             .join("reports")
     }
 
+    fn link_fixture(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        if fs::symlink_metadata(path).is_ok() {
+            fs::remove_file(path).unwrap();
+        }
+        fs::hard_link(FIXTURE, path)
+            .or_else(|_| fs::copy(FIXTURE, path).map(|_| ()))
+            .unwrap();
+    }
+
+    /// Installs the fake `ck-account` in CortexKit's program folder and writes
+    /// its scenario. Returns the marker directory used by the fake.
+    fn install_account(&self, dir_name: &str, scenario: &Value) -> PathBuf {
+        let program = self
+            .root
+            .join("data/cortexkit/bin")
+            .join(format!("ck-account{}", std::env::consts::EXE_SUFFIX));
+        self.link_fixture(&program);
+        self.account_scenario(dir_name, scenario)
+    }
+
+    fn account_scenario(&self, dir_name: &str, scenario: &Value) -> PathBuf {
+        let dir = self.root.join(dir_name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.json"), scenario.to_string()).unwrap();
+        dir
+    }
+
+    fn account_command(&self, args: &[&str], dir: &Path) -> Command {
+        let mut command = self.command(args);
+        command
+            .env("CK_ACCOUNT_FAKE_DIR", dir)
+            .env("CK_ACCOUNT_MARKER", "inherited-marker")
+            .env("CORTEXKIT_TERMINAL_CONFIRM", "424242")
+            .env("TZ", "UTC-6");
+        command
+    }
+
     #[cfg(target_os = "linux")]
     fn seed_install(&self) {
         for path in ["bin/ck-subc", "cmd/ck"] {
@@ -2676,4 +2719,490 @@ fn doctor_interrupt_during_first_pass_does_not_undo_an_offered_update() {
     assert!(!dialogue.contains(FIX_PROMPT));
     assert_eq!(fs::read(&journal).unwrap(), before);
     assert_gone(&fixture);
+}
+
+fn sorted_doctor_ids(document: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = document["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn run_with_open_stdin(command: &mut Command) -> Output {
+    let mut child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held_stdin = child.stdin.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(held_stdin);
+    output
+}
+
+fn expected_local_day_time(ms: u64, offset_secs: i32) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .unwrap()
+        .with_timezone(&chrono::FixedOffset::east_opt(offset_secs).unwrap())
+        .format("%A, %-d %B, %H:%M")
+        .to_string()
+}
+
+fn process_gone(pid: u32) -> bool {
+    matches!(observed_start_time(pid), Ok(None))
+}
+
+#[test]
+fn doctor_account_deletion_pending_is_first_in_plain_json_and_stream() {
+    let rig = Rig::new();
+    // Baseline without ck-account installed.
+    let baseline_json = rig.output(&["doctor", "--json"]);
+    assert!(
+        baseline_json.stderr.is_empty(),
+        "{}",
+        text(&baseline_json.stderr)
+    );
+    let baseline_doc: Value = serde_json::from_slice(&baseline_json.stdout).unwrap();
+    assert!(!sorted_doctor_ids(&baseline_doc).contains(&"account.deletion_pending".into()));
+    assert!(baseline_doc["findings"].as_array().unwrap().len() > 1);
+    let baseline_stream = rig.output(&["doctor", "--json", "--stream"]);
+    let baseline_end = doctor_stream_frames(&baseline_stream.stdout).pop().unwrap();
+    assert_eq!(baseline_end["type"], "end");
+
+    let ms = 1_800_172_800_000_u64;
+    // `TZ=UTC-6` is POSIX time zone notation for UTC+06:00.
+    let expected_when = expected_local_day_time(ms, 6 * 3600);
+    let utc_when = expected_local_day_time(ms, 0);
+    assert_ne!(expected_when, utc_when);
+
+    let pending_stdout =
+        json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string();
+    let dir = rig.install_account("account-pending", &json!({"stdout": pending_stdout}));
+    let mut json_command = rig.account_command(&["doctor", "--json"], &dir);
+    let output = run_with_open_stdin(&mut json_command);
+
+    assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
+    assert_eq!(
+        String::from_utf8(fs::read(dir.join("args")).unwrap()).unwrap(),
+        "status\n--json\n"
+    );
+    assert_eq!(fs::read_to_string(dir.join("stdin")).unwrap(), "eof");
+    // Like `ck`'s own hand-over, other env stays inherited but not its confirm agent.
+    assert_eq!(fs::read_to_string(dir.join("confirm-env")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(dir.join("marker-env")).unwrap(),
+        "inherited-marker"
+    );
+
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = document["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["id"], "account.deletion_pending", "{document}");
+    assert_eq!(findings[0]["severity"], "warning");
+    assert_eq!(findings[0]["layer"], "service");
+    assert_eq!(findings[0]["owner"], "ck");
+    assert_eq!(findings[0]["evidence"]["execute_after_ms"], json!(ms));
+    assert_eq!(
+        findings[0]["evidence"]["command"],
+        json!("ck account delete --cancel")
+    );
+    assert_eq!(
+        findings[0]["summary"],
+        json!(format!("Your CortexKit account will be deleted, not before {expected_when}. To keep it: `ck account delete --cancel`"))
+    );
+    assert!(findings[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains(&expected_when));
+    assert!(!findings[0]["summary"].as_str().unwrap().contains(&utc_when));
+    // Warning severity counts as attention without adding an error to `ok` or exit.
+    assert_eq!(document["ok"], baseline_doc["ok"]);
+    assert_eq!(output.status.code(), baseline_json.status.code());
+
+    // Plain output: first finding line, local day and time, command without full stop or backticks.
+    let plain = rig.account_command(&["doctor"], &dir).output().unwrap();
+    let plain_text = text(&plain.stdout);
+    assert!(!plain_text.contains("PRIVATE_ACCOUNT_STDERR_SENTINEL"));
+    let plain_line = format!(
+        "  ! Your CortexKit account will be deleted, not before {expected_when}.\n      To keep it: ck account delete --cancel\n"
+    );
+    assert!(plain_text.contains(&plain_line), "{plain_text}");
+    assert!(!plain_text.contains("--cancel."), "{plain_text}");
+    let attention_pos = plain_text.find("need attention").unwrap();
+    let bang_pos = plain_text.find("  ! ").unwrap();
+    assert!(attention_pos < bang_pos);
+    assert_eq!(
+        &plain_text[bang_pos..bang_pos + plain_line.len()],
+        plain_line,
+        "{plain_text}"
+    );
+    assert_eq!(plain.status.code(), baseline_json.status.code());
+
+    // Stream: emitted through the normal finding events in its layer's group.
+    let stream = rig
+        .account_command(&["doctor", "--json", "--stream"], &dir)
+        .output()
+        .unwrap();
+    let frames = doctor_stream_frames(&stream.stdout);
+    let matches: Vec<_> = frames
+        .iter()
+        .filter(|frame| {
+            frame["type"] == "finding" && frame["finding"]["id"] == "account.deletion_pending"
+        })
+        .collect();
+    assert_eq!(matches.len(), 1, "{frames:?}");
+    let row = &matches[0]["finding"];
+    assert_eq!(matches[0]["group"], "service");
+    assert_eq!(row["section"], "attention");
+    assert_eq!(row["severity"], "warning");
+    assert_eq!(
+        row["sentence"],
+        json!(format!(
+            "Your CortexKit account will be deleted, not before {expected_when}."
+        ))
+    );
+    assert_eq!(
+        row["next"],
+        json!([{"label": "To keep it", "command": "ck account delete --cancel"}])
+    );
+    let end = frames.last().unwrap();
+    assert_eq!(
+        end["counts"]["attention"].as_u64().unwrap(),
+        baseline_end["counts"]["attention"].as_u64().unwrap() + 1
+    );
+    assert_eq!(end["ok"], baseline_end["ok"]);
+    assert_eq!(stream.status.code(), baseline_stream.status.code());
+}
+
+#[test]
+fn doctor_account_deletion_quiet_cases_add_nothing_and_keep_exit_and_stderr() {
+    let rig = Rig::new();
+    let baseline = rig.output(&["doctor", "--json"]);
+    let baseline_doc: Value = serde_json::from_slice(&baseline.stdout).unwrap();
+    let baseline_ids = sorted_doctor_ids(&baseline_doc);
+
+    let ms = 1_800_172_800_000_u64;
+    let pending_json =
+        json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string();
+    let cases = [
+        ("null", json!({"stdout": "{\"deletion\":null}"})),
+        ("missing-deletion", json!({"stdout": "{}"})),
+        (
+            "cancelled-state",
+            json!({"stdout": json!({"deletion": {"state": "cancelled", "execute_after_ms": ms}}).to_string()}),
+        ),
+        (
+            "unknown-state",
+            json!({"stdout": json!({"deletion": {"state": "future_state", "execute_after_ms": ms}}).to_string()}),
+        ),
+        (
+            "wrong-case-state",
+            json!({"stdout": json!({"deletion": {"state": "Pending", "execute_after_ms": ms}}).to_string()}),
+        ),
+        (
+            "missing-ms",
+            json!({"stdout": "{\"deletion\":{\"state\":\"pending\"}}"}),
+        ),
+        (
+            "string-ms",
+            json!({"stdout": "{\"deletion\":{\"state\":\"pending\",\"execute_after_ms\":\"1800172800000\"}}"}),
+        ),
+        (
+            "negative-ms",
+            json!({"stdout": "{\"deletion\":{\"state\":\"pending\",\"execute_after_ms\":-5}}"}),
+        ),
+        (
+            "object-deletion-bad-type",
+            json!({"stdout": "{\"deletion\":[1,2]}"}),
+        ),
+        ("garbage", json!({"stdout": "not json at all"})),
+        ("empty", json!({"stdout": ""})),
+        ("non-utf8", json!({"stdout_hex": "fffffe00"})),
+        ("exit-1-garbage", json!({"stdout": "refused", "exit": 1})),
+        (
+            "exit-1-pending",
+            json!({"stdout": pending_json.as_str(), "exit": 1}),
+        ),
+        (
+            "exit-2-pending",
+            json!({"stdout": pending_json.as_str(), "exit": 2}),
+        ),
+    ];
+
+    for (index, (name, scenario)) in cases.into_iter().enumerate() {
+        let dir = rig.install_account(&format!("account-quiet-{index}"), &scenario);
+        let output = rig
+            .account_command(&["doctor", "--json"], &dir)
+            .output()
+            .unwrap();
+        let document: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{name}: {error}: {}", text(&output.stdout)));
+        assert_eq!(
+            sorted_doctor_ids(&document),
+            baseline_ids,
+            "{name}: findings changed: {document}"
+        );
+        assert_eq!(document["ok"], baseline_doc["ok"], "{name}");
+        assert_eq!(output.status.code(), baseline.status.code(), "{name}");
+        assert!(
+            output.stderr.is_empty(),
+            "{name}: stderr {}",
+            text(&output.stderr)
+        );
+        assert!(!text(&output.stdout).contains("PRIVATE_ACCOUNT_STDERR_SENTINEL"));
+        // Prove the fake really ran with `status --json` and produced this case.
+        assert!(
+            dir.join("pid").exists(),
+            "{name}: fake ck-account never ran"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("args")).unwrap(),
+            "status\n--json\n"
+        );
+    }
+}
+
+#[test]
+fn doctor_account_deletion_missing_program_and_path_only_are_quiet() {
+    let rig = Rig::new();
+    let baseline = rig.output(&["doctor", "--json"]);
+    let baseline_doc: Value = serde_json::from_slice(&baseline.stdout).unwrap();
+    let baseline_ids = sorted_doctor_ids(&baseline_doc);
+
+    // 1. No ck-account anywhere.
+    let missing = rig.output(&["doctor", "--json"]);
+    assert_eq!(missing.status.code(), baseline.status.code());
+    assert!(missing.stderr.is_empty(), "{}", text(&missing.stderr));
+    let missing_doc: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(sorted_doctor_ids(&missing_doc), baseline_ids);
+
+    // 2. A `ck-account` on PATH only (Rig sets PATH to root/bin) is never started.
+    let ms = 1_800_172_800_000_u64;
+    let path_bin = rig
+        .root
+        .join("bin")
+        .join(format!("ck-account{}", std::env::consts::EXE_SUFFIX));
+    rig.link_fixture(&path_bin);
+    let marker_dir = rig.account_scenario(
+        "account-on-path-marker",
+        &json!({"stdout": json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string()}),
+    );
+    let path_only = rig
+        .account_command(&["doctor", "--json"], &marker_dir)
+        .output()
+        .unwrap();
+    assert_eq!(path_only.status.code(), baseline.status.code());
+    assert!(path_only.stderr.is_empty(), "{}", text(&path_only.stderr));
+    let path_doc: Value = serde_json::from_slice(&path_only.stdout).unwrap();
+    assert_eq!(sorted_doctor_ids(&path_doc), baseline_ids);
+    assert!(
+        !marker_dir.join("pid").exists(),
+        "ck-account from PATH was started!"
+    );
+}
+
+#[test]
+fn doctor_account_deletion_hung_program_is_killed_and_doctor_finishes_in_time() {
+    let rig = Rig::new();
+    let baseline = rig.output(&["doctor", "--json"]);
+    let baseline_doc: Value = serde_json::from_slice(&baseline.stdout).unwrap();
+    let baseline_ids = sorted_doctor_ids(&baseline_doc);
+
+    let ms = 1_800_172_800_000_u64;
+    // Sleeps for 60 seconds: a working 4-second deadline must end it long before.
+    let dir = rig.install_account(
+        "account-hung",
+        &json!({
+            "sleep_ms": 60_000,
+            "stdout": json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string(),
+        }),
+    );
+    let mut command = rig.account_command(&["doctor", "--json"], &dir);
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let exit = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if start.elapsed() < Duration::from_secs(12) => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("ck doctor did not finish within 12s with a hung ck-account");
+            }
+        }
+    };
+    let elapsed = start.elapsed();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status, exit);
+    assert!(
+        elapsed < Duration::from_secs(7),
+        "ck doctor took {elapsed:?} instead of finishing within its 4s check budget"
+    );
+    assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
+
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sorted_doctor_ids(&document), baseline_ids, "{document}");
+    assert_eq!(document["ok"], baseline_doc["ok"]);
+    assert_eq!(output.status.code(), baseline.status.code());
+
+    let pid: u32 = fs::read_to_string(dir.join("pid"))
+        .expect("hung ck-account started and wrote its pid")
+        .trim()
+        .parse()
+        .unwrap();
+    let gone_deadline = Instant::now() + Duration::from_secs(3);
+    while !process_gone(pid) {
+        assert!(
+            Instant::now() < gone_deadline,
+            "hung ck-account process {pid} is still alive or unreaped"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !dir.join("after-sleep").exists(),
+        "hung ck-account finished sleeping instead of being killed"
+    );
+}
+
+#[test]
+fn doctor_account_deletion_never_appears_in_problem_reports_or_titles() {
+    let mut rig = Rig::new();
+    rig.program("alpha", json!({}));
+    let ms = 1_800_172_800_000_u64;
+    let pending_json =
+        json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string();
+    let dir = rig.install_account("account-for-reports", &json!({"stdout": pending_json}));
+    let markers = [
+        "account.deletion_pending",
+        "will be deleted",
+        "ck account delete --cancel",
+        "To keep it",
+    ];
+
+    // Non-vacuous guard: this setup does produce the finding in live doctor JSON.
+    let live = rig
+        .account_command(&["doctor", "--json"], &dir)
+        .output()
+        .unwrap();
+    let live_doc: Value = serde_json::from_slice(&live.stdout).unwrap();
+    assert_eq!(
+        live_doc["findings"][0]["id"], "account.deletion_pending",
+        "{live_doc}"
+    );
+
+    // 1. `--report` file (both with `--json` and plain) never holds it.
+    for (index, extra) in [vec!["--json", "--report"], vec!["--report"]]
+        .into_iter()
+        .enumerate()
+    {
+        let path = rig.root.join(format!("problem-report-{index}.json"));
+        let mut command = rig.account_command(&["doctor"], &dir);
+        command.args(&extra).arg(&path);
+        let output = command.output().unwrap();
+        assert!(
+            path.exists(),
+            "report file missing: {}",
+            text(&output.stdout)
+        );
+        let saved = fs::read_to_string(&path).unwrap();
+        for marker in markers {
+            assert!(
+                !saved.contains(marker),
+                "report contains {marker:?}: {saved}"
+            );
+        }
+        let saved_json: Value = serde_json::from_str(&saved).unwrap();
+        assert!(saved_json["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["id"] != "account.deletion_pending"));
+        assert_eq!(saved_json["report"]["sanitized"], false);
+        assert!(saved_json["log_tails"].is_array());
+    }
+
+    // 2. `--issue` preview targets (the exact public title and body filed later)
+    //    never hold it, nor do preview JSON or saved local report files.
+    let api = FakeApi::public();
+    let preview = rig
+        .account_command(&["doctor", "--issue", "--json", "--preview"], &dir)
+        .env("CK_DOCTOR_TEST_GITHUB_API", &api.base)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "preview failed: {}",
+        text(&preview.stderr)
+    );
+    let preview_text = text(&preview.stdout);
+    for marker in markers {
+        assert!(
+            !preview_text.contains(marker),
+            "preview contains {marker:?}"
+        );
+    }
+    let preview_doc: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(preview_doc["schema"], "ck.doctor.issue_preview/v1");
+    let targets = preview_doc["targets"].as_array().unwrap();
+    assert!(
+        !targets.is_empty(),
+        "expected public targets in {preview_doc}"
+    );
+    for target in targets {
+        let title = target["title"].as_str().unwrap();
+        let body = target["text"].as_str().unwrap();
+        assert!(
+            !title.contains("deleted") && !title.contains("cancel"),
+            "{title}"
+        );
+        for marker in markers {
+            assert!(
+                !body.contains(marker),
+                "target body contains {marker:?}: {body}"
+            );
+        }
+    }
+
+    // 3. Interactive-mode-off `ck doctor --issue` stdout and its saved report files.
+    let issue = rig
+        .account_command(&["doctor", "--issue"], &dir)
+        .env("CK_DOCTOR_TEST_GITHUB_API", &api.base)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let issue_stdout = text(&issue.stdout);
+    assert!(issue_stdout.contains("alpha:"), "{issue_stdout}");
+    for marker in markers {
+        assert!(
+            !issue_stdout.contains(marker),
+            "--issue stdout has {marker:?}: {issue_stdout}"
+        );
+    }
+    if let Ok(entries) = fs::read_dir(rig.reports()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let body = fs::read_to_string(&path).unwrap_or_default();
+                for marker in markers {
+                    assert!(
+                        !body.contains(marker),
+                        "saved {} has {marker:?}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
 }

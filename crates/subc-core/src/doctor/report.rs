@@ -334,8 +334,11 @@ impl Finding {
         });
     }
 
-    fn sort_key(&self) -> (Layer, Severity, &str, &str, &str, &str, Option<&str>) {
+    fn sort_key(&self) -> (bool, Layer, Severity, &str, &str, &str, &str, Option<&str>) {
         (
+            // A pending account deletion leads the report so a reader sees it
+            // before ordinary stack problems.
+            self.id != super::account_checks::FINDING_ID,
             self.layer,
             self.severity,
             &self.id,

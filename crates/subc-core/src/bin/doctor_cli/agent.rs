@@ -206,6 +206,11 @@ fn append_summary(prompt: &mut String, report: &DoctorReport) {
     )
     .unwrap();
     for finding in &report.findings {
+        // report.json leaves this finding out too; a rescue session may send
+        // both the report and this prompt to an external model provider.
+        if finding.id == "account.deletion_pending" {
+            continue;
+        }
         let (index, severity) = match finding.severity {
             Severity::Error => (0, "error"),
             Severity::Warning => (1, "warning"),

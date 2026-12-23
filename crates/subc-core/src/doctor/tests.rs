@@ -62,6 +62,8 @@ struct Fixture {
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
+    account_deletion_ms: Option<u64>,
+    account_deletion_gate: Option<Arc<Gate>>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
     damaged_programs: Vec<crate::setup::DamagedProgram>,
@@ -111,6 +113,8 @@ impl Fixture {
             install_gate: None,
             disk_gate: None,
             operator_prompt: None,
+            account_deletion_ms: None,
+            account_deletion_gate: None,
             binaries: Ok([true, true]),
             legacy_ck: false,
             damaged_programs: Vec::new(),
@@ -306,6 +310,13 @@ impl DoctorHost for Fixture {
 
     fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
         self.operator_prompt.clone()
+    }
+
+    fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
+        if let Some(gate) = &self.account_deletion_gate {
+            gate.wait();
+        }
+        self.account_deletion_ms
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {
@@ -2866,4 +2877,72 @@ fn online_connection_override_skips_local_module_log_files() {
     assert!(!serde_json::to_string(&result.log_tails)
         .unwrap()
         .contains("LOCAL_OVERRIDE_SECRET_MARKER"));
+}
+
+#[test]
+fn doctor_account_deletion_default_host_adds_no_finding() {
+    let result = execute(Fixture::new("doctor-account-default-none"));
+    assert!(!ids(&result).contains(&"account.deletion_pending"));
+    assert!(result.document.ok);
+    assert_eq!(result.exit_code, 0);
+}
+
+#[test]
+fn doctor_account_deletion_pending_is_warning_first_in_json_without_failing_pass() {
+    let mut host = Fixture::new("doctor-account-deletion-warning");
+    let ms = 1_800_172_800_000_u64;
+    host.account_deletion_ms = Some(ms);
+    let result = execute(host);
+    assert_eq!(ids(&result).first(), Some(&"account.deletion_pending"));
+    assert_eq!(
+        ids(&result)
+            .iter()
+            .filter(|id| **id == "account.deletion_pending")
+            .count(),
+        1
+    );
+    let first = &result.document.findings[0];
+    assert_eq!(first.severity, Severity::Warning);
+    assert_eq!(first.layer, Layer::Service);
+    assert_eq!(first.owner, "ck");
+    assert_eq!(first.evidence["execute_after_ms"], json!(ms));
+    // Warning severity counts as "needs attention", not as a failed pass.
+    assert!(result.document.ok);
+    assert_eq!(result.exit_code, 0);
+
+    // Even when other layers have Error findings, the deletion still leads `findings`.
+    let mut host = Fixture::new("doctor-account-deletion-over-errors");
+    host.account_deletion_ms = Some(ms);
+    host.binaries = Ok([false, false]);
+    let result = execute(host);
+    assert_eq!(ids(&result).first(), Some(&"account.deletion_pending"));
+    assert!(ids(&result).contains(&"install.binary_missing"));
+    assert!(!result.document.ok);
+}
+
+#[test]
+fn doctor_account_deletion_hung_host_is_quiet_and_keeps_local_budget() {
+    let mut host = Fixture::new("doctor-account-deletion-hung-host");
+    let gate = Arc::new(Gate::default());
+    host.account_deletion_ms = Some(1_800_172_800_000);
+    host.account_deletion_gate = Some(gate.clone());
+    let limits = Limits {
+        local: Duration::from_millis(200),
+        ..fixture_limits()
+    };
+    let start = Instant::now();
+    let result = execute_with_limits(host, &limits);
+    let elapsed = start.elapsed();
+    gate.open();
+
+    assert!(elapsed < Duration::from_secs(3), "pass took {elapsed:?}");
+    assert!(!ids(&result).contains(&"account.deletion_pending"));
+    for finding in &result.document.findings {
+        assert_ne!(
+            finding.evidence["check"].as_str(),
+            Some("account"),
+            "{finding:?}"
+        );
+        assert!(!finding.id.starts_with("account."), "{finding:?}");
+    }
 }

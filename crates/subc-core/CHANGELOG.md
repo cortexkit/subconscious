@@ -2,6 +2,7 @@
 
 ## 0.25.21
 
+- Linux: on a computer without a screen, `ck packages`, `ck agents`, `ck projects`, `ck workspaces`, `ck roles` and `ck plexus-admin` ask for your password in the terminal, as `ck auth` and `ck callosum` do. Before, they ended with "Verifying it's you didn't complete".
 - A second computer without projects or Fonsos of its own joins the first one's hub to the end. `ck hub join` and `ck setup join` waited for a report that never comes for such a computer. Right after a pairing they also wait up to a minute until the other computer has named its hub; before, they gave up with "no fleet hub was reported".
 - `ck setup share-keys` shows why the other computer refused a key. It showed `transfer_gone`, the failure of its own second try.
 - `ck hub status` and `ck hub join` read the message bus's answer again. They always said "hub link unknown" and "This computer is still connecting to the hub", however well it was connected.

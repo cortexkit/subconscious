@@ -25,7 +25,16 @@ use super::{Command, ModuleCommand};
 /// * neither read the terminal nor draw on it while such a request is open, and
 /// * end when its request is refused, because a question that nobody answered in
 ///   time stays on the terminal until the command ends.
-const HANDED_OVER: &[&str] = &["auth", "callosum"];
+const HANDED_OVER: &[&str] = &[
+    "agents",
+    "auth",
+    "callosum",
+    "packages",
+    "plexus-admin",
+    "projects",
+    "roles",
+    "workspaces",
+];
 
 static ACTIVE: Mutex<Option<TerminalConfirm>> = Mutex::new(None);
 
@@ -218,6 +227,8 @@ mod tests {
             "hub move studio",
             "callosum pair --qr",
             "auth login",
+            "packages install @cortexkit/persona-swe-head",
+            "plexus-admin status",
         ] {
             assert!(asks(line), "{line}");
         }
@@ -248,7 +259,10 @@ mod tests {
 
     #[test]
     fn a_module_command_gets_the_terminal_only_when_it_is_listed() {
-        assert_eq!(HANDED_OVER, ["auth", "callosum"]);
+        for name in HANDED_OVER {
+            assert!(asks(&format!("{name} something")), "{name}");
+        }
         assert!(!asks("bus status"));
+        assert!(!asks("motor run -- true"));
     }
 }

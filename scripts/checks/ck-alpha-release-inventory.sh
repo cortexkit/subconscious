@@ -100,8 +100,10 @@ download_asset() {
   local asset_url="$4"
   local destination="$5"
 
+  # Some versions of curl answer 0 after the last failed try and leave no file.
+  rm -f "$destination"
   if ! curl --fail --location --silent --show-error --retry 2 --connect-timeout 15 \
-    --max-time 120 --output "$destination" "$asset_url"; then
+    --max-time 120 --output "$destination" "$asset_url" || [[ ! -f "$destination" ]]; then
     rm -f "$destination"
     record_missing "$component" "$lane" "$asset_name" "$asset_url"
     return 1

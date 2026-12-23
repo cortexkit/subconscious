@@ -355,7 +355,10 @@ fn was_declined(outcome: &Outcome) -> bool {
 
 fn presence_message(outcome: Outcome) -> String {
     if was_declined(&outcome) {
-        return "You declined the Verify it's you prompt. Nothing was done.".into();
+        return format!(
+            "Nothing was done: {}.",
+            subc_control::operator_prompt::NOT_CONFIRMED
+        );
     }
     let shared = |reason| subc_control::operator_prompt::refusal_sentence(reason);
     let why = match outcome {

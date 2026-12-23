@@ -35,10 +35,14 @@ pub struct Missing {
 
 /// Look what is missing. This can take up to three seconds; nobody is asked.
 pub fn missing() -> Option<Missing> {
-    // A test's result must not depend on the polkit of the computer it runs on.
+    // A test's result must not depend on the polkit of the computer it runs on, so
+    // `.cargo/config.toml` sets this for every test. A test build that a person
+    // installs doesn't have it, and looks at the real computer.
     #[cfg(feature = "test-support")]
-    return scripted(&std::env::var("CK_TEST_OPERATOR_PROMPT").unwrap_or_default());
-    #[cfg(all(target_os = "linux", not(feature = "test-support")))]
+    if let Ok(state) = std::env::var("CK_TEST_OPERATOR_PROMPT") {
+        return scripted(&state);
+    }
+    #[cfg(target_os = "linux")]
     {
         let uid = subc_os::effective_uid();
         let rule = subc_presence::polkit::rule_state(uid);
@@ -50,7 +54,7 @@ pub fn missing() -> Option<Missing> {
             subc_daemon::operator_prompt::read(),
         )
     }
-    #[cfg(not(any(target_os = "linux", feature = "test-support")))]
+    #[cfg(not(target_os = "linux"))]
     None
 }
 
@@ -225,7 +229,7 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
         let destination = subc_presence::polkit::action_path(uid);
         let before = subc_presence::polkit::rule_state(uid);
         if uninstall {
-            println!("Linux will now ask for your password so CortexKit can remove the Verify it's you policy.");
+            println!("Removing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
             let mut command = Administrator::Terminal.command();
             command.args(["rm", "-f", "--", &destination]);
             Administrator::Terminal
@@ -237,7 +241,7 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
         if before == RuleState::Current {
             println!("Verify it's you is already set up: {destination}");
         } else {
-            println!("Linux will now ask for your password so CortexKit can install the Verify it's you policy.");
+            println!("Installing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
             install(Administrator::Terminal)
                 .map_err(|error| io::Error::other(error.to_string()))?;
             println!(

@@ -192,7 +192,7 @@ pub(super) async fn cancel(
             let reason = match code {
                 "no_join_pending" => "No confirmed hub join is waiting, so there is nothing to cancel.",
                 "join_not_cancellable" => "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
-                "operator_declined" => "You declined the Verify it's you prompt; the join continues.",
+                "operator_declined" => "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong).",
                 "operator_presence_unavailable" => match &not_asked {
                     Some(why) => why,
                     None => "Nothing was cancelled. Verifying it's you didn't complete.",

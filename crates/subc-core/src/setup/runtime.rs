@@ -230,11 +230,15 @@ pub fn preflight<R: CommandRunner>(
 }
 
 /// Return the operator hint only when loginctl confirms linger is disabled.
+/// On a server, everything of the account ends with its last login session unless
+/// the account lingers. With a desktop, that's what a person expects, as on macOS
+/// and Windows. `loginctl enable-linger` needs no administrator for the own account.
 pub fn linger_hint<R: CommandRunner>(
     platform: RuntimePlatform,
+    graphical: bool,
     runner: &mut R,
 ) -> Option<&'static str> {
-    if platform != RuntimePlatform::Linux {
+    if platform != RuntimePlatform::Linux || graphical {
         return None;
     }
 
@@ -246,7 +250,7 @@ pub fn linger_hint<R: CommandRunner>(
     ];
     let result = runner.run("loginctl", &args).ok()?;
     (result.success && result.stdout.lines().any(|line| line.trim() == "Linger=no")).then_some(
-        "The daemon stops at logout; run `loginctl enable-linger $USER` to keep it running.",
+        "CortexKit and all its work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger",
     )
 }
 
@@ -2606,8 +2610,8 @@ mod tests {
             calls: 0,
         };
         assert_eq!(
-            linger_hint(RuntimePlatform::Linux, &mut disabled),
-            Some("The daemon stops at logout; run `loginctl enable-linger $USER` to keep it running.")
+            linger_hint(RuntimePlatform::Linux, false, &mut disabled),
+            Some("CortexKit and all its work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger")
         );
         assert_eq!(disabled.calls, 1);
 
@@ -2615,14 +2619,24 @@ mod tests {
             output: "Linger=yes\n".to_string(),
             calls: 0,
         };
-        assert_eq!(linger_hint(RuntimePlatform::Linux, &mut enabled), None);
+        assert_eq!(
+            linger_hint(RuntimePlatform::Linux, false, &mut enabled),
+            None
+        );
         assert_eq!(enabled.calls, 1);
 
         let mut not_linux = LingerRunner {
             output: "Linger=no\n".to_string(),
             calls: 0,
         };
-        assert_eq!(linger_hint(RuntimePlatform::Macos, &mut not_linux), None);
+        assert_eq!(
+            linger_hint(RuntimePlatform::Macos, false, &mut not_linux),
+            None
+        );
+        assert_eq!(
+            linger_hint(RuntimePlatform::Linux, true, &mut not_linux),
+            None
+        );
         assert_eq!(not_linux.calls, 0);
     }
 

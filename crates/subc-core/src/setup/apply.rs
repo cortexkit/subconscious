@@ -1456,12 +1456,12 @@ impl SetupBackend {
             return Ok(());
         }
         super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
-        if let Some(hint) = runtime::linger_hint(self.platform, &mut self.runner) {
-            println!("{hint}");
-            super::presentation::limited(
-                Component::Core,
-                "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.",
-            );
+        #[cfg(target_os = "linux")]
+        let graphical = subc_os::login_session::has_graphical_session(subc_os::effective_uid());
+        #[cfg(not(target_os = "linux"))]
+        let graphical = true;
+        if let Some(hint) = runtime::linger_hint(self.platform, graphical, &mut self.runner) {
+            super::presentation::summary_note(hint.into());
         }
         Ok(())
     }

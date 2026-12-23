@@ -2110,8 +2110,11 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                 code: -2,
             };
             for (outcome, sentence) in [
-                (Outcome::Declined, "You declined"),
-                (local(LocalAuthenticationFailure::Declined), "You declined"),
+                (Outcome::Declined, "it wasn't confirmed"),
+                (
+                    local(LocalAuthenticationFailure::Declined),
+                    "it wasn't confirmed",
+                ),
                 (local(LocalAuthenticationFailure::NoPresence), nobody_to_ask),
                 (Outcome::NoPresence, nobody_to_ask),
                 (Outcome::UnsupportedPlatform, nobody_to_ask),
@@ -2150,7 +2153,7 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                 assert!(error.contains(sentence), "{outcome:?}: {error}");
                 let refusal = match sentence {
                     "ck window revert" => Value::Null,
-                    "You declined" => "presence_declined".into(),
+                    "it wasn't confirmed" => "presence_declined".into(),
                     _ => "presence_unavailable".into(),
                 };
                 assert_eq!(json["refusal"], refusal, "{outcome:?}");

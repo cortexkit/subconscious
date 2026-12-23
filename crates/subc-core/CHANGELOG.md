@@ -15,6 +15,8 @@
 - Two people with their own accounts on one computer can both use CortexKit. The first account has the usual ports of the message bus, and `ck setup` gives every other account a pair of its own, also when the first one is signed out. Every later run keeps the pair. On Windows, the first account keeps the start task `\CortexKit\subc-daemon`, and every other account gets a task of its own with its account's SID at the end of the name. Nothing changes for an existing installation.
 - When your settings name a port that another program has, `ck stack status`, `ck stack start` and `ck doctor` say so and how to fix it. Before, they told you to start the stack, which failed again.
 - When the message bus server doesn't come up during setup, the message names the ports it needs.
+- Linux without a desktop: the end of `ck setup` says that CortexKit stops when you log out, and how to keep it running (`loginctl enable-linger`). Before, it marked the CortexKit service as limited, also on computers with a desktop.
+- When "Verify it's you" isn't confirmed, `ck` no longer says that you declined: it may have been a wrong password.
 
 ## 0.25.19
 

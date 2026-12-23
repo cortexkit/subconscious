@@ -555,21 +555,39 @@ impl Session {
                     if !reply.required {
                         Ok(Grant::NotRequired)
                     } else {
-                        reply.expires_in_ms.map(|ms| Grant::Approved { received, lifetime: Duration::from_millis(ms) })
+                        reply
+                            .expires_in_ms
+                            .map(|ms| Grant::Approved {
+                                received,
+                                lifetime: Duration::from_millis(ms),
+                            })
                             .ok_or_else(|| "module-control authorization omitted its expiry".into())
                     }
                 }),
-            Err(RpcError::Refusal(Some(error), _)) if error.code == "unknown_control_op" => Ok(Grant::NotRequired),
-            Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_DECLINED =>
-                Err(format!("Nothing was changed. You declined the Verify it's you prompt. Rerun `{rerun}` to try again.")),
-            Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE => {
+            Err(RpcError::Refusal(Some(error), _)) if error.code == "unknown_control_op" => {
+                Ok(Grant::NotRequired)
+            }
+            Err(RpcError::Refusal(Some(error), _))
+                if error.code == error_codes::OPERATOR_DECLINED =>
+            {
+                Err(format!(
+                    "Nothing was changed: {}. Rerun `{rerun}` to try again.",
+                    subc_control::operator_prompt::NOT_CONFIRMED
+                ))
+            }
+            Err(RpcError::Refusal(Some(error), _))
+                if error.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE =>
+            {
                 Err(match subc_control::operator_prompt::refusal_sentence_in(error.detail.as_ref()) {
                     // Trying again helps only after the reason is gone.
                     Some(why) => format!("Nothing was changed: {why}. Rerun `{rerun}` when you can verify it's you on this computer."),
                     None => format!("Nothing was changed. Verifying it's you didn't complete. Rerun `{rerun}` to try again."),
                 })
             }
-            Err(error) => Err(format!("Could not authorize module control: {}", error.text())),
+            Err(error) => Err(format!(
+                "Could not authorize module control: {}",
+                error.text()
+            )),
         };
         match result {
             Ok(grant) => {

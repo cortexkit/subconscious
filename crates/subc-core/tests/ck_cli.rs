@@ -3824,8 +3824,8 @@ fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
     let fixture = SetupFixture::installed("ck-setup-linger-hint");
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let hint =
-        "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.";
+    let hint = "type this once: loginctl enable-linger";
+    // The hint is for computers without a desktop, like the ones that run this test.
 
     for linger_enabled in [false, true] {
         fixture.stub_loginctl(linger_enabled);

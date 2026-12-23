@@ -196,7 +196,7 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
             "join_not_cancellable",
             "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
         ),
-        ("operator_declined", "You declined the Verify it's you prompt; the join continues."),
+        ("operator_declined", "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong)."),
         (
             "operator_presence_unavailable",
             "Nothing was cancelled. Verifying it's you didn't complete.",
@@ -242,7 +242,7 @@ async fn join_cancel_prints_the_refusal_code_with_either_placement_of_verbose() 
         assert!(out.is_empty());
         assert_eq!(
             err,
-            "You declined the Verify it's you prompt; the join continues.\nRefusal code: operator_declined\n"
+            "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong).\nRefusal code: operator_declined\n"
         );
     }
 }

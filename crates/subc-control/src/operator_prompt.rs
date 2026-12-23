@@ -42,6 +42,11 @@ pub fn refusal_sentence_in(detail: Option<&serde_json::Value>) -> Option<&'stati
     refusal_sentence(detail?.get("reason")?.as_str()?)
 }
 
+/// What to say when somebody was asked and it wasn't confirmed. The system tells a
+/// wrong password, a closed window and a "no" apart on none of the platforms, so
+/// the sentence names all three.
+pub const NOT_CONFIRMED: &str = "it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong)";
+
 /// What a person reads when a request was refused because nobody could be asked.
 /// `reason` is the refusal's `detail.reason`. `None` for reasons that have nothing
 /// to do with this computer's setup.

@@ -167,7 +167,8 @@ fn roster(hub: Value, tunnel: &str) -> Value {
 }
 
 fn bus(id: Option<&str>, state: &str) -> Value {
-    json!({"hub":id.map(|id| json!({"id":id,"generation":"19"})), "linked":state == "ok", "state":state})
+    let hub = id.map(|id| json!({"id":id,"generation":"19"}));
+    json!({"result":{"hub":hub, "linked":state == "ok", "state":state}})
 }
 
 fn registry(id: Option<&str>, state: &str) -> Value {
@@ -264,7 +265,7 @@ async fn unreadable_hub_and_old_hub_id_do_not_admit() {
     );
 
     let mut calls = Calls::default();
-    calls.prepare(self_hub(), json!({"state":"ok","linked":true}));
+    calls.prepare(self_hub(), json!({"result":{"state":"ok","linked":true}}));
     let (result, _, _) = calls.run(move_to("Studio"), false).await;
     assert!(result
         .unwrap_err()

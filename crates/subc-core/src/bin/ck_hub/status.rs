@@ -416,7 +416,7 @@ pub(super) async fn read_bus(
     calls: &mut impl ModuleCalls,
     peer: Option<&str>,
 ) -> Result<BusStatus, CallFailure> {
-    let value = read_status(calls, peer, BUS, HUB_STATUS).await?;
+    let value = result(read_status(calls, peer, BUS, HUB_STATUS).await?)?;
     if value.get("hub").is_none() {
         return Err(CallFailure::NoReply);
     }
@@ -444,10 +444,11 @@ async fn read_registry(
     peer: Option<&str>,
 ) -> Result<RegistryStatus, CallFailure> {
     let value = read_status(calls, peer, REGISTRY, MOVE_STATUS).await?;
-    serde_json::from_value(registry_result(value)?).map_err(|_| CallFailure::NoReply)
+    serde_json::from_value(result(value)?).map_err(|_| CallFailure::NoReply)
 }
 
-pub(super) fn registry_result(mut value: Value) -> Result<Value, CallFailure> {
+/// The bus and Agents and Projects both answer inside `{"result": …}`.
+pub(super) fn result(mut value: Value) -> Result<Value, CallFailure> {
     value
         .get_mut("result")
         .map(Value::take)

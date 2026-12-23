@@ -2,6 +2,7 @@
 
 ## 0.25.21
 
+- `ck hub status` and `ck hub join` read the message bus's answer again. They always said "hub link unknown" and "This computer is still connecting to the hub", however well it was connected.
 - `ck upgrade --undo` after the first update from version 0.24.99 no longer takes the rights of CortexKit's own modules away for up to a day. It removed the release list by which the service recognises them. Its sentence now starts with "Undone:".
 - `ck upgrade` and `ck setup` say in one plain sentence that the message bus may use its keys, instead of listing every permission of the vault. When nothing changed, they say so again: they had counted the vault's longer answer as a change.
 - CortexKit works with the released Alfonso app, version 0.2.0 and newer, on macOS, Windows and Linux. The first start of Alfonso after setup shows your chats and approval cards, and you don't have to trust the app by hand.

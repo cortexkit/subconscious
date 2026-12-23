@@ -8507,13 +8507,16 @@ mod tests {
 
     #[tokio::test]
     async fn refused_gateway_port_explains_user_action() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        // The port stays taken but nobody listens on it, so every connect is
+        // refused and no other test can be given it meanwhile.
+        let taken = tokio::net::TcpSocket::new_v4().unwrap();
+        taken.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
         let info = ConnectionInfo {
             schema: SCHEMA_VERSION,
             wire_version: None,
             endpoints: vec![Endpoint {
                 host: "127.0.0.1".to_owned(),
-                port: listener.local_addr().unwrap().port(),
+                port: taken.local_addr().unwrap().port(),
             }],
             key: vec![0x42; subc_transport::KEY_LEN],
             daemon_id: generate_daemon_id().unwrap(),
@@ -8522,7 +8525,6 @@ mod tests {
         };
         let path = env::temp_dir().join(format!("subc-mcp-refused-{}.json", hex(&info.daemon_id)));
         connection_file::write_atomic(&path, &info).unwrap();
-        drop(listener);
         let error = connect_authenticated(&path, ConnectionService::Gateway)
             .await
             .unwrap_err();

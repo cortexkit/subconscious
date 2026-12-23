@@ -256,7 +256,7 @@ async fn registry_call(
     method: &str,
     params: Value,
 ) -> Result<Value, CallFailure> {
-    status::registry_result(calls.call(REGISTRY, method, params).await?)
+    status::result(calls.call(REGISTRY, method, params).await?)
 }
 
 async fn read_join_status(calls: &mut impl ModuleCalls) -> Result<JoinStatus, CallFailure> {

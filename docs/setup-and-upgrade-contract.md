@@ -267,6 +267,10 @@ do not stage or swap it. See [layout and retention](data-model.md#kept-release-i
 Recovery from a process crash can restore the previous pointer; Windows
 does not guarantee pointer consistency after power loss.
 
+An old `ck`, such as the public 0.24.99, keeps no list, and it runs the whole
+update to a newer version. The service's own check for updates therefore keeps the first list; see
+[update checks](#update-checks-that-the-service-runs).
+
 Setup and upgrade do not stamp the configuration store. On an unstamped
 install, the first-party mark means the running image of a ready, supervised
 spawn was verified as a release admitted by the kept index, or as a verified
@@ -419,7 +423,9 @@ The command surface is:
   of Service Connections. Setup places `ck-plexus` and `ck-plexus-admin` and writes
   a reserved `modules.plexus` entry with a registration channel but no arguments,
   environment, or module settings file. It authorizes `reserved:plexus` to read
-  vault entries in the `github-app-native` and `web-search` categories. Setup
+  vault entries in the `web-search` category. The private keys of bots
+  (`github-app-native`) stay closed to it; `ck auth github-app create` gives it the narrow
+  permission to use one. Setup
   places the verified catalog as one directory at `<data home>/cortexkit/plexus/catalog/`
   when the release supplies a catalog that matches the programs. Upgrade uses
   the same journaled replacement and places the catalog before restarting an
@@ -659,6 +665,12 @@ create a hub; it prints the enrollment and pairing commands instead.
 
 After the install lock is released, applying `ck upgrade` uses the same
 automatic first-hub rule. It skips the step if a required module is missing.
+If this computer is its own hub but the shared registry never came on, because
+the hub or the vault wasn't ready when setup tried, both `ck upgrade` and an
+unattended `ck setup` turn it on now. They never ask the person for it. When
+Agents and Projects would have to ask, because this computer already has
+projects or Fonsos, the registry stays off and the output names
+`ck projects log enable`. A registry whose state can't be read is left alone.
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 
@@ -696,7 +708,7 @@ Runtime registration is persistent and user-scoped on every alpha platform:
 | --- | --- | --- |
 | macOS | launchd label `cortexkit.subc` at `~/Library/LaunchAgents/cortexkit.subc.plist` | Register with launchd, then bootstrap/kickstart it immediately. |
 | Linux | systemd user unit `cortexkit-subc.service` under `~/.config/systemd/user/` | Run `systemctl --user enable --now` so the unit is both persistent and live now. |
-| Windows | Scheduled task `\CortexKit\subc-daemon` | Create the user-session task at logon, then run it immediately with `schtasks`. |
+| Windows | Scheduled task `\CortexKit\subc-daemon`, or `\CortexKit\subc-daemon-<SID>` when another account has that one | Create the user-session task at logon, then run it immediately with `schtasks`. |
 
 The Windows path is native PowerShell, requires neither Git Bash nor WSL, and
 requires no UAC prompt or elevation. An elevated Windows service is not an
@@ -790,7 +802,65 @@ block the bare command.
 `ck upgrade --check` is the explicit update-check surface. It may wait at most
 10 seconds per target. On expiry it fails with a typed failure naming that
 target. It prints the current target plan and availability without replacing
-binaries or restarting a runtime.
+binaries or restarting a runtime. It changes nothing in the installation.
+
+### Update checks that the service runs
+
+Every ten minutes the service runs `ck --json upgrade --check --report`. This
+check reads as well, with one exception: it keeps the signed list that it has
+just verified if all of these hold:
+
+- The installer's manifest exists and has rows. The check never creates an
+  installation folder.
+- There is no kept list at all, so `current` is absent. An existing list is
+  never replaced, renewed or pruned, not even a damaged one. That is left to
+  setup and upgrade.
+- Nobody else is installing. The check doesn't wait for the install lock, and
+  the next one tries again. The same holds while an installation that was cut
+  off still has to be recovered.
+
+If the list can't be kept, the report doesn't change and the debug log says why.
+The pointer is placed in one step, without the install journal: a check that is
+cut off leaves no list or a complete one, and nothing to recover.
+
+## Update runs
+
+Every applying `ck upgrade` is a run with a file of its own,
+`updates/<run id>.jsonl` in the installation folder, with one flushed JSON line
+per event. The folder and its files belong to their owner alone. The process that
+updates holds an exclusive lock on its file until it ends, however it ends, so
+nobody has to clean up after a run that was cut off. Two starts at the same time
+take turns on `updates/.lock`; the second one finds the first one's run and
+follows it. The five newest files are kept.
+
+`ck upgrade --stream` starts that process apart from its own, so that it doesn't
+end with the program that called it: in a session of its own on macOS and Linux,
+in a systemd scope of its own on Linux, and on Windows outside the caller's job
+object, which ends all its processes together. If that job object forbids its
+processes to leave, the update doesn't start. On macOS the process also answers
+for itself when the system asks about privacy permissions, not in the name of the
+calling app.
+This process asks the service for "Verify it's you" itself, on its own
+connection, because the approval belongs to the connection.
+
+A streamed run refuses a plan that isn't the current one before it changes
+anything. It also downloads and verifies everything before the first change. The
+file never contains a secret, an environment value or the query of a URL.
+
+The install journal of an update records the digest of its plan. As long as a
+journal is there and nobody holds `installer.lock`, commands that only look
+answer `recovery_needed` and change nothing. The next applying command finishes
+or undoes the transaction.
+
+An update can also stop between two parts. Then no journal is open, every part is
+complete, and only the record for `ck upgrade --undo` is unfinished. The next
+applying `ck upgrade` completes that record, under `installer.lock` and only if
+the process that wrote it is proven gone by its id and start time. The record
+keeps its copies and gets its own 24 hours, so undoing the newer update and then
+this one leads back to the start. A half-finished undo still refuses, and so does
+an unfinished record that a placement script wrote with `--record-begin`: it has
+no install journal that could tell whether its last step was completed. The [stream](ck-json.md#updates) and the
+[review](ck-json.md#ckupgradev1) describe what the app reads.
 
 ## Upgrade ordering and target restarts
 
@@ -805,8 +875,21 @@ journals the previous and candidate files, places and warm-executes the
 candidate, and verifies the resulting process identity, destination, health,
 and version. Failed activation leaves the journal available for recovery;
 accepting rollback restores the previous files and verifies the previous live
-build before closing the transaction. The command prints evidence for each
-completed stage.
+build before closing the transaction. If the new version was started and may have
+updated its databases, they go back to this update's copies before the previous
+version starts. A streamed run has nobody to ask. It rolls back if the databases
+are unchanged or in the backup, and otherwise keeps the new version. If the
+person doesn't approve the rest after the service has restarted, it restores the
+part whose new version was placed and not started yet.
+
+An old program never starts on data that a newer one may have updated. When the
+new version of a module stays, in a streamed run or because the person declined
+the rollback, the journal records what recovery may do. If this update's backup
+has the databases, recovery restores them together with the old program. If
+nothing has a copy, recovery never restores the old program: it starts the new
+version once more, and commits the transaction whether or not that works.
+
+The command prints evidence for each completed stage.
 
 The ladder runs the daemon first, then the modules, then `ck`. A module built
 against a newer wire crate can send a HELLO that an older daemon refuses (the

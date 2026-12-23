@@ -78,6 +78,8 @@ mod user_home;
 #[cfg(unix)]
 pub use user_home::{effective_uid, real_user_home_dir};
 
+mod account_slot;
+pub use account_slot::{account_number, account_slot, FIRST_ACCOUNT};
 #[cfg(unix)]
 pub mod admission_gate;
 pub mod boot_id;
@@ -93,6 +95,8 @@ pub mod config_keychain;
 mod detached;
 #[cfg(any(unix, windows))]
 pub use detached::spawn_detached;
+mod readable_lock;
+pub use readable_lock::{hold_readable_lock, is_readable_lock_held};
 mod durable_replace;
 #[cfg(target_os = "linux")]
 pub mod linux_app_child;
@@ -146,8 +150,10 @@ pub mod terminal_agent;
 pub mod user_scope;
 #[cfg(windows)]
 pub use loopback_connect::connect_loopback;
+mod free_memory;
 pub mod named_pipe;
 pub mod privacy_identity;
+pub use free_memory::release_free_memory;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

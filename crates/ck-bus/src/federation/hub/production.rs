@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex, OnceCell};
 
 use super::{
     area::{HubArea, HubDeps, HubFiles, HubTiming},
-    conf::admin_url,
+    conf::{admin_url, port_is_free},
     file_release,
     jwt::{
         admin_user_permissions, sign_claims, system_user_permissions, UserJwt,
@@ -106,7 +106,6 @@ impl PairedDevices for SubcFederation {
 
 /// The hub instance through its admin listener.
 pub struct NatsHubServer {
-    url: String,
     credentials: Arc<Credentials>,
     system_user: OnceCell<String>,
     admin_user: OnceCell<String>,
@@ -167,9 +166,8 @@ fn release_at_reuse_limit(
 }
 
 impl NatsHubServer {
-    pub fn new(url: String, credentials: Arc<Credentials>) -> Self {
+    pub fn new(credentials: Arc<Credentials>) -> Self {
         Self {
-            url,
             credentials,
             system_user: OnceCell::new(),
             admin_user: OnceCell::new(),
@@ -237,7 +235,9 @@ impl NatsHubServer {
                 None,
             )
             .await?;
-        let open = self.connect(&jwt, &user, "ckbus-hub-system").await?;
+        let open = self
+            .connect(record, &jwt, &user, "ckbus-hub-system")
+            .await?;
         let client = self.cache(
             &self.system_connection,
             &mut cached,
@@ -271,7 +271,7 @@ impl NatsHubServer {
                 None,
             )
             .await?;
-        let open = self.connect(&jwt, &user, "ckbus-hub-admin").await?;
+        let open = self.connect(record, &jwt, &user, "ckbus-hub-admin").await?;
         Ok(self.cache(
             &self.admin_connection,
             &mut cached,
@@ -304,9 +304,15 @@ impl NatsHubServer {
 
     /// Nothing renews the JWT these connections present, so a lost connection gets one
     /// reconnect and then ends; the next request opens a fresh one.
-    async fn connect(&self, jwt: &str, user: &str, name: &str) -> Result<OpenClient, String> {
+    async fn connect(
+        &self,
+        record: &HubRecord,
+        jwt: &str,
+        user: &str,
+        name: &str,
+    ) -> Result<OpenClient, String> {
         let (server_errors, _) = broadcast::channel(16);
-        NatsBroker::new(self.url.clone(), self.credentials.clone())
+        NatsBroker::new(admin_url(record.ports().admin), self.credentials.clone())
             .connect(jwt, user, name, Reconnect::Once, server_errors)
             .await
             .map_err(|error| error.message)
@@ -519,7 +525,7 @@ impl HubServer for NatsHubServer {
                 Some(file_release::ANSWER_WITHIN),
             )
             .await?;
-        let open = self.connect(&jwt, &user, "ckbus-hub-files").await?;
+        let open = self.connect(record, &jwt, &user, "ckbus-hub-files").await?;
         Ok(Box::new(file_release::ReleaseService::start(open).await?))
     }
 
@@ -569,13 +575,15 @@ pub fn start(
             callosum: federation.clone(),
             devices: federation,
             vault: credentials.vault.clone(),
-            server: Arc::new(NatsHubServer::new(admin_url(), credentials.clone())),
+            server: Arc::new(NatsHubServer::new(credentials.clone())),
             own: Arc::new(ReadyOwnMachine { ready }),
             files: HubFiles {
                 store_root: store_root.to_path_buf(),
                 hub_dir: PathBuf::from(cortexkit_store_types::module_data_dir(HUB_SERVER_MODULE)),
             },
             local_server_url: std::env::var(NATS_URL_ENV).ok(),
+            account: subc_os::account_number(),
+            port_is_free,
         },
         HubTiming::default(),
     );

@@ -131,6 +131,9 @@ pub struct StackStatus {
     pub daemon_version: String,
     pub roster_error: Option<RosterError>,
     pub manager_error: Option<String>,
+    /// Why the stopped service can't start: another program has the port the settings name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_in_use: Option<String>,
     pub modules: Vec<ModuleStatus>,
 }
 
@@ -152,6 +155,7 @@ impl StackStatus {
             daemon_version: "unknown".into(),
             roster_error: None,
             manager_error: None,
+            port_in_use: None,
             modules: Vec::new(),
         }
     }
@@ -182,7 +186,12 @@ impl StackStatus {
                 label(module.health)
             ));
         }
-        lines.push(self.summary().into());
+        // Nobody stopped the service, so starting it again would only fail again.
+        let summary = match &self.port_in_use {
+            Some(reason) if self.stopped_by_person == Some(false) => reason,
+            _ => self.summary(),
+        };
+        lines.push(summary.into());
         lines.join("\n")
     }
 

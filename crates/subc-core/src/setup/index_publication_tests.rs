@@ -276,3 +276,147 @@ fn transient_generation_read_skips_the_entire_prune_pass() {
         },
     );
 }
+
+/// An install as `ck` 0.24.99 leaves it: a manifest with rows, and no kept
+/// list.
+fn install_without_list(scratch: &ScratchDir) -> PathBuf {
+    let manifest = scratch.join("installer-manifest.json");
+    let _hold = InstallHold::take(&manifest, "test", Duration::ZERO).unwrap();
+    let mut inventory = Inventory::load(manifest.clone(), "test").unwrap();
+    own(&mut inventory, &scratch.join("program"), b"program");
+    inventory.start_transaction().unwrap();
+    inventory.commit_transaction(&mut FileRecovery).unwrap();
+    manifest
+}
+
+/// Every path below `root` with its bytes, or the target of a link.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let bytes = if kind.is_dir() {
+                folders.push(entry.path());
+                Vec::new()
+            } else if kind.is_symlink() {
+                let target = fs::read_link(entry.path()).unwrap();
+                target.to_string_lossy().into_owned().into_bytes()
+            } else {
+                fs::read(entry.path()).unwrap()
+            };
+            found.insert(entry.path(), bytes);
+        }
+    }
+    found
+}
+
+#[test]
+fn first_list_is_kept_only_for_an_install_that_has_none() {
+    isolated(
+        concat!(
+            module_path!(),
+            "::first_list_is_kept_only_for_an_install_that_has_none"
+        ),
+        || {
+            let index = signed(10, &[("program", b"program")]);
+            let newer = signed(20, &[("program", b"program")]);
+
+            // Without an install, not even its folder may appear.
+            let nothing = ScratchDir::new("first-list-nothing");
+            let missing = nothing.join("cortexkit/installer-manifest.json");
+            assert!(!keep_first(&missing, &index).unwrap());
+            assert!(tree(&nothing).is_empty());
+
+            // A manifest without rows belongs to no install.
+            let empty = ScratchDir::new("first-list-empty");
+            let manifest = empty.join("installer-manifest.json");
+            let document = json!({"schema_version": 1, "platform": "test", "mutations": []});
+            fs::write(&manifest, document.to_string()).unwrap();
+            let before = tree(&empty);
+            assert!(!keep_first(&manifest, &index).unwrap());
+            assert_eq!(tree(&empty), before);
+
+            let scratch = ScratchDir::new("first-list");
+            let manifest = install_without_list(&scratch);
+            let receipts = fs::read(&manifest).unwrap();
+            let root = root(&manifest);
+            assert!(keep_first(&manifest, &index).unwrap());
+            let kept = kept::read_kept_pair(&root).unwrap();
+            assert_eq!(kept.bytes, index.bytes);
+            assert_eq!(kept.signature, index.signature);
+            assert_eq!(fs::read(&manifest).unwrap(), receipts);
+            assert!(!Journal::exists(&manifest).unwrap());
+
+            // A list that is there stays, also a damaged one.
+            let before = tree(&scratch);
+            assert!(!keep_first(&manifest, &newer).unwrap());
+            assert_eq!(tree(&scratch), before);
+            let generation = root.join(current(&root).unwrap().unwrap());
+            fs::write(generation.join("index.json.sig"), "damaged").unwrap();
+            let before = tree(&scratch);
+            assert!(!keep_first(&manifest, &newer).unwrap());
+            assert_eq!(tree(&scratch), before);
+            let pointer = kept::current_path(&root);
+            // On Windows it is a link or a file, whatever the computer allows.
+            let live = current(&root).unwrap();
+            replace(&root, live.as_deref(), None).unwrap();
+            fs::write(&pointer, "damaged").unwrap();
+            let before = tree(&scratch);
+            assert!(keep_first(&manifest, &newer).is_err());
+            assert_eq!(tree(&scratch), before);
+        },
+    );
+}
+
+#[test]
+fn first_list_does_not_wait_for_another_installer_command() {
+    isolated(
+        concat!(
+            module_path!(),
+            "::first_list_does_not_wait_for_another_installer_command"
+        ),
+        || {
+            let scratch = ScratchDir::new("first-list-busy");
+            let manifest = install_without_list(&scratch);
+            let index = signed(10, &[("program", b"program")]);
+            // The lock belongs to an open file, so a second one in this process
+            // stands in for another command.
+            let other = fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(scratch.join("installer.lock"))
+                .unwrap();
+            other.try_lock().unwrap();
+            let started = std::time::Instant::now();
+            assert!(!keep_first(&manifest, &index).unwrap());
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(!root(&manifest).exists());
+            other.unlock().unwrap();
+            assert!(keep_first(&manifest, &index).unwrap());
+        },
+    );
+}
+
+#[test]
+fn a_first_list_that_cannot_be_placed_leaves_nothing_behind() {
+    isolated(
+        concat!(
+            module_path!(),
+            "::a_first_list_that_cannot_be_placed_leaves_nothing_behind"
+        ),
+        || {
+            let scratch = ScratchDir::new("first-list-fails");
+            let manifest = install_without_list(&scratch);
+            let index = signed(10, &[("program", b"program")]);
+            // A file where the folder of the lists belongs.
+            fs::write(root(&manifest), "in the way").unwrap();
+            let before = tree(&scratch);
+            assert!(keep_first(&manifest, &index).is_err());
+            assert_eq!(tree(&scratch), before);
+        },
+    );
+}

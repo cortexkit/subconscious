@@ -353,7 +353,7 @@ impl ConfigDelivery {
         failed || owned_failure
     }
 
-    /// A health probe answered: `ready` when it reported ready. `probed` is
+    /// A health probe answered: `ready` when it reported `ok` or `degraded`. `probed` is
     /// the connection whose registration answered. Counts toward `spawn`'s
     /// first-party mark only when that registration is the spawn's own,
     /// whatever registration the module has by the time the answer is read.

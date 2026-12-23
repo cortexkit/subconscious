@@ -738,30 +738,59 @@ fn install_commands_run_without_a_module_id_and_refuse_bad_keys() {
 }
 
 #[test]
-fn apply_reports_the_chosen_monitoring_health_url_and_defaults() {
-    let fixture = Fixture::new();
-    let applied = fixture.install_with_ports(14223, 19223);
-    assert_eq!(applied["health_url"], "http://127.0.0.1:19223/healthz");
-    let conf = std::fs::read_to_string(fixture.nats_dir().join("server.conf")).unwrap();
-    assert!(conf.contains("http: \"127.0.0.1:19223\"\n"), "{conf}");
-
-    // Without either flag, normal apply follows the client and monitor defaults.
-    let nats = fixture.nats_dir();
-    let output = ck_bus(&[
-        "install-apply",
-        "--nats-dir",
-        nats.to_str().unwrap(),
-        "--root-pub",
-        &raw_hex(&fixture.root),
-    ]);
-    assert!(output.ok, "{}", output.stderr);
-    assert_eq!(
-        output.json["env"]["CKBUS_NATS_URL"],
-        "nats://127.0.0.1:14222"
-    );
-    assert_eq!(output.json["health_url"], "http://127.0.0.1:18222/healthz");
-    let conf = std::fs::read_to_string(nats.join("server.conf")).unwrap();
-    assert!(conf.contains("http: \"127.0.0.1:18222\"\n"), "{conf}");
+fn apply_without_port_flags_uses_the_defaults_first_and_later_keeps_the_ports_it_has() {
+    for (first, client, monitor) in [
+        (&[][..], 14222, 18222),
+        (
+            &["--port", "14232", "--monitor-port", "18232"],
+            14232,
+            18232,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let (operator, sysaccount) = payload_paths(&fixture.plan_ok());
+        let nats = fixture.nats_dir();
+        let root = raw_hex(&fixture.root);
+        let base = [
+            "install-apply",
+            "--nats-dir",
+            nats.to_str().unwrap(),
+            "--root-pub",
+            &root,
+        ];
+        let operator_sig = fixture.sign_file(&fixture.root, &operator);
+        let sysaccount_sig = fixture.sign_file(&fixture.root, &sysaccount);
+        let signed = [
+            "--operator-input",
+            &operator,
+            "--operator-sig",
+            &operator_sig,
+            "--sysaccount-input",
+            &sysaccount,
+            "--sysaccount-sig",
+            &sysaccount_sig,
+        ];
+        // The second run is a repair or an upgrade: nothing to sign, no port named.
+        for args in [[&base[..], &signed, first].concat(), base.to_vec()] {
+            let output = ck_bus(&args);
+            assert!(output.ok, "{}", output.stderr);
+            assert_eq!(
+                output.json["env"]["CKBUS_NATS_URL"],
+                format!("nats://127.0.0.1:{client}")
+            );
+            assert_eq!(
+                output.json["health_url"],
+                format!("http://127.0.0.1:{monitor}/healthz")
+            );
+            let conf = std::fs::read_to_string(nats.join("server.conf")).unwrap();
+            assert!(
+                conf.contains(&format!(
+                    "listen: \"127.0.0.1:{client}\"\nhttp: \"127.0.0.1:{monitor}\"\n"
+                )),
+                "{conf}"
+            );
+        }
+    }
 }
 
 #[test]

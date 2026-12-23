@@ -91,9 +91,9 @@ impl Installed {
 
 #[derive(Debug, Default)]
 pub(super) struct InstalledCatalog {
-    /// The `protocol: "subc"` modules that the configuration in force names.
-    /// `None` until the daemon knows that configuration.
-    configured: Option<BTreeSet<String>>,
+    /// The `protocol: "subc"` modules that the configuration in force names, and
+    /// whether it enables each. `None` until the daemon knows that configuration.
+    configured: Option<BTreeMap<String, bool>>,
     /// Counts changes of the listed ids and of completeness. A reader that
     /// takes several locks compares it to learn whether its ids belong together.
     /// It rises only with the generation: a reply that such a change made
@@ -175,12 +175,23 @@ impl InstalledCatalog {
     /// that failed.
     fn complete(&self) -> bool {
         self.configured.as_ref().is_some_and(|configured| {
-            configured.iter().eq(self
+            configured.keys().eq(self
                 .installed
                 .iter()
                 .filter(|(_, module)| module.protocol == ModuleProtocol::Subc)
                 .map(|(id, _)| id))
         })
+    }
+
+    /// What the module said about itself last: in its registration, or in a
+    /// probe of the program that is installed now.
+    fn last_declaration(&self, id: &str) -> Option<&Declaration> {
+        match self.records.get(id)?.as_ref() {
+            Record::Registration { declaration, .. } => Some(declaration),
+            Record::Probe { declaration, .. } => declaration
+                .as_deref()
+                .filter(|_| self.installed.get(id).is_some_and(|m| m.probe_current)),
+        }
     }
 
     fn next_record_sequence(&mut self) -> u64 {
@@ -234,14 +245,15 @@ impl Registry {
 
     /// Name the modules of the configuration in force. Call it before the first
     /// of them is added or removed: until the list matches, `catalog.list` says
-    /// that it is incomplete.
+    /// that it is incomplete. The flag says whether the module is enabled.
     pub(crate) fn catalog_configured(
         &self,
-        modules: impl IntoIterator<Item = (String, ModuleProtocol)>,
+        modules: impl IntoIterator<Item = (String, ModuleProtocol, bool)>,
     ) {
-        let configured: BTreeSet<_> = modules
+        let configured: BTreeMap<_, _> = modules
             .into_iter()
-            .filter_map(|(id, protocol)| (protocol == ModuleProtocol::Subc).then_some(id))
+            .filter(|(_, protocol, _)| *protocol == ModuleProtocol::Subc)
+            .map(|(id, _, enabled)| (id, enabled))
             .collect();
         let Ok(mut inner) = self.lock_inner() else {
             return;
@@ -250,11 +262,43 @@ impl Registry {
         let before = (catalog.complete(), catalog.installed.len());
         catalog
             .installed
-            .retain(|id, module| !module.refused || configured.contains(id));
+            .retain(|id, module| !module.refused || configured.contains_key(id));
         catalog.configured = Some(configured);
         if (catalog.complete(), catalog.installed.len()) != before {
             inner.catalog_members_changed();
         }
+    }
+
+    /// Whether an enabled module of the configuration in force offers the
+    /// control operation `op`, going by what each module declared last, also
+    /// when it isn't running now. `None` while that can't be told: the
+    /// configuration isn't known, or an enabled module has never declared
+    /// itself. A registered module counts even if the configuration disables it.
+    pub(crate) fn configured_module_offers(&self, op: &str) -> Option<bool> {
+        let inner = self.lock_inner().ok()?;
+        let offers = |ops: &[String]| ops.iter().any(|offered| offered == op);
+        if inner
+            .modules
+            .values()
+            .any(|module| offers(&module.control_ops))
+        {
+            return Some(true);
+        }
+        let mut all_known = true;
+        for (id, _) in inner
+            .installed_catalog
+            .configured
+            .as_ref()?
+            .iter()
+            .filter(|(id, enabled)| **enabled && !inner.modules.contains_key(*id))
+        {
+            match inner.installed_catalog.last_declaration(id) {
+                Some(declaration) if offers(&declaration.control_ops) => return Some(true),
+                Some(_) => {}
+                None => all_known = false,
+            }
+        }
+        all_known.then_some(false)
     }
 
     /// List a configured module that the daemon refuses to supervise. Without
@@ -554,15 +598,9 @@ impl RegistryInner {
                 ready_for_binds: installed.is_none_or(Installed::ready_for_binds),
             });
         }
-        installed.map(|installed| {
-            let declaration = match catalog.records.get(id).map(Arc::as_ref) {
-                Some(Record::Registration { declaration, .. }) => Some(declaration),
-                Some(Record::Probe { declaration, .. }) if installed.probe_current => {
-                    declaration.as_ref()
-                }
-                _ => None,
-            };
-            CatalogModule::Installed(id.to_owned(), state, declaration.cloned())
+        installed.map(|_| {
+            let declaration = catalog.last_declaration(id).cloned().map(Box::new);
+            CatalogModule::Installed(id.to_owned(), state, declaration)
         })
     }
 }

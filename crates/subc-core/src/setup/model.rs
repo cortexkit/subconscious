@@ -119,7 +119,7 @@ impl Component {
         match self {
             Self::Claustrum => self.built_in_name(),
             Self::Account => Some("CortexKit account"),
-            Self::AlfonsoDesktop => Some("Alfonso Desktop"),
+            Self::AlfonsoDesktop => Some("Alfonso"),
             _ => self.plain_name(),
         }
     }
@@ -1250,11 +1250,11 @@ impl fmt::Display for UpgradeOperation {
             Self::ConfigureMessageHub { .. } => formatter.write_str(super::message_plane::HUB_STEP),
             Self::AddRegistrationChannel { target } => write!(
                 formatter,
-                "add modules.{}.registration_channel: true",
+                "let only the program that CortexKit starts register as {}",
                 target.module_id().unwrap_or(target.label())
             ),
             Self::RepairDesktop { .. } => {
-                formatter.write_str("repair Alfonso Desktop launcher and signed index")
+                formatter.write_str("repair Alfonso's launcher and signed index")
             }
             Self::GrantMessageKeys { .. } => formatter.write_str(super::message_plane::GRANT_STEP),
             Self::ConfigureMessageBus { .. } => {

@@ -345,10 +345,11 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     let local = report.connection_override.is_none();
     let start = |message, command| {
         if local
-            && !report
-                .findings
-                .iter()
-                .any(|f| !f.evidence["start_blocked_by"].is_null())
+            && !report.findings.iter().any(|f| {
+                ["start_blocked_by", "port_in_use"]
+                    .iter()
+                    .any(|key| !f.evidence[key].is_null())
+            })
         {
             P::say(message).run(command)
         } else {
@@ -406,6 +407,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.stopped") if !evidence["start_blocked_by"].is_null() =>
             P::say("The stack was stopped on purpose. Resolve the update problem before starting it"),
         (Layer::Service, "service.stopped") => start("The stack was stopped on purpose", "ck stack start"),
+        (Layer::Service, "service.not_running" | "service.not_loaded") if text("port_in_use").is_some() =>
+            P::say(finding.summary.trim_end_matches('.')),
         (Layer::Service, "service.not_loaded") => start("The stack's background service isn't installed in the service manager", "ck stack start"),
         (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),

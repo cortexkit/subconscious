@@ -164,6 +164,9 @@ pub struct IndexReleaseSource {
     deadline: Duration,
     report_now_ms: Option<u64>,
     cached: std::sync::Mutex<Option<IndexObservation>>,
+    /// When the list came from an earlier check instead of the network, the
+    /// time of that check.
+    checked_at_ms: Option<u64>,
 }
 
 impl IndexReleaseSource {
@@ -176,7 +179,37 @@ impl IndexReleaseSource {
             deadline,
             report_now_ms: None,
             cached: std::sync::Mutex::new(None),
+            checked_at_ms: None,
         }
+    }
+
+    /// The list of the last check while that is fresh, and a new one otherwise,
+    /// for the review of an update in the install at `install`.
+    #[doc(hidden)]
+    pub fn for_review(cache: &UpdateCache, install: &std::path::Path) -> Self {
+        let now_ms = super::upgrade_backup::now_ms();
+        let source = Self::from_environment(TARGET_CHECK_BUDGET);
+        match super::release_list_cache::read(cache, install, now_ms) {
+            Some((index, checked_at_ms)) => Self {
+                cached: std::sync::Mutex::new(Some(Ok((index, false)))),
+                checked_at_ms: Some(checked_at_ms),
+                ..source
+            },
+            None => source,
+        }
+    }
+
+    /// When the list was read, for a list that is there by now. A new one is
+    /// kept for the next review.
+    #[doc(hidden)]
+    pub fn checked_at_ms(&self, cache: &UpdateCache) -> u64 {
+        self.checked_at_ms.unwrap_or_else(|| {
+            let now_ms = super::upgrade_backup::now_ms();
+            if let Some(Ok(index)) = self.peek_index() {
+                super::release_list_cache::write(cache, &index, now_ms);
+            }
+            now_ms
+        })
     }
 
     pub(super) fn for_report(now_ms: u64) -> Self {
@@ -209,6 +242,7 @@ impl IndexReleaseSource {
             deadline: Duration::ZERO,
             report_now_ms: None,
             cached: std::sync::Mutex::new(Some(Ok((SignedIndex::unsigned_fixture(index), false)))),
+            checked_at_ms: None,
         }
     }
 
@@ -867,6 +901,7 @@ mod tests {
             url,
             deadline: Duration::from_secs(10),
             report_now_ms: None,
+            checked_at_ms: None,
             cached: Mutex::new(None),
         };
         let refusal = source.cloned_index().unwrap_err();

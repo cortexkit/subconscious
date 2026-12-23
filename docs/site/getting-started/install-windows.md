@@ -43,7 +43,7 @@ ck health
 
 `ck --version` prints the installed version. `ck health` prints one line per module. See [Check the stack](../using-ck/check-the-stack.md) for what the lines mean.
 
-On Windows, the daemon runs as the Task Scheduler task `\CortexKit\subc-daemon`. It starts when you log on.
+On Windows, the daemon runs as the Task Scheduler task `\CortexKit\subc-daemon`. If another account on the computer already has that task, yours has your account's SID at the end of its name. It starts when you log on.
 
 Not every module runs on Windows yet. Setup leaves out Context and Memory Manager and Agent Coordination, and says so in its plan. It marks Model Catalog, AI Model Routing, and Model Runner as Windows previews.
 

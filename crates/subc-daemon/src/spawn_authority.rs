@@ -236,6 +236,14 @@ enum UnstampedImageProof {
     Other,
     Pending(CallerOrigin),
     Verified(CallerOrigin),
+    /// There was no kept release list at the launch. The proof is the same as
+    /// for `Pending`; only the origin isn't known yet.
+    PendingWithoutList,
+    /// The child runs the hashed program. Its origin stays `Other` until the
+    /// first kept list says that the program is a release. An in-place upgrade
+    /// of the daemon doesn't carry this state over, so such a module is
+    /// recognised at its next start.
+    ProvenWithoutList,
 }
 
 #[derive(Debug)]
@@ -252,7 +260,10 @@ enum FrozenHello {
 impl UnstampedLaunchEvidence {
     #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn image_proof_pending(&self) -> bool {
-        matches!(self.image_proof, UnstampedImageProof::Pending(_))
+        matches!(
+            self.image_proof,
+            UnstampedImageProof::Pending(_) | UnstampedImageProof::PendingWithoutList
+        )
     }
 
     /// Origin for an unstamped spawn before considering a withdrawal.
@@ -273,7 +284,7 @@ struct AuthorityState {
     stage: MarkStage,
     status: MarkStatus,
     development_daemon: bool,
-    /// The spawn reported ready (a healthy probe) at least once.
+    /// The spawn reported ready (a probe answered `ok` or `degraded`) at least once.
     ready: bool,
     /// The last generation this spawn acknowledged while it was, or became,
     /// its module's active generation.
@@ -556,6 +567,61 @@ impl SpawnAuthorityRecord {
         }
     }
 
+    /// The launch found no kept release list to compare the program with. Its
+    /// running image is proven all the same, for the first list that appears.
+    /// Called before the child starts, after [`Self::record_unstamped_origin`].
+    pub(crate) fn await_first_release_list(&self) {
+        let mut state = self.lock();
+        let launch = &mut state.unstamped_launch;
+        if launch.eligible_for_origin && matches!(launch.image_proof, UnstampedImageProof::Other) {
+            launch.image_proof = UnstampedImageProof::PendingWithoutList;
+        }
+    }
+
+    /// The program that this spawn is proven to run, as it was hashed at the
+    /// launch, while the spawn waits for the first kept release list.
+    pub(crate) fn program_awaiting_first_list(&self) -> Option<CapturedProgram> {
+        let state = self.lock();
+        let launch = &state.unstamped_launch;
+        (state.alive
+            && state.stage != MarkStage::Lowered
+            && matches!(launch.image_proof, UnstampedImageProof::ProvenWithoutList))
+        .then(|| launch.program.clone())
+        .flatten()
+    }
+
+    /// The first kept release list was compared with this spawn's program.
+    /// Whatever came out, the spawn waits no longer. Returns whether it now has
+    /// the origin of a release, which is then rechecked like any other.
+    pub(crate) fn complete_first_list(
+        self: &Arc<Self>,
+        rechecks: &crate::program_origin::recheck::OriginRechecks,
+        release: Option<crate::program_origin::unstamped::ReleaseEvidence>,
+    ) -> bool {
+        let mut state = self.lock();
+        if !matches!(
+            state.unstamped_launch.image_proof,
+            UnstampedImageProof::ProvenWithoutList
+        ) {
+            return false;
+        }
+        state.unstamped_launch.image_proof = UnstampedImageProof::Other;
+        let Some(release) = release.filter(|_| {
+            state.alive
+                && state.unstamped_launch.admitted_unstamped
+                && state.stage != MarkStage::Lowered
+        }) else {
+            return false;
+        };
+        let sequence = release.read_sequence;
+        state.unstamped_launch.release = Some(release);
+        state.unstamped_launch.image_proof = UnstampedImageProof::Verified(CallerOrigin::Release);
+        state.origin_read = Some(crate::program_origin::recheck::ReadState::new(sequence));
+        drop(state);
+        rechecks.enroll(self, sequence);
+        true
+    }
+
     pub(crate) fn origin_recheck_input(
         &self,
         changed_at: u64,
@@ -690,14 +756,16 @@ impl SpawnAuthorityRecord {
     /// Complete a pending proof once, without reviving an exited or lowered spawn.
     pub(crate) fn complete_unstamped_image_proof(&self, verified: bool) -> bool {
         let mut state = self.lock();
-        let UnstampedImageProof::Pending(origin) = state.unstamped_launch.image_proof else {
-            return false;
+        let proven = match state.unstamped_launch.image_proof {
+            UnstampedImageProof::Pending(origin) => UnstampedImageProof::Verified(origin),
+            UnstampedImageProof::PendingWithoutList => UnstampedImageProof::ProvenWithoutList,
+            _ => return false,
         };
         if !state.alive || !state.unstamped_launch.admitted_unstamped {
             return false;
         }
         state.unstamped_launch.image_proof = if verified && state.stage != MarkStage::Lowered {
-            UnstampedImageProof::Verified(origin)
+            proven
         } else {
             UnstampedImageProof::Other
         };

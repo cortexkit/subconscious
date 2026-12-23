@@ -337,6 +337,19 @@ test('assembly fails and names the repository when listing returns 500 or 429 on
   }
 });
 
+test('a missing repository is an error, unless the module is marked as not public yet', async (t) => {
+  const { fixtureSite, run, listPath, replies } = await fixture(t, ['private']);
+  replies.set(listPath('private'), { status: 404, body: '{}' });
+  await assert.rejects(run(), { code: 1, stderr: /example\/private: list releases: HTTP 404/ });
+
+  const file = join(fixtureSite, 'components.json');
+  const components = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify(components.map((component: object) => ({ ...component, notPublicYet: true }))));
+  await run();
+  replies.set(listPath('private'), { status: 500, body: '{}' });
+  await assert.rejects(run(), { code: 1, stderr: /example\/private: list releases: HTTP 500/ });
+});
+
 test('assembly treats download errors, network errors and malformed release JSON as fatal', async (t) => {
   const { run, list, listPath, release, pair, replies } = await fixture(t, ['failure']);
   const good = pair('failure', release('current', 2), 'Verified page.\n');

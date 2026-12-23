@@ -216,7 +216,15 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
     sign(&sandbox, &program);
     let (_rig, owner, supervisor) = launch_rig();
     let (go, log) = (sandbox.join("go"), sandbox.join("log"));
-    fs::write(&go, "").unwrap();
+    // Not earlier: where /proc hides such a process completely, the daemon
+    // must read the start time before the program hides.
+    let release = go.clone();
+    supervisor.set_admission_hook_for_test(move |_, stage, _| {
+        if stage == "before_image_binding" {
+            fs::write(&release, "").unwrap();
+        }
+        true
+    });
     let args = [
         "hide-sleep".into(),
         go.display().to_string(),
@@ -257,6 +265,189 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
     );
     let _ = child.start_admission_kill();
     child.wait().await.unwrap();
+}
+
+/// Starts `count` copies of a program that hides its file before the daemon
+/// looks at it, side by side, and returns what each child's start record says.
+#[cfg(target_os = "linux")]
+async fn start_records_of_early_hiders(
+    sandbox: &std::path::Path,
+    count: usize,
+) -> Vec<(Option<subc_os::FileIdentity>, CallerOrigin)> {
+    let (_rig, _owner, supervisor) = launch_rig();
+    let root = sandbox.to_path_buf();
+    // A second round in the same folder must wait for its own programs.
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|kind| kind == "go" || kind == "log")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    // The daemon has read the child's start time here, but not yet its file.
+    supervisor.set_admission_hook_for_test(move |module, stage, _| {
+        if stage == "before_image_binding" {
+            fs::write(root.join(format!("{module}.go")), "").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while !root.join(format!("{module}.log")).exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{module} must hide its file"
+                );
+                std::thread::yield_now();
+            }
+        }
+        true
+    });
+    let starts = (0..count).map(|index| {
+        let module_id = format!("early-hider-{index}");
+        let file = |kind: &str| {
+            sandbox
+                .join(format!("{module_id}.{kind}"))
+                .display()
+                .to_string()
+        };
+        let args = vec!["hide-sleep".into(), file("go"), file("log")];
+        let mut spec = image_spec(sandbox.join("program"), args);
+        spec.module_id = module_id;
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move {
+            // Starts that meet at the settings lock are put off, and the real
+            // caller tries again, too.
+            let child = loop {
+                match spawn_child_in_slot_async(
+                    &spec,
+                    &supervisor.runtime_config(),
+                    SpawnRole::Plain,
+                    false,
+                )
+                .await
+                {
+                    Err(SuperviseError::ConfigDeliveryDeferred { .. }) => {
+                        tokio::task::yield_now().await
+                    }
+                    started => break started.unwrap(),
+                }
+            };
+            let birth = child.process_identity.unwrap();
+            let seen = supervisor.child_roster.retained_view().image_at_start(
+                &spec.module_id,
+                birth.pid,
+                birth.start_time,
+            );
+            (seen, origin_and_stop(child).await)
+        })
+    });
+    let mut records = Vec::new();
+    for start in starts.collect::<Vec<_>>() {
+        records.push(start.await.unwrap());
+    }
+    records
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signed_program_that_hides_first_always_gets_its_start_record() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_signed_program_that_hides_first_always_gets_its_start_record"
+    )) else {
+        return;
+    };
+    let program = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    sign(&sandbox, &program);
+    let own = subc_os::file_identity(&program).unwrap();
+    for record in start_records_of_early_hiders(&sandbox, 24).await {
+        assert_eq!(record, (Some(own), CallerOrigin::Release));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unsigned_program_that_hides_first_gets_no_start_record() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::an_unsigned_program_that_hides_first_gets_no_start_record"
+    )) else {
+        return;
+    };
+    if rustix::process::geteuid().is_root() {
+        return; // Root may read every program file.
+    }
+    let program = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    // Without any release list the program may still turn out to be a release when the first
+    // list appears, so its start is recorded.
+    let own = subc_os::file_identity(&program).unwrap();
+    for record in start_records_of_early_hiders(&sandbox, 4).await {
+        assert_eq!(record, (Some(own), CallerOrigin::Other));
+    }
+    publish(
+        &sandbox.join("data/cortexkit/release-index"),
+        &serde_json::json!({}),
+        true,
+    );
+    for record in start_records_of_early_hiders(&sandbox, 4).await {
+        assert_eq!(record, (None, CallerOrigin::Other));
+    }
+}
+
+/// The child replaces itself with another program before the daemon looks. The
+/// record names the program seen then, not the file the daemon started.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_signed_program_seen_running_another_file_is_recorded_with_that_file() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_signed_program_seen_running_another_file_is_recorded_with_that_file"
+    )) else {
+        return;
+    };
+    let (program, other) = (sandbox.join("program"), sandbox.join("other"));
+    fs::copy("/bin/sh", &program).unwrap();
+    copy_distinct_image(
+        &crate::config_gate::program::native_fixture_for_test(),
+        &other,
+    );
+    sign(&sandbox, &program);
+    let (_rig, _owner, supervisor) = launch_rig();
+    let expected = subc_os::file_identity(&other).unwrap();
+    supervisor.set_admission_hook_for_test(move |_, stage, pid| {
+        if stage == "before_image_binding" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while subc_os::opened_process_executable_identity(pid.unwrap()).ok() != Some(expected) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the other program must run"
+                );
+                std::thread::yield_now();
+            }
+        }
+        true
+    });
+    let spec = shell_spec(program, format!("exec '{}' 60", other.display()));
+    let child = launch(&supervisor, &spec).await;
+    let birth = child.process_identity.unwrap();
+    assert_eq!(
+        supervisor.child_roster.retained_view().image_at_start(
+            &spec.module_id,
+            birth.pid,
+            birth.start_time
+        ),
+        Some(expected)
+    );
+    assert_eq!(origin_and_stop(child).await, CallerOrigin::Other);
 }
 
 #[tokio::test]
@@ -320,6 +511,115 @@ async fn origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_runn
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
     for mut child in [v1, v2] {
+        let _ = child.start_admission_kill();
+        child.wait().await.unwrap();
+    }
+}
+
+/// Poll until the recheck worker has seen the present list pointer, then once
+/// more, so that everything it does about that pointer is done.
+async fn poll_twice(owner: &Arc<RuntimeOwner>) {
+    for _ in 0..2 {
+        let rechecks = owner.origin_rechecks.clone();
+        let owner = Arc::downgrade(owner);
+        tokio::task::spawn_blocking(move || rechecks.poll_for_test(&owner))
+            .await
+            .unwrap();
+    }
+}
+
+async fn ready_child(owner: &RuntimeOwner, child: &mut SupervisedChild) {
+    #[cfg(target_os = "macos")]
+    child.confirm_privacy_exec().await;
+    let delivery = child.config_delivery.as_ref().unwrap();
+    let authority = delivery.authority().unwrap();
+    finished_image_proof(authority).await;
+    assert!(authority
+        .freeze_declarations(Default::default(), true, Some(false))
+        .is_some());
+    owner.mark_ready(delivery).unwrap();
+    assert_eq!(authority.capture().unwrap().origin, CallerOrigin::Other);
+}
+
+/// An update by an old `ck` leaves no release list. The list appears later,
+/// while the modules run.
+#[tokio::test]
+async fn first_release_list_marks_a_running_module_only_with_its_launch_proof() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::first_release_list_marks_a_running_module_only_with_its_launch_proof"
+    )) else {
+        return;
+    };
+    let fixture = crate::config_gate::program::native_fixture_for_test();
+    let program = sandbox.join("program");
+    fs::copy(&fixture, &program).unwrap();
+    let index = sandbox.join("data/cortexkit/release-index");
+    let (_rig, owner, supervisor) = launch_rig();
+
+    let mut proven = launch(&supervisor, &image_spec(program.clone(), vec!["60".into()])).await;
+    ready_child(&owner, &mut proven).await;
+
+    // This one runs another file than the one that was hashed for it.
+    let swapped_dir = sandbox.join("swapped");
+    fs::create_dir(&swapped_dir).unwrap();
+    let swapped_program = swapped_dir.join("program");
+    fs::copy(&fixture, &swapped_program).unwrap();
+    let replacement = swapped_dir.join("replacement");
+    copy_distinct_image(&swapped_program, &replacement);
+    let target = swapped_program.clone();
+    owner.set_spawn_exec_hook_for_test(move || {
+        if replacement.exists() {
+            fs::rename(&replacement, &target).unwrap();
+        }
+    });
+    let mut spec = image_spec(swapped_program, vec!["60".into()]);
+    spec.module_id = "swapped-image".into();
+    let mut swapped = launch(&supervisor, &spec).await;
+    ready_child(&owner, &mut swapped).await;
+
+    let record = |child: &SupervisedChild| {
+        let delivery = child.config_delivery.as_ref().unwrap();
+        delivery.authority().unwrap().clone()
+    };
+    let (first, second) = (record(&proven), record(&swapped));
+    assert!(first.program_awaiting_first_list().is_some());
+    assert!(second.program_awaiting_first_list().is_none());
+
+    // Without a list, and with a damaged one, nobody is marked. A module that
+    // starts beside the damaged list doesn't wait for a better one either.
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    let hash = format!("{:x}", Sha256::digest(fs::read(&program).unwrap()));
+    let widget = json!({"widget": component(json!("1.0.0"), "program", &hash)});
+    publish(&index, &widget, false);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    let mut spec = image_spec(program.clone(), vec!["60".into()]);
+    spec.module_id = "started-beside-damage".into();
+    let mut beside = launch(&supervisor, &spec).await;
+    ready_child(&owner, &mut beside).await;
+    let third = record(&beside);
+    assert!(third.program_awaiting_first_list().is_none());
+
+    publish(&index, &widget, true);
+    poll_twice(&owner).await;
+    let marked = first.capture().unwrap();
+    assert!(marked.first_party);
+    assert_eq!(marked.origin, CallerOrigin::Release);
+    assert_eq!(second.capture().unwrap().origin, CallerOrigin::Other);
+    assert_eq!(third.capture().unwrap().origin, CallerOrigin::Other);
+
+    // From here on, it is a mark like any other: a list without the program
+    // withdraws it, and the old list doesn't bring it back.
+    publish(&index, &json!({}), true);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    publish(&index, &widget, true);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    for mut child in [proven, swapped, beside] {
+        assert!(child.try_wait().unwrap().is_none());
         let _ = child.start_admission_kill();
         child.wait().await.unwrap();
     }
@@ -507,6 +807,7 @@ async fn unstamped_image_macos_verification_failure_resumes_and_non_candidate_is
     )
     .unwrap();
     let (_rig, _owner, supervisor) = launch_rig();
+    publish(&root.join("data/cortexkit/release-index"), &json!({}), true);
     for candidate in [false, true] {
         if candidate {
             sign(&root, &program);
@@ -561,6 +862,7 @@ async fn setup_main_witness_uses_existing_stamped_and_unstamped_acknowledgements
     spec.module_id = "cerebellum".into();
 
     let (_rig, _owner, unstamped) = launch_rig();
+    publish(&root.join("data/cortexkit/release-index"), &json!({}), true);
     let handle = SupervisorHandle::new();
     handle.capture_registration_channels_for_test();
     let stamped = Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())

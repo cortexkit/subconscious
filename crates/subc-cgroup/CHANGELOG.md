@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- Add `recorded_path_is_gone`, the same proof for a program without a placement of its own: `ck` uses it after the service has ended and systemd has removed its cgroup.
+
 ## 0.1.11
 
 - Add `Placement::outside_path_is_gone`, a read-only check whether a recorded cgroup of another unit still exists. Only a missing folder on the same cgroup file system counts as gone. A symlink, a dot component, another file system or any other lookup error is refused.

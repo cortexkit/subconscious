@@ -52,6 +52,7 @@ struct Fixture {
     replacements: Mutex<std::collections::VecDeque<RpcResult<Arc<FakeDaemon>>>>,
     manager: (Result<Job, String>, MarkerState),
     manager_gate: Option<Arc<Gate>>,
+    port_in_use: Option<String>,
     process: Option<ProcessEntry>,
     start_reads: AtomicUsize,
     process_changed: bool,
@@ -100,6 +101,7 @@ impl Fixture {
                 MarkerState::Absent,
             ),
             manager_gate: None,
+            port_in_use: None,
             process: None,
             start_reads: AtomicUsize::new(0),
             process_changed: false,
@@ -239,6 +241,10 @@ impl DoctorHost for Fixture {
             gate.wait();
         }
         self.manager.clone()
+    }
+
+    fn port_in_use(&self) -> Option<String> {
+        self.port_in_use.clone()
     }
 
     fn process_entry(&self, _: u32) -> Option<ProcessEntry> {
@@ -671,8 +677,46 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
     assert_eq!(problem.summary, "sample: the saved user setting `/old_key` has a value this version refuses. Remove or rename `/old_key` in `/config/cortexkit/sample.jsonc`.");
     assert_eq!(problem.evidence["code"], "value_invalid");
     assert!(problem.stream_fix().is_none());
-    let coverage = finding(&result, "module.config_view_problems_partial");
-    assert_eq!(coverage.summary, "sample: some project settings could not be checked; check Settings again when the project folders are available.");
+    let coverage = finding(&result, "module.config_project_scan_incomplete");
+    assert_eq!(coverage.summary, "Some project settings could not be checked; check Settings again when the project folders are available.");
+}
+
+#[test]
+fn doctor_says_once_that_project_settings_could_not_be_checked() {
+    let row = |id: &str, extra: serde_json::Value| {
+        let mut row = json!({"module_id":id, "gated":true, "status":"active"});
+        for (key, value) in extra.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        serde_json::from_value(row).unwrap()
+    };
+    let findings = module_checks::settings_view_problems(vec![
+        row("claustrum", json!({"project_scan_incomplete":true})),
+        row(
+            "aft",
+            json!({"project_scan_incomplete":true, "more_view_problems":3}),
+        ),
+        row("insula", json!({})),
+    ]);
+    let shown: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.id.as_str(),
+                finding.owner.as_str(),
+                finding.summary.as_str(),
+                finding.evidence.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [
+        ("module.config_view_problems_partial", "aft",
+            "Agent Foundational Toolkit: not all settings problems fit in the report; fix the listed problems and check again.",
+            json!({"more_view_problems":3})),
+        ("module.config_project_scan_incomplete", "ck",
+            "Some project settings could not be checked; check Settings again when the project folders are available.",
+            json!({"modules":["aft","claustrum"]})),
+    ]);
 }
 
 #[test]
@@ -1503,6 +1547,39 @@ fn legacy_finished_updates_have_no_keep_findings_or_offer() {
             .iter()
             .any(|f| f.layer == Layer::Window));
         assert!(result.document.offer.is_none());
+    }
+}
+
+#[test]
+fn a_named_port_in_use_explains_a_stopped_service_but_not_one_that_a_person_stopped() {
+    let reason = "Another program uses port 9000";
+    for (state, marker, id, explained) in [
+        (
+            ManagerState::Loaded,
+            MarkerState::Absent,
+            "service.not_running",
+            true,
+        ),
+        (
+            ManagerState::NotLoaded,
+            MarkerState::Absent,
+            "service.not_loaded",
+            true,
+        ),
+        (
+            ManagerState::Loaded,
+            MarkerState::Present,
+            "service.stopped",
+            false,
+        ),
+    ] {
+        let mut host = Fixture::new("doctor-port-in-use");
+        host.set_manager(state, marker, None);
+        host.port_in_use = Some(reason.into());
+        let result = execute(host);
+        let service = finding(&result, id);
+        assert_eq!(service.summary == reason, explained, "{service:?}");
+        assert_eq!(service.evidence["port_in_use"] == reason, explained);
     }
 }
 

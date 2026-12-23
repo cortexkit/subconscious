@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.69.2
+
+- A module that started before this computer had any signed release list is recognised as CortexKit's own as soon as the first list appears, without a restart. Its running program is proven at its start, as for every other module.
+- Without a module that knows projects, the settings of all modules count as completely checked. Before, `ck doctor` reported for every module that some project settings could not be checked.
+- Linux: the service gives memory back that it needed only at its start. On an empty computer it held 352 MB, of which 143 MB were free.
+- `updates.status` and `updates.watch` show the newest update run in `apply`: whether it runs, how it ended and why.
+- Connections over TCP and connections over the local endpoint (the Unix socket, or the named pipe on Windows) no longer share the 256 places for connections that haven't proven the connection key yet. Each kind has 256 of its own.
+- When all places of one kind are taken and a newer connection waits, the oldest connection that has had its place for at least 500 ms without finishing the handshake is closed to make room. Before, it kept the place for up to two seconds. While nobody waits, a slow client still has the full two seconds. The log names it with the reason `slot_given_to_newer_connection`, at most once a second. `ConnectionError` reports it as `UnauthenticatedCapacity`.
+- Built with subc-cgroup 0.1.12.
+- Two people with their own accounts on one computer can both use CortexKit. When port 8757 is in use and neither `SUBC_PORT` nor `port` in the settings names one, the service takes a free port, and its log says which. A port that you named is never replaced.
+- A module that reports "degraded" is recognised as CortexKit's own, too, and gets the permissions that come with that. Before, it had to be healthy once. The Credential Vault, for example, stayed unrecognised for as long as one of your sign-ins had expired, and a module that was degraded because it lacked those permissions could never get them.
+- When "Verify it's you" goes to your phone and other devices, the log names the question's id, so it can be found in the log of Connected Devices as well.
+- Linux: `ck module list` says whether the Credential Vault needs a restart after an update. It always showed `unknown`, because the vault hides its program file from every other process. The service now compares the file it recorded when it started that same process with the file on disk, and names this check `linux_spawn_inode` in `ck --json provenance`.
+- Linux: an update with `ck upgrade` no longer stops at the Credential Vault with "the running image did not match the destination". The answer is there as soon as the vault runs, also for the `ck` of an earlier version that installs this one.
+- Linux: the Credential Vault is recognised as CortexKit's own program on a busy computer, too. It could hide its program file before the service had looked at it. For a signed program, the service then goes by the open file that it started.
+
 ## 0.69.1
 
 - Linux: with the new rule from `ck setup operator-prompt`, "Verify it's you" can also ask a person who is logged in over SSH.

@@ -326,7 +326,7 @@ fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
     let failure = control.restart("second", Some(30000)).unwrap_err();
     assert!(failure
         .text
-        .contains("You declined the Verify it's you prompt. Rerun `ck upgrade`"));
+        .contains("or the password was wrong). Rerun `ck upgrade`"));
     assert_eq!(
         control.restart("third", Some(30000)).unwrap_err().text,
         failure.text

@@ -285,7 +285,7 @@ fn run(fixture: &SetupFixture, index: &SignedIndex, args: &[&str]) -> Output {
 
 /// Every file and link below `root` with its contents, apart from the parts of
 /// the data folder that change on any run.
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![root.to_owned()];
     while let Some(path) = pending.pop() {

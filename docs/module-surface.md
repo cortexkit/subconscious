@@ -133,8 +133,13 @@ live files on an unstamped install and immutable approved layers on a stamped
 one. At most 16 problems are returned. `more_view_problems` counts confirmed
 problems beyond that limit. `project_scan_incomplete: true` means not all
 project views could be checked, for example because the project work queue was
-full, a root was busy, or the project scan reached its time budget. These
-members are omitted when not needed.
+full, a root was busy, or the project scan reached its time budget. It is also
+true while a module that provides projects is enabled but doesn't answer. The
+daemon knows such a module by the control operation `projects.enumerate` in its
+last declaration. If no enabled module offers it, there are no projects and the
+scan is complete. An enabled module that has never declared itself leaves the
+scan incomplete, because it could be the one. These members are omitted when not
+needed.
 An old daemon can return just `{"op":"config.declare"}`.
 
 Rust modules can read the diagnostics through

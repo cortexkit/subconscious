@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.12
+
+- Add `UpdateRun`, one run of `ck upgrade` with its state, result, reason and error. The upgrade check report carries the newest one as the optional member `apply` (`UpgradeCheckReport::apply`), and `UpdatesStatus::new` repeats it in its own `apply`, which was always null before.
+- Add `operator_prompt::NOT_CONFIRMED`, the words for a "Verify it's you" question that nobody confirmed.
+- Add `RunningImageEvidence::linux_spawn_inode` (method `linux_spawn_inode`, device and inode) for a Linux program that hides its file: it names the file that the service recorded when it started that process. Every published reader decodes it as unknown and keeps its fields.
+
 ## 0.52.11
 
 - `server.describe` has the new optional member `operator_prompt` (`operator_prompt::OperatorPrompt`): whether "Verify it's you" can be asked on the daemon's computer, and a finished sentence that says what to do if it can't. Read it with `operator_prompt::ServerDescribeReply`; the variant `ClientControlResponse::ServerDescribe` stays as it was.

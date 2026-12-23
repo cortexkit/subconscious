@@ -9,7 +9,7 @@ use crate::setup::{
 };
 
 use super::{
-    config, BusControl, BusPaths, BusPrepared, BusStatus, Inventory, CKBUS_MODULE,
+    config, BusControl, BusPaths, BusPrepared, BusStatus, Inventory, Ports, CKBUS_MODULE,
     NATS_SERVER_MODULE,
 };
 
@@ -66,8 +66,15 @@ pub(super) fn activate(
     let unavailable = restart_and_wait(control, restart)?;
     set_pending(paths, inventory, &mut prepared, unavailable.is_some())?;
     if let Some(id) = unavailable {
+        // Another program can take a port between setup's choice and the server's start.
+        let ports = if id == NATS_SERVER_MODULE {
+            let Ports { client, monitor } = prepared.ports;
+            format!(" (it needs ports {client} and {monitor})")
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "{id} did not come up after the message-bus step; check ck module status {id}, then rerun ck setup"
+            "{id} did not come up after the message-bus step{ports}; check ck module status {id}, then rerun ck setup"
         ));
     }
     Ok(prepared.changed || rescan || restart.into_iter().any(|due| due))

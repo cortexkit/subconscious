@@ -114,6 +114,12 @@ impl EntorhinalProjectRegistry {
 }
 
 impl ProjectRegistry for EntorhinalProjectRegistry {
+    /// The provider is known by the operation that it declares. Until every
+    /// enabled module has declared itself once, one of them may be it.
+    fn provider_configured(&self) -> bool {
+        self.registry.configured_module_offers(ENUMERATE_OP) != Some(false)
+    }
+
     fn enumerate_live(&self) -> RegistryEnumerationFuture<'_> {
         Box::pin(self.enumerate())
     }

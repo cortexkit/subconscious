@@ -91,6 +91,16 @@ sudo passwd $USER
 
 Choose a long one: if the server allows logins with a password, it works there, too. Logging in with your key stays as it is.
 
+## Keep it running on a server
+
+On a computer without a desktop, Linux ends everything of your account when your last session closes, CortexKit and the work of your Fonsos included. To keep CortexKit running after you log out, and to have it start with the computer, type this once:
+
+```sh
+loginctl enable-linger
+```
+
+It needs no administrator. `ck setup` reminds you at its end, as long as it isn't set. `loginctl disable-linger` takes it back.
+
 What this protects, and what it doesn't, is in [Approvals and prompts](../how-it-works/approvals.md#on-a-linux-server).
 
 ## Check the install

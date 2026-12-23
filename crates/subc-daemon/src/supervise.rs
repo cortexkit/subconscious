@@ -352,6 +352,8 @@ pub(crate) use registration::RegistrationSpawn;
 pub(crate) use registration::REGISTRATION_CHANNEL_CLOSED;
 #[cfg(all(test, unix))]
 pub(crate) mod unix_channel_placement_tests;
+#[cfg(target_os = "linux")]
+pub(crate) use program_binding::hides_image;
 use program_binding::ProgramBindingPublication;
 mod config_exit_failure;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -1576,9 +1578,7 @@ impl SupervisedModule {
     ) -> Result<(ModuleStatus, subc_control::RunningImageAgreement), SuperviseError> {
         let (status, identity) = self.status_with_snapshot_lock(&self.inner.snapshot, None)?;
         let image = self
-            .inner
-            .provenance_probe
-            .observe(
+            .observe_running_image(
                 status.pid,
                 status.spawned_from.as_deref(),
                 identity,
@@ -1586,6 +1586,31 @@ impl SupervisedModule {
             )
             .await;
         Ok((status, image))
+    }
+
+    async fn observe_running_image(
+        &self,
+        pid: Option<u32>,
+        spawned_from: Option<&std::path::Path>,
+        identity: Option<SpawnedFileIdentity>,
+        start_time: Option<u64>,
+    ) -> subc_control::RunningImageAgreement {
+        let probe = &self.inner.provenance_probe;
+        #[cfg(target_os = "linux")]
+        {
+            // The record goes away when its process is reaped, so one that
+            // has this pid and start time belongs to this spawn.
+            let seen_at_start = pid.zip(start_time).and_then(|(pid, start_time)| {
+                self.inner
+                    .retained
+                    .image_at_start(&self.inner.module_id, pid, start_time)
+            });
+            probe
+                .observe_child(pid, spawned_from, identity, start_time, seen_at_start)
+                .await
+        }
+        #[cfg(not(target_os = "linux"))]
+        probe.observe(pid, spawned_from, identity, start_time).await
     }
 
     pub(crate) async fn running_image_agreement(&self) -> subc_control::RunningImageAgreement {
@@ -1597,15 +1622,13 @@ impl SupervisedModule {
                 };
             }
         };
-        self.inner
-            .provenance_probe
-            .observe(
-                snapshot.reported_pid(),
-                snapshot.spawned_from.as_deref(),
-                snapshot.spawned_file_identity.clone(),
-                snapshot.process_start_time,
-            )
-            .await
+        self.observe_running_image(
+            snapshot.reported_pid(),
+            snapshot.spawned_from.as_deref(),
+            snapshot.spawned_file_identity.clone(),
+            snapshot.process_start_time,
+        )
+        .await
     }
 
     /// Memory and CPU time of the module's current process, read now. Only the

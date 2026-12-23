@@ -383,6 +383,64 @@ extension DeviceApprovalNoticeTests {
         }
     }
 
+    /// A newer service adds a member to a notice. If the notice weren't counted in
+    /// the sequence, every later message would look like a gap and end the connection.
+    func testUnreadableNoticeCostsOnlyItselfAndKeepsTheConnection() async throws {
+        let directory = try storeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FedSQLiteStateStore(directoryURL: directory)
+        _ = try await store.open(localPublicKey: Data(repeating: 5, count: 32))
+        let events = NoticeEvents()
+        let (client, server) = try await connected(store: store, events: events)
+        let payload = try object(object(rows()[0], "frame"), "payload")
+        var unreadable = payload.storage
+        unreadable["future"] = .boolean(true)
+        unreadable["server_seq"] = .string("101")
+        try await server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: RdvJSONObject(unreadable))))
+        var readable = payload.storage
+        readable["server_seq"] = .string("102")
+        try await server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: RdvJSONObject(readable))))
+        // The first receipt is for the second notice: the unreadable one gets none.
+        let ack = try await receive(server)
+        XCTAssertNotNil(ack)
+        XCTAssertEqual(events.read(), ["present", "ack"])
+        let unread = await client.undecodablePayloadCount
+        let gaps = await client.gapCount
+        let ready = await client.isReady
+        XCTAssertEqual(unread, 1)
+        XCTAssertEqual(gaps, 0)
+        XCTAssertTrue(ready)
+        let more = await server.tryReceiveNow()
+        XCTAssertNil(more)
+        await client.disconnect()
+        try await store.close()
+    }
+
+    /// An unreadable notice doesn't hide a real gap, and an unreadable change of
+    /// the device list isn't passed over: both need a fresh snapshot.
+    func testGapsAndUnreadableAccessChangesStillNeedAFreshSnapshot() async throws {
+        let notice = try object(object(rows()[0], "frame"), "payload").storage
+        var early = notice
+        early["future"] = .boolean(true)
+        early["server_seq"] = .string("105")
+        var delta = RdvTestSigning.registryDeltaPayload(serverSeq: "101", device: RdvJSONObject([:]), change: "joined").storage
+        delta["future"] = .boolean(true)
+        var next = notice
+        next["server_seq"] = .string("102")
+        for messages in [[early], [delta, next]] {
+            let (client, server) = try await connected(store: nil, events: NoticeEvents())
+            for message in messages {
+                try await server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: RdvJSONObject(message))))
+            }
+            try await fedTestWithTimeout {
+                while await client.resyncCount == 0 { try await Task.sleep(nanoseconds: 2_000_000) }
+            }
+            let unread = await client.undecodablePayloadCount
+            XCTAssertEqual(unread, 1)
+            await client.disconnect()
+        }
+    }
+
     func testClientWithoutConfiguredApprovalsKeepsSessionAndCursorWithoutAcknowledging() async throws {
         let events = NoticeEvents()
         let (client, server) = try await connected(store: nil, events: events)

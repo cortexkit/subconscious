@@ -1,4 +1,4 @@
-use crate::{KillOutcome, Placement};
+use crate::{KillOutcome, Placement, CGROUP_ROOT};
 use std::{
     fs,
     io::{self, Write as _},
@@ -20,6 +20,53 @@ fn not_on_our_mount() -> io::Error {
     )
 }
 
+fn require_plain_path(path: &Path) -> io::Result<()> {
+    let plain = path.is_absolute()
+        && !path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+        && path.as_os_str() == path.components().collect::<PathBuf>().as_os_str();
+    plain.then_some(()).ok_or_else(not_on_our_mount)
+}
+
+/// Whether the folder `path` is missing on the file system `device`, which is
+/// mounted at `mount`.
+fn is_gone_below(mount: &Path, device: u64, path: &Path) -> io::Result<bool> {
+    let below_mount = path.strip_prefix(mount).map_err(|_| not_on_our_mount())?;
+    let mut current = mount.to_owned();
+    for part in below_mount.components() {
+        current.push(part);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        // The metadata is the link's own, so a symlink is not a folder here.
+        if !metadata.is_dir() || metadata.dev() != device {
+            return Err(not_on_our_mount());
+        }
+    }
+    Ok(false)
+}
+
+/// Report whether a recorded cgroup no longer exists, for a program that has no
+/// [`Placement`] of its own, such as `ck` after the service has ended.
+///
+/// `Ok(true)` proves that no process is left in it, for the reasons that
+/// [`Placement::outside_path_is_gone`] gives. systemd removes the cgroup of a
+/// service, with everything below it, when the service has ended. The path must
+/// lie on the cgroup v2 file system at `/sys/fs/cgroup`; everything else is an
+/// error, never `Ok(true)`. The lookup only reads folder metadata.
+pub fn recorded_path_is_gone(path: &Path) -> io::Result<bool> {
+    let mount = Path::new(CGROUP_ROOT);
+    // Only the root of a cgroup v2 file system has this file.
+    if !fs::metadata(mount.join("cgroup.controllers"))?.is_file() {
+        return Err(not_on_our_mount());
+    }
+    require_plain_path(path)?;
+    is_gone_below(mount, fs::symlink_metadata(mount)?.dev(), path)
+}
+
 impl Placement {
     /// Report whether a recorded cgroup outside this placement's modules root
     /// no longer exists. `Ok(true)` means it is gone, `Ok(false)` that it still
@@ -37,14 +84,7 @@ impl Placement {
     /// of something else on the way, and every lookup error other than
     /// `NotFound` therefore return an error, never `Ok(true)`.
     pub fn outside_path_is_gone(&self, path: &Path) -> io::Result<bool> {
-        if !path.is_absolute()
-            || path
-                .components()
-                .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
-            || path.as_os_str() != path.components().collect::<PathBuf>().as_os_str()
-        {
-            return Err(not_on_our_mount());
-        }
+        require_plain_path(path)?;
         let modules = fs::canonicalize(&self.modules)?;
         // This placement's own folders are looked up by `existing_module_path`,
         // and a folder that contains them cannot be another unit's leftover.
@@ -59,21 +99,7 @@ impl Placement {
             }
             mount = parent;
         }
-        let below_mount = path.strip_prefix(mount).map_err(|_| not_on_our_mount())?;
-        let mut current = mount.to_owned();
-        for part in below_mount.components() {
-            current.push(part);
-            let metadata = match fs::symlink_metadata(&current) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
-                Err(error) => return Err(error),
-            };
-            // The metadata is the link's own, so a symlink is not a folder here.
-            if !metadata.is_dir() || metadata.dev() != device {
-                return Err(not_on_our_mount());
-            }
-        }
-        Ok(false)
+        is_gone_below(mount, device, path)
     }
 
     /// Resolve an existing cgroup beneath this daemon's own modules root.

@@ -1,0 +1,5 @@
+# Set for every program that cargo starts here, so for all tests and what they start.
+[env]
+# `ck` builds with test hooks look at this computer's own polkit rule and password
+# without it. A test's result must not depend on them.
+CK_TEST_OPERATOR_PROMPT = "ready"

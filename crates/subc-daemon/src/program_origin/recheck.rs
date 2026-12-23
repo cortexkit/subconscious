@@ -1,4 +1,8 @@
 //! Re-read the evidence for each unstamped spawn, never its executable.
+//!
+//! A recheck only withdraws an origin. The one exception is a spawn that
+//! started before this computer had any kept release list: it gets its origin
+//! when the first list appears.
 
 use std::{
     io,
@@ -14,7 +18,7 @@ use tokio::{sync::Notify, time::Instant};
 use super::dev_placement::{read_development_record, DevelopmentEvidence};
 use super::unstamped::{self, GenerationMatch, ReleaseMatch, ReleaseMatcher};
 use crate::{
-    config_gate::runtime::RuntimeOwner,
+    config_gate::runtime::{DeliverySpawn, RuntimeOwner},
     spawn_authority::{CapturedProgram, SpawnAuthorityRecord},
 };
 
@@ -140,6 +144,12 @@ impl From<Result<PathBuf, ReadError>> for CurrentTarget {
 struct Enrollment {
     spawns: Vec<Weak<SpawnAuthorityRecord>>,
     current: Option<(CurrentTarget, u64)>,
+    /// Spawns whose running image is proven, but that started before there was
+    /// any kept list. Each one leaves when the first list was compared.
+    awaiting_first_list: Vec<DeliverySpawn>,
+    /// When the pointer was seen changing to a list that turned out damaged. It
+    /// isn't read again until the pointer changes.
+    damaged_since: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +175,17 @@ impl OriginRechecks {
             .as_ref()
             .is_some_and(|(_, changed_at)| *changed_at > derived_at)
         {
+            self.catch_up.notify_one();
+        }
+    }
+
+    /// Compare the program of `spawn` with the first kept list that appears.
+    /// The caller has proven which file the spawn runs.
+    pub(crate) fn await_first_list(&self, spawn: &DeliverySpawn) {
+        let mut enrolled = self.enrollment.lock().unwrap();
+        enrolled.awaiting_first_list.push(spawn.clone());
+        // The list may have appeared while the image was being proven.
+        if matches!(enrolled.current, Some((CurrentTarget::Named(_), _))) {
             self.catch_up.notify_one();
         }
     }
@@ -230,6 +251,16 @@ impl OriginRechecks {
         }
     }
 
+    /// One settings poll, without the worker.
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(crate) fn poll_for_test(&self, owner: &Weak<RuntimeOwner>) {
+        self.pass(
+            owner,
+            unstamped::release_index_root().as_deref(),
+            Trigger::Poll,
+        );
+    }
+
     fn pass(&self, owner: &Weak<RuntimeOwner>, root: Option<&Path>, trigger: Trigger) {
         let poll = matches!(trigger, Trigger::Poll);
         let timer = matches!(trigger, Trigger::Timer);
@@ -238,6 +269,10 @@ impl OriginRechecks {
                 let (sequence, target) = unstamped::read_current_target(root);
                 self.observe_current(target.into(), sequence);
             }
+        }
+
+        if let Some(root) = root {
+            self.compare_first_list(owner, root);
         }
 
         let (spawns, changed_at) = self.snapshot();
@@ -290,6 +325,52 @@ impl OriginRechecks {
                 Err(error) => Outcome::Failure(error),
             };
             owner.apply_origin_recheck(&spawn, RecheckResult { sequence, outcome }, timer);
+        }
+    }
+}
+
+impl OriginRechecks {
+    /// Give the spawns that started without any kept list their origin, once
+    /// there is a list. It is compared with the hash taken at each launch.
+    fn compare_first_list(&self, owner: &Weak<RuntimeOwner>, root: &Path) {
+        let (waiting, changed_at) = {
+            let mut enrolled = self.enrollment.lock().unwrap();
+            let changed_at = match &enrolled.current {
+                Some((CurrentTarget::Named(_), changed_at)) => Some(*changed_at),
+                _ => None,
+            };
+            let waiting = std::mem::take(&mut enrolled.awaiting_first_list);
+            (
+                waiting,
+                changed_at.filter(|at| enrolled.damaged_since != Some(*at)),
+            )
+        };
+        let programs: Vec<_> = waiting
+            .into_iter()
+            .filter_map(|spawn| {
+                let program = spawn.authority()?.program_awaiting_first_list()?;
+                Some((spawn, program))
+            })
+            .collect();
+        if programs.is_empty() {
+            return;
+        }
+        let current = changed_at.map(|_| unstamped::read_current(root));
+        let Some((sequence, Ok(current))) = current else {
+            let mut enrolled = self.enrollment.lock().unwrap();
+            if let Some((_, Err(ReadError::Settled(error)))) = current {
+                if !matches!(error, SettledError::CurrentAbsent) {
+                    enrolled.damaged_since = changed_at;
+                }
+            }
+            let waiting = programs.into_iter().map(|(spawn, _)| spawn);
+            enrolled.awaiting_first_list.extend(waiting);
+            return;
+        };
+        let Some(owner) = owner.upgrade() else { return };
+        for (spawn, program) in programs {
+            let release = unstamped::match_release(root, &program, sequence, &current);
+            owner.publish_first_list(&spawn, release);
         }
     }
 }

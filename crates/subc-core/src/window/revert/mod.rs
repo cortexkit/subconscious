@@ -360,6 +360,32 @@ fn check_restored(
     }
 }
 
+/// Put one database of the update in `dir` back as it was before that update.
+/// Nothing may use it meanwhile. `change` is a copy, or the note that the
+/// database didn't exist.
+pub(super) fn restore_store(
+    root: &Path,
+    dir: &Path,
+    snapshot: &Snapshot,
+    change: &super::update::ChangeAction,
+) -> Result<(), String> {
+    use super::update::ChangeAction;
+    match change {
+        ChangeAction::Snapshot { index, .. } => index
+            .checked_sub(1)
+            .and_then(|at| store_step(dir, at, &snapshot.steps.get(at)?.step))
+            .ok_or_else(|| format!("the update has no database copy {index}"))?
+            .undo(store::integrity_check, |_| Ok(())),
+        ChangeAction::AbsentStore {
+            data_folder,
+            relative,
+            anchor: Some(anchor),
+            ..
+        } => update::remove_new_store(root, data_folder, relative, anchor),
+        _ => Err("this change is no database".into()),
+    }
+}
+
 fn store_step<'a>(dir: &'a Path, i: usize, step: &'a journal::Step) -> Option<Store<'a>> {
     match &step.action {
         Action::Store {

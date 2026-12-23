@@ -13,6 +13,18 @@ pub(super) struct OriginDerivation {
     #[cfg(feature = "dev-placement")]
     pub(super) development: Option<crate::program_origin::dev_placement::DevelopmentEvidence>,
     pub(super) candidate: Option<CallerOrigin>,
+    /// The program could be a release, but there is no kept release list to
+    /// compare it with. An update by an old `ck` (0.24.99) leaves none.
+    pub(super) awaits_first_list: bool,
+}
+
+impl OriginDerivation {
+    /// Whether the launch has to prove which file the child runs. The proof is
+    /// possible only at the launch, so a program that can be compared with a
+    /// release list only later needs it as well.
+    pub(super) fn needs_image_proof(&self) -> bool {
+        self.candidate.is_some() || self.awaits_first_list
+    }
 }
 
 pub(super) fn derive(
@@ -21,13 +33,18 @@ pub(super) fn derive(
     script: bool,
     loaders: std::collections::BTreeSet<std::ffi::OsString>,
 ) -> OriginDerivation {
-    use crate::program_origin::unstamped;
+    use crate::program_origin::unstamped::{self, ReleaseLookup};
     let eligible =
         unstamped::eligible_for_origin(&spec.module_id, script, program.as_ref(), loaders);
-    let release = eligible
+    let (release, no_list) = match eligible
         .then(|| unstamped::release_index_root().zip(program.as_ref()))
         .flatten()
-        .and_then(|(root, program)| unstamped::derive_release(&root, program));
+        .map(|(root, program)| unstamped::look_up_release(&root, program))
+    {
+        Some(ReleaseLookup::Match(release)) => (Some(release), false),
+        Some(ReleaseLookup::NoList) => (None, true),
+        Some(ReleaseLookup::NoMatch) | None => (None, false),
+    };
     let candidate = release.as_ref().map(|_| CallerOrigin::Release);
     #[cfg(feature = "dev-placement")]
     let development = program
@@ -48,6 +65,7 @@ pub(super) fn derive(
         #[cfg(feature = "dev-placement")]
         development,
         candidate,
+        awaits_first_list: no_list && candidate.is_none(),
     }
 }
 
@@ -186,6 +204,7 @@ pub(super) fn derive_resumed(
         #[cfg(feature = "dev-placement")]
         development,
         candidate: Some(candidate),
+        awaits_first_list: false,
     })
 }
 

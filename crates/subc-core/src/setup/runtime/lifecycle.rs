@@ -202,14 +202,29 @@ fn service_observation<R: CommandRunner>(
     runner: &mut R,
 ) -> Result<ServiceObservation, String> {
     let (program, args) = match platform {
-        RuntimePlatform::Windows => ("powershell.exe", vec![
-            "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
-            "$ErrorActionPreference='Stop'; $t=Get-ScheduledTask -TaskPath '\\CortexKit\\' -TaskName 'subc-daemon'; $i=$t | Get-ScheduledTaskInfo; @{state=$t.State.ToString(); result=('0x{0:X8}' -f $i.LastTaskResult)} | ConvertTo-Json -Compress".into(),
-        ]),
-        RuntimePlatform::Macos => ("launchctl", vec!["print".into(),
-            format!("gui/{}/{}", current_uid(), platform.identifier())]),
-        RuntimePlatform::Linux => ("systemctl", vec!["--user".into(), "show".into(),
-            platform.identifier().into(), "--property=ActiveState,SubState,ExecMainStatus,Result".into()]),
+        RuntimePlatform::Windows => {
+            let (path, name) = super::windows_task::path_and_name();
+            ("powershell.exe", vec![
+                "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
+                format!("$ErrorActionPreference='Stop'; $t=Get-ScheduledTask -TaskPath '{path}' -TaskName '{name}'; $i=$t | Get-ScheduledTaskInfo; @{{state=$t.State.ToString(); result=('0x{{0:X8}}' -f $i.LastTaskResult)}} | ConvertTo-Json -Compress"),
+            ])
+        }
+        RuntimePlatform::Macos => (
+            "launchctl",
+            vec![
+                "print".into(),
+                format!("gui/{}/{}", current_uid(), platform.identifier()),
+            ],
+        ),
+        RuntimePlatform::Linux => (
+            "systemctl",
+            vec![
+                "--user".into(),
+                "show".into(),
+                platform.identifier().into(),
+                "--property=ActiveState,SubState,ExecMainStatus,Result".into(),
+            ],
+        ),
     };
     let result = runner.run(program, &args)?;
     if !result.success {

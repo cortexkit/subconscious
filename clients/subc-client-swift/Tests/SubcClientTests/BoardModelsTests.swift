@@ -255,6 +255,24 @@ final class BoardModelsTests: XCTestCase {
         XCTAssertEqual(again.lastIdleTransitionMs, 42)
     }
 
+    /// A terminal reference says how it ended, so an item that was taken off its
+    /// board doesn't look done. Unknown words stay as sent.
+    func testLaneWaitSaysHowTheReferenceEnded() throws {
+        for (json, end) in [
+            (#"{"on":"peer","ref_state":"terminal","ref_end":"removed","since_ms":1}"#, "removed"),
+            (#"{"on":"peer","refState":"terminal","refEnd":"later-word","sinceMs":1}"#, "later-word"),
+        ] {
+            let wait = try JSONDecoder().decode(BoardLaneWait.self, from: Data(json.utf8))
+            XCTAssertEqual(wait.refEnd, end)
+            let again = try JSONDecoder().decode(BoardLaneWait.self, from: JSONEncoder().encode(wait))
+            XCTAssertEqual(again, wait)
+        }
+        let open = try JSONDecoder().decode(
+            BoardLaneWait.self, from: Data(#"{"on":"peer","ref_state":"open","since_ms":1}"#.utf8))
+        XCTAssertNil(open.refEnd)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(open), as: UTF8.self).contains("refEnd"))
+    }
+
     /// Items carry five optional fields: ETA and its source, last change,
     /// follow-up and note reference. They decode from the snake_case wire and
     /// from camelized replies; an item without them stays nil rather than

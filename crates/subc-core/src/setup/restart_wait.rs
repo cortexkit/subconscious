@@ -62,6 +62,11 @@ pub(super) struct RestartWait {
 
 impl RestartWait {
     pub(super) fn new(completion: Duration, now: Instant) -> Self {
+        #[cfg(feature = "test-support")]
+        let completion = std::env::var("CK_TEST_MODULE_RESTART_WAIT_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map_or(completion, Duration::from_millis);
         Self {
             completion,
             started: now,

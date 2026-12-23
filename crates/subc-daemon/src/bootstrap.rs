@@ -48,6 +48,8 @@ pub use resume::{ResumeBootstrap, HANDOVER_VERSIONS};
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub const HANDOVER_VERSIONS: &[u32] = &[];
 
+/// The usual port. Every account on a computer shares the loopback ports, so
+/// another account's service may hold it; see [`bind_loopback_or_free_port`].
 pub const DEFAULT_SUBC_PORT: u16 = 8757;
 pub const SUBC_PORT_ENV: &str = "SUBC_PORT";
 use subc_transport::CONNECTION_FILE_NAME;
@@ -150,6 +152,9 @@ pub struct BootstrapConfig {
     test_operator_app_harness: Option<Arc<str>>,
     pub connection_file_path: PathBuf,
     pub port: u16,
+    /// Neither `SUBC_PORT` nor `port` in the settings named a port, so `port` is
+    /// only the usual one, and another free port may replace it.
+    port_is_unnamed: bool,
     pub daemon_ver: String,
     configured_modules: Vec<ConfiguredModule>,
     /// The approved configuration couldn't be read, so `configured_modules` is
@@ -323,6 +328,7 @@ impl BootstrapConfig {
             #[cfg(feature = "test-support")]
             test_operator_app_harness: None,
             port,
+            port_is_unnamed: false,
             daemon_ver: DAEMON_VERSION.to_owned(),
             configured_modules: Vec::new(),
             configuration_unavailable: false,
@@ -363,6 +369,22 @@ impl BootstrapConfig {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             upgrade_binary: None,
         }
+    }
+
+    fn with_optional_port(connection_file_path: impl Into<PathBuf>, named: Option<u16>) -> Self {
+        match named {
+            Some(port) => Self::new(connection_file_path, port),
+            None => Self::new(connection_file_path, DEFAULT_SUBC_PORT)
+                .with_usual_port(DEFAULT_SUBC_PORT),
+        }
+    }
+
+    /// Use `port` as the usual port of a service whose settings name none: when
+    /// it is in use, the service takes any free one.
+    fn with_usual_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self.port_is_unnamed = true;
+        self
     }
 
     /// Keep the local listener's socket in `dir`. Embedding daemons and tests
@@ -445,6 +467,7 @@ impl BootstrapConfig {
             || Ok(run_dir.clone()),
         );
         let mut config = Self::new(connection_file, DEFAULT_SUBC_PORT)
+            .with_usual_port(DEFAULT_SUBC_PORT)
             .with_connection_file_source(source)
             .with_daemon_config_source(daemon_config::default_config_path(), None)
             .with_local_listener(LocalListenerConfig::in_socket_dir(&run_dir))
@@ -551,7 +574,7 @@ impl BootstrapConfig {
             .map(|config| config.modules)
             .unwrap_or_default();
 
-        let port = match env::var(SUBC_PORT_ENV) {
+        let named_port = match env::var(SUBC_PORT_ENV) {
             Ok(raw) if !raw.trim().is_empty() => {
                 let port = raw
                     .parse::<u16>()
@@ -564,13 +587,13 @@ impl BootstrapConfig {
                         "SUBC_PORT overrides daemon config port"
                     );
                 }
-                port
+                Some(port)
             }
-            Ok(_) | Err(_) => config_port.unwrap_or(DEFAULT_SUBC_PORT),
+            Ok(_) | Err(_) => config_port,
         };
 
         let (connection_file_path, connection_file_source) = default_connection_file();
-        let config = Self::new(connection_file_path, port)
+        let config = Self::with_optional_port(connection_file_path, named_port)
             .with_configured_modules(configured_modules)
             .with_storage_config(storage_config)
             .with_admission_facts_config(admission_facts_carrier_module_id, admission_facts_targets)
@@ -1176,7 +1199,7 @@ fn load_bootstrap_authority(
     );
     let in_recovery = || BootstrapConfig {
         configuration_unavailable: true,
-        ..BootstrapConfig::new(&config.connection_file_path, DEFAULT_SUBC_PORT)
+        ..BootstrapConfig::with_optional_port(&config.connection_file_path, None)
     };
     let authority = if recovery {
         in_recovery()
@@ -1277,7 +1300,7 @@ fn stamped_authority(
         .map_err(|error| format!("approved daemon configuration is invalid: {error}"))?;
     let port = daemon.port;
     Ok(
-        BootstrapConfig::new(connection_file_path, port.unwrap_or(DEFAULT_SUBC_PORT))
+        BootstrapConfig::with_optional_port(connection_file_path, port)
             .with_parsed_daemon_config(Some(daemon), activity)
             .with_daemon_config_source(PathBuf::from(path), port),
     )
@@ -1577,7 +1600,7 @@ async fn serve_bound_daemon(
         registry.catalog_configured(
             configured_modules
                 .iter()
-                .map(|module| (module.module_id.clone(), module.protocol)),
+                .map(|module| (module.module_id.clone(), module.protocol, module.enabled)),
         );
     }
     let process_liveness = Arc::new(SupervisorProcessLiveness::new());
@@ -1595,6 +1618,16 @@ async fn serve_bound_daemon(
     let (disk_status, disk_monitor_task) =
         crate::disk_monitor::spawn(daemon_config::default_data_home().join("cortexkit"));
     let _disk_monitor_task = AbortOnDrop::new(disk_monitor_task);
+    // The descriptions of all modules arrive in the first minute, and that is
+    // the peak. Later ones are smaller and rare.
+    #[cfg(target_os = "linux")]
+    let _free_memory_task = AbortOnDrop::new(tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        loop {
+            subc_os::release_free_memory();
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    }));
     #[cfg(feature = "test-support")]
     supervisor_handle.set_shutdown_intent_window(shutdown_intent_window);
     let connected_clients = ConnectedClients::new();
@@ -2424,10 +2457,11 @@ async fn bind_under_locks(
     };
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let (listeners, endpoints) = bind_loopback(config.port).await?;
+    let (listeners, endpoints) =
+        bind_loopback_or_free_port(config.port, config.port_is_unnamed).await?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (listeners, endpoints) = match inherited_tcp {
-        None => bind_loopback(config.port).await?,
+        None => bind_loopback_or_free_port(config.port, config.port_is_unnamed).await?,
         Some(inherited) => {
             let mut listeners = Vec::with_capacity(inherited.len());
             let mut endpoints = Vec::with_capacity(inherited.len());
@@ -2930,6 +2964,36 @@ fn remove_stale_connection_file_if_present(path: &Path) -> Result<(), BootstrapE
             source,
         }),
     }
+}
+
+/// Bind `port`, or any free port when it is in use and nobody named it.
+///
+/// Callers hold this account's locks, so whoever has the port is not this
+/// account's own service. Clients read the port from the connection file.
+async fn bind_loopback_or_free_port(
+    port: u16,
+    unnamed: bool,
+) -> Result<(Vec<TcpListener>, Vec<Endpoint>), BootstrapError> {
+    match bind_loopback(port).await {
+        Err(BootstrapError::Bind { source, .. }) if unnamed && port_is_taken(&source) => {
+            let (listeners, endpoints) = bind_loopback(0).await?;
+            info!(
+                usual_port = port,
+                port = endpoints[0].port,
+                reason = %source,
+                "the usual port is in use, probably by another account; using a free one"
+            );
+            Ok((listeners, endpoints))
+        }
+        result => result,
+    }
+}
+
+fn port_is_taken(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse
+        // Windows refuses a port that another account holds exclusively, or
+        // that the system reserved, with "access denied".
+        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 async fn bind_loopback(port: u16) -> Result<(Vec<TcpListener>, Vec<Endpoint>), BootstrapError> {
@@ -4377,6 +4441,96 @@ mod tests {
         assert!(err.to_string().contains("set the port in config"));
 
         drop(occupied);
+    }
+
+    async fn authenticated_daemon_id(path: &Path) -> [u8; 16] {
+        let info = connection_file::read(path).unwrap();
+        let mut stream = connect_from_info(&info).await.unwrap();
+        authenticate_client(&mut stream, &info, PROBE_AUTH_DEADLINE)
+            .await
+            .unwrap();
+        info.daemon_id
+    }
+
+    #[tokio::test]
+    async fn another_accounts_hold_on_the_usual_port_moves_the_service_to_a_free_one() {
+        let (_dir, path) = temp_connection_file_path("usual-port-taken");
+        let record = path.with_file_name("live-children.json");
+        let other_account = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let usual = other_account.local_addr().unwrap().port();
+        let config = |path: &Path| {
+            BootstrapConfig::new(path, 0)
+                .with_live_children_record(&record)
+                .with_usual_port(usual)
+        };
+
+        let mut service = AbortOnDrop::new(tokio::spawn(run_with_config(config(&path))));
+        timeout(Duration::from_secs(20), async {
+            while !path.exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let info = connection_file::read(&path).unwrap();
+        assert!(info.endpoints.iter().all(|endpoint| endpoint.port != usual));
+        let first = authenticated_daemon_id(&path).await;
+
+        // A free port is always available now, so only the locks and the
+        // connection file keep this account to one service.
+        assert!(matches!(
+            ensure_singleton_with_config(config(&path)).await.unwrap(),
+            Outcome::AlreadyRunning
+        ));
+        let other_runtime_dir = path.with_file_name("other-connection.json");
+        assert!(matches!(
+            ensure_singleton_with_config(config(&other_runtime_dir))
+                .await
+                .unwrap_err(),
+            BootstrapError::RunDirBusy { .. }
+        ));
+        assert!(!other_runtime_dir.exists());
+        assert_eq!(authenticated_daemon_id(&path).await, first);
+
+        service.handle.abort();
+        let _ = service.join().await;
+    }
+
+    #[tokio::test]
+    async fn a_port_named_in_the_settings_or_environment_is_never_replaced() {
+        let (_dir, path) = temp_connection_file_path("named-port-taken");
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let settings = path.with_file_name("subc.jsonc");
+        let configs = {
+            let _env_lock = ENV_LOCK.lock().unwrap();
+            let _port = EnvGuard::unset(SUBC_PORT_ENV);
+            fs::write(&settings, r#"{ "version": 1 }"#).unwrap();
+            assert!(
+                BootstrapConfig::from_env_with_daemon_config_path(&settings)
+                    .unwrap()
+                    .port_is_unnamed
+            );
+            fs::write(&settings, format!(r#"{{ "version": 1, "port": {port} }}"#)).unwrap();
+            let from_settings =
+                BootstrapConfig::from_env_with_daemon_config_path(&settings).unwrap();
+            fs::write(&settings, r#"{ "version": 1 }"#).unwrap();
+            let _port = EnvGuard::set_str(SUBC_PORT_ENV, &port.to_string());
+            let from_environment =
+                BootstrapConfig::from_env_with_daemon_config_path(&settings).unwrap();
+            [from_settings, from_environment]
+        };
+
+        for mut config in configs {
+            config.connection_file_path = path.clone();
+            let error = ensure_singleton_with_config(config).await.unwrap_err();
+            assert!(
+                matches!(&error, BootstrapError::Bind { port: refused, source, .. }
+                    if *refused == port && source.kind() == io::ErrorKind::AddrInUse),
+                "{error}"
+            );
+            assert!(!path.exists());
+        }
     }
 
     #[tokio::test]

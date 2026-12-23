@@ -301,6 +301,58 @@ async fn registration_channel_hello_at_three_seconds_uses_five_second_spawn_budg
     spawn.retire();
 }
 
+/// With one handshake slot for TCP and one for the local endpoint, both held by
+/// silent connections, a channel that needed a slot could only register after
+/// one of the two had been closed to make room.
+#[tokio::test]
+async fn registration_channel_takes_no_handshake_slot() {
+    let (_, info) = auth();
+    let auth = crate::server::ServerAuth::with_limits(
+        info.key.clone(),
+        info.daemon_id,
+        "test",
+        Duration::from_secs(30),
+        1,
+    );
+    let mut silent = Vec::new();
+    for origin in [
+        crate::server::LocalOrigin::Tcp,
+        crate::server::LocalOrigin::Local,
+    ] {
+        let (client, stream) = tokio::io::duplex(512);
+        let router = Arc::new(crate::Router::with_default_self_handler());
+        let server = tokio::spawn(crate::server::handle_connection_with_origin(
+            stream,
+            router,
+            auth.clone(),
+            origin,
+        ));
+        silent.push((client, server));
+    }
+    tokio::task::yield_now().await;
+
+    let handle = SupervisorHandle::new();
+    let spawn = RegistrationSpawn::new(&handle, "channel-module", SpawnRole::Plain, None);
+    spawn.ready();
+    let (_router, mut child, _copy) = serve(&handle, spawn.clone(), auth);
+    subc_transport::authenticate_client(&mut child, &info, Duration::from_secs(5))
+        .await
+        .unwrap();
+    subc_transport::write_frame(&mut child, &hello("channel-module"))
+        .await
+        .unwrap();
+    let reply = subc_transport::read_frame(&mut child)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.header.ty, FrameType::HelloAck);
+    for (_client, server) in silent {
+        assert!(!server.is_finished(), "nobody had to make room");
+        server.abort();
+    }
+    spawn.retire();
+}
+
 #[tokio::test]
 async fn registration_channel_pre_hello_ping_closes_endpoint() {
     let handle = SupervisorHandle::new();

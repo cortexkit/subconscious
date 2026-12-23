@@ -1,0 +1,33 @@
+{"at_ms":1797955200000,"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"upgrade","plan_digest":"7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34","run_id":"20261222T160000Z-4f9a","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.26.0"}
+{"parts":[{"action":"update","component":"core","download_bytes":41943040,"finish":"service_restart","from_version":"0.25.12","limit":null,"module_id":"subconscious","name":"CortexKit","planned":"would update","version":"0.26.0"},{"action":"update","component":"mc","download_bytes":38797312,"finish":"module_restart","from_version":"0.49.0","limit":null,"module_id":"magic-context","name":"Context and Memory Manager","planned":"would update","version":"0.50.0"},{"action":"update","component":"claustrum","download_bytes":12582912,"finish":"module_restart","from_version":"0.6.0","limit":null,"module_id":"claustrum","name":"Credential Vault","planned":"would update","version":"0.6.1"},{"action":"update","component":"alfonso-desktop","download_bytes":62914560,"finish":"app_restart","from_version":"0.1.0","limit":null,"module_id":null,"name":"Alfonso","planned":"would update","version":"0.2.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":156237824,"type":"plan"}
+{"schema":"ck.setup.event/v1","sentence":"Verify it's you to update CortexKit.","seq":3,"type":"prompt"}
+{"schema":"ck.setup.event/v1","seq":4,"type":"prompt_end"}
+{"phase":"download","schema":"ck.setup.event/v1","seq":5,"text":"Downloading 4 parts.","type":"phase"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":41943040,"type":"part"}
+{"component":"core","done_bytes":20971520,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"downloading","total_bytes":41943040,"type":"part"}
+{"component":"core","done_bytes":41943040,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"downloading","total_bytes":41943040,"type":"part"}
+{"component":"mc","done_bytes":0,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"downloading","total_bytes":38797312,"type":"part"}
+{"component":"mc","done_bytes":19398656,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":38797312,"type":"part"}
+{"component":"mc","done_bytes":38797312,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"downloading","total_bytes":38797312,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"downloading","total_bytes":12582912,"type":"part"}
+{"component":"claustrum","done_bytes":6291456,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"downloading","total_bytes":12582912,"type":"part"}
+{"component":"claustrum","done_bytes":12582912,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"downloading","total_bytes":12582912,"type":"part"}
+{"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
+{"component":"alfonso-desktop","done_bytes":31457280,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
+{"component":"alfonso-desktop","done_bytes":62914560,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
+{"phase":"install","schema":"ck.setup.event/v1","seq":18,"text":"Installing.","type":"phase"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":19,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"phase":"restart","schema":"ck.setup.event/v1","seq":20,"text":"CortexKit restarts now. Your chats wait until it's back.","type":"phase"}
+{"component":"core","schema":"ck.setup.event/v1","seq":21,"state":"done","text":"updated","type":"part"}
+{"phase":"install","schema":"ck.setup.event/v1","seq":22,"text":"Installing.","type":"phase"}
+{"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
+{"component":"mc","schema":"ck.setup.event/v1","seq":25,"state":"done","text":"updated","type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":26,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
+{"phase":"check","schema":"ck.setup.event/v1","seq":28,"text":"Checking that every part works.","type":"phase"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":29,"state":"done","text":"updated; it stays off","type":"part"}
+{"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":30,"state":"failed","text":"The download failed. The next update tries again.","type":"part"}
+{"code":"partly_updated","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit, Context and Memory Manager and Credential Vault are updated. Alfonso still has the old version. Start the update again to finish it.","seq":31,"type":"error"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":32,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"at_ms":1797955200000,"exit_code":1,"schema":"ck.setup.event/v1","seq":33,"type":"end","upgrade":{"app":null,"result":"partly","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

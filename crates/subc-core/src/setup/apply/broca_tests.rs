@@ -112,7 +112,7 @@ impl CommandRunner for FakeVault {
                         "--category",
                         "module-runtime",
                         "--category",
-                        "broca-deployment"
+                        "llm-runner"
                     ]
                 );
                 let key = &args[2];

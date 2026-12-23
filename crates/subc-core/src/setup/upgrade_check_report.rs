@@ -16,6 +16,7 @@ use subc_control::{
 
 use super::{
     components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
+    index_publication,
     inventory::Inventory,
     local_mcp,
     model::UpgradeObserved,
@@ -31,7 +32,10 @@ use super::{
     UpgradeState,
 };
 
-/// Observe the managed install and run the apply planner without executing its operations.
+/// Observe the managed install and run the apply planner without executing its
+/// operations. The service asks for this report every ten minutes. It changes
+/// one thing: an install without any kept release list gets the list that this
+/// check verified.
 pub async fn check_upgrade_report(
     executable: Result<PathBuf, String>,
     catalog: &[CatalogEntry],
@@ -72,16 +76,20 @@ pub async fn check_upgrade_report(
         waiting_app::find(root).map(|waiting| waiting.staged()),
     ));
     report.set_app_placement(waiting_app::current_result(root));
+    report.set_apply(subc_daemon::update_runs::newest_value(root).ok().flatten());
     report.unmanaged = unmanaged(&inventory, &bin);
 
     let executable = match executable {
         Ok(path) => path,
         Err(error) => return unavailable(report, "discovery_failed", error),
     };
-    if let Err(error) = super::install_journal::Journal::status(inventory.manifest()) {
-        return unavailable(report, "discovery_failed", error);
+    // Only look at a journal, and never recover it. As long as one is there, the
+    // files and their records don't fit together.
+    match super::unfinished(root) {
+        Ok(None) => {}
+        Ok(Some(unfinished)) => return unfinished_report(report, &unfinished),
+        Err(error) => return unavailable(report, "discovery_failed", error),
     }
-    // Read the same snapshot used for ownership and never enter journal recovery.
     let discovered =
         match discover_snapshot_with_catalog(&inventory, &executable, catalog, &mut Vec::new()) {
             Ok(discovered) => discovered,
@@ -108,6 +116,16 @@ pub async fn check_upgrade_report(
         Err(error) => return index_unavailable(report, error, cached.and_then(Result::err)),
     };
     report.index.signed_at_ms = index.as_ref().map(|index| index.generated_at_ms);
+    if let Some(index) = &index {
+        // The report doesn't depend on it, and the next check tries again.
+        if let Err(error) = index_publication::keep_first(inventory.manifest(), index) {
+            tracing::debug!(%error, "could not keep the first release list");
+        }
+    }
+    // The review of an update that follows answers from this list.
+    if !targets.is_empty() {
+        source.checked_at_ms(&UpdateCache::from_environment());
+    }
     #[cfg(all(feature = "key-list", feature = "test-support"))]
     if source.key_list_refresh_failed() {
         report.index.reason = Some(UpgradeCheckReason {
@@ -123,36 +141,61 @@ pub async fn check_upgrade_report(
         index.as_ref().map(|index| &index.index),
     );
     let plan = super::plan_upgrade(&observed);
-    if let Some((code, message)) = blocking_outcome(&plan) {
-        return unavailable(report, code, message);
+    match describe_plan(&plan, &observed, &discovered, &metadata, index.as_ref()) {
+        Ok(planned) => {
+            report.updates = planned.updates;
+            report.plan_digest = Some(planned.digest);
+            report.held = planned.held;
+            report
+        }
+        Err((code, message)) => unavailable(report, code, message),
+    }
+}
+
+/// What a plan changes, as the report and the review of an update show it.
+pub(super) struct Planned {
+    pub(super) digest: String,
+    pub(super) updates: Vec<UpgradeCheckRow>,
+    /// The programs and files that each row stands for.
+    pub(super) labels: Vec<Vec<&'static str>>,
+    pub(super) held: Vec<UpgradeCheckHeld>,
+}
+
+/// Describe `plan`, or give the code and the technical cause why it can't run.
+pub(super) fn describe_plan(
+    plan: &UpgradePlan,
+    observed: &UpgradeObserved,
+    discovered: &[ManagedUpgradeTarget],
+    metadata: &UpdateMetadata,
+    index: Option<&SignedIndex>,
+) -> Result<Planned, (&'static str, String)> {
+    if let Some(blocked) = blocking_outcome(plan) {
+        return Err(blocked);
     }
     // Without discovered targets, the planner refuses the unsupported host
     // before we need the signed index. No fallback fetch is allowed.
-    let Some(index) = index else {
-        return unavailable(report, "offline", "no signed index was fetched".into());
-    };
+    let index = index.ok_or_else(|| ("offline", "no signed index was fetched".into()))?;
     // A plan the report can't describe is refused as a whole, never printed
     // in part: a panic here would leave the daemon with no report at all.
-    let (updates, digest_targets) =
-        match planned_updates(&plan, &observed, &discovered, &metadata, &index) {
-            Ok(planned) => planned,
-            Err(message) => return unavailable(report, "check_refused", message),
-        };
-    let signature = match STANDARD.decode(&index.signature) {
-        Ok(signature) => signature,
-        Err(error) => {
-            return unavailable(
-                report,
-                "signature_invalid",
-                format!("index signature is not base64: {error}"),
-            )
-        }
-    };
+    let (updates, digest_targets) = planned_updates(plan, observed, discovered, metadata, index)
+        .map_err(|message| ("check_refused", message))?;
+    let signature = STANDARD.decode(&index.signature).map_err(|error| {
+        (
+            "signature_invalid",
+            format!("index signature is not base64: {error}"),
+        )
+    })?;
+    let labels = digest_targets
+        .iter()
+        .map(|targets| targets.iter().map(|target| target.label).collect())
+        .collect();
     let preimage = digest_preimage(&signature, &updates, digest_targets);
-    report.updates = updates;
-    report.plan_digest = Some(format!("{:x}", Sha256::digest(preimage)));
-    report.held = held(&plan, &observed);
-    report
+    Ok(Planned {
+        digest: format!("{:x}", Sha256::digest(preimage)),
+        updates,
+        labels,
+        held: held(plan, observed),
+    })
 }
 
 fn unavailable(mut report: UpgradeCheckReport, code: &str, message: String) -> UpgradeCheckReport {
@@ -165,28 +208,58 @@ fn unavailable(mut report: UpgradeCheckReport, code: &str, message: String) -> U
     report
 }
 
+/// The report while an install journal is there. Its reason has the same members
+/// as the error in the review of an update.
+pub(super) fn unfinished_report(
+    report: UpgradeCheckReport,
+    unfinished: &super::Unfinished,
+) -> UpgradeCheckReport {
+    let mut report = unavailable(report, unfinished.code(), unfinished.sentence().to_owned());
+    if let (Some(reason), serde_json::Value::Object(error)) =
+        (&mut report.index.reason, unfinished.error())
+    {
+        reason.extra.extend(
+            error
+                .into_iter()
+                .filter(|(key, _)| key != "code" && key != "sentence"),
+        );
+    }
+    report
+}
+
 fn index_unavailable(
     mut report: UpgradeCheckReport,
     error: UpdateCheckError,
     refusal: Option<IndexRefusal>,
 ) -> UpgradeCheckReport {
-    if matches!(error, UpdateCheckError::ExpiredTarget { .. }) {
-        return unavailable(report, "offline", error.to_string());
-    }
-    let code = match refusal.as_ref() {
-        None | Some(IndexRefusal::Unreachable { .. }) => "offline",
-        Some(IndexRefusal::Stale {
-            generated_at_ms, ..
-        }) => {
+    if let Some(IndexRefusal::Stale {
+        generated_at_ms, ..
+    }) = &refusal
+    {
+        if !matches!(error, UpdateCheckError::ExpiredTarget { .. }) {
             report.index.signed_at_ms = Some(*generated_at_ms);
-            "index_stale"
         }
+    }
+    let (code, message) = index_failure(&error, refusal.as_ref());
+    unavailable(report, code, message)
+}
+
+/// The code and the technical cause for a release list that can't be used.
+pub(super) fn index_failure(
+    error: &UpdateCheckError,
+    refusal: Option<&IndexRefusal>,
+) -> (&'static str, String) {
+    if matches!(error, UpdateCheckError::ExpiredTarget { .. }) {
+        return ("offline", error.to_string());
+    }
+    let code = match refusal {
+        None | Some(IndexRefusal::Unreachable { .. }) => "offline",
+        Some(IndexRefusal::Stale { .. }) => "index_stale",
         Some(IndexRefusal::SignatureInvalid { .. }) => "signature_invalid",
         Some(IndexRefusal::Malformed { .. }) => "index_invalid",
         #[cfg(all(feature = "key-list", feature = "test-support"))]
         Some(IndexRefusal::KeyListRefreshFailed) => {
-            return unavailable(
-                report,
+            return (
                 "key_list_refresh_failed",
                 super::key_list::REFRESH_WARNING.into(),
             );
@@ -196,8 +269,8 @@ fn index_unavailable(
             "signature_invalid"
         }
     };
-    let message = refusal.map_or_else(|| error.to_string(), |refusal| refusal.to_string());
-    unavailable(report, code, message)
+    let message = refusal.map_or_else(|| error.to_string(), ToString::to_string);
+    (code, message)
 }
 
 fn blocking_outcome(plan: &UpgradePlan) -> Option<(&'static str, String)> {
@@ -219,9 +292,6 @@ fn blocking_outcome(plan: &UpgradePlan) -> Option<(&'static str, String)> {
 }
 
 fn name(component: Component) -> String {
-    if component == Component::AlfonsoDesktop {
-        return "Alfonso".into();
-    }
     component.display_name().unwrap_or(component.label()).into()
 }
 

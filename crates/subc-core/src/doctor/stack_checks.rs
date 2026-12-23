@@ -123,6 +123,21 @@ pub(crate) fn classify_service_and_daemon(
     findings
 }
 
+/// Starting the service again can't help while another program has the port that the
+/// settings name. `reason` says so, with the way out.
+pub(super) fn explain_port(findings: &mut [Finding], reason: impl FnOnce() -> Option<String>) {
+    let Some(finding) = findings
+        .iter_mut()
+        .find(|f| ["service.not_running", "service.not_loaded"].contains(&f.id.as_str()))
+    else {
+        return;
+    };
+    if let Some(reason) = reason() {
+        finding.evidence["port_in_use"] = json!(reason);
+        finding.summary = one_line(&reason);
+    }
+}
+
 pub(super) fn advise_start(findings: &mut [Finding], blocker: Option<(&str, &str)>) {
     if let Some((id, subject)) = blocker {
         for finding in findings.iter_mut().filter(|f| f.id == "service.stopped") {

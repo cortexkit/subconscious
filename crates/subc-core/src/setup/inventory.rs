@@ -50,7 +50,7 @@ fn an_unconfirmed_or_failed_undo_cannot_leak_inventory_rows() {
             .unwrap();
         inventory.record("managed-binary", &target, Map::new());
         if unconfirmed {
-            inventory.leave_transaction_unconfirmed().unwrap();
+            inventory.leave_transaction_unconfirmed(false).unwrap();
         } else {
             fs::write(&target, "unexpected bytes").unwrap();
             assert!(inventory.undo_transaction(&mut FileRecovery).is_err());
@@ -438,6 +438,10 @@ impl Inventory {
         self.changed
     }
 
+    pub(super) fn has_rows(&self) -> bool {
+        self.mutations().next().is_some()
+    }
+
     pub(super) fn manifest(&self) -> &Path {
         &self.path
     }
@@ -531,10 +535,11 @@ impl Inventory {
         Ok(())
     }
 
-    pub(super) fn leave_transaction_unconfirmed(&mut self) -> Result<(), String> {
+    /// With `keep_new` recovery never puts the previous files back.
+    pub(super) fn leave_transaction_unconfirmed(&mut self, keep_new: bool) -> Result<(), String> {
         self.record_upgrade_inventory()?;
         if let Some((transaction, prior)) = self.active.take() {
-            let result = transaction.leave_unconfirmed(self);
+            let result = transaction.leave_unconfirmed(self, keep_new);
             self.document = prior;
             self.changed = false;
             result?;

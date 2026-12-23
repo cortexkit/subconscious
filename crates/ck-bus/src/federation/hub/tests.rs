@@ -21,7 +21,7 @@ use tokio::{sync::mpsc, time::Instant};
 use super::{
     area::{issued, HubArea, HubDeps, HubFiles, HubTiming},
     cert::{certificate_public_key, spki_sha256_hex},
-    conf::HUB_LEAF_PORT,
+    conf::{HubPorts, HUB_ADMIN_PORT, HUB_LEAF_PORT},
     devices::Devices,
     grant::leaf_permissions,
     handler::{advertise, forwarded_computer, query, Caller},
@@ -245,6 +245,22 @@ impl Fixture {
     }
 
     fn with_vault(timing: HubTiming, local_server_url: Option<&str>, vault: KeyVault) -> Self {
+        Self::with_ports(
+            timing,
+            local_server_url,
+            vault,
+            subc_os::FIRST_ACCOUNT,
+            |_| true,
+        )
+    }
+
+    fn with_ports(
+        timing: HubTiming,
+        local_server_url: Option<&str>,
+        vault: KeyVault,
+        account: u32,
+        port_is_free: fn(u16) -> bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(vault);
         let server = Arc::new(FakeServer::default());
@@ -262,6 +278,8 @@ impl Fixture {
                 own: Arc::new(FakeOwn),
                 files: files.clone(),
                 local_server_url: local_server_url.map(str::to_string),
+                account,
+                port_is_free,
             },
             timing,
         );
@@ -288,6 +306,47 @@ impl Fixture {
             RecordFile::Present(record) => *record,
             _ => panic!("no hub record"),
         }
+    }
+
+    /// This hub's ck-bus after a restart, on a computer where every port is free.
+    async fn restart(&self, local_server_url: Option<&str>) -> Arc<HubArea> {
+        let area = HubArea::new(
+            HubDeps {
+                callosum: Arc::new(NoCallosum),
+                devices: self.devices.clone(),
+                vault: self.vault.clone(),
+                server: self.server.clone(),
+                own: Arc::new(FakeOwn),
+                files: self.files.clone(),
+                local_server_url: local_server_url.map(str::to_string),
+                account: subc_os::FIRST_ACCOUNT,
+                port_is_free: |_| true,
+            },
+            HubTiming::default(),
+        );
+        area.apply_hub(HubView::SelfHub {
+            fingerprint: HUB_FP.to_string(),
+            generation: None,
+        });
+        area.step(Instant::now()).await;
+        area
+    }
+
+    /// The ports the area tells the engine and other computers, and `server.conf`'s listener.
+    async fn assert_ports(&self, area: &HubArea, leaf: u16, admin: u16) {
+        assert_eq!(
+            area.current().to_json()["hub_listener"]["port"],
+            json!(leaf)
+        );
+        assert_eq!(area.identity_json().unwrap()["leaf_port"], json!(leaf));
+        let local: &dyn LocalHub = area;
+        assert_eq!(local.identity().await.unwrap().leaf_port, leaf);
+        assert_eq!(self.record().ports(), HubPorts { leaf, admin });
+        let conf = std::fs::read_to_string(self.files.server_conf()).unwrap();
+        assert!(
+            conf.contains(&format!("listen: \"127.0.0.1:{admin}\"\n")),
+            "{conf}"
+        );
     }
 
     fn metric(&self, name: &str) -> Value {
@@ -494,6 +553,8 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             own: Arc::new(FakeOwn),
             files: fixture.files.clone(),
             local_server_url: None,
+            account: subc_os::FIRST_ACCOUNT,
+            port_is_free: |_| true,
         },
         HubTiming::default(),
     );
@@ -502,7 +563,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
         generation: None,
     });
     restarted.step(Instant::now()).await;
-    assert_eq!(restarted.current().listener, Some(record.cert_der.clone()));
+    assert_eq!(restarted.current().listener, Some((&record).into()));
     assert!(restarted.current().generation >= generation);
     assert_eq!(fixture.record().operator_public, record.operator_public);
     assert_eq!(fixture.record().hub_account, record.hub_account);
@@ -546,6 +607,8 @@ async fn moved_hub_repairs_only_config_paths_before_publishing_its_listener() {
             own: Arc::new(FakeOwn),
             files: files.clone(),
             local_server_url: None,
+            account: subc_os::FIRST_ACCOUNT,
+            port_is_free: |_| true,
         },
         HubTiming::default(),
     );
@@ -568,7 +631,7 @@ async fn moved_hub_repairs_only_config_paths_before_publishing_its_listener() {
         fs::read(files.js_dir().join("stream.dat")).unwrap(),
         b"stream data"
     );
-    assert_eq!(restarted.current().listener, Some(record.cert_der));
+    assert_eq!(restarted.current().listener, Some((&record).into()));
 }
 
 #[tokio::test]
@@ -591,18 +654,103 @@ async fn setup_stays_setting_up_until_the_instance_answers() {
     );
 }
 
+/// Another account's hub has a usual port: this one takes the next pair, and everything
+/// that names a port agrees on it, also after the usual ports are free again.
 #[tokio::test]
-async fn setup_refuses_an_admin_port_the_local_server_holds() {
-    let fixture = Fixture::with(HubTiming::default(), Some("nats://127.0.0.1:17422"));
+async fn a_taken_usual_port_moves_the_whole_hub_to_the_next_pair_for_good() {
+    let vault = KeyVault::default();
+    mint_hub_keys(&vault);
+    let fixture = Fixture::with_ports(
+        HubTiming::default(),
+        None,
+        vault,
+        subc_os::FIRST_ACCOUNT,
+        |port| port != HUB_LEAF_PORT,
+    );
     fixture.become_hub().await;
-    assert_eq!(fixture.metric("fed.hub_setup"), json!("failed"));
-    assert!(fixture
-        .metric("fed.hub_setup_error")
-        .as_str()
-        .unwrap()
-        .contains("17422"));
-    assert!(!fixture.files.server_conf().exists());
-    assert_eq!(fixture.area.current().listener, None);
+    fixture.assert_ports(&fixture.area, 7432, 17432).await;
+
+    fixture.vault.mint(
+        &key(RootCredential::BusHubOperator),
+        KeyPair::new_operator(),
+    );
+    let before = fixture.record();
+    let rotated = fixture.restart(None).await;
+    assert_ne!(fixture.record().operator_public, before.operator_public);
+    fixture.assert_ports(&rotated, 7432, 17432).await;
+}
+
+/// The second account's hub doesn't take the usual ports even when they are free, because
+/// the first account may only be signed out. Its record then keeps the pair, whatever
+/// account number a later start sees.
+#[tokio::test]
+async fn the_second_accounts_hub_has_ports_of_its_own_and_keeps_them() {
+    let vault = KeyVault::default();
+    mint_hub_keys(&vault);
+    let second = subc_os::FIRST_ACCOUNT + 1;
+    let fixture = Fixture::with_ports(HubTiming::default(), None, vault, second, |_| true);
+    fixture.become_hub().await;
+    fixture.assert_ports(&fixture.area, 7432, 17432).await;
+
+    fixture.vault.mint(
+        &key(RootCredential::BusHubOperator),
+        KeyPair::new_operator(),
+    );
+    let rotated = fixture.restart(None).await;
+    fixture.assert_ports(&rotated, 7432, 17432).await;
+}
+
+/// A record from before the ports were chosen: its hub stays on the usual ones, and the
+/// record gets no port members, not even when a key rotation rewrites it.
+#[tokio::test]
+async fn a_record_without_ports_keeps_the_usual_ones() {
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let mut old = fixture.record();
+    assert_eq!(old.leaf_port, Some(HUB_LEAF_PORT));
+    (old.leaf_port, old.admin_port) = (None, None);
+    record::write(&fixture.files.store_root, &old).unwrap();
+    let path = record::record_path(&fixture.files.store_root);
+    let bytes = std::fs::read(&path).unwrap();
+
+    let restarted = fixture.restart(None).await;
+    fixture
+        .assert_ports(&restarted, HUB_LEAF_PORT, HUB_ADMIN_PORT)
+        .await;
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    fixture.vault.mint(
+        &key(RootCredential::BusHubOperator),
+        KeyPair::new_operator(),
+    );
+    let rotated = fixture.restart(None).await;
+    fixture
+        .assert_ports(&rotated, HUB_LEAF_PORT, HUB_ADMIN_PORT)
+        .await;
+    let after = fixture.record();
+    assert_ne!(after.operator_public, old.operator_public);
+    assert_eq!((after.leaf_port, after.admin_port), (None, None));
+}
+
+#[tokio::test]
+async fn setup_never_uses_the_local_servers_port_as_its_admin_port() {
+    let local = Some("nats://127.0.0.1:17422");
+    let fixture = Fixture::with(HubTiming::default(), local);
+    fixture.become_hub().await;
+    fixture.assert_ports(&fixture.area, 7432, 17432).await;
+
+    // A recorded port isn't moved. When the local server has it since, setup writes nothing.
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let conf = std::fs::read(fixture.files.server_conf()).unwrap();
+    let before = fixture.record();
+    fixture.vault.mint(
+        &key(RootCredential::BusHubOperator),
+        KeyPair::new_operator(),
+    );
+    fixture.restart(local).await;
+    assert_eq!(fixture.record(), before);
+    assert_eq!(std::fs::read(fixture.files.server_conf()).unwrap(), conf);
 }
 
 #[tokio::test(start_paused = true)]
@@ -945,7 +1093,7 @@ async fn a_rotated_tls_key_reissues_the_certificate_and_keeps_the_accounts() {
     assert_ne!(after.cert_der, before.cert_der);
     assert_eq!(after.hub_account, before.hub_account);
     assert_eq!(after.system_account, before.system_account);
-    assert_eq!(fixture.area.current().listener, Some(after.cert_der));
+    assert_eq!(fixture.area.current().listener, Some((&after).into()));
 }
 
 fn caller(principal: Option<Principal>, harness: &str) -> Caller {
@@ -1140,6 +1288,8 @@ async fn hub_status_tells_a_paired_computer_the_digest_of_its_own_grant() {
             own: Arc::new(FakeOwn),
             files: fixture.files.clone(),
             local_server_url: None,
+            account: subc_os::FIRST_ACCOUNT,
+            port_is_free: |_| true,
         },
         HubTiming::default(),
     );

@@ -350,9 +350,9 @@ impl Drop for ProgramBindingPublication {
 ///
 /// A program that holds secrets, such as the credential vault, tells Linux
 /// that nobody may read its memory. Linux then hides its program file from
-/// this daemon too, although the start time stays readable. The daemon read
-/// the file itself right after it started the process, so that observation
-/// counts while pid and start time are the same.
+/// this daemon too, although the start time stays readable. The daemon recorded
+/// the file itself when it started the process, so that record counts while pid
+/// and start time are the same.
 ///
 /// It can't show a program that later replaced itself with another one and
 /// hid that. Only the approved program's own code can do so.
@@ -373,7 +373,7 @@ pub(super) fn hidden_image(
 
 /// Whether this very process runs and Linux hides its program file.
 #[cfg(target_os = "linux")]
-pub(super) fn hides_image(pid: u32, start_time: u64) -> bool {
+pub(crate) fn hides_image(pid: u32, start_time: u64) -> bool {
     let seen = subc_os::Process::open(pid)
         .ok()
         .flatten()

@@ -176,8 +176,18 @@ fn observe_registration_channels(targets: &mut [ManagedUpgradeTarget], path: &Pa
 /// core version that upgrades of dependent modules require.
 /// Previews report the journal without locking or changing it.
 pub enum UpgradeDiscovery {
-    Ready(Option<InstallHold>, Vec<ManagedUpgradeTarget>),
-    Recovered(Option<u64>),
+    /// Something that was cut off, but was no recorded update, may have been
+    /// recovered on the way.
+    Ready {
+        hold: Option<InstallHold>,
+        discovered: Vec<ManagedUpgradeTarget>,
+        recovered: Option<Recovered>,
+        /// The record of an update that stopped between two parts was completed.
+        completed: bool,
+    },
+    /// An update that was cut off, with the time at which its backup was
+    /// finished.
+    Recovered(Option<u64>, Option<Recovered>),
 }
 
 pub fn lock_and_discover_upgrade_targets(
@@ -218,6 +228,7 @@ pub fn lock_and_discover_upgrade_targets_with_catalog(
 #[doc(hidden)]
 pub fn authorize_cli_upgrade(
     connection: Option<&Path>,
+    prompts: Option<super::owner_control::PromptWatcher>,
 ) -> Result<
     (
         InstallHold,
@@ -226,12 +237,13 @@ pub fn authorize_cli_upgrade(
     ),
     String,
 > {
-    authorize_upgrade(connection, super::protected::Starter::CliUpgrade)
+    authorize_upgrade(connection, super::protected::Starter::CliUpgrade, prompts)
 }
 
 pub(super) fn authorize_upgrade(
     connection: Option<&Path>,
     starter: super::protected::Starter,
+    prompts: Option<super::owner_control::PromptWatcher>,
 ) -> Result<
     (
         InstallHold,
@@ -247,12 +259,13 @@ pub(super) fn authorize_upgrade(
     // `ck stack stop` also takes the install lock. It cannot change the daemon
     // service state or stopped marker between observation and authorization.
     let hold = take_install_hold(command)?;
-    authorize_upgrade_under_hold(connection, hold)
+    authorize_upgrade_under_hold(connection, hold, prompts)
 }
 
 pub(super) fn authorize_upgrade_under_hold(
     connection: Option<&Path>,
     hold: InstallHold,
+    prompts: Option<super::owner_control::PromptWatcher>,
 ) -> Result<
     (
         InstallHold,
@@ -275,6 +288,7 @@ pub(super) fn authorize_upgrade_under_hold(
         &mut super::runtime::SystemCommandRunner,
     );
     let control = super::ModuleControl::new(connection, "ck upgrade")?;
+    control.watch_prompts(prompts);
     control.preflight(&paths, platform, decision)?;
     Ok((hold, decision, control))
 }
@@ -289,6 +303,8 @@ pub fn discover_cli_upgrade(
     diagnostics: &mut Vec<String>,
     authorization: Option<(super::protected::Decision, super::ModuleControl)>,
 ) -> Result<UpgradeDiscovery, String> {
+    let mut recovered = None;
+    let mut completed = false;
     let hold = if check_only {
         None
     } else {
@@ -302,8 +318,9 @@ pub fn discover_cli_upgrade(
                 executable,
                 || subc.map(Path::to_owned),
                 authorization,
+                &mut recovered,
             )? {
-                return Ok(UpgradeDiscovery::Recovered(finished));
+                return Ok(UpgradeDiscovery::Recovered(finished, recovered));
             }
         } else {
             super::upgrade_backup::recover(&root, || Ok(()))?;
@@ -312,6 +329,7 @@ pub fn discover_cli_upgrade(
                 &load_current_inventory()?,
             )?;
         }
+        completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
         super::waiting_app::place_first(&root);
     } else {
         use super::install_journal::{retired, Journal, Status};
@@ -332,7 +350,12 @@ pub fn discover_cli_upgrade(
     }
     let discovered =
         discover_current_upgrade_targets_with_catalog(executable, catalog, diagnostics)?;
-    Ok(UpgradeDiscovery::Ready(hold, discovered))
+    Ok(UpgradeDiscovery::Ready {
+        hold,
+        discovered,
+        recovered,
+        completed,
+    })
 }
 
 /// Takes the install lock for the current install root, for an applying
@@ -353,13 +376,21 @@ pub(super) fn recover_upgrade(
     connection: impl FnOnce() -> Option<PathBuf>,
     authorization: (super::protected::Decision, super::ModuleControl),
 ) -> Result<Option<Option<u64>>, String> {
-    recover_upgrade_with_control(executable, connection, Some(authorization))
+    recover_upgrade_with_control(executable, connection, Some(authorization), &mut None)
+}
+
+/// What became of the part at which an earlier command was cut off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recovered {
+    Finished,
+    PutBack,
 }
 
 fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
     authorization: Option<(super::protected::Decision, super::ModuleControl)>,
+    recovered: &mut Option<Recovered>,
 ) -> Result<Option<Option<u64>>, String> {
     let root = load_current_inventory_root()?;
     let platform = super::runtime::RuntimePlatform::current();
@@ -382,6 +413,12 @@ fn recover_upgrade_with_control(
             module_control,
             decision,
         )
+        .map(|outcome| {
+            *recovered = outcome.map(|outcome| match outcome {
+                super::install_journal::Outcome::Committed => Recovered::Finished,
+                super::install_journal::Outcome::Undone => Recovered::PutBack,
+            });
+        })
     })?;
     let inventory = Inventory::read(
         manifest.clone(),
@@ -389,6 +426,14 @@ fn recover_upgrade_with_control(
     )?;
     super::install_journal::bootstrap::refuse_legacy(&manifest, &inventory)?;
     Ok(finished)
+}
+
+/// The folder of this account's installation, if there is one.
+#[doc(hidden)]
+pub fn current_install() -> Option<PathBuf> {
+    load_current_inventory_root()
+        .ok()
+        .filter(|root| root.join("installer-manifest.json").is_file())
 }
 
 pub(super) fn current_manifest() -> Result<PathBuf, String> {
@@ -1184,8 +1229,22 @@ pub struct SystemUpgradeBackend {
     planned_from: BTreeMap<String, String>,
     supervised_modules: BTreeSet<String>,
     left_stopped: BTreeSet<String>,
+    rollback: RollbackRule,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
+}
+
+/// What decides whether a part that doesn't work goes back to its old version.
+#[derive(Default)]
+struct RollbackRule {
+    /// Decide alone, because nobody is there to ask.
+    unattended: bool,
+    data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
+    /// New versions that were started in the open transaction, or may have been.
+    started: BTreeSet<&'static str>,
+    /// The new version stays although it doesn't work, because the old one
+    /// can't use the data any more.
+    data_keeps_new: bool,
 }
 
 #[derive(Default)]
@@ -1433,8 +1492,81 @@ impl SystemUpgradeBackend {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            rollback: RollbackRule::default(),
             lines,
         }
+    }
+
+    /// What this update does to databases, for the decision on a rollback.
+    #[doc(hidden)]
+    pub fn set_data_changes(&mut self, backup: &super::UpgradeBackupPlan, backed_up: bool) {
+        self.rollback.data_changes = backup.data_changes(backed_up);
+    }
+
+    /// Nobody can answer a question. A part that doesn't work goes back to its
+    /// old version when that can still run.
+    #[doc(hidden)]
+    pub fn set_unattended(&mut self) {
+        self.rollback.unattended = true;
+    }
+
+    /// The last failed part kept its new version because of its data.
+    #[doc(hidden)]
+    pub fn kept_new_because_of_data(&self) -> bool {
+        self.rollback.data_keeps_new
+    }
+
+    /// Modules of the open transaction whose new version may have updated their
+    /// databases, and what is known about those.
+    fn updated_data(&self) -> Vec<(&'static str, super::upgrade_backup::DataChange)> {
+        use super::upgrade_backup::DataChange;
+        let mut modules: Vec<_> = self
+            .rollback
+            .started
+            .iter()
+            .filter_map(|label| self.targets.get(*label)?.target.component.module_id())
+            .map(|module| {
+                let change = self.rollback.data_changes.get(module).copied();
+                (module, change.unwrap_or(DataChange::Unknown))
+            })
+            .filter(|(_, change)| *change != DataChange::Same)
+            .collect();
+        modules.dedup();
+        modules
+    }
+
+    /// Without an approval the service isn't even asked to start anything.
+    fn forget_refused_start(&mut self, target: UpgradeTarget) {
+        if self
+            .module_control
+            .as_ref()
+            .is_some_and(super::ModuleControl::stopped)
+        {
+            self.rollback.started.remove(target.label());
+        }
+    }
+
+    /// Whether the old version can run again. If this update's backup has the
+    /// data that changed, that goes back with the program.
+    fn prepare_rollback(&mut self) -> bool {
+        use super::upgrade_backup::DataChange;
+        let updated = self.updated_data();
+        let known = updated
+            .iter()
+            .all(|(_, change)| *change == DataChange::InBackup);
+        for (module, _) in updated
+            .iter()
+            .filter(|(_, change)| *change == DataChange::InBackup)
+        {
+            let noted = crate::window::upgrade_recording::record(|recording| {
+                recording.put_data_back(module)
+            });
+            if let Err(error) = noted {
+                super::presentation::log(format!("could not plan to put data back: {error}"));
+                return false;
+            }
+        }
+        known
     }
 
     fn publish_index_once(&mut self) -> Result<(), String> {
@@ -1964,8 +2096,32 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         Ok(true)
     }
+    fn undo_unstarted(&mut self) -> Option<Result<String, String>> {
+        // The old version still runs, so this needs no approval.
+        let undo = self.rollback.unattended
+            && self.rollback.started.is_empty()
+            && self.inventory.transaction_is_open();
+        undo.then(|| {
+            self.close_upgrade_journal(false)?;
+            Ok("restored the previous installation; the new version was never started".into())
+        })
+    }
     fn leave_unconfirmed(&mut self, _target: UpgradeTarget) -> Result<(), String> {
-        self.inventory.leave_transaction_unconfirmed()
+        use super::upgrade_backup::DataChange;
+        // Recovery, at the start of the next upgrade, tries the new version once
+        // more. If that still doesn't work, the old one may come back only
+        // together with its data.
+        let updated = self.updated_data();
+        for (module, _) in updated
+            .iter()
+            .filter(|(_, change)| *change == DataChange::InBackup)
+        {
+            crate::window::upgrade_recording::record(|recording| recording.put_data_back(module))?;
+        }
+        let keep_new = updated
+            .iter()
+            .any(|(_, change)| *change == DataChange::Unknown);
+        self.inventory.leave_transaction_unconfirmed(keep_new)
     }
 
     fn finish_verified(&mut self, target: UpgradeTarget) -> Result<(), String> {
@@ -2031,7 +2187,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.publish_index_once()?;
         super::desktop::repair_menu(&place, &mut self.inventory)?;
         self.close_upgrade_journal(true)?;
-        Ok("Alfonso Desktop launcher checked against the installed release".into())
+        Ok("Alfonso's launcher checked against the installed release".into())
     }
 
     fn configure_message_hub(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
@@ -2084,7 +2240,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         else {
             return Ok((
                 false,
-                format!("{module_id}: no missing registration_channel in a matching entry"),
+                format!("{module_id}: no declaration is missing in a matching entry"),
             ));
         };
         let independent = self.inventory.transaction().is_none();
@@ -2095,7 +2251,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if independent {
             self.close_upgrade_journal(true)?;
         }
-        let detail = format!("Added modules.{module_id}.registration_channel: true");
+        let detail = format!(
+            "Only the program that CortexKit starts can register as {module_id} now (modules.{module_id} in subc.jsonc)"
+        );
         self.lines.completed(detail.clone());
         Ok((true, detail))
     }
@@ -2263,7 +2421,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        self.start_after_placement(target)
+        self.rollback.started.insert(target.label());
+        let result = self.start_after_placement(target);
+        self.forget_refused_start(target);
+        result
     }
 
     fn replace_destination(&mut self, target: UpgradeTarget) -> Result<String, String> {
@@ -2340,6 +2501,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.left_stopped.insert(module_id.into());
             return Ok("module left stopped; no restart requested".into());
         }
+        self.rollback.started.insert(target.label());
         let result = if let Some(control) = &self.module_control {
             // No drain limit: the module's own decides how long its running
             // work gets.
@@ -2365,6 +2527,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 })
         };
         if let Err((code, message)) = result {
+            self.forget_refused_start(target);
             if code.as_deref() == Some("module_disabled") {
                 self.left_stopped.insert(module_id.into());
                 return Ok("module left stopped; restart no longer applies".into());
@@ -2641,8 +2804,17 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+        if self.rollback.unattended {
+            return if self.prepare_rollback() {
+                RollbackDecision::Accepted
+            } else {
+                self.rollback.data_keeps_new = true;
+                RollbackDecision::Declined
+            };
+        }
         match env::var("CK_UPGRADE_ROLLBACK") {
             Ok(value) if matches!(value.as_str(), "accept" | "accepted" | "yes") => {
+                self.prepare_rollback();
                 RollbackDecision::Accepted
             }
             _ => RollbackDecision::Declined,
@@ -2975,16 +3147,25 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn upgrade_adds_registration_channel_only_when_missing_and_journals_the_edit() {
-        for existing in [None, Some(false), Some(true)] {
+    fn upgrade_adds_only_missing_declarations_and_journals_the_edit() {
+        for (channel, reserved) in [
+            (None, None),
+            (None, Some(true)),
+            (Some(false), None),
+            (Some(true), None),
+            (Some(false), Some(false)),
+            (Some(true), Some(true)),
+        ] {
             let root = fixture_dir("upgrade-registration-channel");
             let target = upgrade_target("ck-broca");
             let destination = root.join(target.binary);
             version_binary(&destination, "0.1.0");
             let mut backend = managed_backend(&root, target, &destination);
             let mut entry = serde_json::json!({"program": destination});
-            if let Some(existing) = existing {
-                entry["registration_channel"] = Value::Bool(existing);
+            for (name, existing) in [("registration_channel", channel), ("reserved", reserved)] {
+                if let Some(existing) = existing {
+                    entry[name] = Value::Bool(existing);
+                }
             }
             let before =
                 format!("// keep operator comments\n{{\"modules\": {{\"broca\": {entry}}}}}\n");
@@ -3001,19 +3182,19 @@ pub(super) mod tests {
             backend.replace_destination(target).unwrap();
             backend.warm_execute(target).unwrap();
             let (changed, _) = backend.add_registration_channel(target).unwrap();
-            assert_eq!(changed, existing.is_none());
+            let complete = channel.is_some() && reserved.is_some();
+            assert_eq!(changed, !complete);
 
             let after = fs::read_to_string(&backend.config_path).unwrap();
-            if existing.is_some() {
+            if complete {
                 assert_eq!(after, before);
             } else {
                 assert!(after.starts_with("// keep operator comments\n"));
                 let document: Value =
                     serde_json::from_str(&subc_jsonc::jsonc_to_json(&after).unwrap()).unwrap();
-                assert_eq!(
-                    document["modules"]["broca"]["registration_channel"],
-                    Value::Bool(true)
-                );
+                let broca = &document["modules"]["broca"];
+                assert_eq!(broca["registration_channel"], channel.unwrap_or(true));
+                assert_eq!(broca["reserved"], reserved.unwrap_or(true));
             }
             backend.close_upgrade_journal(false).unwrap();
             assert_eq!(fs::read_to_string(&backend.config_path).unwrap(), before);
@@ -3516,6 +3697,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -3761,6 +3943,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4208,6 +4391,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: ["aft".to_string()].into_iter().collect(),
             left_stopped: BTreeSet::new(),
+            rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
@@ -4272,6 +4456,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 

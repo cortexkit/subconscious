@@ -104,6 +104,10 @@ on the new computer, run `ck hub join <hub computer>`.
 | Linux | `systemd --user` unit `cortexkit-subc.service` (needs a reachable user session bus) |
 | Windows | Task Scheduler task `\CortexKit\subc-daemon`, started at logon |
 
+Task names belong to the whole Windows computer. The first account that sets CortexKit
+up gets that name; the task of every other account is `\CortexKit\subc-daemon-<SID>`,
+with the account's own SID. CortexKit never changes another account's task.
+
 On Linux the unit file goes where the user manager looks for it:
 `$XDG_CONFIG_HOME/systemd/user/` when `XDG_CONFIG_HOME` is set to an absolute
 path, otherwise `~/.config/systemd/user/`. After reloading the manager, setup
@@ -292,6 +296,11 @@ ck upgrade --dry-run   # the full plan; changes nothing
 ck upgrade
 ```
 
+The service also checks for updates by itself, every ten minutes. That check
+installs nothing. If the installation has no kept release list yet, as after an
+update from an old version such as 0.24.99, it keeps the one it has just verified. The
+service then recognises CortexKit's own modules, also those that already run.
+
 `ck upgrade` upgrades the daemon first, then modules, then `ck` itself. For
 each target it verifies the archive's SHA-256, keeps a rollback copy, places
 the new binary, restarts the target, and checks that it came back healthy at
@@ -334,6 +343,20 @@ kept.
   If a development build left an unfinished activation, bundle or unit move,
   finish it with that build, which understands its recovery records, before
   retrying. Do not delete recovery files.
+
+### Watch an update, or find it again
+
+Only one update runs on a computer at a time, whether you started it in a
+terminal or in Alfonso. A second `ck upgrade` says that one is running.
+
+```sh
+ck upgrade --last              # how the newest update went
+ck upgrade --follow <run id>   # its events as JSON lines, until it ends
+```
+
+Closing Alfonso doesn't stop an update that it started. An update in a terminal
+ends with the terminal. If one was cut off, run `ck upgrade` again, or press
+Update in Alfonso.
 
 ### Alfonso
 

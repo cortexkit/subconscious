@@ -52,7 +52,17 @@ impl ScriptedDaemon {
     }
 
     pub async fn start_sessions(name: &str, sessions: Vec<Vec<ScriptedControlStep>>) -> Self {
-        Self::start_inner(name, sessions.into_iter(), false).await
+        Self::start_inner(name, sessions.into_iter(), false, false).await
+    }
+
+    /// [`Self::start_sessions`] by a service that is older than `updates.status`.
+    /// It refuses that request on a connection of its own, which isn't one of
+    /// the scripted sessions.
+    pub async fn start_sessions_before_update_checks(
+        name: &str,
+        sessions: Vec<Vec<ScriptedControlStep>>,
+    ) -> Self {
+        Self::start_inner(name, sessions.into_iter(), false, true).await
     }
 
     /// Serve the same script for each connection until the fixture is dropped.
@@ -60,7 +70,7 @@ impl ScriptedDaemon {
         name: &str,
         session: impl FnMut() -> Vec<ScriptedControlStep> + Send + 'static,
     ) -> Self {
-        Self::start_inner(name, std::iter::repeat_with(session), false).await
+        Self::start_inner(name, std::iter::repeat_with(session), false, false).await
     }
 
     /// Lifecycle requests can wait for a drain while another connection reads progress.
@@ -72,13 +82,14 @@ impl ScriptedDaemon {
         name: &str,
         sessions: Vec<Vec<ScriptedControlStep>>,
     ) -> Self {
-        Self::start_inner(name, sessions.into_iter(), true).await
+        Self::start_inner(name, sessions.into_iter(), true, false).await
     }
 
     async fn start_inner(
         name: &str,
         sessions: impl Iterator<Item = Vec<ScriptedControlStep>> + Send + 'static,
         concurrent: bool,
+        refuse_update_checks: bool,
     ) -> Self {
         let temp_dir = ScratchDir::new(name);
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -111,6 +122,7 @@ impl ScriptedDaemon {
                 // more than one candidate file exists, as on a shared CI
                 // runner). Such a probe closes before its ClientHello; it is
                 // not one of the scripted sessions, so accept the next one.
+                let mut first = None;
                 let mut stream = loop {
                     let (mut stream, _) = listener.accept().await.expect("ck connects");
                     match authenticate_server(
@@ -122,6 +134,13 @@ impl ScriptedDaemon {
                     )
                     .await
                     {
+                        Ok(_) if refuse_update_checks => {
+                            first = read_frame(&mut stream).await.expect("a valid first frame");
+                            let Some(frame) = first.take_if(|frame| asks_for_updates(frame)) else {
+                                break stream;
+                            };
+                            refuse_unknown(&mut stream, &frame).await;
+                        }
                         Ok(_) => break stream,
                         Err(AuthError::UnexpectedEof {
                             stage: AuthStage::ClientHello,
@@ -134,10 +153,13 @@ impl ScriptedDaemon {
                 let session = async move {
                     let mut answered = Vec::new();
                     for step in steps {
-                        let request_frame = read_frame(&mut stream)
-                            .await
-                            .expect("scripted request frame is valid")
-                            .expect("ck keeps scripted connection open");
+                        let request_frame = match first.take() {
+                            Some(frame) => frame,
+                            None => read_frame(&mut stream)
+                                .await
+                                .expect("scripted request frame is valid")
+                                .expect("ck keeps scripted connection open"),
+                        };
                         assert_eq!(request_frame.header.channel, 0);
                         assert_eq!(request_frame.header.ty, FrameType::Request);
                         let request: ClientControlRequest =
@@ -266,6 +288,28 @@ impl Drop for ScriptedDaemon {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+fn asks_for_updates(frame: &Frame) -> bool {
+    serde_json::from_slice::<serde_json::Value>(&frame.body)
+        .is_ok_and(|request| request["op"] == subc_control::ops::UPDATES_STATUS)
+}
+
+async fn refuse_unknown(stream: &mut TcpStream, request: &Frame) {
+    let body = serde_json::json!({"code": "unknown_control_op", "message": "not supported"});
+    let response = Frame::build_with_version(
+        request.header.ver,
+        FrameType::Error,
+        request.header.flags,
+        0,
+        0,
+        request.header.corr,
+        serde_json::to_vec(&body).expect("scripted refusal serializes"),
+    )
+    .expect("scripted refusal frame builds");
+    // The other side may be gone already.
+    let _ = write_frame(stream, &response).await;
+    let _ = stream.flush().await;
 }
 
 async fn reply(stream: &mut TcpStream, request: &Frame, body: &impl serde::Serialize) {

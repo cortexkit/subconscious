@@ -234,7 +234,7 @@ pub(in crate::setup) fn recover_locked(
     let Some(journal) = Journal::open(manifest)? else {
         return Ok(());
     };
-    recover_open(manifest, journal, recovery, extracted_helper)
+    recover_open(manifest, journal, recovery, extracted_helper).map(drop)
 }
 
 pub(super) fn recover_open(
@@ -242,7 +242,7 @@ pub(super) fn recover_open(
     mut journal: Journal,
     recovery: &mut impl Recovery,
     extracted_helper: bool,
-) -> Result<(), String> {
+) -> Result<Outcome, String> {
     if let Some(step) = journal.handover().cloned() {
         let root = manifest
             .parent()
@@ -256,9 +256,9 @@ pub(super) fn recover_open(
         }
         let retry = extracted_helper && handover_was_interrupted(&journal, &step)?;
         if retry || !files::verify(&step)? {
-            journal.recover(recovery)?;
+            let outcome = journal.recover(recovery)?;
             if retry {
-                return Ok(());
+                return Ok(outcome);
             }
             return Err(format!(
                 "refusal: recovered an interrupted bootstrap of {}; run the installer again",
@@ -305,7 +305,7 @@ pub(super) fn recover_open(
             "Recorded bootstrap executable {}.",
             step.target.display()
         ));
-        return Ok(());
+        return Ok(Outcome::Committed);
     }
     let outcome = journal.recover(recovery)?;
     crate::setup::messages::notice(format!(
@@ -317,7 +317,7 @@ pub(super) fn recover_open(
             "rolled back"
         }
     ));
-    Ok(())
+    Ok(outcome)
 }
 
 fn record_binary(

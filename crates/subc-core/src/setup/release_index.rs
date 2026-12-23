@@ -267,6 +267,31 @@ pub(super) fn fetch_index_for_report(
     }
 }
 
+/// With a list of signing keys, only a download says which key counts.
+#[cfg(all(feature = "key-list", feature = "test-support"))]
+pub(super) fn verify_stored(_: Vec<u8>, _: String, _: u64) -> Option<SignedIndex> {
+    None
+}
+
+/// A list from a file, if this `ck` would accept it from the network as well.
+#[cfg(not(all(feature = "key-list", feature = "test-support")))]
+pub(super) fn verify_stored(bytes: Vec<u8>, signature: String, now_ms: u64) -> Option<SignedIndex> {
+    let index = verify_fresh_index(
+        &bytes,
+        &signature,
+        "",
+        &release_index_pubkey(),
+        RELEASE_INDEX_KEY_GENERATION,
+        now_ms,
+    )
+    .ok()?;
+    Some(SignedIndex {
+        bytes,
+        signature,
+        index,
+    })
+}
+
 pub(super) const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
 
 #[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
@@ -534,6 +559,9 @@ pub(super) fn verify_fresh_index_with_refusal(
 
 /// Downloads to the given path and reports any failure from the platform downloader.
 pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
+    if super::upgrade_prefetch::take(url, destination) {
+        return Ok(());
+    }
     let destination = destination.to_string_lossy().into_owned();
     let mut command = download_command(url, &destination);
     let output = downloader_output(&mut command)

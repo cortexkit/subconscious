@@ -77,7 +77,7 @@ fn may_ask(command: &Command) -> bool {
         | Command::BuildShape
         | Command::CliFaceReservedNames
         | Command::Dashboard
-        | Command::UpgradeReport
+        | Command::UpgradeShow(_)
         | Command::Activity(_)
         | Command::Routes { .. }
         | Command::Catalog { .. }

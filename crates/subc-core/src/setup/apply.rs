@@ -229,11 +229,11 @@ fn check_choice_prerequisites(
 }
 
 fn configuration_matches(pending_keys: &[String]) -> bool {
-    // A legacy registration channel describes how setup registered the
-    // module, not user settings that must match before it can be removed.
+    // A module that an earlier version installed may lack a declaration. Setup
+    // and upgrades add it, and until then the module counts as installed.
     pending_keys
         .iter()
-        .all(|key| key.ends_with(".registration_channel"))
+        .all(|key| config::is_module_declaration(key))
 }
 
 impl SetupBackend {
@@ -481,6 +481,7 @@ impl SetupBackend {
                     module_control.clone(),
                     None,
                 )
+                .map(drop)
             })?;
             // A continued first install may still have the right download. It
             // is replaced only when the app has been checked.
@@ -1061,7 +1062,10 @@ impl SetupBackend {
                 SetupOperation::InstallComponent {
                     component: Component::AlfonsoDesktop,
                 } => {
-                    steps.push("would install or repair Alfonso Desktop and save the matching signed index".to_string());
+                    steps.push(
+                        "would install or repair Alfonso and save the matching signed index"
+                            .to_string(),
+                    );
                 }
                 SetupOperation::InstallComponent { component } => {
                     let release = self.artifacts.release_summary(*component)?;
@@ -1452,12 +1456,12 @@ impl SetupBackend {
             return Ok(());
         }
         super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
-        if let Some(hint) = runtime::linger_hint(self.platform, &mut self.runner) {
-            println!("{hint}");
-            super::presentation::limited(
-                Component::Core,
-                "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.",
-            );
+        #[cfg(target_os = "linux")]
+        let graphical = subc_os::login_session::has_graphical_session(subc_os::effective_uid());
+        #[cfg(not(target_os = "linux"))]
+        let graphical = true;
+        if let Some(hint) = runtime::linger_hint(self.platform, graphical, &mut self.runner) {
+            super::presentation::summary_note(hint.into());
         }
         Ok(())
     }
@@ -2877,10 +2881,11 @@ mod tests {
         let contents = fs::read_to_string(&backend.paths.config_path).unwrap();
         let mut config: Value =
             serde_json::from_str(&subc_jsonc::jsonc_to_json(&contents).unwrap()).unwrap();
-        config["modules"]["aft"]
-            .as_object_mut()
-            .unwrap()
-            .remove("registration_channel");
+        // As an earlier version wrote the entry.
+        let aft = config["modules"]["aft"].as_object_mut().unwrap();
+        for declaration in ["registration_channel", "reserved"] {
+            aft.remove(declaration).expect("setup writes both now");
+        }
         config["modules"]["cingulate"]["env"] = serde_json::json!({"CUSTOM_SETTING": "keep"});
         fs::write(&backend.paths.config_path, config.to_string()).unwrap();
 

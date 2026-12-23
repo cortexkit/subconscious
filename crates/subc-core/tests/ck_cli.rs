@@ -80,6 +80,11 @@ mod upgrade_contract;
 mod upgrade_record;
 #[path = "ck_cli/upgrade_report.rs"]
 mod upgrade_report;
+#[path = "ck_cli/upgrade_run.rs"]
+mod upgrade_run;
+#[cfg(target_os = "linux")]
+#[path = "ck_cli/upgrade_run_service.rs"]
+mod upgrade_run_service;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
 #[path = "ck_cli/ux.rs"]
@@ -3819,8 +3824,8 @@ fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
     let fixture = SetupFixture::installed("ck-setup-linger-hint");
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let hint =
-        "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.";
+    let hint = "type this once: loginctl enable-linger";
+    // The hint is for computers without a desktop, like the ones that run this test.
 
     for linger_enabled in [false, true] {
         fixture.stub_loginctl(linger_enabled);
@@ -6352,26 +6357,28 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         )
         .await
         .unwrap();
-        let request = read_frame(&mut stream).await.unwrap().unwrap();
-        assert_eq!(request.header.ty, FrameType::Request);
-        assert_eq!(request.header.channel, 0);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&request.body).unwrap(),
-            json!({"op":"supervisor.authorize_module_control"})
-        );
-        let response = Frame::build_with_version(
-            request.header.ver,
-            FrameType::Error,
-            Flags::new(false, Priority::Passive, false).with_daemon_origin(),
-            0,
-            0,
-            request.header.corr,
-            serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
-                .unwrap(),
-        )
-        .unwrap();
-        write_frame(&mut stream, &response).await.unwrap();
-        stream.flush().await.unwrap();
+        // `ck` first asks whether there will be a prompt. This service knows
+        // neither request.
+        for op in ["config.show", "supervisor.authorize_module_control"] {
+            let request = read_frame(&mut stream).await.unwrap().unwrap();
+            assert_eq!(request.header.ty, FrameType::Request);
+            assert_eq!(request.header.channel, 0);
+            let asked: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(asked["op"], op);
+            let response = Frame::build_with_version(
+                request.header.ver,
+                FrameType::Error,
+                Flags::new(false, Priority::Passive, false).with_daemon_origin(),
+                0,
+                0,
+                request.header.corr,
+                serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
+                    .unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut stream, &response).await.unwrap();
+            stream.flush().await.unwrap();
+        }
     });
     let tools = fixture._root.join("tools");
     fs::create_dir(&tools).unwrap();
@@ -6669,20 +6676,25 @@ fn upgrade_previews_and_adds_a_missing_registration_channel_without_replacing_th
         .unwrap();
     assert_exit(&preview, 0);
     let preview = text(&preview.stdout);
-    assert!(
-        preview
-            .lines()
-            .any(|line| line.ends_with("add modules.aft.registration_channel: true")),
-        "{preview}"
-    );
-    assert!(!preview.contains("add modules.claustrum.registration_channel"));
-    assert!(!preview.contains("add modules.subc-mcp.registration_channel"));
+    let step = |module: &str| {
+        let step = format!("let only the program that CortexKit starts register as {module}");
+        preview.lines().any(|line| line.ends_with(&step))
+    };
+    assert!(step("aft"), "{preview}");
+    assert!(step("subc-mcp"), "{preview}");
+    // It speaks no CortexKit protocol, so nothing registers under its name.
+    assert!(!step("claustrum"), "{preview}");
     assert!(!preview.contains("replace ck-aft destination"));
     assert_eq!(fs::read(&config).unwrap(), before);
 
     let apply = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&apply, 0);
-    assert!(text(&apply.stdout).contains("Added modules.aft.registration_channel: true"));
+    for module in ["aft", "subc-mcp"] {
+        let added = format!("Only the program that CortexKit starts can register as {module} now");
+        assert!(text(&apply.stdout).contains(&added), "{apply:?}");
+        original["modules"][module]["reserved"] = Value::Bool(true);
+    }
+    // The person's own `false` for subc-mcp stays.
     original["modules"]["aft"]["registration_channel"] = Value::Bool(true);
     let (after_bytes, after) = subc_jsonc::read_document(&config).unwrap();
     assert_eq!(after, original);

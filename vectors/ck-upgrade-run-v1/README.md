@@ -1,0 +1,70 @@
+# Updating CortexKit, v1 samples
+
+What the app reads about an update of CortexKit. See the wire contract for
+[the stream](../../docs/ck-json.md#updates),
+[the review](../../docs/ck-json.md#ckupgradev1),
+[the check report](../../docs/ck-json.md#ckupgradecheckv1) and
+[the newest run](../../docs/ck-json.md#ckupgradelastv1).
+
+The real code writes these from a made-up update of four parts. Run ids, times
+and paths are replaced, because they differ on every computer.
+
+## Streams
+
+Each `.jsonl` file is what `ck upgrade --stream` prints.
+
+| File | What happens |
+| --- | --- |
+| `updated.jsonl` | Everything is updated, and the app's new version waits until the app is closed. |
+| `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
+| `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
+| `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |
+| `locked-second-no.jsonl` | The same, and the person says no the second time. |
+| `part-put-back.jsonl` | A new version didn't work, so the old one runs again. |
+| `part-kept-data-updated.jsonl` | A new version doesn't run, and the old one can't use the updated data. |
+| `part-kept-unproved.jsonl` | A new version stays, but it didn't prove that it works. |
+| `download-failed.jsonl` | Nothing was changed. |
+| `up-to-date.jsonl` | There was nothing to update. |
+| `not-approved.jsonl` | The person said no or didn't answer. This is no error. |
+| `cannot-verify.jsonl` | The computer couldn't ask the person. |
+| `plan-stale.jsonl` | The release list changed after the review. |
+| `plan-stale-finished.jsonl`, `plan-stale-put-back.jsonl` | The same, after the run finished or undid what an earlier update had left. |
+| `recovered-and-updated.jsonl` | The run first dealt with an update that was cut off, and then went on. The plan comes after the prompt. |
+| `finished-last-and-updated.jsonl` | The update before stopped between two parts. The run first completes the undo record of that update and says so. |
+| `recovery-failed.jsonl` | An update that was cut off couldn't be finished or undone. |
+| `backup-not-possible.jsonl` | There isn't enough free space for the backup. |
+| `busy.jsonl` | Another `ck` works on the installation. |
+| `no-list-offline.jsonl` | The release list couldn't be downloaded. |
+| `second-start.jsonl` | Another update runs already. Its lines follow the first one. |
+| `interrupted.jsonl` | The process of the update ended without a last line. The last two lines aren't in its file. |
+| `refused-bad-args.jsonl`, `refused-ckni.jsonl`, `refused-not-installed.jsonl`, `refused-not-started.jsonl`, `refused-run-not-found.jsonl` | There is no run. |
+
+## Documents
+
+| File | Command | What it shows |
+| --- | --- | --- |
+| `review.json` | `ck --json upgrade --dry-run` | A plan. One part stays off, and one starts again with the service. |
+| `review-asks-again.json` | same | The person will be asked twice. |
+| `review-no-backup.json` | same | There isn't enough free space for the backup. |
+| `review-up-to-date.json` | same | Nothing to update. |
+| `review-finishes-last.json` | same | The last update stopped between two parts, and this one completes it first (`note`). |
+| `review-offline.json`, `review-refused.json` | same | Nothing can be planned. |
+| `review-busy.json` | same | Another `ck` is in the middle of a change. |
+| `review-recovery-needed.json` | same | An update was cut off after one of four parts. |
+| `review-recovery-needed-no-progress.json` | same | The same, and no file tells how far it came. |
+| `review-recovery-needed-unknown-plan.json` | same | The same, by a `ck` that didn't note its plan. |
+| `review-recovery-needed-setup.json` | same | Setup was cut off. |
+| `running.json` | `ck --json upgrade` | Another update runs already. |
+| `check-recovery-needed.json` | `ck --json upgrade --check --report` | The check report after an update was cut off, with that run in `apply`. |
+| `last-*.json` | `ck --json upgrade --last` | The newest run: none, running, updated, partly updated, up to date, not approved, interrupted, and stopped because the plan was stale. |
+
+A sample that a release tag contains never changes. Add a new file instead.
+
+Regenerate from the repository root, then inspect the diff:
+
+```sh
+UPDATE_GOLDEN=1 cargo test -p subc-core --lib update_run_samples_match_what_ck_writes
+```
+
+Without `UPDATE_GOLDEN`, the same test compares every file and `SHA256SUMS` byte
+for byte.

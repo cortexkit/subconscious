@@ -59,6 +59,25 @@ open or force a large allocation. Tests:
 `auth_deadline_closes_idle_client` (`crates/subc-transport/tests/handshake.rs`),
 `oversize_pre_auth_message_is_rejected_before_body_allocation` (`crates/subc-transport/tests/handshake.rs`).
 
+Until it has completed the handshake, a connection takes one of 256 slots.
+Connections over TCP share one set of slots. Connections over the local endpoint
+(the Unix socket, or the named pipe on Windows), which only the account that
+runs the daemon can reach, share a second set of the same size. So connections
+over TCP can never use up the local endpoint's slots. When a set is full, new
+connections wait in line. A connection that has held its slot for at least 500
+ms without completing the handshake is then closed to make room, the oldest
+first, one for each connection in line. While nobody waits, a slow peer keeps
+its whole deadline. Tests:
+`a_client_gets_in_soon_when_silent_connections_hold_every_tcp_slot` (`crates/subc-daemon/src/server/handshake_slot_tests.rs`),
+`only_a_connection_that_held_its_slot_for_half_a_second_makes_room` (`crates/subc-daemon/src/server/handshake_slot_tests.rs`),
+`tcp_and_the_local_endpoint_never_use_each_others_slots` (`crates/subc-daemon/src/server/handshake_slot_tests.rs`).
+
+This does not stop another account on the computer from opening many TCP
+connections. A flood of new ones can still slow down clients that connect over
+TCP, and a large enough one can make some of them time out and try again. The
+daemon does not limit how many connections stand in line, and each of them costs
+it an open file.
+
 It does not prove who the peer is. Any process that can read the connection
 file passes it. The `role` a client sends during the handshake is not checked
 and carries no authority.

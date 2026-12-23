@@ -142,7 +142,7 @@ fn catalog_complete_is_false_in_a_reply_that_a_membership_change_raced() {
             .unwrap()
     };
     registry.catalog_configured(
-        ["bus", "notes"].map(|id| (id.to_owned(), ModuleProtocol::Subc)),
+        ["bus", "notes"].map(|id| (id.to_owned(), ModuleProtocol::Subc, true)),
     );
     install("bus");
     install("notes");

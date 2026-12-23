@@ -765,7 +765,7 @@ fn part_text(state: &PartState) -> (&'static str, &str) {
     }
 }
 
-fn sorted(value: Value) -> Value {
+pub(in crate::setup) fn sorted(value: Value) -> Value {
     match value {
         Value::Object(map) => {
             let sorted: BTreeMap<_, _> = map
@@ -779,7 +779,7 @@ fn sorted(value: Value) -> Value {
     }
 }
 
-fn plain(text: &str, max_chars: usize) -> String {
+pub(in crate::setup) fn plain(text: &str, max_chars: usize) -> String {
     let text = text.replace('`', "");
     let text = text
         .split_whitespace()
@@ -801,7 +801,7 @@ fn error(code: &'static str, sentence: &str, retry: bool) -> Value {
     json!({"code": code, "sentence": plain(sentence, 500), "retry": retry})
 }
 
-fn technical_detail(detail: &str) -> String {
+pub(in crate::setup) fn technical_detail(detail: &str) -> String {
     plain(&redact_urls(detail), 1000)
 }
 

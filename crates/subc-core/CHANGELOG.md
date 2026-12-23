@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.25.20
+
+- After an update from the public version 0.24.99, `ck doctor` no longer warns for good that CortexKit's own modules aren't the installed version. That version kept no signed release list, so the service couldn't recognise them. The check for updates that the service runs by itself now keeps the first list if there is none. `ck upgrade --check` still changes nothing.
+- `ck doctor` says once that some project settings could not be checked, no longer once for each module. In `--json` it is one finding, `module.config_project_scan_incomplete`, with the ids of the modules.
+- Alfonso can start an update of CortexKit now, with `ck upgrade --stream`. The update runs on its own: it goes on when Alfonso closes, when the service restarts and when `ck` itself is replaced.
+- Only one update runs at a time, wherever it was started. `ck upgrade --last` says how the newest one went, and `ck upgrade --follow <run id>` shows one from its first line, also while it runs.
+- `ck --json upgrade --dry-run` has everything a review needs in `plan`: old and new versions, what restarts, the download size, whether a backup fits, and whether you will be asked "Verify it's you" twice.
+- An update that Alfonso starts downloads and checks everything before it changes anything. It refuses a plan that is out of date.
+- If an update was cut off in the middle, the review and the check report say so (`recovery_needed`), and starting the update again finishes it. Before, they only said that nothing could be planned.
+- If an update with a backup stopped between two parts, for example in a power cut, the next `ck upgrade` completes its undo copy by itself, says so and goes on. Before, it refused until you ran `ck upgrade --undo` or `ck upgrade --undo --forget`. Both updates can still be undone, one after the other. An undo that was cut off still has to be finished with `ck upgrade --undo`.
+- When a part doesn't work after its update and goes back to its old version, its databases go back too if this update's backup has them. Before, the old version could start on data that the new one had already changed. If there is no copy, an update that Alfonso started keeps the new version and says so.
+- If the new version of a part doesn't work and you keep it, the next `ck upgrade` no longer puts the old version back on databases that the new one has already changed. It tries the new version once more and keeps it, so a repaired release can replace it. If the backup has the databases, they go back together with the old version.
+- Setup and upgrades call the app "Alfonso" everywhere, no longer "Alfonso Desktop".
+- Linux: `ck upgrade --undo` works on a computer where systemd manages CortexKit's processes. It stopped with "could not stop the stack" and left CortexKit stopped, although everything had ended: systemd had already removed the folders in which `ck` looked for remaining processes. `ck stack stop` reported the same.
+- Two people with their own accounts on one computer can both use CortexKit. The first account has the usual ports of the message bus, and `ck setup` gives every other account a pair of its own, also when the first one is signed out. Every later run keeps the pair. On Windows, the first account keeps the start task `\CortexKit\subc-daemon`, and every other account gets a task of its own with its account's SID at the end of the name. Nothing changes for an existing installation.
+- When your settings name a port that another program has, `ck stack status`, `ck stack start` and `ck doctor` say so and how to fix it. Before, they told you to start the stack, which failed again.
+- When the message bus server doesn't come up during setup, the message names the ports it needs.
+- Linux without a desktop: the end of `ck setup` says that CortexKit stops when you log out, and how to keep it running (`loginctl enable-linger`). Before, it marked the CortexKit service as limited, also on computers with a desktop.
+- When "Verify it's you" isn't confirmed, `ck` no longer says that you declined: it may have been a wrong password.
+- `ck setup` writes `"reserved": true` for every module, so no other program can register under a module's name while the module is stopped. `ck upgrade` adds the line to installations from before.
+- `ck setup` no longer gives Service Connections the private keys of your GitHub bots. `ck auth github-app create` gives it the narrow permission to use one.
+- Chat files that Model Runner locked can be opened by every runner of CortexKit from the start, so a chat can move between them.
+- macOS: Backup and Restore gives memory back after a large backup. It kept about 900 MB.
+- `ck upgrade`, and `ck setup` without a terminal, turn the shared list of Fonsos and projects on when setup couldn't do it at first. They never ask you for it. If it needs your "Verify it's you", they name the command: `ck projects log enable`.
+
 ## 0.25.19
 
 - Linux: `ck setup operator-prompt` installs a rule with which "Verify it's you" also works over SSH, and replaces an older rule. It says so when nothing is left to do.

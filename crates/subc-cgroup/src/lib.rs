@@ -20,7 +20,7 @@ pub use freeze::{
 };
 
 mod path;
-pub use path::kill_path;
+pub use path::{kill_path, recorded_path_is_gone};
 
 mod cpu;
 pub use cpu::{process_ids, read_cpu_ms};

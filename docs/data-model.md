@@ -44,7 +44,7 @@ data home is refused instead of being resolved against the working directory
 | `<install home>/setup/first-app/` | The app download that a first install keeps until the person opens the app; see the [setup contract](setup-and-upgrade-contract.md). | `ck setup`, `ck app open --after-setup`. | Yes. |
 | `<install home>/setup/app-next/` | A downloaded and verified new version of the app that waits until the app is closed; see the [setup contract](setup-and-upgrade-contract.md). | `ck upgrade`; every `ck` that places it. | Yes. |
 | `<install home>/setup/app-placement.json` | The last result of keeping or placing such a version. The daemon shows it in `updates.status`. | The same commands. | Yes. |
-| `<install home>/release-index/` | Signed release index generations shared by modules and desktop app verification (section 7). | `ck setup`, `ck upgrade`. | Yes. |
+| `<install home>/release-index/` | Signed release index generations shared by modules and desktop app verification (section 7). | `ck setup`, `ck upgrade`; the first list also the service's check for updates. | Yes. |
 
 Module logs (`<module data dir>/logs/<module>.<YYYY-MM-DD>.log`) are written by
 each module, not by the daemon; see [`logging.md`](logging.md).
@@ -252,6 +252,10 @@ is a relative symlink on macOS and Linux, and a regular file containing the
 generation name on Windows. The Windows reader also accepts a legacy symlink.
 On Unix the directories are `0700` and the files `0600`; on Windows the
 directories have an owner-only ACL that the files inherit.
+
+The service's check for updates keeps the first list of an installation that has
+none ([conditions](setup-and-upgrade-contract.md#update-checks-that-the-service-runs)).
+After that, only setup and upgrade change what is here.
 
 Setup and upgrade prune only after the install journal step has retired. They
 keep the generation named by `current`, the newest five verified generations

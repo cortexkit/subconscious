@@ -15,6 +15,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_bus_naming::federation::HubName;
 use serde_json::{json, Map, Value};
 
+use super::conf::{HubPorts, HUB_ADMIN_PORT, HUB_LEAF_PORT};
 use crate::bootstrap::store::{read_json_with, write_atomic};
 
 pub const HUB_RECORD_FILE: &str = "hub.json";
@@ -64,6 +65,19 @@ pub struct HubRecord {
     /// False while a revocation has been recorded here but not yet read back from the
     /// hub server.
     pub revocations_pushed: bool,
+    /// The ports hub setup chose. A record from before they were chosen has none, and
+    /// its hub uses the usual ones.
+    pub leaf_port: Option<u16>,
+    pub admin_port: Option<u16>,
+}
+
+impl HubRecord {
+    pub fn ports(&self) -> HubPorts {
+        HubPorts {
+            leaf: self.leaf_port.unwrap_or(HUB_LEAF_PORT),
+            admin: self.admin_port.unwrap_or(HUB_ADMIN_PORT),
+        }
+    }
 }
 
 pub enum RecordFile {
@@ -131,7 +145,7 @@ pub fn to_json(record: &HubRecord) -> Value {
             )
         })
         .collect();
-    json!({
+    let mut value = json!({
         "operator_public": record.operator_public,
         "operator_key_id": record.operator_key_id,
         "account_key_id": record.account_key_id,
@@ -144,7 +158,16 @@ pub fn to_json(record: &HubRecord) -> Value {
         "removed": removed,
         "revocations": record.revocations,
         "revocations_pushed": record.revocations_pushed,
-    })
+    });
+    for (name, port) in [
+        ("leaf_port", record.leaf_port),
+        ("admin_port", record.admin_port),
+    ] {
+        if let Some(port) = port {
+            value[name] = json!(port);
+        }
+    }
+    value
 }
 
 pub fn parse(value: &Value) -> Result<HubRecord, String> {
@@ -165,6 +188,17 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| format!("{what}: {name} is missing"))
+    };
+    let port = |name: &str| {
+        value
+            .get(name)
+            .map(|port| {
+                port.as_u64()
+                    .and_then(|port| u16::try_from(port).ok())
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| format!("{name} is not a port"))
+            })
+            .transpose()
     };
     let mut issued = BTreeMap::new();
     for (fingerprint, entry) in entries("issued")? {
@@ -228,6 +262,8 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
         removed,
         revocations,
         revocations_pushed: value["revocations_pushed"].as_bool().unwrap_or(false),
+        leaf_port: port("leaf_port")?,
+        admin_port: port("admin_port")?,
     })
 }
 
@@ -251,6 +287,8 @@ mod tests {
             removed: BTreeMap::new(),
             revocations: BTreeMap::from([("UOLD".to_string(), 7)]),
             revocations_pushed: false,
+            leaf_port: Some(7432),
+            admin_port: Some(17432),
         };
         record.issued.insert(
             "f".repeat(32),
@@ -268,6 +306,25 @@ mod tests {
             RecordFile::Present(read) => assert_eq!(*read, record),
             _ => panic!("the record did not read back"),
         }
+
+        // A record from before the ports were chosen reads as the usual ones and is
+        // written back without them.
+        let mut old = to_json(&record);
+        let members = old.as_object_mut().unwrap();
+        members.remove("leaf_port");
+        members.remove("admin_port");
+        let read_old = parse(&old).unwrap();
+        assert_eq!(
+            read_old.ports(),
+            HubPorts {
+                leaf: HUB_LEAF_PORT,
+                admin: HUB_ADMIN_PORT
+            }
+        );
+        assert_eq!(to_json(&read_old), old);
+        old["admin_port"] = json!(70000);
+        assert_eq!(parse(&old).unwrap_err(), "admin_port is not a port");
+
         std::fs::write(record_path(dir.path()), b"{").unwrap();
         assert!(matches!(read(dir.path()), RecordFile::Damaged { .. }));
     }

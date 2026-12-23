@@ -139,6 +139,10 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
     }
 
     impl bus::BusControl for StoppedNats {
+        fn account(&self) -> u32 {
+            subc_os::FIRST_ACCOUNT
+        }
+
         fn port_is_free(&mut self, _port: u16) -> bool {
             panic!("the managed bus does not probe ports");
         }

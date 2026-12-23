@@ -42,7 +42,8 @@ pub struct UpdatesStatus {
     pub report: Option<UpgradeCheckReport>,
     /// True before the first check ends and while any later check runs.
     pub refreshing: bool,
-    /// Reserved; the daemon currently sends null.
+    /// The report's own `apply`: the newest run of `ck upgrade`, an
+    /// [`UpdateRun`](crate::UpdateRun). Null when there is none.
     #[serde(deserialize_with = "required_option")]
     pub apply: Option<Value>,
     /// The report's own `app_placement`: the last result of putting a new
@@ -61,9 +62,12 @@ impl UpdatesStatus {
                 .as_ref()
                 .and_then(UpgradeCheckReport::app_placement_value)
                 .cloned(),
+            apply: report
+                .as_ref()
+                .and_then(UpgradeCheckReport::apply_value)
+                .cloned(),
             report,
             refreshing,
-            apply: None,
             undo: None,
         }
     }

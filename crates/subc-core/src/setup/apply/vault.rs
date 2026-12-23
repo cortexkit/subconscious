@@ -77,6 +77,10 @@ impl ListError {
     }
 }
 
+/// The vault category of the keys that lock chat files. Every runner of ours may read it, so
+/// that a chat goes on in another one. A runner that somebody else wrote gets nothing here.
+pub(super) const RUNNER_KEYS: &str = "llm-runner";
+
 pub(super) fn component_grants(component: Component) -> &'static [Grant] {
     match component {
         Component::Astrocyte => &[("reserved:astrocyte", "category", "llm-provider", "list")],
@@ -89,6 +93,7 @@ pub(super) fn component_grants(component: Component) -> &'static [Grant] {
             ("reserved:broca", "category", "llm-provider", "read"),
             ("reserved:broca", "category", "llm-gateway", "read"),
             ("reserved:broca", "category", "llm-gateway", "list"),
+            ("reserved:broca", "category", RUNNER_KEYS, "read"),
         ],
         Component::Cerebellum => &[(
             "reserved:cerebellum",
@@ -96,10 +101,9 @@ pub(super) fn component_grants(component: Component) -> &'static [Grant] {
             "browser-session",
             "deposit",
         )],
-        Component::Plexus => &[
-            ("reserved:plexus", "category", "github-app-native", "read"),
-            ("reserved:plexus", "category", "web-search", "read"),
-        ],
+        // Not `github-app-native`: that is the private key of every bot. `ck auth github-app
+        // create` gives Service Connections the narrow permission to use one.
+        Component::Plexus => &[("reserved:plexus", "category", "web-search", "read")],
         Component::Callosum => &[
             ("reserved:callosum", "exact", "kem:bus-seal:1", "read"),
             (
@@ -140,6 +144,7 @@ pub(super) fn component_grants(component: Component) -> &'static [Grant] {
                 "llm-gateway",
                 "read",
             ),
+            ("reserved:thalamus-harness", "category", RUNNER_KEYS, "read"),
         ],
         Component::Prefrontal => &[
             ("reserved:prefrontal", "exact", MAC_PUSH, "read"),

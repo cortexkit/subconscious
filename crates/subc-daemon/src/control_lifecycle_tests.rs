@@ -299,6 +299,251 @@ async fn lifecycle_registration_on_new_build_without_requester_matches_provenanc
     module.stop().await.unwrap();
 }
 
+/// A running module that hides its program file, as the credential vault does.
+#[cfg(target_os = "linux")]
+struct HiddenProgram {
+    home: ScratchDir,
+    program: std::path::PathBuf,
+    handler: ControlHandler,
+    supervisor: Supervisor,
+    module: crate::supervise::SupervisedModule,
+}
+
+#[cfg(target_os = "linux")]
+impl HiddenProgram {
+    /// `None` for root, which may read every program file.
+    async fn start(label: &str) -> Option<Self> {
+        let started = Self::start_without_waiting(label)?;
+        started.hide().await;
+        Some(started)
+    }
+
+    /// Lets the program hide its file. Before that, the daemon has seen which
+    /// file it runs: the start returns only after that look.
+    async fn hide(&self) {
+        std::fs::write(self.home.path().join("go"), "").unwrap();
+        let log = self.home.path().join("log");
+        timeout(Duration::from_secs(10), async {
+            while !log.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the program must hide its file");
+    }
+
+    fn start_without_waiting(label: &str) -> Option<Self> {
+        if rustix::process::geteuid().is_root() {
+            return None;
+        }
+        let home = ScratchDir::new(label);
+        let (go, log) = (home.path().join("go"), home.path().join("log"));
+        let program = home.path().join("program");
+        copy_program(
+            &crate::config_gate::program::native_fixture_for_test(),
+            &program,
+        );
+        let mut spec = spec(&home, subc_control::ModuleProtocol::None);
+        spec.program = program.clone();
+        spec.args = vec![
+            "hide-sleep".into(),
+            go.display().to_string(),
+            log.display().to_string(),
+        ];
+        let registry = Arc::new(Registry::default());
+        let handle = SupervisorHandle::new();
+        let supervisor =
+            Supervisor::new_for_test(registry.clone(), RestartPolicy::new(0, Duration::ZERO))
+                .with_handle(handle.clone())
+                .with_drain_timeout(Duration::ZERO);
+        let handler = ControlHandler::new(registry).with_supervisor(handle);
+        let module = supervisor.supervise_configured(spec, true).unwrap();
+        Some(Self {
+            home,
+            program,
+            handler,
+            supervisor,
+            module,
+        })
+    }
+
+    /// The image check as `ck provenance` receives it, asked once.
+    async fn reported(&self) -> Value {
+        let (ctx, _rx) = route_ctx(ConnectionId::new(9));
+        let reply = request(
+            &self.handler,
+            &ctx,
+            ClientControlRequest::SupervisorProvenance {
+                module_id: Some(self.module.module_id().into()),
+            },
+        )
+        .await;
+        let body: Value = serde_json::from_slice(&reply[0].body).unwrap();
+        body["modules"][0]["daemon_observed"]["running_image"].clone()
+    }
+
+    async fn listed(&self) -> Value {
+        let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 1, Vec::new()).unwrap();
+        let reply = self.handler.handle_supervisor_list(frame).await.unwrap();
+        let body: Value = serde_json::from_slice(&reply[0].body).unwrap();
+        body["modules"][0]["pending_reload"]["image"].clone()
+    }
+
+    async fn wait_until_healthy(&self) {
+        timeout(Duration::from_secs(10), async {
+            while !self.module.status().unwrap().live {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the program must run");
+    }
+}
+
+/// Copy with a child process: another test that forks meanwhile could
+/// otherwise inherit the open copy, and Linux refuses to run a file that is
+/// open for writing.
+#[cfg(target_os = "linux")]
+fn copy_program(from: &std::path::Path, to: &std::path::Path) {
+    assert!(std::process::Command::new("cp")
+        .args([from, to])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(target_os = "linux")]
+fn start_record_evidence(file: subc_os::FileIdentity) -> Value {
+    serde_json::json!({
+        "method": "linux_spawn_inode", "device": file.device, "inode": file.inode
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hidden_program_matches_its_unchanged_file_by_the_start_record() {
+    let Some(hidden) = HiddenProgram::start("hidden-unchanged").await else {
+        return;
+    };
+    let file = subc_os::file_identity(&hidden.program).unwrap();
+    let expected = serde_json::json!({"status": "match", "evidence": start_record_evidence(file)});
+    assert_eq!(hidden.reported().await, expected);
+    assert_eq!(hidden.listed().await, expected);
+    hidden.module.stop().await.unwrap();
+}
+
+/// `ck upgrade` replaces the file, restarts the module, waits until it is
+/// healthy and then asks once. Any answer but a match undoes the update.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hidden_program_answers_the_first_question_after_an_update() {
+    let Some(hidden) = HiddenProgram::start_without_waiting("hidden-first-question") else {
+        return;
+    };
+    hidden.wait_until_healthy().await;
+    assert_eq!(hidden.reported().await["status"], "match");
+
+    hidden.hide().await;
+    let replacement = hidden.home.path().join("replacement");
+    copy_program(&hidden.program, &replacement);
+    std::fs::rename(&replacement, &hidden.program).unwrap();
+    for file in ["go", "log"] {
+        std::fs::remove_file(hidden.home.path().join(file)).unwrap();
+    }
+    let old_pid = hidden.module.status().unwrap().pid;
+    hidden.module.restart(None).await.unwrap();
+    hidden.wait_until_healthy().await;
+    assert_ne!(hidden.module.status().unwrap().pid, old_pid);
+    hidden.hide().await;
+    assert_eq!(
+        hidden.reported().await["evidence"]["method"],
+        "linux_spawn_inode"
+    );
+
+    // Hashing the programs of other modules can use up a list's shared time.
+    let late = crate::control::list_diagnostics::scope(async {
+        let deadline = crate::control::list_diagnostics::deadline().unwrap();
+        tokio::time::sleep_until(deadline + Duration::from_millis(1)).await;
+        hidden.module.running_image_agreement().await
+    })
+    .await;
+    assert!(
+        matches!(late, subc_control::RunningImageAgreement::Match { .. }),
+        "{late:?}"
+    );
+    hidden.module.stop().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hidden_program_whose_file_was_replaced_needs_a_restart() {
+    let Some(hidden) = HiddenProgram::start("hidden-replaced").await else {
+        return;
+    };
+    let running = subc_os::file_identity(&hidden.program).unwrap();
+    let replacement = hidden.home.path().join("replacement");
+    copy_program(&hidden.program, &replacement);
+    std::fs::rename(&replacement, &hidden.program).unwrap();
+    let disk = subc_os::file_identity(&hidden.program).unwrap();
+    let expected = serde_json::json!({
+        "status": "mismatch",
+        "running": start_record_evidence(running),
+        "disk": start_record_evidence(disk),
+    });
+    assert_eq!(hidden.reported().await, expected);
+    assert_eq!(hidden.listed().await, expected);
+    std::fs::remove_file(&hidden.program).unwrap();
+    assert_eq!(
+        hidden.reported().await,
+        serde_json::json!({"status": "unavailable", "reason": "spawned_path_unreadable"})
+    );
+    hidden.module.stop().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hidden_program_stays_unknown_by_the_record_of_another_process() {
+    let Some(hidden) = HiddenProgram::start("hidden-other-record").await else {
+        return;
+    };
+    let status = hidden.module.status().unwrap();
+    let pid = status.pid.unwrap();
+    let own_start = status.process_start_time.unwrap();
+    let own_file = subc_os::file_identity(&hidden.program).unwrap();
+    // Where /proc hides such a process completely, the reason is another one.
+    let reason = match subc_os::Process::open(pid).unwrap().unwrap().observe() {
+        Some(_) => "running_executable_permission_denied",
+        None => "process_hidden",
+    };
+    let other_file = subc_os::file_identity(&std::env::current_exe().unwrap()).unwrap();
+    let roster = hidden.supervisor.roster();
+    for (what, record_pid, start_time, file) in [
+        ("an earlier start", pid, Some(own_start - 1), Some(own_file)),
+        ("no known start", pid, None, Some(own_file)),
+        ("another pid", pid + 1, Some(own_start), Some(own_file)),
+        ("no file seen", pid, Some(own_start), None),
+        ("an interpreter", pid, Some(own_start), Some(other_file)),
+    ] {
+        roster.edit_record_for_test(hidden.module.module_id(), |pid, recorded| {
+            *pid = record_pid;
+            recorded.start_time = start_time;
+            recorded.executable = file.map(Into::into);
+        });
+        assert_eq!(
+            hidden.reported().await,
+            serde_json::json!({"status": "unavailable", "reason": reason}),
+            "{what}"
+        );
+    }
+    roster.edit_record_for_test(hidden.module.module_id(), |record_pid, recorded| {
+        *record_pid = pid;
+        recorded.start_time = Some(own_start);
+        recorded.executable = Some(own_file.into());
+    });
+    assert_eq!(hidden.reported().await["status"], "match");
+    hidden.module.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn lifecycle_rescan_preview_noop_and_changes_record_only_applied_roster() {
     let home = ScratchDir::new("lifecycle-rescan");

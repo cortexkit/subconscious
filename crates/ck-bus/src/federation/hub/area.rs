@@ -27,7 +27,7 @@ use tokio::{
 
 use super::{
     cert::{certificate_public_key, self_issued_certificate, spki_sha256_hex},
-    conf::{url_port, with_current_paths, HubConf, HUB_ADMIN_PORT, HUB_LEAF_PORT},
+    conf::{choose_ports, url_port, with_current_paths, HubConf},
     devices::{machine_id_for, parse_devices, Devices},
     grant::{leaf_grant_digest, leaf_permissions},
     issue_code,
@@ -137,8 +137,29 @@ pub struct HubDeps {
     pub server: Arc<dyn HubServer>,
     pub own: Arc<dyn OwnMachine>,
     pub files: HubFiles,
-    /// The local server's client URL, so setup can refuse an admin port it already uses.
+    /// The local server's client URL, whose port the hub never uses.
     pub local_server_url: Option<String>,
+    /// The number of the account this hub is for, which decides where the search for the
+    /// ports of a new hub starts.
+    pub account: u32,
+    /// Whether a loopback port is free, for choosing the ports of a new hub.
+    pub port_is_free: fn(u16) -> bool,
+}
+
+/// The leaf listener the engine opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubListener {
+    pub port: u16,
+    pub cert_der: Vec<u8>,
+}
+
+impl From<&HubRecord> for HubListener {
+    fn from(record: &HubRecord) -> Self {
+        Self {
+            port: record.ports().leaf,
+            cert_der: record.cert_der.clone(),
+        }
+    }
 }
 
 /// What `ckbus.hub_server_watch` sends: the engine's `state` without its `v`, `type` and
@@ -146,7 +167,7 @@ pub struct HubDeps {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubServerState {
     pub generation: u64,
-    pub listener: Option<Vec<u8>>,
+    pub listener: Option<HubListener>,
     decided: bool,
 }
 
@@ -157,10 +178,10 @@ impl HubServerState {
 
     pub fn to_json(&self) -> Value {
         let mut state = json!({ "generation": self.generation });
-        if let Some(cert) = &self.listener {
+        if let Some(listener) = &self.listener {
             state["hub_listener"] = json!({
-                "port": HUB_LEAF_PORT,
-                "cert_der_b64": URL_SAFE_NO_PAD.encode(cert),
+                "port": listener.port,
+                "cert_der_b64": URL_SAFE_NO_PAD.encode(&listener.cert_der),
             });
         }
         state
@@ -505,7 +526,7 @@ impl HubArea {
             return;
         }
         self.ensure_setup(now).await;
-        let listener = self.inner().record.as_ref().map(|r| r.cert_der.clone());
+        let listener = self.inner().record.as_ref().map(HubListener::from);
         if listener.is_none() {
             self.publish(None);
             return;
@@ -518,7 +539,7 @@ impl HubArea {
         self.poll_leafs(now).await;
     }
 
-    fn publish(&self, listener: Option<Vec<u8>>) {
+    fn publish(&self, listener: Option<HubListener>) {
         self.published.send_if_modified(|state| {
             if state.decided && state.listener == listener {
                 return false;
@@ -704,14 +725,19 @@ impl HubArea {
         keys: &HubKeys,
         account_iat: i64,
     ) -> Result<(HubRecord, i64), KeyFailure> {
-        if let Some(port) = self.deps.local_server_url.as_deref().and_then(url_port) {
-            if port == HUB_ADMIN_PORT {
-                return Err(format!(
-                    "the local server listens on {port}, the hub's admin port; hub setup \
-                     writes nothing"
-                )
-                .into());
-            }
+        let local_port = self.deps.local_server_url.as_deref().and_then(url_port);
+        let ports = match previous {
+            // Other computers and the running instance already use these.
+            Some(record) => record.ports(),
+            None => choose_ports(self.deps.account, local_port, self.deps.port_is_free)?,
+        };
+        if local_port == Some(ports.admin) {
+            return Err(format!(
+                "the local server listens on {}, the hub's admin port; hub setup \
+                 writes nothing",
+                ports.admin
+            )
+            .into());
         }
         let system_account = previous
             .map(|record| record.system_account.clone())
@@ -763,6 +789,7 @@ impl HubArea {
             fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         }
         let conf = HubConf {
+            admin_port: ports.admin,
             js_dir: &files.js_dir(),
             operator_jwt: &files.operator_jwt(),
             jwt_dir: &files.jwt_dir(),
@@ -789,6 +816,8 @@ impl HubArea {
             // The preloaded hub account JWT carries every revocation, and the instance
             // gets the same JWT pushed when it comes up.
             revocations_pushed: false,
+            leaf_port: previous.map_or(Some(ports.leaf), |r| r.leaf_port),
+            admin_port: previous.map_or(Some(ports.admin), |r| r.admin_port),
         };
         record::write(&files.store_root, &record)?;
         Ok((record, iat))
@@ -1095,7 +1124,7 @@ impl HubArea {
         Some(match inner.record.as_ref() {
             Some(record) => json!({
                 "spki_sha256": record.spki_sha256,
-                "leaf_port": HUB_LEAF_PORT,
+                "leaf_port": record.ports().leaf,
             }),
             None => json!({ "hub": null }),
         })
@@ -1108,7 +1137,7 @@ impl HubArea {
         }
         inner.record.as_ref().map(|record| LocalHubIdentity {
             spki_sha256: record.spki_sha256.clone(),
-            leaf_port: HUB_LEAF_PORT,
+            leaf_port: record.ports().leaf,
         })
     }
 

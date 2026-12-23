@@ -147,7 +147,10 @@ fn setup_stream_a_refused_administrator_or_a_missing_password_is_a_limit() {
         Some("operator-prompt-refused"),
     );
     assert_eq!(states(&refused), ["working", "limited"]);
-    assert!(refused.iter().all(|line| !line.to_string().contains("127")));
+    // Not the bare number: a path or an address in another line may contain it.
+    assert!(refused
+        .iter()
+        .all(|line| !line.to_string().contains("status: 127")));
     let no_password = run(
         &fixture,
         "rule+password",

@@ -47,13 +47,22 @@ fn tokens(source: &str) -> Vec<Token> {
             continue;
         }
         let token_line = line;
-        let hashes = if bytes[i] == b'r' {
-            bytes[i + 1..].iter().take_while(|b| **b == b'#').count()
+        // `r"…"` and `br"…"`, each with any number of `#`.
+        let prefix = if bytes[i..].starts_with(b"br") {
+            2
+        } else {
+            usize::from(bytes[i] == b'r')
+        };
+        let hashes = if prefix > 0 {
+            bytes[i + prefix..]
+                .iter()
+                .take_while(|b| **b == b'#')
+                .count()
         } else {
             0
         };
-        if bytes[i] == b'r' && bytes.get(i + 1 + hashes) == Some(&b'"') {
-            i += 2 + hashes;
+        if prefix > 0 && bytes.get(i + prefix + hashes) == Some(&b'"') {
+            i += prefix + 1 + hashes;
             while i < bytes.len() {
                 if bytes[i] == b'"'
                     && bytes

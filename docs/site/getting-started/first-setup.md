@@ -110,4 +110,4 @@ Then check that everything is running:
 ck health
 ```
 
-See [Check the stack](../using-ck/check-the-stack.md). Next you can [add the desktop app](./desktop-app.md), [add a phone](./phone.md), or [add a second computer](./second-computer.md).
+See [Check the stack](../using-ck/check-the-stack.md). Next you can [use Alfonso](./alfonso.md), [add a phone](./phone.md), or [add a second computer](./second-computer.md).

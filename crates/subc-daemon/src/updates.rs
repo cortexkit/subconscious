@@ -23,7 +23,7 @@ use tracing::warn;
 pub(crate) use child::{resolve_ck_path, run_ck};
 use child::{run_check, CheckFailure};
 
-use crate::waiting_app;
+use crate::{update_runs, waiting_app};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -36,7 +36,7 @@ pub(crate) struct Updates {
     wall_now_ms: fn() -> u64,
     state: Mutex<State>,
     wake: Notify,
-    /// Where `ck` keeps its records about a waiting version of the app.
+    /// Where `ck` keeps its records about its runs and a waiting app version.
     install: OnceLock<PathBuf>,
 }
 
@@ -44,8 +44,8 @@ struct State {
     phase: Phase,
     status: Arc<UpdatesStatus>,
     subscribers: Vec<mpsc::Sender<Arc<UpdatesStatus>>>,
-    /// Someone asked for news about this computer: read the app's records.
-    read_app: bool,
+    /// Someone asked for news about this computer: read `ck`'s records.
+    read_records: bool,
     /// A request came too soon after the last check: check once more when the
     /// minimum time between two checks is over.
     check_again: bool,
@@ -71,7 +71,7 @@ impl State {
     fn begin(&mut self) {
         self.phase = Phase::Running;
         self.check_again = false;
-        self.read_app = false;
+        self.read_records = false;
         if !self.status.refreshing {
             self.publish(UpdatesStatus::new(self.status.report.clone(), true));
         }
@@ -92,7 +92,7 @@ impl Updates {
                 phase: Phase::Pending,
                 status: Arc::new(UpdatesStatus::new(None, true)),
                 subscribers: Vec::new(),
-                read_app: false,
+                read_records: false,
                 check_again: false,
             }),
             wake: Notify::new(),
@@ -131,11 +131,11 @@ impl Updates {
             Phase::Pending | Phase::Disabled => UpdatesRefresh::Pending,
             Phase::Running => {
                 // The running check may have looked at this computer already.
-                state.read_app = true;
+                state.read_records = true;
                 UpdatesRefresh::Running
             }
             Phase::Idle { ended } if ended.elapsed() < REFRESH_INTERVAL => {
-                state.read_app = true;
+                state.read_records = true;
                 state.check_again = true;
                 self.wake.notify_one();
                 UpdatesRefresh::Throttled
@@ -187,7 +187,7 @@ impl Updates {
             if stopped.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
                 return;
             }
-            let (next_check, read_app) = {
+            let (next_check, read_records) = {
                 let mut state = self.state.lock().unwrap();
                 let interval = if state.check_again {
                     REFRESH_INTERVAL
@@ -195,17 +195,18 @@ impl Updates {
                     CHECK_INTERVAL
                 };
                 match state.phase {
-                    Phase::Idle { ended } if ended.elapsed() < interval => {
-                        (Some(ended + interval), std::mem::take(&mut state.read_app))
-                    }
+                    Phase::Idle { ended } if ended.elapsed() < interval => (
+                        Some(ended + interval),
+                        std::mem::take(&mut state.read_records),
+                    ),
                     _ => {
                         state.begin();
                         (None, false)
                     }
                 }
             };
-            if read_app {
-                self.refresh_app(&mut observations, &report_file).await;
+            if read_records {
+                self.refresh_records(&mut observations, &report_file).await;
                 continue;
             }
             if let Some(deadline) = next_check {
@@ -217,6 +218,8 @@ impl Updates {
                 continue;
             }
 
+            // The check may take a while. What `ck` wrote down shows at once.
+            self.refresh_records(&mut observations, &report_file).await;
             let Some(result) = run_check(self.ck.as_deref(), &connection_file, &mut stopped).await
             else {
                 return;
@@ -224,8 +227,7 @@ impl Updates {
             let ended = Instant::now();
             let report = match result {
                 Ok(report) => {
-                    observations.app.clone_from(&report.app);
-                    observations.app_placement = report.app_placement_value().cloned();
+                    observations.record(&report);
                     observations.unmanaged.clone_from(&report.unmanaged);
                     report
                 }
@@ -240,10 +242,11 @@ impl Updates {
         }
     }
 
-    /// Bring what the held report says about the app up to date from `ck`'s
-    /// records. They are facts on this computer, so this needs no network and
-    /// has no minimum time between two reads. It is shown, never acted on.
-    async fn refresh_app(&self, observations: &mut Observations, report_file: &Path) {
+    /// Bring what the held report says about the app and the newest run of
+    /// `ck upgrade` up to date from `ck`'s records. They are facts on this
+    /// computer, so this needs no network and has no minimum time between two
+    /// reads. It is shown, never acted on.
+    async fn refresh_records(&self, observations: &mut Observations, report_file: &Path) {
         let Some(install) = self.install.get().cloned() else {
             return;
         };
@@ -251,15 +254,16 @@ impl Updates {
             Ok::<_, String>((
                 waiting_app::find(&install)?,
                 waiting_app::last_result(&install)?,
+                update_runs::newest_value(&install)?,
             ))
         })
         .await
         .map_err(|error| error.to_string())
         .and_then(|read| read);
-        let (waiting, placement) = match read {
+        let (waiting, placement, apply) = match read {
             Ok(facts) => facts,
             Err(error) => {
-                warn!(%error, "could not read the records of the waiting app version");
+                warn!(%error, "could not read the records of the last update");
                 return;
             }
         };
@@ -274,8 +278,8 @@ impl Updates {
             app.staged = waiting.map(|waiting| waiting.staged());
             app.restart_needed = app.staged.is_some();
             report.set_app_placement(placement);
-            observations.app.clone_from(&report.app);
-            observations.app_placement = report.app_placement_value().cloned();
+            report.set_apply(apply);
+            observations.record(&report);
             if state.status.report.as_ref() == Some(&report) {
                 return;
             }
@@ -324,10 +328,18 @@ impl RunningChecks {
 struct Observations {
     app: Option<UpgradeCheckApp>,
     app_placement: Option<serde_json::Value>,
+    apply: Option<serde_json::Value>,
     unmanaged: Vec<UpgradeCheckUnmanaged>,
 }
 
 impl Observations {
+    /// Keep what `report` says about this computer for a later failed check.
+    fn record(&mut self, report: &UpgradeCheckReport) {
+        self.app.clone_from(&report.app);
+        self.app_placement = report.app_placement_value().cloned();
+        self.apply = report.apply_value().cloned();
+    }
+
     fn failure_report(&self, failure: CheckFailure, checked_at_ms: u64) -> UpgradeCheckReport {
         let mut report = UpgradeCheckReport {
             schema: UpgradeCheckSchema::V1,
@@ -346,6 +358,7 @@ impl Observations {
             extra: Default::default(),
         };
         report.set_app_placement(self.app_placement.clone());
+        report.set_apply(self.apply.clone());
         report
     }
 }

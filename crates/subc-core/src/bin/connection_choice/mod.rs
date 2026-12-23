@@ -55,7 +55,7 @@ fn discover(override_path: Option<&Path>, warn: bool) -> Result<ResolvedConnecti
 pub(super) async fn fetch_supervised_roster(
     subc: Option<&Path>,
 ) -> Result<BTreeSet<String>, String> {
-    fetch_supervised_roster_with_off_state(subc)
+    supervised_roster(subc, discover_connection_file)
         .await
         .map(|roster| roster.modules)
 }
@@ -75,13 +75,7 @@ pub(super) struct SupervisedRoster {
     pub temporarily_off: BTreeSet<String>,
 }
 
-pub(super) async fn fetch_supervised_roster_with_off_state(
-    subc: Option<&Path>,
-) -> Result<SupervisedRoster, String> {
-    supervised_roster(subc, discover_connection_file).await
-}
-
-async fn supervised_roster(
+pub(super) async fn supervised_roster(
     subc: Option<&Path>,
     discover: fn(Option<&Path>) -> Result<ResolvedConnection, CkError>,
 ) -> Result<SupervisedRoster, String> {

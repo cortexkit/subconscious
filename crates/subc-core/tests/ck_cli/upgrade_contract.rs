@@ -570,7 +570,7 @@ async fn upgrade_hub_step_refusal_reports_retry_without_failing_the_upgrade() {
 
 async fn upgrade_with_hub_steps(steps: Vec<ScriptedControlStep>) -> (Output, ScriptedDaemon) {
     let (mut fixture, index, _, config, before_config) = super::upgrade_backup::setup();
-    let daemon = ScriptedDaemon::start_sessions(
+    let daemon = ScriptedDaemon::start_sessions_before_update_checks(
         "upgrade-hub-step",
         vec![
             vec![ScriptedControlStep {

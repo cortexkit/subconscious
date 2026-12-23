@@ -1,0 +1,661 @@
+//! The recorded samples in `vectors/ck-upgrade-run-v1`: what the app reads, for
+//! every state of an update. The real writers make them from a made-up update.
+
+use super::super::{recorder::Failure, *};
+use crate::setup::{
+    interrupted::{CutOff, Unfinished},
+    model::{Component, UpgradeOperation, UpgradeTarget},
+    upgrade_executor::KEEP_APP_STAGE,
+    upgrade_preview::{
+        answer, plan_error,
+        sample::{preview, DIGEST},
+        BackupReview, OffModules, UpgradePreview,
+    },
+    UpgradePlan,
+};
+use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
+use cortexkit_test_support::ScratchDir;
+use sha2::{Digest as _, Sha256};
+use std::collections::BTreeMap;
+
+const RUN: &str = "20261222T160000Z-4f9a";
+const NOW: u64 = 1_797_955_200_000;
+const APP: &str = "alfonso-desktop";
+
+/// One made-up run and everything that is needed to write it.
+struct Rig {
+    root: ScratchDir,
+    run: UpdateRun,
+    recorder: Recorder,
+    preview: UpgradePreview,
+}
+
+fn target(component: Component, binary: &'static str) -> UpgradeTarget {
+    UpgradeTarget {
+        component,
+        binary,
+        module_id: component.module_id(),
+    }
+}
+
+impl Rig {
+    fn new() -> Self {
+        let root = ScratchDir::new("update-run-samples");
+        let Begin::Started(run) = UpdateRun::begin(&root).unwrap() else {
+            panic!("nothing else runs here");
+        };
+        let preview = preview();
+        let plan = UpgradePlan {
+            operations: [
+                (Component::Core, "ck-subc"),
+                (Component::Mc, "ck-mc"),
+                (Component::Claustrum, "ck-claustrum"),
+            ]
+            .map(|(component, binary)| UpgradeOperation::PostVerify {
+                target: target(component, binary),
+            })
+            .to_vec(),
+            outcomes: Vec::new(),
+        };
+        let recorder = Recorder::new(run.clone(), &plan, &preview);
+        Self {
+            root,
+            run,
+            recorder,
+            preview,
+        }
+    }
+
+    fn planned() -> Self {
+        let rig = Self::new();
+        rig.run.start(Some(DIGEST), rig.preview.version.as_deref());
+        rig.run.plan(&rig.preview);
+        rig
+    }
+
+    fn ask(&self, again: bool, answer: PromptEvent) {
+        let watcher = self.run.prompt_watcher();
+        watcher(PromptEvent::Asking { again });
+        watcher(answer);
+    }
+
+    /// Everything until the first change.
+    fn approved() -> Self {
+        let mut rig = Self::planned();
+        rig.ask(false, PromptEvent::Approved);
+        rig.run.phase(Phase::Download(rig.preview.parts.len()));
+        let sizes: Vec<_> = rig.preview.parts.iter().map(|p| p.download_bytes).collect();
+        for (at, size) in sizes.into_iter().enumerate() {
+            for done in [0, size / 2, size] {
+                rig.recorder.downloading(at, done, size);
+            }
+        }
+        rig.recorder.downloaded_before();
+        rig
+    }
+
+    fn stage(&mut self, target: &str, stage: &str, status: StageStatus) {
+        self.recorder.event(&UpgradeEvent::Stage(StageEvent {
+            target: target.into(),
+            stage: stage.into(),
+            status,
+        }));
+    }
+
+    fn started(&mut self, target: &str, stage: &str) {
+        self.stage(target, stage, StageStatus::Started);
+    }
+
+    fn ok(&mut self, target: &str, stage: &str) {
+        self.stage(target, stage, StageStatus::Ok("done".into()));
+    }
+
+    /// The service is replaced and runs again.
+    fn service(&mut self) {
+        self.started("ck-subc", "rollback-copy");
+        self.started("ck-subc", "service-manager-restart");
+        self.started("ck-subc", "post-verification");
+        self.ok("ck-subc", "post-verification");
+    }
+
+    fn module(&mut self, target: &str) {
+        self.started(target, "rollback-copy");
+        self.started(target, "restart-initiation");
+        self.started(target, "post-verification");
+        self.ok(target, "post-verification");
+    }
+
+    fn all_parts(&mut self) {
+        self.service();
+        self.module("ck-mc");
+        self.module("ck-claustrum");
+        self.ok(APP, KEEP_APP_STAGE);
+    }
+
+    fn succeed(&mut self, app: &'static str, failed: bool, backup: bool) {
+        let app = (!failed).then(|| AppState {
+            version: "0.2.0".into(),
+            state: app,
+        });
+        let result = self.recorder.succeeded(app.as_ref(), failed);
+        self.end(result, app, backup);
+    }
+
+    fn fail(&mut self, target: &str, failure: Failure, detail: &str) {
+        let result = self.recorder.failed(target, failure, detail);
+        self.end(result, None, failure != Failure::Download);
+    }
+
+    fn end(&self, result: UpdateRunResult, app: Option<AppState>, backup: bool) {
+        let code = i32::from(result != UpdateRunResult::Updated);
+        let id = backup.then(|| "20261222-160000-1a2b".to_owned());
+        let mut outcome = Outcome::new(code, result).with_undo(id, Some(NOW));
+        outcome.app = app;
+        self.run.end(&outcome);
+    }
+
+    /// The file of the run, without what differs from one computer to another.
+    fn stream(&self) -> String {
+        fixed(&fs::read(records::file(&self.root, self.run.id())).unwrap())
+    }
+
+    /// The run as `apply` and `--last` show it.
+    fn last(&self) -> String {
+        last(&self.root)
+    }
+
+    /// The process of the run ends, and somebody follows it.
+    fn cut_off(self) -> (ScratchDir, String) {
+        let Self {
+            root,
+            run,
+            recorder,
+            ..
+        } = self;
+        let id = run.id().to_owned();
+        drop((run, recorder));
+        let mut out = Vec::new();
+        assert_eq!(follow(&root, &id, &mut out).unwrap(), Some(1));
+        let stream = fixed(&out);
+        (root, stream)
+    }
+}
+
+fn last(root: &Path) -> String {
+    let run = records::newest_value(root).unwrap();
+    document(last_answer(run, None))
+}
+
+/// Paths, times and the random part of an id, made the same everywhere.
+fn fix(value: &mut Value) {
+    if let Value::Object(members) = value {
+        for (key, value) in members {
+            match key.as_str() {
+                "run_id" if value.is_string() => *value = json!(RUN),
+                "at_ms" | "started_at_ms" => *value = json!(NOW),
+                "finished_at_ms" if value.is_number() => *value = json!(NOW),
+                "log_path" if value.is_string() => {
+                    *value = json!("/example/state/cortexkit/setup/setup.log");
+                }
+                "settings_path" => *value = json!("/example/config/cortexkit/subc.jsonc"),
+                _ => fix(value),
+            }
+        }
+    }
+}
+
+fn fixed(stream: &[u8]) -> String {
+    let mut text = String::new();
+    for bytes in stream.split_inclusive(|byte| *byte == b'\n') {
+        let mut value: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(bytes, line(value.clone()), "every line has sorted keys");
+        assert_plain(&value);
+        fix(&mut value);
+        text += &String::from_utf8(line(value)).unwrap();
+    }
+    text
+}
+
+fn document(mut value: Value) -> String {
+    assert_plain(&value);
+    fix(&mut value);
+    String::from_utf8(line(value)).unwrap()
+}
+
+/// People read these in the app, who may never have opened a terminal. One
+/// sentence names a command, because nothing in the app helps then.
+fn assert_plain(value: &Value) {
+    let Value::Object(members) = value else {
+        if let Value::Array(values) = value {
+            values.iter().for_each(assert_plain);
+        }
+        return;
+    };
+    for (key, value) in members {
+        let person = ["text", "sentence", "reason", "message"].contains(&key.as_str());
+        if let (true, Some(text)) = (person, value.as_str()) {
+            assert!(text.chars().count() <= 300, "{text}");
+            assert!(!text.chars().any(char::is_control), "{text}");
+            let text = text.replace("Run ck upgrade in a terminal", "");
+            for unwanted in ["`", "/", "\\", "--", "ck-", ".app", ".exe"] {
+                assert!(!text.contains(unwanted), "{unwanted:?} in {text:?}");
+            }
+            for component in Component::ALL {
+                for id in [Some(component.label()), component.module_id()] {
+                    let named = |id| text.split(' ').any(|word| word == id);
+                    assert!(!id.is_some_and(named), "{id:?} in {text:?}");
+                }
+            }
+        }
+        assert_plain(value);
+    }
+}
+
+fn streams() -> BTreeMap<&'static str, String> {
+    let mut samples = BTreeMap::new();
+
+    let mut rig = Rig::approved();
+    rig.run.phase(Phase::Backup);
+    rig.all_parts();
+    rig.succeed("waiting", false, true);
+    samples.insert("updated", rig.stream());
+
+    let mut rig = Rig::planned();
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloaded_before();
+    rig.all_parts();
+    rig.run.phase(Phase::Sharing);
+    rig.succeed("placed", false, false);
+    samples.insert("updated-app-placed", rig.stream());
+
+    let mut rig = Rig::approved();
+    rig.recorder.stays_off(["claustrum"]);
+    rig.all_parts();
+    rig.succeed("waiting", true, true);
+    samples.insert("partly-app-download-failed", rig.stream());
+
+    // On a computer that asks before a part stops, the approval ends with the
+    // old service.
+    for (name, answer) in [
+        ("locked-two-prompts", PromptEvent::Approved),
+        ("locked-second-no", PromptEvent::NotApproved),
+    ] {
+        let mut rig = Rig::approved();
+        rig.run.phase(Phase::Backup);
+        rig.service();
+        rig.started("ck-mc", "rollback-copy");
+        rig.ask(true, answer);
+        if answer == PromptEvent::Approved {
+            rig.module("ck-mc");
+            rig.module("ck-claustrum");
+            rig.ok(APP, KEEP_APP_STAGE);
+            rig.succeed("waiting", false, true);
+        } else {
+            rig.fail("ck-mc", Failure::NotApproved, "operator_declined");
+        }
+        samples.insert(name, rig.stream());
+    }
+
+    for (name, failure) in [
+        ("part-put-back", Failure::PutBack),
+        (
+            "part-kept-data-updated",
+            Failure::KeptNew { data_updated: true },
+        ),
+        (
+            "part-kept-unproved",
+            Failure::KeptNew {
+                data_updated: false,
+            },
+        ),
+    ] {
+        let mut rig = Rig::approved();
+        rig.run.phase(Phase::Backup);
+        rig.service();
+        rig.started("ck-mc", "rollback-copy");
+        rig.started("ck-mc", "restart-initiation");
+        rig.fail("ck-mc", failure, "ck-mc: no healthy answer in 180 seconds");
+        samples.insert(name, rig.stream());
+    }
+
+    let mut rig = Rig::planned();
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloading(0, 0, 40 * 1024 * 1024);
+    let detail = "could not download https://example.test/ck-subc.zip: connection reset";
+    rig.fail("ck-subc", Failure::Download, detail);
+    samples.insert("download-failed", rig.stream());
+
+    let rig = Rig::new();
+    let nothing = UpgradePreview {
+        parts: Vec::new(),
+        ..preview()
+    };
+    rig.run.start(Some(DIGEST), nothing.version.as_deref());
+    rig.run.plan(&nothing);
+    rig.run.up_to_date();
+    samples.insert("up-to-date", rig.stream());
+
+    for (name, answer) in [
+        ("not-approved", PromptEvent::NotApproved),
+        ("cannot-verify", PromptEvent::CouldNotAsk),
+    ] {
+        let rig = Rig::planned();
+        rig.ask(false, answer);
+        rig.run
+            .stop_unfinished(Some("module control was not authorized"));
+        samples.insert(name, rig.stream());
+    }
+
+    for (name, recovered) in [
+        ("plan-stale", None),
+        ("plan-stale-finished", Some(Recovered::Finished)),
+        ("plan-stale-put-back", Some(Recovered::PutBack)),
+    ] {
+        let rig = Rig::new();
+        rig.run.start(Some(DIGEST), None);
+        rig.run.stop_stale(recovered);
+        samples.insert(name, rig.stream());
+    }
+
+    // This run first undid what an earlier one had left, and then went on. Its
+    // plan could only be made after that.
+    let mut rig = Rig::new();
+    rig.run.start(Some(DIGEST), None);
+    rig.ask(false, PromptEvent::Approved);
+    rig.run.plan(&rig.preview);
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloaded_before();
+    rig.all_parts();
+    rig.succeed("waiting", false, false);
+    samples.insert("recovered-and-updated", rig.stream());
+
+    // The update before it stopped between two parts, with a backup.
+    let mut rig = Rig::planned();
+    rig.run.notice(FINISHING_LAST);
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloaded_before();
+    rig.run.phase(Phase::Backup);
+    rig.all_parts();
+    rig.succeed("waiting", false, true);
+    samples.insert("finished-last-and-updated", rig.stream());
+
+    let rig = Rig::new();
+    rig.run.start(Some(DIGEST), None);
+    rig.run.set_recovering(true);
+    rig.run
+        .stop_unfinished(Some("refusal: an unexpected file is in the way"));
+    samples.insert("recovery-failed", rig.stream());
+
+    let rig = Rig::planned();
+    let review = no_space();
+    let (sentence, detail) = review.refusal.as_ref().unwrap();
+    rig.run
+        .stop("backup_not_possible", sentence, false, Some(detail));
+    samples.insert("backup-not-possible", rig.stream());
+
+    let rig = Rig::planned();
+    rig.run
+        .stop_unfinished(Some("refusal: another installer has the lock"));
+    samples.insert("busy", rig.stream());
+
+    let rig = Rig::new();
+    rig.run.start(Some(DIGEST), None);
+    rig.run
+        .stop_unplanned("offline", "the release list could not be reached");
+    samples.insert("no-list-offline", rig.stream());
+
+    // A second start prints one line of its own, and then the other run.
+    let mut rig = Rig::approved();
+    rig.service();
+    let seen = records::read(&rig.root, rig.run.id()).unwrap().unwrap();
+    let running = worker::running_line(rig.run.id(), seen.phase, seen.component);
+    rig.module("ck-mc");
+    rig.module("ck-claustrum");
+    rig.ok(APP, KEEP_APP_STAGE);
+    rig.succeed("waiting", false, false);
+    samples.insert("second-start", fixed(&running) + &rig.stream());
+
+    let mut rig = Rig::approved();
+    rig.run.phase(Phase::Backup);
+    rig.service();
+    rig.started("ck-mc", "rollback-copy");
+    samples.insert("interrupted", rig.cut_off().1);
+
+    for (name, refusal, detail) in [
+        ("refused-bad-args", Refusal::BadArgs, None),
+        ("refused-ckni", Refusal::Ckni, None),
+        ("refused-not-installed", Refusal::NotInstalled, None),
+        ("refused-run-not-found", Refusal::RunNotFound, None),
+        (
+            "refused-not-started",
+            Refusal::NotStarted,
+            Some("could not start the update: permission denied"),
+        ),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(refuse(&mut out, None, refusal, detail), 2);
+        samples.insert(name, fixed(&out));
+    }
+    samples
+}
+
+fn no_space() -> BackupReview {
+    BackupReview {
+        bytes: 2 << 30,
+        free_bytes: Some(1 << 30),
+        refusal: Some((
+            crate::setup::upgrade_preview::no_space_sentence(2 << 30),
+            "the backup does not fit".into(),
+        )),
+        finishes_last: false,
+    }
+}
+
+fn reviews() -> BTreeMap<&'static str, String> {
+    let checked_at_ms = NOW - 120_000;
+    let fits = BackupReview {
+        bytes: 2 << 30,
+        free_bytes: Some(450 << 30),
+        refusal: None,
+        finishes_last: false,
+    };
+    let finishes_last = BackupReview {
+        finishes_last: true,
+        ..fits.clone()
+    };
+    let none = OffModules::default();
+    let off = OffModules {
+        stay_off: ["motor".to_owned()].into(),
+        start_again: ["broca".to_owned()].into(),
+    };
+    let nothing = UpgradePreview {
+        parts: Vec::new(),
+        ..preview()
+    };
+    let error = |code: &str| Err(plan_error(code));
+    let left = |what: Unfinished| Err(what.error());
+    let update = |progress| {
+        Unfinished::CutOff(CutOff::Update {
+            plan_digest: DIGEST.into(),
+            progress,
+        })
+    };
+    let mut samples = BTreeMap::new();
+    for (name, bytes, stay_off, review) in [
+        (
+            "review",
+            fits.bytes,
+            &off,
+            Ok(preview().plan(checked_at_ms, &fits, &off, false)),
+        ),
+        (
+            "review-asks-again",
+            fits.bytes,
+            &none,
+            Ok(preview().plan(checked_at_ms, &fits, &none, true)),
+        ),
+        (
+            "review-no-backup",
+            fits.bytes,
+            &none,
+            Ok(preview().plan(checked_at_ms, &no_space(), &none, false)),
+        ),
+        (
+            "review-up-to-date",
+            0,
+            &none,
+            Ok(nothing.plan(
+                checked_at_ms,
+                &BackupReview {
+                    free_bytes: fits.free_bytes,
+                    ..Default::default()
+                },
+                &none,
+                false,
+            )),
+        ),
+        (
+            "review-finishes-last",
+            fits.bytes,
+            &none,
+            Ok(preview().plan(checked_at_ms, &finishes_last, &none, false)),
+        ),
+        ("review-offline", 0, &none, error("offline")),
+        ("review-refused", 0, &none, error("check_refused")),
+        ("review-busy", 0, &none, left(Unfinished::Busy)),
+        (
+            "review-recovery-needed",
+            0,
+            &none,
+            left(update(Some((1, 4)))),
+        ),
+        (
+            "review-recovery-needed-no-progress",
+            0,
+            &none,
+            left(update(None)),
+        ),
+        (
+            "review-recovery-needed-unknown-plan",
+            0,
+            &none,
+            left(Unfinished::CutOff(CutOff::UnknownUpdate)),
+        ),
+        (
+            "review-recovery-needed-setup",
+            0,
+            &none,
+            left(Unfinished::CutOff(CutOff::Setup)),
+        ),
+    ] {
+        let review = answer(false, bytes, &stay_off.stay_off, Some(review), None);
+        samples.insert(name, document(review));
+    }
+    samples.insert(
+        "running",
+        document(answer(false, 0, &Default::default(), None, Some(RUN))),
+    );
+
+    // The check report with a cut-off update. `updates.status` repeats it.
+    let mut report: subc_control::UpgradeCheckReport = serde_json::from_value(json!({
+        "schema": "ck.upgrade.check/v1", "checked_at_ms": NOW,
+        "index": {"state": "ok", "signed_at_ms": null, "reason": null},
+        "plan_digest": null, "updates": [], "held": [], "unmanaged": [],
+        "app": {"installed": "0.1.0", "staged": null, "restart_needed": false},
+    }))
+    .unwrap();
+    report = crate::setup::upgrade_check_report::unfinished_report(report, &update(Some((1, 4))));
+    let mut rig = Rig::approved();
+    rig.service();
+    let (root, _) = rig.cut_off();
+    report.set_apply(records::newest_value(&root).unwrap());
+    samples.insert(
+        "check-recovery-needed",
+        document(serde_json::to_value(report).unwrap()),
+    );
+    samples
+}
+
+fn last_runs() -> BTreeMap<&'static str, String> {
+    let mut samples = BTreeMap::new();
+    samples.insert(
+        "last-none",
+        last(&ScratchDir::new("update-run-samples-none")),
+    );
+
+    let mut rig = Rig::approved();
+    samples.insert("last-running", rig.last());
+    rig.all_parts();
+    rig.succeed("waiting", false, true);
+    samples.insert("last-updated", rig.last());
+
+    let mut rig = Rig::approved();
+    rig.service();
+    rig.fail("ck-mc", Failure::PutBack, "no healthy answer");
+    samples.insert("last-partly", rig.last());
+
+    let rig = Rig::planned();
+    rig.run.up_to_date();
+    samples.insert("last-up-to-date", rig.last());
+
+    let rig = Rig::planned();
+    rig.ask(false, PromptEvent::NotApproved);
+    rig.run.stop_unfinished(None);
+    samples.insert("last-not-approved", rig.last());
+
+    let rig = Rig::planned();
+    rig.run.stop_stale(Some(Recovered::Finished));
+    samples.insert("last-plan-stale-finished", rig.last());
+
+    let (root, _) = Rig::approved().cut_off();
+    samples.insert("last-interrupted", last(&root));
+    samples
+}
+
+#[test]
+fn update_run_samples_match_what_ck_writes() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-upgrade-run-v1");
+    let mut samples: BTreeMap<String, String> = streams()
+        .into_iter()
+        .map(|(name, body)| (format!("{name}.jsonl"), body))
+        .chain(
+            reviews()
+                .into_iter()
+                .chain(last_runs())
+                .map(|(name, body)| (format!("{name}.json"), body)),
+        )
+        .collect();
+    for (name, body) in &samples {
+        for (at, line) in body.lines().enumerate().filter(|_| name.ends_with("jsonl")) {
+            let line: Value = serde_json::from_str(line).unwrap();
+            // The line of a second start comes before the run's own first one.
+            let first = u64::from(name != "second-start.jsonl");
+            assert_eq!(line["seq"], at as u64 + first, "{name}");
+        }
+    }
+    let sums = samples
+        .iter()
+        .map(|(name, body)| format!("{:x}  {name}\n", Sha256::digest(body)))
+        .collect::<String>();
+    samples.insert("SHA256SUMS".into(), sums);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::create_dir_all(&directory).unwrap();
+        for (name, body) in &samples {
+            fs::write(directory.join(name), body).unwrap();
+        }
+    }
+    let mut files = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "README.md")
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(files, samples.keys().cloned().collect::<Vec<_>>());
+    for (name, body) in samples {
+        assert_eq!(
+            fs::read_to_string(directory.join(&name)).unwrap(),
+            body,
+            "{name}"
+        );
+    }
+}

@@ -9,15 +9,6 @@ use subc_protocol::{peer::CallerOrigin, session::ModuleControlResponse};
 const OWN: ConnectionId = ConnectionId::new(40);
 const OLDER: ConnectionId = ConnectionId::new(41);
 
-fn healthy() -> HealthReport {
-    HealthReport {
-        status: HealthStatus::Ok,
-        detail: None,
-        metrics: None,
-        summary: None,
-    }
-}
-
 #[tokio::test]
 async fn first_party_mark_healthy_probe_marks_only_the_childs_own_registration() {
     check_readiness_mark(ProbeCase::Ordinary).await;
@@ -40,9 +31,15 @@ async fn stamped_swap_candidate_earns_mark_from_first_early_probe() {
     check_readiness_mark(ProbeCase::StampedSwap).await;
 }
 
+#[tokio::test]
+async fn a_degraded_module_earns_the_mark_and_a_failing_one_does_not() {
+    check_readiness_mark(ProbeCase::NotWell).await;
+}
+
 #[derive(Clone, Copy)]
 enum ProbeCase {
     Ordinary,
+    NotWell,
     ReplacedRegistration,
     DrainBeforeSend,
     DrainAfterReply,
@@ -59,6 +56,8 @@ async fn check_readiness_mark(case: ProbeCase) {
     let forwarding = Arc::new(crate::forwarding::ForwardingTable::default());
     let mut runtime = supervisor.runtime_config();
     runtime.forwarding = Some(forwarding.clone());
+    // This test is about the mark, so a failing answer doesn't restart the child.
+    runtime.health.on_failing = HealthAction::Report;
     let registry = runtime.registry.clone();
     let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
     let mut child = Some(
@@ -109,6 +108,9 @@ async fn check_readiness_mark(case: ProbeCase) {
 
     macro_rules! probe {
         ($probed:expr) => {
+            probe!($probed, HealthStatus::Ok)
+        };
+        ($probed:expr, $status:expr) => {
             handle_health_report(
                 &spec,
                 &runtime,
@@ -116,7 +118,12 @@ async fn check_readiness_mark(case: ProbeCase) {
                 &supervisor.process_liveness,
                 &snapshot,
                 &mut child,
-                healthy(),
+                HealthReport {
+                    status: $status,
+                    detail: None,
+                    metrics: None,
+                    summary: None,
+                },
                 1,
                 None,
                 health_probe::HealthReportSource::Normal(Some($probed)),
@@ -159,6 +166,14 @@ async fn check_readiness_mark(case: ProbeCase) {
     probe!(OLDER);
     assert!(!record.first_party());
     assert_eq!(record.mark_status(), MarkStatus::AwaitingReadiness);
+
+    if matches!(case, ProbeCase::NotWell) {
+        probe!(OWN, HealthStatus::Failing);
+        assert_eq!(record.mark_status(), MarkStatus::AwaitingReadiness);
+        probe!(OWN, HealthStatus::Degraded);
+        assert!(record.first_party(), "{:?}", record.mark_status());
+        return;
+    }
 
     let swap_ready = if matches!(case, ProbeCase::StampedSwap) {
         // A healthy candidate can take over, but the swap itself does not

@@ -24,10 +24,15 @@ pub(crate) mod file_modes;
 pub mod first_app;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;
+#[doc(hidden)]
+pub use install_journal::with_plan_digest;
 pub(crate) mod install_lock;
 mod local_mcp;
 mod messages;
 pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
+mod interrupted;
+#[doc(hidden)]
+pub use interrupted::{unfinished, CutOff, Unfinished};
 mod inventory;
 mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
@@ -50,6 +55,9 @@ mod plexus_catalog;
 pub mod presentation;
 mod prompt;
 pub(crate) mod release_index;
+#[doc(hidden)]
+pub use release_index::SignedIndex;
+mod release_list_cache;
 mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
@@ -81,8 +89,14 @@ pub(crate) use upgrade_backup::write_update_metadata;
 pub use upgrade_backup::{
     plan_backup, undo_deadline, with_upgrade_output, BackupExecution, UpgradeBackupPlan,
 };
+pub mod update_run;
 pub(crate) mod upgrade_assets;
+mod upgrade_prefetch;
+#[doc(hidden)]
+pub use upgrade_prefetch::prefetch;
 mod upgrade_executor;
+#[doc(hidden)]
+pub mod upgrade_preview;
 mod upgrade_verification;
 mod validation;
 #[doc(hidden)]
@@ -118,6 +132,8 @@ pub use install_journal::bootstrap::installed::replaced_ck_note;
 pub use install_journal::bootstrap_entry;
 #[doc(hidden)]
 pub use local_mcp::{damaged_programs, DamagedProgram};
+#[doc(hidden)]
+pub use model::UpgradeObserved;
 pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
     SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
@@ -137,11 +153,11 @@ pub use update_check::{
     UpdateCheckError, BARE_REFRESH_BUDGET, TARGET_CHECK_BUDGET,
 };
 pub use upgrade::{
-    authorize_cli_upgrade, dashboard_installed_binaries, discover_cli_upgrade,
+    authorize_cli_upgrade, current_install, dashboard_installed_binaries, discover_cli_upgrade,
     discover_current_upgrade_targets, lock_and_discover_upgrade_targets,
     lock_and_discover_upgrade_targets_with_catalog, module_is_switched_off,
     observed_upgrade_targets, render_execution_report, upgrade_ownership_outcomes,
-    DaemonCatalogBuild, ManagedUpgradeTarget, SystemUpgradeBackend, UpgradeDiscovery,
+    DaemonCatalogBuild, ManagedUpgradeTarget, Recovered, SystemUpgradeBackend, UpgradeDiscovery,
     UpgradeOutput,
 };
 // Production announces completion from inside the executor after verification;
@@ -232,6 +248,10 @@ impl SystemBusControl {
 }
 
 impl bus::BusControl for SystemBusControl {
+    fn account(&self) -> u32 {
+        subc_os::account_number()
+    }
+
     fn port_is_free(&mut self, port: u16) -> bool {
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
     }
@@ -455,6 +475,10 @@ struct StubBusControl(std::collections::BTreeMap<String, u32>);
 
 #[cfg(feature = "test-support")]
 impl bus::BusControl for StubBusControl {
+    fn account(&self) -> u32 {
+        subc_os::FIRST_ACCOUNT
+    }
+
     fn port_is_free(&mut self, _port: u16) -> bool {
         true
     }
@@ -525,3 +549,5 @@ mod bus_control_tests {
 }
 #[doc(hidden)]
 pub mod protected;
+#[doc(hidden)]
+pub use protected::Decision;

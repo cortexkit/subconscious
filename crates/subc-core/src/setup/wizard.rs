@@ -60,6 +60,7 @@ struct Ready {
     observed: UpgradeObserved,
     discovered: Vec<ManagedUpgradeTarget>,
     index: super::release_index::SignedIndex,
+    preview: Option<super::upgrade_preview::UpgradePreview>,
 }
 
 #[derive(Default)]
@@ -238,7 +239,15 @@ impl SetupUpgradeService {
         };
         let ready = (check.refusal.is_none()
             && plan.operations.iter().any(UpgradeOperation::mutates))
-        .then_some(Ready {
+        .then(|| Ready {
+            preview: super::upgrade_preview::UpgradePreview::new(
+                &plan,
+                &observed,
+                &discovered,
+                &metadata,
+                &index,
+            )
+            .ok(),
             plan,
             observed,
             discovered,
@@ -328,10 +337,39 @@ fn keep_installer_messages(run: impl FnOnce() -> UpgradeOutcome) -> UpgradeOutco
 }
 
 impl SetupUpgradeService {
+    /// Run the update and write it down for everybody else who shows updates.
     fn run_installer(
         &self,
         report: &mut dyn FnMut(UpgradeEvent),
         ask: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
+    ) -> UpgradeOutcome {
+        use super::update_run::{running_sentence, Begin, UpdateRun};
+        let begun = super::upgrade::current_install()
+            .map(|root| UpdateRun::begin(&root))
+            .transpose();
+        let run = match begun {
+            Ok(Some(Begin::Running(_))) => {
+                return UpgradeOutcome {
+                    error: Some(running_sentence().into()),
+                    ..UpgradeOutcome::default()
+                }
+            }
+            Ok(Some(Begin::Started(run))) => Some(run),
+            // The update works without its file.
+            Ok(None) | Err(_) => None,
+        };
+        let outcome = self.run_recorded(report, ask, run.as_ref());
+        if let Some(run) = run.filter(|run| !run.has_ended()) {
+            run.stop_unfinished(outcome.error.as_deref());
+        }
+        outcome
+    }
+
+    fn run_recorded(
+        &self,
+        report: &mut dyn FnMut(UpgradeEvent),
+        ask: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
+        run: Option<&super::update_run::UpdateRun>,
     ) -> UpgradeOutcome {
         let stopped = |error: String| UpgradeOutcome {
             error: Some(error),
@@ -351,11 +389,14 @@ impl SetupUpgradeService {
             Err(error) => return stopped(error),
         }
         let connection = self.daemon.connection_path();
-        let (hold, decision, control) =
-            match super::upgrade::authorize_upgrade_under_hold(connection.as_deref(), hold) {
-                Ok(hold) => hold,
-                Err(error) => return stopped(error),
-            };
+        let (hold, decision, control) = match super::upgrade::authorize_upgrade_under_hold(
+            connection.as_deref(),
+            hold,
+            run.map(super::update_run::UpdateRun::prompt_watcher),
+        ) {
+            Ok(hold) => hold,
+            Err(error) => return stopped(error),
+        };
         if let Err(error) = super::upgrade::recover_upgrade(
             &self.executable,
             || self.daemon.connection_path(),
@@ -364,6 +405,11 @@ impl SetupUpgradeService {
             return stopped(error);
         }
         if let Ok(root) = super::upgrade::load_current_inventory_root() {
+            match super::upgrade_backup::finish_stopped_halfway(&root) {
+                Ok(true) => super::messages::notice(super::update_run::FINISHING_LAST.into()),
+                Ok(false) => {}
+                Err(error) => return stopped(error),
+            }
             super::waiting_app::place_first(&root);
         }
         let (check, ready) = match self
@@ -378,11 +424,28 @@ impl SetupUpgradeService {
             return stopped(refusal);
         }
         let Some(ready) = ready else {
+            if let Some(run) = run {
+                run.up_to_date();
+            }
             return UpgradeOutcome::default();
         };
+        let mut recorder = run.zip(ready.preview.as_ref()).map(|(run, preview)| {
+            run.start(Some(&preview.digest), preview.version.as_deref());
+            run.plan(preview);
+            super::update_run::Recorder::new(run.clone(), &ready.plan, preview)
+        });
+        let connection = self.daemon.connection_path();
+        // This update makes no backup, but it has to know whose data changes.
+        let data = super::plan_backup(
+            &ready.plan,
+            &ready.discovered,
+            &ready.index,
+            connection.as_deref(),
+            false,
+        );
         let mut backend = match SystemUpgradeBackend::new(
             &self.executable,
-            self.daemon.connection_path(),
+            connection,
             ready.discovered,
             ready.index,
             // The app owns the terminal, so the engine keeps its lines for it
@@ -393,6 +456,10 @@ impl SetupUpgradeService {
             Err(error) => return stopped(error),
         };
         backend.retain_app_hold(hold);
+        match data {
+            Ok(data) => backend.set_data_changes(&data, false),
+            Err(error) => tracing::debug!(%error, "unknown whether the update changes data"),
+        }
         backend.set_lifecycle_decision(decision);
         backend.set_module_control(Some(control));
         backend.set_supervised_modules(ready.observed.supervised_modules.clone());
@@ -406,10 +473,16 @@ impl SetupUpgradeService {
                 versions.insert(target.label(), to);
             }
         }
+        let mut record = |event: UpgradeEvent| {
+            if let Some(recorder) = &mut recorder {
+                recorder.event(&event);
+            }
+            report(event);
+        };
         let mut reporting = Reporting {
             inner: backend,
-            report,
-            ask,
+            report: &mut record,
+            ask: Some(ask),
             daemon: daemon_target(&ready.plan),
             versions,
             previous,
@@ -417,16 +490,21 @@ impl SetupUpgradeService {
             installed: Vec::new(),
         };
         let result = super::execute_upgrade(&ready.plan, &mut reporting);
+        let Reporting {
+            inner: mut backend,
+            installed,
+            ..
+        } = reporting;
         let error = match &result {
             Ok(report) => {
                 if decision.person_stopped() && !report.nothing_changed() {
                     super::messages::notice(super::protected::NEXT_START.into());
                 }
-                reporting.inner.finish_index_publication().err()
+                backend.finish_index_publication().err()
             }
             Err(error) => Some(error.to_string()),
         };
-        reporting.inner.finish_menu_upgrade(&ready.plan, &result);
+        backend.finish_menu_upgrade(&ready.plan, &result);
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
             for line in app
@@ -436,11 +514,15 @@ impl SetupUpgradeService {
                 super::messages::notice(line);
             }
         }
-        UpgradeOutcome {
-            installed: reporting.installed,
+        let outcome = UpgradeOutcome {
             error,
-            warnings: reporting.inner.take_warnings(),
+            warnings: backend.take_warnings(),
+            installed,
+        };
+        if let Some(mut recorder) = recorder {
+            recorder.finish(&result, &backend, None, None);
         }
+        outcome
     }
 
     fn local_ownership_refusal(&self) -> Result<Option<String>, String> {
@@ -648,14 +730,14 @@ fn refusal_for(plan: &UpgradePlan, target: UpgradeTarget) -> Option<String> {
 /// and records the method's `Ok` or `Err` as its result, so a report from
 /// here is exactly what the engine's evidence records.
 ///
-/// When the engine offers a rollback, the person decides through `ask`.
-/// The inner backend's own decision is never consulted: it reads
-/// `CK_UPGRADE_ROLLBACK`, which is how `ck upgrade` decides without a
-/// person, and the wizard has one.
+/// When the engine offers a rollback, the person decides through `ask`, if
+/// there is one. The inner backend then isn't asked: it decides for `ck
+/// upgrade`, which has nobody to ask.
 struct Reporting<'a, B> {
     inner: B,
     report: &'a mut dyn FnMut(UpgradeEvent),
-    ask: &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
+    /// `None` leaves the decision to the inner backend.
+    ask: Option<Ask<'a>>,
     daemon: Option<UpgradeTarget>,
     /// Each replaced target's new version, for the installed list and the
     /// rollback question.
@@ -714,13 +796,53 @@ impl<B> Reporting<'_, B> {
     }
 }
 
+type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>;
+
+/// Run `plan` as `ck upgrade` does and tell `report` about each stage. The
+/// backend comes back for what is left to do.
+#[doc(hidden)]
+pub fn execute_reported(
+    plan: &UpgradePlan,
+    backend: SystemUpgradeBackend,
+    report: &mut dyn FnMut(UpgradeEvent),
+) -> (
+    Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
+    SystemUpgradeBackend,
+) {
+    let mut reporting = Reporting {
+        inner: backend,
+        report,
+        ask: None,
+        daemon: daemon_target(plan),
+        versions: BTreeMap::new(),
+        previous: BTreeMap::new(),
+        failure: None,
+        installed: Vec::new(),
+    };
+    let result = super::execute_upgrade(plan, &mut reporting);
+    (result, reporting.inner)
+}
+
 impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
+    fn module_control_stopped(&self) -> bool {
+        self.inner.module_control_stopped()
+    }
+
+    fn refresh_plexus_catalog(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        self.stage(Some(target), "plexus-catalog", |b| {
+            b.refresh_plexus_catalog(target)
+        })
+    }
+
     fn module_left_stopped(&self, target: UpgradeTarget) -> bool {
         self.inner.module_left_stopped(target)
     }
 
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         self.inner.abort_before_activation()
+    }
+    fn undo_unstarted(&mut self) -> Option<Result<String, String>> {
+        self.inner.undo_unstarted()
     }
     fn leave_unconfirmed(&mut self, target: UpgradeTarget) -> Result<(), String> {
         self.inner.leave_unconfirmed(target)
@@ -894,6 +1016,9 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
     }
 
     fn rollback_decision(&mut self, target: UpgradeTarget) -> RollbackDecision {
+        let Some(ask) = self.ask.as_mut() else {
+            return self.inner.rollback_decision(target);
+        };
         let label = target.label();
         let question = RollbackQuestion {
             component: label.to_string(),
@@ -901,7 +1026,7 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
             new: self.versions.get(label).cloned().unwrap_or_default(),
             reason: self.failure.take().unwrap_or_default(),
         };
-        match (self.ask)(question) {
+        match ask(question) {
             Some(RollbackChoice::RollBack) => RollbackDecision::Accepted,
             // Without an answer the new version stays, as `ck upgrade`
             // keeps it unless told to roll back.
@@ -1151,7 +1276,7 @@ mod tests {
                 completed: Vec::new(),
             },
             report: &mut report,
-            ask: &mut ask,
+            ask: Some(&mut ask),
             daemon: daemon_target(plan),
             versions: BTreeMap::from([("ck-subc", "2.0.0".to_string())]),
             previous: BTreeMap::from([("ck-subc", "1.0.0".to_string())]),
@@ -1337,7 +1462,7 @@ mod tests {
         let mut reporting = Reporting {
             inner: backend,
             report: &mut report,
-            ask: &mut ask,
+            ask: Some(&mut ask),
             daemon: None,
             versions: BTreeMap::new(),
             previous: BTreeMap::new(),

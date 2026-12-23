@@ -323,14 +323,19 @@ clearance steps above for that failed-write quarantine; a timer never clears it.
 There is deliberately no `auth_deadline_ms` or
 `max_unauthenticated_connections` key. Production `ServerAuth::new` uses
 `DEFAULT_AUTH_DEADLINE = 2 seconds` and
-`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS = 256`.
+`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS = 256`. That is the number of handshake
+slots for connections over TCP, and again for connections over the local
+endpoint (the Unix socket, or the named pipe on Windows). The two never share
+slots.
 
 Those values govern separate pre-auth budgets:
 
 1. A connection may wait up to the auth deadline to acquire an
    unauthenticated-handshake slot.
 2. Once it has a slot, it receives a fresh full auth deadline for the HMAC
-   handshake itself.
+   handshake itself. If other connections wait for a slot, a connection that has
+   held its own for at least 500 ms without completing the handshake is closed
+   to make room, the oldest first, one for each connection that waits.
 
 The budgets are deliberately independent. Charging queue time to the
 handshake deadline would leave a restart-herd connection almost no handshake

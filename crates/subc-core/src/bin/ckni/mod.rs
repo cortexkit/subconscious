@@ -50,7 +50,7 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         | Command::PolicyRoot(_)
         | Command::Stack(_)
         | Command::UpgradeRecord(_)
-        | Command::UpgradeReport
+        | Command::UpgradeShow(_)
         | Command::SetupExtra(_)
         | Command::Hub(_)
         | Command::Upgrade { .. }

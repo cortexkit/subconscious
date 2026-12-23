@@ -284,6 +284,10 @@ impl OperatorConfirms {
             // A commit that beats the exchange takes this pending attempt as withdrawn.
             active.any_device_audit = Audit::Asked(RemoteAudit::new("withdrawn"));
         }
+        // The audit line comes with the answer. This one carries the id that Connected Devices
+        // and the phones log as well, so one question can be followed through all of them.
+        tracing::info!(target: "subc_daemon::operator_confirm", module_id = %request.module_id,
+            request_id = %request_id, expires_at_ms, "operator_confirm_sent_to_devices");
         let body = AnyDevicePresenceRequest::new(
             request_id,
             computer_name,

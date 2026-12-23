@@ -9,7 +9,8 @@
 //! - `ck-bus install-apply` verifies the root's signatures and writes `operator.jwt`,
 //!   `server.conf` and an empty resolver directory, then prints ck-bus's three
 //!   environment values and the daemon health URL. Re-applying keeps stored JWT bytes
-//!   when no signatures are supplied, but still replaces both files. `--conf-only`
+//!   when no signatures are supplied, but still replaces both files. Without `--port` and
+//!   `--monitor-port` it keeps the ports an existing `server.conf` has. `--conf-only`
 //!   upgrades only the monitoring line in an existing rendered `server.conf`;
 //!   `--keep-existing` keeps a listener already on another port, and `--dry-run`
 //!   reports without writing.
@@ -415,8 +416,15 @@ fn apply(flags: &Flags) -> Result<Value, String> {
     ])?;
     let nats_dir = flags.nats_dir()?;
     let root = public_key_hex(flags, "root-pub", NkeyRole::Operator)?;
-    let port = flags.port("port", DEFAULT_PORT)?;
-    let monitor_port = flags.port("monitor-port", DEFAULT_MONITOR_PORT)?;
+    // Another account on this computer may have the default ports, so a run that names
+    // none keeps the ones this install already has.
+    let [recorded, recorded_monitor] = read_optional(&nats_dir.join(SERVER_CONF_FILE))?
+        .map_or([None; 2], |text| conf::recorded_ports(&text));
+    let port = flags.port("port", recorded.unwrap_or(DEFAULT_PORT))?;
+    let monitor_port = flags.port(
+        "monitor-port",
+        recorded_monitor.unwrap_or(DEFAULT_MONITOR_PORT),
+    )?;
     conf::check_ports(port, monitor_port)?;
 
     // Every check comes before the first write.

@@ -89,6 +89,8 @@ static PROCESS_HOLD: Mutex<Option<Weak<Held>>> = Mutex::new(None);
 enum RootAccess {
     CreateOrTighten,
     Existing,
+    /// The root exists. Only the lock file may be created.
+    Installed,
     FirstInstall,
 }
 
@@ -129,6 +131,17 @@ impl InstallHold {
             PLACING,
             Duration::ZERO,
             RootAccess::Existing,
+        )?))
+    }
+
+    /// Take the lock of an existing install without waiting. The root is never
+    /// created and its permissions stay as they are.
+    pub(super) fn take_now(manifest: &Path, command: &str) -> Result<Self, Refusal> {
+        Ok(Self::register(InstallLock::acquire_or_refuse(
+            manifest,
+            command,
+            Duration::ZERO,
+            RootAccess::Installed,
         )?))
     }
 
@@ -232,6 +245,10 @@ impl InstallLock {
             RootAccess::Existing => {
                 check_existing_root(root)?;
                 open_lock_file_with_create(&path, false)?
+            }
+            RootAccess::Installed => {
+                check_existing_root(root)?;
+                open_lock_file(&path)?
             }
             RootAccess::FirstInstall => {
                 // A first-install refusal must not tighten an existing root.

@@ -67,7 +67,7 @@ fn native_windows_task_export_update_and_ci_live_instance() {
         );
     };
     let assert_export = |expected: &str| {
-        let exported = export_windows_task("\\", &task.0, &mut SystemCommandRunner).unwrap();
+        let exported = export_windows_task_at("\\", &task.0, &mut SystemCommandRunner).unwrap();
         assert!(
             exported.success,
             "export temporary task: {}",
@@ -134,7 +134,7 @@ fn native_windows_task_export_update_and_ci_live_instance() {
         "change only the registered retry count: {}",
         changed.explanation()
     );
-    let edited = export_windows_task("\\", &task.0, &mut SystemCommandRunner).unwrap();
+    let edited = export_windows_task_at("\\", &task.0, &mut SystemCommandRunner).unwrap();
     assert!(
         edited.success,
         "export edited registration: {}",

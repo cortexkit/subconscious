@@ -128,6 +128,8 @@ mod stop_for_update;
 pub use stop_for_update::*;
 mod tree;
 pub use tree::*;
+mod update_run;
+pub use update_run::*;
 mod updates;
 pub use updates::*;
 mod upgrade_check;
@@ -1576,6 +1578,26 @@ pub enum RunningImageEvidence {
         tag: String,
         body: OrderedJsonObject,
     },
+}
+
+impl RunningImageEvidence {
+    /// The method of [`Self::linux_spawn_inode`].
+    pub const LINUX_SPAWN_INODE: &'static str = "linux_spawn_inode";
+
+    /// The file that runs as this process, as the service recorded it when it
+    /// started the process. For a Linux process that hides its program file
+    /// (`/proc/<pid>/exe`). It says which file runs, not that nobody wrote into
+    /// that file since.
+    ///
+    /// It is an [`Self::Unknown`] with that method and not a variant of its own,
+    /// because crates that match this enum exhaustively would stop compiling.
+    pub fn linux_spawn_inode(device: u64, inode: u64) -> Self {
+        let method = Self::LINUX_SPAWN_INODE;
+        serde_json::from_str(&format!(
+            r#"{{"method":"{method}","device":{device},"inode":{inode}}}"#
+        ))
+        .expect("an object with a method is an evidence")
+    }
 }
 
 open_string_enum! {
@@ -4036,6 +4058,55 @@ mod tests {
             .unwrap(),
             "{\"method\":\"linux_proc_sha256\",\"digest\":\"abc\"}"
         );
+    }
+    #[test]
+    fn linux_spawn_inode_evidence_round_trips_with_its_own_method() {
+        let running = super::RunningImageEvidence::linux_spawn_inode(7, u64::MAX);
+        let wire = r#"{"method":"linux_spawn_inode","device":7,"inode":18446744073709551615}"#;
+        assert_eq!(serde_json::to_string(&running).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_str::<super::RunningImageEvidence>(wire).unwrap(),
+            running
+        );
+    }
+
+    /// A published `ck` doesn't know the method `linux_spawn_inode`. It must still
+    /// read the status, and pass the evidence on unchanged.
+    #[test]
+    fn image_answers_keep_status_and_bytes_with_a_method_without_a_variant() {
+        use super::{RunningImageAgreement, RunningImageEvidence};
+
+        for method in ["linux_spawn_inode", "a_method_of_a_newer_service"] {
+            let evidence =
+                |inode: u8| format!(r#"{{"method":"{method}","device":7,"inode":{inode}}}"#);
+            let check = |evidence: &RunningImageEvidence| {
+                assert!(
+                    matches!(evidence, RunningImageEvidence::Unknown { tag, .. } if tag == method),
+                    "{evidence:?}"
+                );
+            };
+
+            let wire = format!(r#"{{"status":"match","evidence":{}}}"#, evidence(11));
+            let decoded: RunningImageAgreement = serde_json::from_str(&wire).unwrap();
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
+            let RunningImageAgreement::Match { evidence: running } = decoded else {
+                panic!("{decoded:?}");
+            };
+            check(&running);
+
+            let wire = format!(
+                r#"{{"status":"mismatch","running":{},"disk":{}}}"#,
+                evidence(11),
+                evidence(12)
+            );
+            let decoded: RunningImageAgreement = serde_json::from_str(&wire).unwrap();
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
+            let RunningImageAgreement::Mismatch { running, disk } = decoded else {
+                panic!("{decoded:?}");
+            };
+            check(&running);
+            check(&disk);
+        }
     }
     use super::*;
     use subc_protocol::{BindIdentity, RouteTarget};

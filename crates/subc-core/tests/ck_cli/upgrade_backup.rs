@@ -380,6 +380,8 @@ fn install_files(root: &Path, config: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 "installer-manifest.json",
                 "nats",
                 "claustrum",
+                "updates", // What the update said while it ran.
+                "setup",   // Setup's log, which only Windows keeps in this folder.
             ]
             .into_iter()
             .any(|name| path == root.join(name))

@@ -2,7 +2,9 @@
 
 use serde_json::{json, Value};
 
-use super::super::{ck_hub, safety_cli, stack_cli, CkError, Command, ModuleCommand};
+use super::super::{
+    ck_hub, ck_upgrade_cli, safety_cli, stack_cli, CkError, Command, ModuleCommand,
+};
 
 impl CkError {
     pub(crate) fn print_json_error(&self) {
@@ -79,8 +81,9 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
             ck_hub::Action::CancelJoin => JsonForm::Schema("ck.hub.join.cancel/v1"),
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
+        Command::UpgradeShow(ck_upgrade_cli::Show::Last) => JsonForm::Schema("ck.upgrade.last/v1"),
         Command::Setup(..) | Command::SetupExtra(_) => JsonForm::None("setup"),
-        Command::Upgrade { .. } | Command::UpgradeRecord(_) | Command::UpgradeReport => {
+        Command::Upgrade { .. } | Command::UpgradeRecord(_) | Command::UpgradeShow(_) => {
             JsonForm::None("upgrade")
         }
         Command::FleetLint { .. } => JsonForm::None("daemon lint"),
@@ -289,6 +292,11 @@ mod tests {
                 "stack restart",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.stack.result/v1"),
+            ),
+            (
+                "upgrade --last",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.upgrade.last/v1"),
             ),
             (
                 "upgrade --record-current",

@@ -218,7 +218,25 @@ async fn origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire()
     assert!(worker.await.unwrap_err().is_cancelled());
 }
 
+/// When a spawn's origin becomes known.
+#[derive(Clone, Copy, PartialEq)]
+enum OriginFrom {
+    /// From the image proof of its start.
+    ImageProof,
+    /// From the first kept release list, which appeared after its start.
+    FirstList,
+}
+
 async fn assert_unstamped_image_wire(origin: CallerOrigin, proven: bool, ready_first: bool) {
+    assert_unstamped_origin_wire(origin, proven, ready_first, OriginFrom::ImageProof).await;
+}
+
+async fn assert_unstamped_origin_wire(
+    origin: CallerOrigin,
+    proven: bool,
+    ready_first: bool,
+    from: OriginFrom,
+) {
     use crate::spawn_authority::{declarations_digest, entry_digest, ApprovedDeclarations};
 
     let (_store, owner) = RuntimeOwner::unstamped_for_test();
@@ -229,7 +247,25 @@ async fn assert_unstamped_image_wire(origin: CallerOrigin, proven: bool, ready_f
         network_primary_with_hello(&rig, module_id, false).await;
     let (mut target, _target_spawn, _target_module) =
         supervised_target(&rig, "proof-provider", &[CALLER_ATTESTATION_CAPABILITY]).await;
-    let delivery = reserve_unstamped(&owner, &registration.authority, origin, true);
+    let delivery = match from {
+        OriginFrom::ImageProof => reserve_unstamped(&owner, &registration.authority, origin, true),
+        OriginFrom::FirstList => {
+            let record = &registration.authority;
+            record.record_unstamped_origin(
+                &owner.origin_rechecks,
+                None,
+                true,
+                None,
+                #[cfg(feature = "dev-placement")]
+                None,
+                None,
+            );
+            record.await_first_release_list();
+            let delivery = reserve_unstamped_delivery(&owner, record, true);
+            owner.publish_unstamped_image_proof(&delivery, true);
+            delivery
+        }
+    };
     let entries = json!({"proof-provider":{"items":["one"]}});
     let requested: subc_protocol::provider_declarations::ProviderDeclarations =
         serde_json::from_value(entries.clone()).unwrap();
@@ -281,7 +317,22 @@ async fn assert_unstamped_image_wire(origin: CallerOrigin, proven: bool, ready_f
     let pending = next_bind(&mut target).await;
     let mut revision = rig.handler.registry.subscribe_catalog_changes().unwrap();
     revision.borrow_and_update();
-    if ready_first {
+    if from == OriginFrom::FirstList {
+        use crate::program_origin::unstamped::{
+            next_origin_read_sequence, ReleaseEvidence, ReleaseMatch,
+        };
+        let release = ReleaseEvidence {
+            matched: ReleaseMatch {
+                component: "widget".into(),
+                binary: module_id.into(),
+                version: "1.0.0".parse().unwrap(),
+            },
+            current_generation: "gen-first".into(),
+            current_pair_sha256: [0; 32],
+            read_sequence: next_origin_read_sequence(),
+        };
+        owner.publish_first_list(&delivery, Some(release));
+    } else if ready_first {
         owner.publish_unstamped_image_proof(&delivery, proven);
     } else {
         owner.mark_ready(&delivery).unwrap();
@@ -429,6 +480,11 @@ async fn unstamped_image_pending_and_failure_stay_other_on_the_wire() {
 #[tokio::test]
 async fn unstamped_image_late_success_activates_without_second_ready() {
     assert_unstamped_image_wire(CallerOrigin::Release, true, true).await;
+}
+
+#[tokio::test]
+async fn first_list_mark_closes_the_unmarked_declared_routes_like_any_late_mark() {
+    assert_unstamped_origin_wire(CallerOrigin::Release, true, true, OriginFrom::FirstList).await;
 }
 
 #[cfg(feature = "dev-placement")]

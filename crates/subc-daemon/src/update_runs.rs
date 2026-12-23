@@ -1,0 +1,375 @@
+//! The files in which every `ck upgrade` writes down what it does, one JSON line
+//! per event. `ck` writes them. This is the one reader for `ck` and for the
+//! service, which only shows the newest run.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+use subc_control::{UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
+
+const ENDING: &str = ".jsonl";
+/// A run writes a few hundred short lines. More than this is no run file.
+const LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The code and the sentence of a run that ended without a last line.
+pub const INTERRUPTED: (&str, &str) = (
+    "interrupted",
+    "The update stopped before it was finished. Start it again to finish it.",
+);
+
+/// The member of a `plan_stale` error that tells what became of the part at which
+/// the update before it was cut off: `finished` or `put_back`.
+pub const RECOVERED: &str = "recovered";
+
+/// The folder of the run files in the install at `root`.
+pub fn folder(root: &Path) -> PathBuf {
+    root.join("updates")
+}
+
+/// The file of the run `id`, which must be a [valid](is_run_id) one.
+pub fn file(root: &Path, id: &str) -> PathBuf {
+    folder(root).join(format!("{id}{ENDING}"))
+}
+
+/// Whether `text` has the form `20261222T160000Z-4f9a`. Later runs have greater
+/// ids.
+pub fn is_run_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 21
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 => *byte == b'T',
+            15 => *byte == b'Z',
+            16 => *byte == b'-',
+            17.. => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// The ids of all run files, oldest first.
+pub fn ids(root: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder(root)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(ENDING)) {
+            if is_run_id(id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// What a run file says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub run: UpdateRun,
+    /// The newest phase, and the part that the newest line about one names.
+    pub phase: Option<String>,
+    pub component: Option<String>,
+    /// How many parts the plan has, once there is one, and which of them the run
+    /// called done.
+    pub planned: Option<usize>,
+    pub done: BTreeSet<String>,
+}
+
+/// Open a run file for reading. `None` means that there is none.
+pub fn open(root: &Path, id: &str) -> Result<Option<File>, String> {
+    let path = file(root, id);
+    match subc_os::open_regular_nofollow(&path) {
+        Ok(file) => Ok(Some(file)),
+        Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Read the run `id`. `None` means that there is no such run. A file that is
+/// still empty belongs to a run only while its writer lives.
+pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
+    let Some(mut file) = open(root, id)? else {
+        return Ok(None);
+    };
+    let at = |error: io::Error| format!("{}: {error}", self::file(root, id).display());
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(at)?;
+    let mut seen = parse(id, &bytes);
+    if seen.run.state != UpdateRunState::Running
+        || subc_os::is_readable_lock_held(&file).map_err(at)?
+    {
+        return Ok(Some(seen));
+    }
+    // The writer is gone. It may have finished after the read above.
+    file.take(LIMIT).read_to_end(&mut bytes).map_err(at)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    seen = parse(id, &bytes);
+    if seen.run.state == UpdateRunState::Running {
+        seen.run.state = UpdateRunState::Interrupted;
+        seen.run.error = Some(UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1));
+    }
+    Ok(Some(seen))
+}
+
+/// The newest run in the install at `root`, if there is one.
+pub fn newest(root: &Path) -> Result<Option<Seen>, String> {
+    let ids = ids(root).map_err(|error| format!("{}: {error}", folder(root).display()))?;
+    for id in ids.iter().rev() {
+        if let Some(seen) = read(root, id)? {
+            return Ok(Some(seen));
+        }
+    }
+    Ok(None)
+}
+
+/// How far the update to `plan_digest` came before it was cut off: how many of
+/// its parts were done, and how many it had. `None` when no file tells.
+pub fn progress(root: &Path, plan_digest: &str) -> Option<(usize, usize)> {
+    // A later run may have failed to finish that update, and has no plan.
+    ids(root).ok()?.iter().rev().find_map(|id| {
+        let seen = read(root, id).ok().flatten()?;
+        if seen.run.state != UpdateRunState::Interrupted
+            || seen.run.plan_digest.as_deref() != Some(plan_digest)
+        {
+            return None;
+        }
+        Some((seen.done.len(), seen.planned?))
+    })
+}
+
+/// The newest run as the check report carries it.
+pub fn newest_value(root: &Path) -> Result<Option<Value>, String> {
+    newest(root)?
+        .map(|seen| sorted(&seen.run).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+/// Sorted, so the bytes are the same whether or not another crate in the build
+/// turns on serde_json's `preserve_order`.
+pub fn sorted(run: &UpdateRun) -> Result<Value, Box<dyn std::error::Error>> {
+    let sorted = subc_config::canonical_json(&serde_json::to_value(run)?)?;
+    Ok(serde_json::from_slice(&sorted)?)
+}
+
+/// What the complete lines in `bytes` say. Without a last line the run counts
+/// as running here.
+fn parse(id: &str, bytes: &[u8]) -> Seen {
+    let mut seen = Seen {
+        run: UpdateRun::running(id),
+        phase: None,
+        component: None,
+        planned: None,
+        done: BTreeSet::new(),
+    };
+    let text = |line: &Value, key: &str| line[key].as_str().map(str::to_owned);
+    let mut error = None;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        // The writer may be in the middle of its newest line.
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let Ok(line) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let run = &mut seen.run;
+        match line["type"].as_str() {
+            Some("start") => {
+                run.plan_digest = text(&line, "plan_digest");
+                run.started_at_ms = line["at_ms"].as_u64();
+            }
+            Some("phase") => seen.phase = text(&line, "phase"),
+            Some("plan") => seen.planned = line["parts"].as_array().map(Vec::len),
+            Some("part") => {
+                seen.component = text(&line, "component");
+                if line["state"] == "done" {
+                    seen.done.extend(seen.component.clone());
+                }
+            }
+            Some("nothing_changed") => run.reason = text(&line, "reason"),
+            Some("error") => {
+                error = text(&line, "code")
+                    .zip(text(&line, "sentence"))
+                    .map(|(code, sentence)| {
+                        let mut error = UpdateRunError::new(code, sentence);
+                        if let Some(recovered) = line.get(RECOVERED) {
+                            error.extra.insert(RECOVERED.into(), recovered.clone());
+                        }
+                        error
+                    });
+            }
+            Some("end") => {
+                run.finished_at_ms = line["at_ms"].as_u64();
+                run.result = serde_json::from_value(line["upgrade"]["result"].clone()).ok();
+                run.state = match run.result {
+                    Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,
+                    Some(UpdateRunResult::NothingChanged)
+                        if run.reason.as_deref() != Some("not_approved") =>
+                    {
+                        UpdateRunState::Succeeded
+                    }
+                    _ => UpdateRunState::Failed,
+                };
+                if run.state == UpdateRunState::Failed {
+                    run.error = error;
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortexkit_test_support::ScratchDir;
+    use serde_json::json;
+    use std::io::Write as _;
+
+    const ID: &str = "20261222T160000Z-4f9a";
+
+    fn lines(lines: &[Value]) -> Vec<u8> {
+        lines
+            .iter()
+            .flat_map(|line| format!("{line}\n").into_bytes())
+            .collect()
+    }
+
+    fn write(root: &Path, id: &str, content: &[Value]) -> File {
+        fs::create_dir_all(folder(root)).unwrap();
+        let mut file = File::create(file(root, id)).unwrap();
+        file.write_all(&lines(content)).unwrap();
+        file
+    }
+
+    fn start() -> Value {
+        json!({"type": "start", "plan_digest": "ab", "at_ms": 5})
+    }
+
+    fn end(result: &str) -> Value {
+        json!({"type": "end", "exit_code": 0, "at_ms": 9, "upgrade": {"result": result}})
+    }
+
+    #[test]
+    fn run_ids_have_one_form() {
+        assert!(is_run_id(ID));
+        for wrong in [
+            "",
+            "20261222T160000Z-4f9",
+            "20261222T160000Z-4F9A",
+            "20261222T160000Z-4f9ab",
+            "../261222T160000Z-4f9a",
+            "20261222T160000Z/4f9a",
+        ] {
+            assert!(!is_run_id(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_run_is_running_only_while_its_writer_holds_the_lock() {
+        let root = ScratchDir::new("update-runs-lock");
+        assert!(newest(&root).unwrap().is_none());
+        let mut file = write(&root, ID, &[]);
+        // Its writer was cut off before the first line.
+        assert!(read(&root, ID).unwrap().is_none());
+        subc_os::hold_readable_lock(&file).unwrap();
+        let seen = read(&root, ID).unwrap().unwrap();
+        assert_eq!(seen.run, UpdateRun::running(ID));
+
+        file.write_all(&lines(&[
+            start(),
+            json!({"type": "phase", "phase": "download"}),
+            json!({"type": "part", "component": "core"}),
+        ]))
+        .unwrap();
+        // A half-written line counts only when it is complete.
+        file.write_all(br#"{"type":"phase","phase":"inst"#).unwrap();
+        let seen = newest(&root).unwrap().unwrap();
+        assert_eq!(seen.run.state, UpdateRunState::Running);
+        assert_eq!(seen.run.plan_digest.as_deref(), Some("ab"));
+        assert_eq!(seen.run.started_at_ms, Some(5));
+        assert_eq!(seen.phase.as_deref(), Some("download"));
+        assert_eq!(seen.component.as_deref(), Some("core"));
+
+        drop(file);
+        let run = newest(&root).unwrap().unwrap().run;
+        assert_eq!(run.state, UpdateRunState::Interrupted);
+        assert_eq!(run.error.unwrap().code, "interrupted");
+        assert_eq!((run.result, run.finished_at_ms), (None, None));
+    }
+
+    #[test]
+    fn the_last_line_and_the_reason_say_how_a_run_ended() {
+        let error = json!({"type": "error", "code": "download_failed", "sentence": "No."});
+        let nothing = |reason: &str| json!({"type": "nothing_changed", "reason": reason});
+        for (between, result, state, code, reason) in [
+            (vec![], "updated", UpdateRunState::Succeeded, None, None),
+            (
+                vec![nothing("up_to_date")],
+                "nothing_changed",
+                UpdateRunState::Succeeded,
+                None,
+                Some("up_to_date"),
+            ),
+            (
+                vec![nothing("not_approved")],
+                "nothing_changed",
+                UpdateRunState::Failed,
+                None,
+                Some("not_approved"),
+            ),
+            (
+                vec![error.clone()],
+                "partly",
+                UpdateRunState::Failed,
+                Some("download_failed"),
+                None,
+            ),
+            (
+                vec![error.clone()],
+                "failed",
+                UpdateRunState::Failed,
+                Some("download_failed"),
+                None,
+            ),
+        ] {
+            let mut all = vec![start()];
+            all.extend(between);
+            all.push(end(result));
+            let run = parse(ID, &lines(&all)).run;
+            assert_eq!(run.state, state, "{result} {reason:?}");
+            assert_eq!(run.error.map(|error| error.code).as_deref(), code);
+            assert_eq!(run.reason.as_deref(), reason);
+            assert_eq!(run.finished_at_ms, Some(9));
+        }
+    }
+
+    #[test]
+    fn the_newest_run_goes_by_its_id_and_not_by_its_clock() {
+        let root = ScratchDir::new("update-runs-newest");
+        write(&root, "20261222T160001Z-0000", &[start(), end("updated")]);
+        let late = json!({"type": "start", "plan_digest": "cd", "at_ms": 99});
+        write(&root, ID, &[late, end("failed")]);
+        fs::write(folder(&root).join("notes.jsonl"), "x").unwrap();
+        assert_eq!(ids(&root).unwrap(), [ID, "20261222T160001Z-0000"]);
+        let run = newest(&root).unwrap().unwrap().run;
+        assert_eq!(run.run_id, "20261222T160001Z-0000");
+        assert_eq!(newest_value(&root).unwrap().unwrap()["state"], "succeeded");
+    }
+}

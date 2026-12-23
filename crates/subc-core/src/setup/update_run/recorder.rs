@@ -1,0 +1,468 @@
+//! Turns the stages that the upgrade engine goes through into the lines of a
+//! run: phases, and what happens to each part.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
+use serde::Serialize;
+use subc_control::UpdateRunResult;
+
+use super::{Phase, UpdateRun};
+use crate::setup::{
+    model::{Component, UpgradeOperation},
+    upgrade_executor::{KEEP_APP_STAGE, LOCAL_MCP_STAGE},
+    upgrade_preview::{part_of, UpgradePreview},
+    waiting_app, SystemUpgradeBackend, UpgradeExecutionBackend as _, UpgradeExecutionFailure,
+    UpgradeExecutionReport, UpgradePlan,
+};
+
+const APP: &str = Component::AlfonsoDesktop.label();
+
+/// The app's own new version after a run.
+#[derive(Clone, Debug, Serialize)]
+pub struct AppState {
+    pub version: String,
+    /// `waiting` or `placed`.
+    pub state: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Undo {
+    pub update_id: String,
+    pub available_until_ms: u64,
+}
+
+/// What the last line says.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub exit_code: i32,
+    pub result: UpdateRunResult,
+    pub app: Option<AppState>,
+    pub undo: Option<Undo>,
+}
+
+impl Outcome {
+    pub fn new(exit_code: i32, result: UpdateRunResult) -> Self {
+        Self {
+            exit_code,
+            result,
+            app: None,
+            undo: None,
+        }
+    }
+
+    /// The backup under `update_id` lasts for 24 hours from `finished_ms`.
+    pub fn with_undo(mut self, update_id: Option<String>, finished_ms: Option<u64>) -> Self {
+        self.undo = update_id.zip(finished_ms).map(|(update_id, at)| Undo {
+            update_id,
+            available_until_ms: at.saturating_add(24 * 60 * 60 * 1000),
+        });
+        self
+    }
+}
+
+/// What became of the part at which a run stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Failure {
+    /// Nothing was replaced yet, because something couldn't be downloaded.
+    Download,
+    /// Its old version was never replaced.
+    Untouched,
+    /// The new file is there, but the person didn't approve its restart.
+    NotApproved,
+    /// The old version runs again.
+    PutBack,
+    /// The new version stays although it doesn't work.
+    KeptNew {
+        /// Its data was updated already, so the old version can't use it.
+        data_updated: bool,
+    },
+}
+
+impl Failure {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Download => "The download failed.",
+            Self::Untouched => "not updated; the old version runs",
+            Self::NotApproved => "not approved; the old version runs",
+            Self::PutBack => "The new version didn't work here, so the old version runs again.",
+            Self::KeptNew { data_updated: true } => "The new version doesn't run, and the old one can't use the data any more because it was updated. Start the update again. If that doesn't help, send us the log.",
+            Self::KeptNew { data_updated: false } => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Progress {
+    Waiting,
+    Installing,
+    Done,
+    /// It failed or was left out, and its last line says so.
+    Settled,
+}
+
+struct Row {
+    component: String,
+    name: String,
+    /// Programs that still have to prove that they work.
+    unproved: BTreeSet<&'static str>,
+    /// Some of its programs work already.
+    proved: bool,
+    progress: Progress,
+    download_bytes: u64,
+    downloaded: u64,
+}
+
+/// Writes the lines of one run while the engine works.
+pub struct Recorder {
+    run: UpdateRun,
+    rows: Vec<Row>,
+    part_of: BTreeMap<&'static str, usize>,
+    /// The program that is checked last.
+    last_check: Option<&'static str>,
+    /// Everything was downloaded before the engine started.
+    prefetched: bool,
+    /// Modules that are off and stay off.
+    stay_off: BTreeSet<&'static str>,
+    app_kept: bool,
+}
+
+impl Recorder {
+    pub fn new(run: UpdateRun, plan: &UpgradePlan, preview: &UpgradePreview) -> Self {
+        let part_of = part_of(&preview.parts);
+        let proofs: Vec<_> = plan
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                UpgradeOperation::PostVerify { target } => Some(target.label()),
+                _ => None,
+            })
+            .collect();
+        let rows = preview
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(at, part)| Row {
+                component: part.component.clone(),
+                name: part.name.clone(),
+                unproved: proofs
+                    .iter()
+                    .copied()
+                    .filter(|label| part_of.get(label) == Some(&at))
+                    .collect(),
+                proved: false,
+                progress: Progress::Waiting,
+                download_bytes: part.download_bytes,
+                downloaded: 0,
+            })
+            .collect();
+        Self {
+            run,
+            rows,
+            last_check: proofs.last().copied(),
+            part_of,
+            prefetched: false,
+            stay_off: BTreeSet::new(),
+            app_kept: false,
+        }
+    }
+
+    /// The engine finds every download done.
+    pub fn downloaded_before(&mut self) {
+        self.prefetched = true;
+    }
+
+    pub fn stays_off(&mut self, modules: impl IntoIterator<Item = &'static str>) {
+        self.stay_off.extend(modules);
+    }
+
+    pub fn downloading(&mut self, part: usize, done: u64, total: u64) {
+        let row = &mut self.rows[part];
+        row.downloaded = done;
+        self.run
+            .working(&row.component, "downloading", Some((done, total)));
+    }
+
+    /// Everything the engine says. Only stages matter here.
+    pub fn event(&mut self, event: &UpgradeEvent) {
+        if let UpgradeEvent::Stage(event) = event {
+            self.stage(event);
+        }
+    }
+
+    fn stage(&mut self, event: &StageEvent) {
+        self.run.log(&format!("{event:?}"));
+        let part = self.part_of.get(event.target.as_str()).copied();
+        let stage = event.stage.as_str();
+        match &event.status {
+            StageStatus::Started => self.started(stage, &event.target, part),
+            StageStatus::Waiting(line) => {
+                if let Some(row) = part.map(|part| &self.rows[part]) {
+                    self.run.working(&row.component, line, None);
+                }
+            }
+            StageStatus::Ok(_) => self.finished(stage, &event.target, part),
+            StageStatus::Failed(_) => {}
+        }
+    }
+
+    fn started(&mut self, stage: &str, target: &str, part: Option<usize>) {
+        match stage {
+            "download-and-verify" if !self.prefetched => {
+                self.run.phase(Phase::Download(self.rows.len()));
+                if let Some(part) = part {
+                    let (done, total) =
+                        (self.rows[part].downloaded, self.rows[part].download_bytes);
+                    self.downloading(part, done, total);
+                }
+            }
+            "rollback-copy"
+            | "module-stop"
+            | "destination-replacement"
+            | "plexus-catalog"
+            | LOCAL_MCP_STAGE => {
+                let Some(row) = part.map(|part| &mut self.rows[part]) else {
+                    return;
+                };
+                if row.progress == Progress::Waiting {
+                    row.progress = Progress::Installing;
+                    self.run.phase(Phase::Install);
+                    self.run.working(&row.component, "installing", None);
+                }
+            }
+            "service-manager-restart" => self.run.phase(Phase::Restart),
+            "restart-initiation" | "module-start" => {
+                if let Some(row) = part.map(|part| &self.rows[part]) {
+                    self.run.working(&row.component, "restarting", None);
+                }
+            }
+            "post-verification" if self.last_check == Some(target) => self.run.phase(Phase::Check),
+            _ => {}
+        }
+    }
+
+    fn finished(&mut self, stage: &str, target: &str, part: Option<usize>) {
+        let Some(part) = part else { return };
+        let row = &mut self.rows[part];
+        match stage {
+            "download-and-verify" if !self.prefetched => {
+                // The sizes of single files aren't known here, so the row is
+                // full once all of its files are there.
+                row.downloaded = row.download_bytes;
+            }
+            "post-verification" => {
+                row.unproved.remove(target);
+                row.proved = true;
+                if row.unproved.is_empty() {
+                    self.done(part);
+                }
+            }
+            LOCAL_MCP_STAGE => self.done(part),
+            KEEP_APP_STAGE => self.app_kept = true,
+            _ => {}
+        }
+    }
+
+    fn done(&mut self, part: usize) {
+        let row = &mut self.rows[part];
+        if row.progress == Progress::Done {
+            return;
+        }
+        row.progress = Progress::Done;
+        let off = Component::ALL
+            .into_iter()
+            .find(|component| component.label() == row.component)
+            .and_then(Component::module_id)
+            .is_some_and(|module| self.stay_off.contains(module));
+        let text = if off {
+            "updated; it stays off"
+        } else {
+            "updated"
+        };
+        self.run.part(&row.component, "done", text);
+    }
+
+    /// Write the last lines of a run in which the engine did its work.
+    /// `update_id` and `finished_ms` name the backup, if there is one.
+    pub fn finish(
+        &mut self,
+        result: &Result<UpgradeExecutionReport, UpgradeExecutionFailure>,
+        backend: &SystemUpgradeBackend,
+        update_id: Option<String>,
+        finished_ms: Option<u64>,
+    ) -> i32 {
+        let has_app = self.rows.iter().any(|row| row.component == APP);
+        let app = has_app.then(waiting_app::state).flatten();
+        let result = match result {
+            Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
+                self.run.nothing_changed("up_to_date");
+                UpdateRunResult::NothingChanged
+            }
+            Ok(report) => self.succeeded(app.as_ref(), report.app_failure().is_some()),
+            Err(failure) => {
+                let what = failure_of(failure, backend);
+                self.failed(failure.target.label(), what, &failure.to_string())
+            }
+        };
+        let code = match result {
+            UpdateRunResult::Updated | UpdateRunResult::NothingChanged => 0,
+            _ => 1,
+        };
+        let mut outcome = Outcome::new(code, result).with_undo(update_id, finished_ms);
+        outcome.app = app;
+        self.run.end(&outcome);
+        code
+    }
+
+    /// The engine has done everything. `app` is what became of the app's own new
+    /// version, and `app_failed` tells that it couldn't be downloaded.
+    pub(super) fn succeeded(
+        &mut self,
+        app: Option<&AppState>,
+        app_failed: bool,
+    ) -> UpdateRunResult {
+        for part in 0..self.rows.len() {
+            if self.rows[part].component != APP {
+                self.done(part);
+                continue;
+            }
+            let row = &mut self.rows[part];
+            let (state, text, progress) = match app {
+                _ if app_failed => (
+                    "failed",
+                    "The download failed. The next update tries again.",
+                    Progress::Settled,
+                ),
+                Some(AppState {
+                    state: "placed", ..
+                }) => ("done", "updated", Progress::Done),
+                _ => (
+                    "done",
+                    "ready; installed as soon as you close Alfonso",
+                    Progress::Done,
+                ),
+            };
+            row.progress = progress;
+            self.run.part(&row.component, state, text);
+        }
+        if app_failed {
+            self.unfinished(None, None)
+        } else {
+            UpdateRunResult::Updated
+        }
+    }
+
+    /// The engine stopped at `target`. `detail` is the technical cause.
+    pub(super) fn failed(
+        &mut self,
+        target: &str,
+        failure: Failure,
+        detail: &str,
+    ) -> UpdateRunResult {
+        self.run.log(detail);
+        let part = self.part_of.get(target).copied();
+        for (at, row) in self.rows.iter_mut().enumerate() {
+            if row.progress == Progress::Done {
+                continue;
+            }
+            row.progress = Progress::Settled;
+            if part == Some(at) {
+                self.run.part(&row.component, "failed", failure.text());
+            } else if row.component == APP && self.app_kept {
+                self.run.part(
+                    &row.component,
+                    "done",
+                    "ready; installed as soon as you close Alfonso",
+                );
+            } else {
+                self.run.part(&row.component, "skipped", "not updated");
+            }
+        }
+        let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. }));
+        if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
+            self.run.error(
+                "download_failed",
+                "The download failed, so nothing was changed. Check the network connection, then try again.",
+                true,
+                Some(detail),
+            );
+            return UpdateRunResult::Failed;
+        }
+        self.unfinished(broken, Some(detail))
+    }
+
+    /// Write the error of a run that didn't update everything. `broken` is a part
+    /// whose new version stays although it doesn't work.
+    fn unfinished(&self, broken: Option<usize>, detail: Option<&str>) -> UpdateRunResult {
+        // A part counts as updated as soon as its main program is: for
+        // CortexKit itself that is the service, long before the last tool.
+        let updated = |row: &Row| row.progress == Progress::Done || row.proved;
+        let rows = |wanted: bool| {
+            self.rows
+                .iter()
+                .enumerate()
+                .filter(move |(at, row)| broken != Some(*at) && updated(row) == wanted)
+                .map(|(_, row)| row)
+        };
+        let done = names(rows(true));
+        let mut sentence = String::new();
+        if let Some(broken) = broken {
+            sentence = format!(
+                "The new version of {} doesn't work. ",
+                self.rows[broken].name
+            );
+        }
+        if let Some((names, one)) = &done {
+            sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
+        }
+        if done.is_none() && broken.is_none() {
+            let sentence =
+                "The update failed, and every part still has its old version. Try again later.";
+            self.run.error("update_failed", sentence, true, detail);
+            return UpdateRunResult::Failed;
+        }
+        if let Some((names, one)) = names(rows(false)) {
+            let has = if one { "has" } else { "have" };
+            sentence += &format!("{names} still {has} the old version. ");
+        }
+        sentence += "Start the update again to finish it.";
+        self.run.error("partly_updated", &sentence, true, detail);
+        UpdateRunResult::Partly
+    }
+}
+
+/// What became of the part at which the engine stopped.
+fn failure_of(failure: &UpgradeExecutionFailure, backend: &SystemUpgradeBackend) -> Failure {
+    let stage = |name: &str| {
+        failure
+            .report
+            .evidence
+            .iter()
+            .find(|step| step.stage == name)
+    };
+    if failure.stage == "download-and-verify" {
+        Failure::Download
+    } else if backend.module_control_stopped() {
+        Failure::NotApproved
+    } else if stage("rollback").is_some_and(|step| !step.detail.starts_with("failed: ")) {
+        Failure::PutBack
+    } else if stage("rollback").or(stage("rollback-offer")).is_some() {
+        Failure::KeptNew {
+            data_updated: backend.kept_new_because_of_data(),
+        }
+    } else {
+        Failure::Untouched
+    }
+}
+
+/// The names of `rows`, and whether it is one name. Many names are a number.
+fn names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<(String, bool)> {
+    let names: Vec<_> = rows.map(|row| row.name.as_str()).collect();
+    let text = match names.as_slice() {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [first @ .., last] if names.len() <= 3 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} parts", names.len()),
+    };
+    Some((text, names.len() == 1))
+}

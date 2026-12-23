@@ -599,7 +599,7 @@ async fn a_placement_right_after_a_check_is_visible_at_once_without_another_chec
     // A damaged record changes nothing.
     place_result(&install, "{");
     wire_refresh(&handler, &ctx).await;
-    ready(|| (!fixture.updates.state.lock().unwrap().read_app).then_some(())).await;
+    ready(|| (!fixture.updates.state.lock().unwrap().read_records).then_some(())).await;
     for _ in 0..200 {
         tokio::task::yield_now().await;
     }

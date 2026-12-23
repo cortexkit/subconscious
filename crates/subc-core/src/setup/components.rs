@@ -531,7 +531,7 @@ impl ReleaseArtifactSource {
         if show_progress {
             progress(archive_bytes);
             let name = if component == Component::AlfonsoDesktop {
-                "Alfonso Desktop"
+                "Alfonso"
             } else {
                 binary
             };

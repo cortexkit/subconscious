@@ -444,6 +444,16 @@ routes and the spawn's authority epoch alone. Modules should expect the SDK to
 reopen each affected route once shortly after the module becomes ready, so the
 provider sees the new mark and its approved entry.
 
+A module can start before the computer has any kept release index, for example
+after an update from an old version such as 0.24.99. The daemon proves its running image
+at the launch all the same. When the first index appears, the daemon compares it
+once with the hash from that launch. On a match the module gets its mark without
+a restart, with the same effects as above. If the image wasn't proven, or the
+index doesn't match, the module stays unmarked until its next start. That also
+holds for a module that is carried through an in-place upgrade of the daemon
+before the first index appears. An index that is damaged or can't be read isn't
+"no index": a module that starts beside one doesn't wait for a better one.
+
 The daemon rechecks the proof every ten minutes and when the kept index's
 `current` changes. It lowers an unstamped spawn if its proof no longer
 qualifies or the store stops being unstamped. A lowered spawn shows
@@ -590,6 +600,10 @@ systemctl --user restart cortexkit-subc.service
 schtasks /End /TN "\CortexKit\subc-daemon"
 schtasks /Run /TN "\CortexKit\subc-daemon"
 ```
+
+On a Windows computer where another account set CortexKit up first, that task is
+theirs. Yours is `\CortexKit\subc-daemon-<SID>`, with the SID that `whoami /user`
+prints. `ck stack restart` always uses the right one.
 
 A daemon restart closes every route, re-reads the configuration, writes a new
 connection key, and ends any module process the previous daemon left behind

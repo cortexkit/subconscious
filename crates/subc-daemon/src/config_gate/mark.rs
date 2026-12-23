@@ -21,11 +21,13 @@
 //! - it runs the active generation: a module the active generation delivers
 //!   configuration to acknowledged that generation, and any other module was
 //!   admitted under the active program record;
-//! - it reported ready.
+//! - it reported ready: it answered a health probe with `ok` or `degraded`.
 //!
 //! A spawn admitted on an unstamped store instead needs verified spawn-time
 //! origin, its own non-hosting HELLO, and readiness. It needs no configuration
-//! acknowledgement. The store must still be unstamped.
+//! acknowledgement. The store must still be unstamped. If there was no kept
+//! release list at its start, its origin is decided when the first one appears;
+//! the image proof is still the one from its start.
 //!
 //! Activation publishes the mark without bumping the epoch and closes no
 //! route. A spawn promoted early, because the incumbent it was replacing
@@ -151,10 +153,42 @@ impl RuntimeOwner {
         };
         let unstamped = state.store.loaded_admission_state().0 == StoreState::Unstamped;
         if record.complete_unstamped_image_proof(verified && unstamped) {
-            record.warn_if_legacy_hello_blocks_origin();
-            if !evaluate(self, &state, spawn) && record.unstamped_origin_is_visible() {
-                self.mark_publisher().origin_changed(record);
+            if record.program_awaiting_first_list().is_some() {
+                self.origin_rechecks.await_first_list(spawn);
             }
+            self.publish_unstamped_origin(&state, spawn, record);
+        }
+    }
+
+    /// The first kept release list appeared while `spawn` ran. `release` is
+    /// what it says about the program that the spawn was launched with. The
+    /// owner lock orders this with admission and withdrawals.
+    pub(crate) fn publish_first_list(
+        &self,
+        spawn: &DeliverySpawn,
+        release: Option<crate::program_origin::unstamped::ReleaseEvidence>,
+    ) {
+        let Some(record) = spawn.authority() else {
+            return;
+        };
+        let Ok(state) = self.lock() else {
+            return;
+        };
+        let unstamped = state.store.loaded_admission_state().0 == StoreState::Unstamped;
+        if record.complete_first_list(&self.origin_rechecks, release.filter(|_| unstamped)) {
+            self.publish_unstamped_origin(&state, spawn, record);
+        }
+    }
+
+    fn publish_unstamped_origin(
+        &self,
+        state: &OwnerState,
+        spawn: &DeliverySpawn,
+        record: &Arc<SpawnAuthorityRecord>,
+    ) {
+        record.warn_if_legacy_hello_blocks_origin();
+        if !evaluate(self, state, spawn) && record.unstamped_origin_is_visible() {
+            self.mark_publisher().origin_changed(record);
         }
     }
 }

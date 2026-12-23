@@ -159,6 +159,109 @@ async fn origin_recheck_enrollment_gap_and_pending_proof_never_activate() {
     }
 }
 
+/// A spawn that started without any kept list, with its image proof.
+fn waiting(owner: &RuntimeOwner, number: u64, program: CapturedProgram) -> DeliverySpawn {
+    let spawn = enroll(owner, number, program, None);
+    spawn.await_first_release_list();
+    let delivery = admit(owner, &spawn);
+    accept_proof(owner, &delivery);
+    delivery
+}
+
+fn marked(delivery: &DeliverySpawn) -> bool {
+    delivery.authority().unwrap().first_party()
+}
+
+#[test]
+fn first_list_is_compared_once_with_the_launch_hash_of_each_spawn() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::first_list_is_compared_once_with_the_launch_hash_of_each_spawn"
+    )) else {
+        return;
+    };
+    let path = program_path(&sandbox);
+    let (started, started_digest) = capture(&path, b"started");
+    let (replaced, replaced_digest) = capture(&path, b"replaced on disk later");
+    let root = sandbox.join("index");
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let old = waiting(&owner, 1, started.clone());
+    let newer = waiting(&owner, 2, replaced.clone());
+    // The newest spawn has no proof of its image.
+    let unproven = enroll(&owner, 3, started.clone(), None);
+    unproven.await_first_release_list();
+    let unproven = admit(&owner, &unproven);
+    owner.mark_ready(&unproven).unwrap();
+    owner.publish_unstamped_image_proof(&unproven, false);
+    pass(&owner, &root, Trigger::Poll);
+    assert!(![&old, &newer, &unproven].into_iter().any(marked));
+
+    let reads = Arc::new(Mutex::new(0));
+    let seen = reads.clone();
+    watch_evidence_reads(move |_| *seen.lock().unwrap() += 1);
+    publish(&root, release("1.0.0", &started_digest));
+    pass(&owner, &root, Trigger::Poll);
+    assert!(marked(&old), "the hash from its launch decides");
+    assert!(!marked(&newer), "a newer spawn takes nothing over");
+    assert!(!marked(&unproven));
+    assert_eq!(*reads.lock().unwrap(), 1, "one read for all spawns");
+    pass(&owner, &root, Trigger::Poll);
+    assert_eq!(*reads.lock().unwrap(), 1, "nobody waits any longer");
+
+    // The first list decided about the newer spawn. A later one doesn't.
+    publish(&root, release("2.0.0", &replaced_digest));
+    pass(&owner, &root, Trigger::Poll);
+    assert!(!marked(&newer));
+    assert!(owner
+        .origin_rechecks
+        .enrollment
+        .lock()
+        .unwrap()
+        .awaiting_first_list
+        .is_empty());
+
+    // A list that appeared during the proof of the image is compared at once.
+    let late = waiting(&owner, 4, replaced);
+    pass(&owner, &root, Trigger::Enrollment);
+    assert!(marked(&late));
+}
+
+#[test]
+fn first_list_waits_for_a_readable_one_and_never_revives_a_lowered_spawn() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::first_list_waits_for_a_readable_one_and_never_revives_a_lowered_spawn"
+    )) else {
+        return;
+    };
+    let (program, digest) = capture(&program_path(&sandbox), b"release");
+    let root = sandbox.join("index");
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let spawn = waiting(&owner, 1, program.clone());
+    let lowered = waiting(&owner, 2, program);
+    lowered.authority().unwrap().lower(|_, _| ());
+
+    let reads = Arc::new(Mutex::new(0));
+    let seen = reads.clone();
+    watch_evidence_reads(move |_| *seen.lock().unwrap() += 1);
+    let (damaged, _) = write_generation(&root, &release("1.0.0", &digest), false);
+    kept::swap_current(&root, &damaged).unwrap();
+    for _ in 0..3 {
+        pass(&owner, &root, Trigger::Poll);
+        assert!(!marked(&spawn));
+    }
+    assert_eq!(*reads.lock().unwrap(), 1, "a damaged list is read once");
+
+    publish(&root, release("1.0.0", &digest));
+    pass(&owner, &root, Trigger::Poll);
+    assert!(marked(&spawn));
+    assert!(!marked(&lowered));
+    assert_eq!(
+        lowered.authority().unwrap().capture().unwrap().origin,
+        CallerOrigin::Other
+    );
+}
+
 fn result(sequence: u64, generation: &str, qualifies: bool) -> RecheckResult<'_> {
     RecheckResult {
         sequence,

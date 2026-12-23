@@ -12,6 +12,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 - The daemon listens only on your own computer (`127.0.0.1`), never on the network.
 - A program must prove it holds a secret key before the daemon accepts its connection. The daemon writes that key to a file only your account can read, and refuses to place it in a folder another user could change.
 - The daemon's working folder is private to your account, so other accounts can't even see which modules are running.
+- Connections that haven't proven the key yet have a limited number of places, and your own account's local connection (a Unix socket, or a named pipe on Windows) has places of its own. Connections to `127.0.0.1` can't take those. When all places are taken and another connection waits, the daemon closes the one that has waited longest without proving the key, but never one that is younger than half a second.
 
 **Programs pretending to be a module.** When the daemon starts a module, it gives that module a one-time secret. A module proves who it is with that secret, so another program can't register under a module's name or act with a module's rights. On macOS, modules signed with Apple's hardened runtime also refuse to let other programs attach a debugger to them.
 
@@ -32,6 +33,8 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 **Modules and the servers they run.** Modules run as your user, with your permissions. An MCP server that CortexKit runs for you can do the same, unless you give it limited access. On macOS and Linux, a limited server can change only the folders you choose, and it can't read your keys or CortexKit's data; it can still read most of your other files. On Windows a server with limited access doesn't start. Install only modules and MCP servers you would be willing to run directly. See [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp).
 
 **Programs replaced on disk.** Someone who can write to your files can replace an installed program.
+
+**A flood of connections from another account.** Another account on the same computer can't get past the key, but it can open many connections to `127.0.0.1`. That can slow down programs of yours that connect this way, and make some of them try again. It can't take the places reserved for your account's local connection.
 
 **Administrators.** CortexKit doesn't defend against an administrator or `root` on your computer.
 

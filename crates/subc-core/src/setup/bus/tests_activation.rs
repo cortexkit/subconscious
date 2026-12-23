@@ -6,7 +6,9 @@ use serde_json::json;
 use crate::setup::{install_journal::Journal, runtime::CommandResult};
 
 use super::{
-    tests_preflight::{bus_nats_dir, read_observed_file, FIXED_ROOT, USE_FIXED_ROOT},
+    tests_preflight::{
+        bus_nats_dir, client_url, listeners, read_observed_file, FIXED_ROOT, USE_FIXED_ROOT,
+    },
     *,
 };
 
@@ -187,13 +189,16 @@ impl CommandRunner for Runner<'_> {
                 "install-apply" => {
                     if tools.root.as_ref() != Some(root) {
                         fs::write(nats.join("operator.jwt"), "public operator JWT").unwrap();
-                        fs::write(nats.join("server.conf"), "server configuration").unwrap();
+                        fs::write(nats.join("server.conf"), listeners(args)).unwrap();
                         tools.root = Some(root.clone());
                     }
                     if tools.re_render {
-                        fs::write(nats.join("server.conf"), "changed configuration").unwrap();
+                        let conf = format!("{}changed configuration", listeners(args));
+                        fs::write(nats.join("server.conf"), conf).unwrap();
                     }
-                    json!({"status":"applied","env":Files::env(&nats)}).to_string()
+                    let mut env = Files::env(&nats);
+                    env["CKBUS_NATS_URL"] = json!(client_url(args));
+                    json!({"status":"applied","env":env}).to_string()
                 }
                 other => panic!("unexpected bus command {other}"),
             }
@@ -243,6 +248,7 @@ struct Daemon {
     skip: Option<&'static str>,
     stuck: Option<Stuck>,
     status_error: Option<&'static str>,
+    busy: Vec<u16>,
 }
 
 impl Daemon {
@@ -289,9 +295,13 @@ impl Control<'_> {
 }
 
 impl BusControl for Control<'_> {
-    fn port_is_free(&mut self, _: u16) -> bool {
+    fn account(&self) -> u32 {
+        subc_os::FIRST_ACCOUNT
+    }
+
+    fn port_is_free(&mut self, port: u16) -> bool {
         self.observe();
-        true
+        !self.daemon.busy.contains(&port)
     }
 
     fn status(&mut self, id: &str) -> Result<Option<BusStatus>, String> {
@@ -806,8 +816,49 @@ fn hand_made_entries_do_not_activate() {
     assert_eq!(fs::read(&fixture.files.config).unwrap(), config);
 }
 
+/// `configure` is what setup and every upgrade run.
+#[test]
+fn a_bus_beside_another_accounts_keeps_its_own_ports_in_later_runs() {
+    let mut fixture = Fixture::new();
+    fixture.daemon.busy = vec![14222, 18222];
+    assert!(fixture.run_configured());
+    let installed = |fixture: &Fixture| {
+        let conf = fs::read_to_string(fixture.files.nats.join("server.conf")).unwrap();
+        let url = fixture.files.config()["modules"][BUS]["env"]["CKBUS_NATS_URL"].clone();
+        (conf, url)
+    };
+    let first = installed(&fixture);
+    assert_eq!(
+        first.0,
+        "listen: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n"
+    );
+    assert_eq!(first.1, "nats://127.0.0.1:14232");
+
+    // The other account's server is down now; this one's stays where its clients look.
+    fixture.daemon.busy.clear();
+    fixture.clear_calls();
+    assert!(!fixture.run_configured(), "a second run changes nothing");
+    assert_eq!(installed(&fixture), first);
+
+    // Somebody took a port before the server started.
+    fixture.tools.re_render = true;
+    fixture.daemon.stuck = Some(Stuck::Down);
+    let error = fixture.run().unwrap_err();
+    assert!(
+        error.starts_with(
+            "nats-server did not come up after the message-bus step (it needs ports 14232 and 18232); check"
+        ),
+        "{error}"
+    );
+}
+
 fn timeout_message(id: &str) -> String {
-    format!("{id} did not come up after the message-bus step; check ck module status {id}, then rerun ck setup")
+    let ports = if id == NATS {
+        " (it needs ports 14222 and 18222)"
+    } else {
+        ""
+    };
+    format!("{id} did not come up after the message-bus step{ports}; check ck module status {id}, then rerun ck setup")
 }
 
 #[test]

@@ -605,6 +605,11 @@ public struct BoardLaneWait: Codable, Equatable {
     public var on: String
     public var ref: String?
     public var refState: String?
+    /// How the reference ended, as the producer spells it: `removed` for an item
+    /// that was taken off its board without being done, `settled`, `delivered` or
+    /// `cancelled` for delegated work. Absent while it is open, and from older
+    /// producers.
+    public var refEnd: String?
     public var refTerminalAtMs: Int64?
     /// The board owner's most recent idle transition, repeated on each wait and
     /// absent when the owner has no turn anchor yet. A held board ages its
@@ -624,11 +629,12 @@ public struct BoardLaneWait: Codable, Equatable {
         on: String, ref: String? = nil, refState: String? = nil, refTerminalAtMs: Int64? = nil,
         lastIdleTransitionMs: Int64? = nil, rotten: Bool? = nil, sinceMs: Int64,
         agentId: String? = nil, displayName: String? = nil, sender: String? = nil,
-        excerpt: String? = nil, root: BoardLaneWaitRoot? = nil
+        excerpt: String? = nil, root: BoardLaneWaitRoot? = nil, refEnd: String? = nil
     ) {
         self.on = on
         self.ref = ref
         self.refState = refState
+        self.refEnd = refEnd
         self.refTerminalAtMs = refTerminalAtMs
         self.lastIdleTransitionMs = lastIdleTransitionMs
         self.rotten = rotten
@@ -645,6 +651,7 @@ public struct BoardLaneWait: Codable, Equatable {
         on = try c.either("on")
         ref = try c.eitherIfPresent("ref")
         refState = try c.eitherIfPresent("refState")
+        refEnd = try c.eitherIfPresent("refEnd")
         refTerminalAtMs = try c.eitherIfPresent("refTerminalAtMs")
         lastIdleTransitionMs = try c.eitherIfPresent("lastIdleTransitionMs")
         rotten = try c.eitherIfPresent("rotten")
@@ -661,6 +668,7 @@ public struct BoardLaneWait: Codable, Equatable {
         try c.encode(on, forKey: .named("on"))
         try c.encodeIfPresent(ref, forKey: .named("ref"))
         try c.encodeIfPresent(refState, forKey: .named("refState"))
+        try c.encodeIfPresent(refEnd, forKey: .named("refEnd"))
         try c.encodeIfPresent(refTerminalAtMs, forKey: .named("refTerminalAtMs"))
         try c.encodeIfPresent(lastIdleTransitionMs, forKey: .named("lastIdleTransitionMs"))
         try c.encodeIfPresent(rotten, forKey: .named("rotten"))

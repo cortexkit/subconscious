@@ -31,11 +31,24 @@ struct File {
     module: Option<String>,
 }
 
+/// What an update does to the databases of a module, from the formats that the
+/// installation and the release list name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DataChange {
+    /// The new version uses every database as the old one left it.
+    Same,
+    /// A backup has a copy of everything that changes.
+    InBackup,
+    /// Not everything is known, or it has no copy.
+    Unknown,
+}
+
 pub struct UpgradeBackupPlan {
     root: PathBuf,
     files: BTreeMap<PathBuf, File>,
     stores: Vec<(String, store_snapshot::StorePlan)>,
     native_stores: BTreeMap<String, NativeStores>,
+    data_changes: BTreeMap<String, DataChange>,
     capture_error: Option<String>,
     names: BTreeSet<String>,
     pub bytes: u64,
@@ -49,6 +62,8 @@ pub struct BackupExecution<T> {
     pub result: T,
     pub recorded: bool,
     pub finished_ms: Option<u64>,
+    /// The id under which `ck upgrade --undo` finds this update.
+    pub update_id: Option<String>,
 }
 
 impl UpgradeBackupPlan {
@@ -57,17 +72,33 @@ impl UpgradeBackupPlan {
     }
 
     pub fn fits(&self) -> bool {
+        fits(self.free_bytes(), self.needed_bytes())
+    }
+
+    /// The free space on the disk that takes the backup, if the system says it.
+    pub fn free_bytes(&self) -> Option<u64> {
         #[cfg(feature = "test-support")]
         if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_FREE_BYTES") {
-            return fits(
-                value.to_str().and_then(|text| text.parse().ok()),
-                self.needed_bytes(),
-            );
+            return value.to_str().and_then(|text| text.parse().ok());
         }
-        fits(
-            subc_os::host::disk_space(&self.root).map(|space| space.free_bytes),
-            self.needed_bytes(),
-        )
+        subc_os::host::disk_space(&self.root).map(|space| space.free_bytes)
+    }
+
+    /// What the update does to the databases of each module that it replaces.
+    /// Without a backup there is no copy of anything.
+    pub(super) fn data_changes(&self, backup: bool) -> BTreeMap<String, DataChange> {
+        let mut changes = self.data_changes.clone();
+        for change in changes.values_mut() {
+            if *change == DataChange::InBackup && !backup {
+                *change = DataChange::Unknown;
+            }
+        }
+        changes
+    }
+
+    /// Why the files or databases to back up couldn't be read.
+    pub(super) fn capture_error(&self) -> Option<&str> {
+        self.capture_error.as_deref()
     }
 
     /// Everything the upgrade adds to the disk and keeps there.
@@ -99,6 +130,23 @@ impl UpgradeBackupPlan {
         }
     }
 
+    /// The same check for a review, which finds out as well whether the next run
+    /// first has to complete the record of an update that stopped between two
+    /// parts.
+    pub(super) fn check_open_updates(&self, connection: Option<&Path>) -> Result<bool, String> {
+        let updates = match self.windows(connection) {
+            Ok(windows) => windows.open_upgrade_updates()?,
+            Err(_) if !self.root.exists() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let (halfway, others): (Vec<_>, Vec<_>) = updates
+            .into_iter()
+            .filter(|update| !upgrade_recording::stopped_without_backup(update))
+            .partition(upgrade_recording::stopped_halfway);
+        upgrade_recording::require_idle(&others)?;
+        Ok(!halfway.is_empty())
+    }
+
     pub fn apply<T>(
         &self,
         connection: Option<&Path>,
@@ -110,6 +158,7 @@ impl UpgradeBackupPlan {
                 result: apply(),
                 recorded: false,
                 finished_ms: None,
+                update_id: None,
             });
         }
         let set = self.windows(connection)?.lock_updates()?;
@@ -154,6 +203,7 @@ impl UpgradeBackupPlan {
             }
         }
         let (result, recording) = upgrade_recording::record_during(stage.publish()?, apply);
+        let update_id = recording.id().to_owned();
         let pending =
             super::install_journal::Journal::exists(&self.root.join("installer-manifest.json"))?;
         let finished_ms = if pending {
@@ -165,6 +215,7 @@ impl UpgradeBackupPlan {
             result,
             recorded: backup && (pending || finished_ms.is_some()),
             finished_ms,
+            update_id: finished_ms.map(|_| update_id),
         })
     }
 
@@ -211,6 +262,19 @@ pub(super) fn recover(
     set.finish(recording, now_ms()).map(Some)
 }
 
+/// Complete the record of an update that stopped between two parts. The caller
+/// holds the install lock and has dealt with every install journal.
+pub(super) fn finish_stopped_halfway(root: &Path) -> Result<bool, String> {
+    let journal = super::install_journal::Journal::exists(&root.join("installer-manifest.json"))?;
+    if journal || !root.join("windows").exists() {
+        return Ok(false);
+    }
+    Windows::at(root, None)
+        .map_err(|error| error.message)?
+        .lock_updates()?
+        .finish_stopped_halfway(now_ms())
+}
+
 pub(super) fn now_ms() -> u64 {
     #[cfg(feature = "test-support")]
     if let Some(ms) = std::env::var("CK_TEST_UPGRADE_NOW_MS")
@@ -249,6 +313,7 @@ pub(super) fn plan_backup_at(
         files: BTreeMap::new(),
         stores: Vec::new(),
         native_stores: BTreeMap::new(),
+        data_changes: BTreeMap::new(),
         bytes: 0,
         kept_app_bytes: 0,
         names: BTreeSet::new(),
@@ -474,16 +539,26 @@ impl UpgradeBackupPlan {
             NativeStores {
                 folder: folder.clone(),
                 formats: installed.clone(),
-                named_formats,
+                named_formats: named_formats.clone(),
             },
         );
-        let Some(declared) = index
-            .data_formats_for(found.target.component)
-            .transpose()?
-            .and_then(|formats| formats.stores)
-        else {
+        self.data_changes.insert(module.into(), DataChange::Unknown);
+        let Some(formats) = index.data_formats_for(found.target.component).transpose()? else {
             return Ok(());
         };
+        let Some(declared) = formats.stores else {
+            return Ok(());
+        };
+        if formats.named == named_formats
+            && installed.keys().all(|store| declared.contains_key(store))
+        {
+            let change = if installed == declared {
+                DataChange::Same
+            } else {
+                DataChange::InBackup
+            };
+            self.data_changes.insert(module.into(), change);
+        }
         let plan = store_snapshot::plan(&folder, &installed, &declared)?;
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));

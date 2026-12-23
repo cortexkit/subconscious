@@ -1,0 +1,1 @@
+{"backup":false,"backup_bytes":0,"error":{"code":"recovery_needed","plan_digest":null,"sentence":"Setup was cut off before it was finished. Open setup and try again to finish it."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

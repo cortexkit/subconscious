@@ -150,14 +150,18 @@ changes), and each boot signs one new sys user and box users as they are issued.
 ## 4. What setup writes, and where
 
 For a setup-managed bus, `<nats dir>` is `<data home>/cortexkit/nats`.
-Setup uses the default ports below and refuses a fresh install if either is
-already in use.
+The first account on a computer has the default ports below, and every other account has a
+pair of its own; `listen` and `http` in `<nats dir>/server.conf` say which. Setup looks for
+a free pair in a list that ends with 15212 and 19212 (14222 and 18222, 14232 and 18232, and
+so on). The second account starts at the second pair, the third at the third, so two
+accounts don't meet even when only one is signed in. Every later run keeps the pair that is
+in `server.conf`.
 
 - `<nats dir>/operator.jwt`: the root-signed operator JWT.
 - `<nats dir>/system_account`: the system account's public ID, reused across
   restarts and root replacements.
-- `<nats dir>/server.conf`: `listen: "127.0.0.1:<port>"` (client `--port`, default 14222);
-  `http: "127.0.0.1:<monitor_port>"` (`--monitor-port`, default 18222);
+- `<nats dir>/server.conf`: `listen: "127.0.0.1:<port>"` (client `--port`; without it, the port the file already has, or else 14222);
+  `http: "127.0.0.1:<monitor_port>"` (`--monitor-port`, likewise, or else 18222);
   `max_control_line: 65536`; `jetstream { store_dir: "<nats dir>/js" }`;
   `operator: "<nats dir>/operator.jwt"`; `system_account: "<SYS id>"`;
   `resolver { type: full, dir: "<nats dir>/jwt", allow_delete: false }`;
@@ -290,5 +294,5 @@ The `6.x` labels below identify individual installation rules referenced by the 
 
 ## 8. Installation default
 
-`install-apply` defaults the local listener to port 14222. That avoids a developer's own
+On a first install, `install-apply` defaults the local listener to port 14222. That avoids a developer's own
 nats-server on the stock 4222 and stays below every common ephemeral port range.

@@ -139,7 +139,11 @@ async fn installed_flow_identity_is_gated_in_real_daemon_binds_and_describe() {
         json!({ "scope_authority_owners": [SDK_SCOPE_OWNER] }),
     )
     .await;
-    assert_eq!(run.results[0]["ok"]["results"][0]["outcome"], "created");
+    assert_eq!(
+        run.results[0]["ok"]["results"][0]["outcome"], "created",
+        "{}",
+        run.results[0]
+    );
     assert_eq!(
         run.results[1]["ok"]["scope"]["attributes"],
         json!({"flow_id": "flow:7"})

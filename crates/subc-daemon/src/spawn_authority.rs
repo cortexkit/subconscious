@@ -273,7 +273,7 @@ struct AuthorityState {
     stage: MarkStage,
     status: MarkStatus,
     development_daemon: bool,
-    /// The spawn reported ready (a healthy probe) at least once.
+    /// The spawn reported ready (a probe answered `ok` or `degraded`) at least once.
     ready: bool,
     /// The last generation this spawn acknowledged while it was, or became,
     /// its module's active generation.

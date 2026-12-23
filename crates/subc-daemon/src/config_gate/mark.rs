@@ -21,7 +21,7 @@
 //! - it runs the active generation: a module the active generation delivers
 //!   configuration to acknowledged that generation, and any other module was
 //!   admitted under the active program record;
-//! - it reported ready.
+//! - it reported ready: it answered a health probe with `ok` or `degraded`.
 //!
 //! A spawn admitted on an unstamped store instead needs verified spawn-time
 //! origin, its own non-hosting HELLO, and readiness. It needs no configuration

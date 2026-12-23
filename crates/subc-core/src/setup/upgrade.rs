@@ -2240,7 +2240,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         else {
             return Ok((
                 false,
-                format!("{module_id}: no missing registration_channel in a matching entry"),
+                format!("{module_id}: no declaration is missing in a matching entry"),
             ));
         };
         let independent = self.inventory.transaction().is_none();
@@ -2251,7 +2251,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if independent {
             self.close_upgrade_journal(true)?;
         }
-        let detail = format!("Added modules.{module_id}.registration_channel: true");
+        let detail = format!(
+            "Only the program that CortexKit starts can register as {module_id} now (modules.{module_id} in subc.jsonc)"
+        );
         self.lines.completed(detail.clone());
         Ok((true, detail))
     }
@@ -3145,16 +3147,25 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn upgrade_adds_registration_channel_only_when_missing_and_journals_the_edit() {
-        for existing in [None, Some(false), Some(true)] {
+    fn upgrade_adds_only_missing_declarations_and_journals_the_edit() {
+        for (channel, reserved) in [
+            (None, None),
+            (None, Some(true)),
+            (Some(false), None),
+            (Some(true), None),
+            (Some(false), Some(false)),
+            (Some(true), Some(true)),
+        ] {
             let root = fixture_dir("upgrade-registration-channel");
             let target = upgrade_target("ck-broca");
             let destination = root.join(target.binary);
             version_binary(&destination, "0.1.0");
             let mut backend = managed_backend(&root, target, &destination);
             let mut entry = serde_json::json!({"program": destination});
-            if let Some(existing) = existing {
-                entry["registration_channel"] = Value::Bool(existing);
+            for (name, existing) in [("registration_channel", channel), ("reserved", reserved)] {
+                if let Some(existing) = existing {
+                    entry[name] = Value::Bool(existing);
+                }
             }
             let before =
                 format!("// keep operator comments\n{{\"modules\": {{\"broca\": {entry}}}}}\n");
@@ -3171,19 +3182,19 @@ pub(super) mod tests {
             backend.replace_destination(target).unwrap();
             backend.warm_execute(target).unwrap();
             let (changed, _) = backend.add_registration_channel(target).unwrap();
-            assert_eq!(changed, existing.is_none());
+            let complete = channel.is_some() && reserved.is_some();
+            assert_eq!(changed, !complete);
 
             let after = fs::read_to_string(&backend.config_path).unwrap();
-            if existing.is_some() {
+            if complete {
                 assert_eq!(after, before);
             } else {
                 assert!(after.starts_with("// keep operator comments\n"));
                 let document: Value =
                     serde_json::from_str(&subc_jsonc::jsonc_to_json(&after).unwrap()).unwrap();
-                assert_eq!(
-                    document["modules"]["broca"]["registration_channel"],
-                    Value::Bool(true)
-                );
+                let broca = &document["modules"]["broca"];
+                assert_eq!(broca["registration_channel"], channel.unwrap_or(true));
+                assert_eq!(broca["reserved"], reserved.unwrap_or(true));
             }
             backend.close_upgrade_journal(false).unwrap();
             assert_eq!(fs::read_to_string(&backend.config_path).unwrap(), before);

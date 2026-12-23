@@ -8,6 +8,8 @@
 - When all places of one kind are taken and a newer connection waits, the oldest connection that has had its place for at least 500 ms without finishing the handshake is closed to make room. Before, it kept the place for up to two seconds. While nobody waits, a slow client still has the full two seconds. The log names it with the reason `slot_given_to_newer_connection`, at most once a second. `ConnectionError` reports it as `UnauthenticatedCapacity`.
 - Built with subc-cgroup 0.1.12.
 - Two people with their own accounts on one computer can both use CortexKit. When port 8757 is in use and neither `SUBC_PORT` nor `port` in the settings names one, the service takes a free port, and its log says which. A port that you named is never replaced.
+- A module that reports "degraded" is recognised as CortexKit's own, too, and gets the permissions that come with that. Before, it had to be healthy once. The Credential Vault, for example, stayed unrecognised for as long as one of your sign-ins had expired, and a module that was degraded because it lacked those permissions could never get them.
+- When "Verify it's you" goes to your phone and other devices, the log names the question's id, so it can be found in the log of Connected Devices as well.
 
 ## 0.69.1
 

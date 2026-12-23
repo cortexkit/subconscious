@@ -84,7 +84,7 @@ impl CommandRunner for Fake {
 #[test]
 fn fresh_module_grant_steps_use_only_the_declared_tuples() {
     let mut runner = Fake {
-        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 24]),
+        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 25]),
         ..Default::default()
     };
     let mut auth = vault::Auth {
@@ -117,13 +117,13 @@ fn fresh_module_grant_steps_use_only_the_declared_tuples() {
         ("reserved:broca", "category", "llm-provider", "read"),
         ("reserved:broca", "category", "llm-gateway", "read"),
         ("reserved:broca", "category", "llm-gateway", "list"),
+        ("reserved:broca", "category", "llm-runner", "read"),
         (
             "reserved:cerebellum",
             "category",
             "browser-session",
             "deposit",
         ),
-        ("reserved:plexus", "category", "github-app-native", "read"),
         ("reserved:plexus", "category", "web-search", "read"),
         ("reserved:callosum", "exact", "kem:bus-seal:1", "read"),
         (
@@ -156,6 +156,12 @@ fn fresh_module_grant_steps_use_only_the_declared_tuples() {
             "reserved:thalamus-harness",
             "category",
             "llm-gateway",
+            "read",
+        ),
+        (
+            "reserved:thalamus-harness",
+            "category",
+            "llm-runner",
             "read",
         ),
         ("reserved:colliculus", "category", "media-provider", "read"),

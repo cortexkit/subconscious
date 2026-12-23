@@ -261,7 +261,12 @@ fn read_component_config(path: &Path) -> Result<(String, Value), ConfigConflict>
     Ok((before, document))
 }
 
-/// Plan only the declaration for a matching managed program's existing entry.
+/// The two declarations that every module of an installed release has: the daemon hands
+/// it a private channel to register over, and accepts only the process that it started
+/// under this id.
+const DECLARATIONS: [&str; 2] = ["registration_channel", "reserved"];
+
+/// Plan only the missing declarations for a matching managed program's existing entry.
 pub(super) fn plan_registration_channel(
     path: &Path,
     module_id: &str,
@@ -273,10 +278,14 @@ pub(super) fn plan_registration_channel(
     if !missing_registration_channel(&document, module_id, program) {
         return Ok(None);
     }
-    let key = format!("modules.{module_id}.registration_channel");
     let mut after = before.clone();
-    insert_textual_value(&mut after, &key, Value::Bool(true), false)
-        .map_err(|key| format!("could not add {key} to {}", path.display()))?;
+    for name in DECLARATIONS {
+        if document["modules"][module_id].get(name).is_none() {
+            let key = format!("modules.{module_id}.{name}");
+            insert_textual_value(&mut after, &key, Value::Bool(true), false)
+                .map_err(|key| format!("could not add {key} to {}", path.display()))?;
+        }
+    }
     Ok(Some(ConfigChange {
         path: path.to_owned(),
         before,
@@ -317,7 +326,7 @@ fn needs_channel_declaration(entry: &Map<String, Value>) -> bool {
     entry
         .get("protocol")
         .is_none_or(|protocol| protocol.as_str() == Some("subc"))
-        && !entry.contains_key("registration_channel")
+        && DECLARATIONS.iter().any(|name| !entry.contains_key(*name))
 }
 
 pub(super) struct ConfigStatus {
@@ -470,7 +479,9 @@ fn pending_values_against(
                 let mut managed = actual.clone();
                 // Keep any existing declaration and respect an explicit
                 // protocol choice, including opting out of subc entirely.
-                managed.remove("registration_channel");
+                for name in DECLARATIONS {
+                    managed.remove(name);
+                }
                 if matches!(
                     managed.get("protocol").and_then(Value::as_str),
                     Some("subc" | "none")
@@ -482,15 +493,29 @@ fn pending_values_against(
                 if component == Component::Claustrum && claustrum_key_path.is_none() {
                     managed.remove("env");
                 }
-                let declaration = desired
-                    .as_object_mut()
-                    .and_then(|entry| entry.remove("registration_channel"));
+                // An entry from before setup wrote this variable works without it.
+                if component == Component::Engram
+                    && !managed.contains_key("env")
+                    && desired.get("env") == Some(&engram_memory_env())
+                {
+                    managed.insert("env".to_string(), engram_memory_env());
+                }
+                let declared = desired.as_object_mut().map_or(Vec::new(), |entry| {
+                    DECLARATIONS
+                        .iter()
+                        .filter_map(|name| Some((*name, entry.remove(*name)?)))
+                        .collect()
+                });
                 if Value::Object(managed) != desired {
                     return Err(ConfigConflict { key });
                 }
-                if let Some(declaration) = declaration.filter(|_| needs_channel_declaration(actual))
-                {
-                    pending.push((format!("{key}.registration_channel"), declaration));
+                if needs_channel_declaration(actual) {
+                    pending.extend(
+                        declared
+                            .into_iter()
+                            .filter(|(name, _)| !actual.contains_key(*name))
+                            .map(|(name, value)| (format!("{key}.{name}"), value)),
+                    );
                 }
             }
             Some(_) => return Err(ConfigConflict { key }),
@@ -714,6 +739,13 @@ fn inserted_values(before: &Value, after: &Value) -> Vec<(String, Value)> {
     result
 }
 
+/// macOS's allocator keeps most of the memory that a large backup used, about 900 MB. This
+/// variable makes it give the memory back, and only counts when it is set before the program
+/// starts.
+fn engram_memory_env() -> Value {
+    serde_json::json!({"MallocSpaceEfficient": "1"})
+}
+
 fn desired_values_with_key(
     component: Component,
     binary_home: &Path,
@@ -772,6 +804,7 @@ fn desired_values_with_key(
                     "program": binary_home
                         .join(platform_binary(daemon_binary(component)))
                         .to_string_lossy(),
+                    "reserved": true,
                     "registration_channel": true,
                 }),
             );
@@ -809,6 +842,9 @@ fn desired_values_with_key(
             }
             if component == Component::Thalamus {
                 entry.insert("carry_containment".to_string(), Value::Bool(true));
+            }
+            if component == Component::Engram && cfg!(target_os = "macos") {
+                entry.insert("env".to_string(), engram_memory_env());
             }
             if component == Component::Prefrontal {
                 entry.insert(
@@ -1815,7 +1851,11 @@ mod tests {
                 Component::Engram,
                 "engram",
                 "ck-engram",
-                serde_json::json!({}),
+                if cfg!(target_os = "macos") {
+                    serde_json::json!({"env": {"MallocSpaceEfficient": "1"}})
+                } else {
+                    serde_json::json!({})
+                },
             ),
         ] {
             let mut expected = serde_json::json!({
@@ -1832,5 +1872,27 @@ mod tests {
                 BTreeMap::from([(format!("modules.{id}"), expected)])
             );
         }
+    }
+
+    #[test]
+    fn a_backup_entry_without_the_memory_line_is_kept_and_one_with_another_env_conflicts() {
+        let bin = Path::new("/data/cortexkit/bin");
+        let mut entry = serde_json::json!({
+            "program": bin.join(platform_binary("ck-engram")),
+            "reserved": true,
+            "registration_channel": true,
+        });
+        let pending = |entry: &Value| {
+            pending_values_against(
+                &serde_json::json!({"version": 1, "modules": {"engram": entry}}),
+                Component::Engram,
+                bin,
+                None,
+            )
+            .map_err(|conflict| conflict.key)
+        };
+        assert_eq!(pending(&entry), Ok(Vec::new()));
+        entry["env"] = serde_json::json!({"OTHER": "1"});
+        assert_eq!(pending(&entry), Err("modules.engram".to_string()));
     }
 }

@@ -419,7 +419,9 @@ The command surface is:
   of Service Connections. Setup places `ck-plexus` and `ck-plexus-admin` and writes
   a reserved `modules.plexus` entry with a registration channel but no arguments,
   environment, or module settings file. It authorizes `reserved:plexus` to read
-  vault entries in the `github-app-native` and `web-search` categories. Setup
+  vault entries in the `web-search` category. The private keys of bots
+  (`github-app-native`) stay closed to it; `ck auth github-app create` gives it the narrow
+  permission to use one. Setup
   places the verified catalog as one directory at `<data home>/cortexkit/plexus/catalog/`
   when the release supplies a catalog that matches the programs. Upgrade uses
   the same journaled replacement and places the catalog before restarting an

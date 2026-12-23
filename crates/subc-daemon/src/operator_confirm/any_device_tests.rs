@@ -211,6 +211,15 @@ async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
     relay.assert_cancel(first.header.corr).await;
     assert_confirmed(&receive(&mut asker.rx).await);
     assert_eq!(event(&mut events).await, Event::Returned);
+    let sent: Vec<_> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, fields)| fields["message"] == "operator_confirm_sent_to_devices")
+        .map(|(_, fields)| (fields["module_id"].clone(), fields["request_id"].clone()))
+        .collect();
+    let id = body(&first)["request_id"].as_str().unwrap().to_owned();
+    assert_eq!(sent, [(ASKING_MODULE.to_owned(), id)]);
     let mut next = f.module("other-module", 44, "other-nonce").await;
     assert!(f.request(&next, 7, SUMMARY).await.is_empty());
     assert!(matches!(event(&mut events).await, Event::Shown(_)));

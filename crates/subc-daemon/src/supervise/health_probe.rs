@@ -1128,7 +1128,11 @@ pub(super) async fn handle_health_report(
                 runtime.forwarding.as_deref(),
                 probed,
                 spawn,
-                report.status == HealthStatus::Ok,
+                // The mark says whose program this is, not how well it does. A
+                // module may be degraded because of the very access that comes
+                // with the mark, or for as long as one of a person's sign-ins
+                // has expired.
+                report.status != HealthStatus::Failing,
             )
             .await;
     }

@@ -1250,7 +1250,7 @@ impl fmt::Display for UpgradeOperation {
             Self::ConfigureMessageHub { .. } => formatter.write_str(super::message_plane::HUB_STEP),
             Self::AddRegistrationChannel { target } => write!(
                 formatter,
-                "add modules.{}.registration_channel: true",
+                "let only the program that CortexKit starts register as {}",
                 target.module_id().unwrap_or(target.label())
             ),
             Self::RepairDesktop { .. } => {

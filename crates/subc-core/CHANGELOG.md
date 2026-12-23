@@ -17,6 +17,10 @@
 - When the message bus server doesn't come up during setup, the message names the ports it needs.
 - Linux without a desktop: the end of `ck setup` says that CortexKit stops when you log out, and how to keep it running (`loginctl enable-linger`). Before, it marked the CortexKit service as limited, also on computers with a desktop.
 - When "Verify it's you" isn't confirmed, `ck` no longer says that you declined: it may have been a wrong password.
+- `ck setup` writes `"reserved": true` for every module, so no other program can register under a module's name while the module is stopped. `ck upgrade` adds the line to installations from before.
+- `ck setup` no longer gives Service Connections the private keys of your GitHub bots. `ck auth github-app create` gives it the narrow permission to use one.
+- Chat files that Model Runner locked can be opened by every runner of CortexKit from the start, so a chat can move between them.
+- macOS: Backup and Restore gives memory back after a large backup. It kept about 900 MB.
 
 ## 0.25.19
 

@@ -9,9 +9,9 @@ const INTENT: &str = "broca-key-intent";
 const FIELD: &str = "deployment_key_id";
 pub(super) const PREFIX: &str = "opaque:broca-deployment:";
 pub(super) const PRINCIPAL: &str = "reserved:broca";
-/// A module that may open encrypted chats, too, declares a read of this category and
-/// then also reaches a key that a rotation adds.
-const DEPLOYMENT_CATEGORY: &str = "broca-deployment";
+/// Every runner of ours reads this category (`vault::component_grants`), so it can also open
+/// encrypted chats that another runner wrote, with a key that a rotation adds as well.
+const DEPLOYMENT_CATEGORY: &str = super::vault::RUNNER_KEYS;
 
 #[cfg(test)]
 #[path = "broca_tests.rs"]

@@ -27,6 +27,9 @@ public enum FedWebSocketError: Error, Sendable, Equatable {
     case connectionFailed
     /// The HTTP upgrade returned 403; URLSession does not expose its JSON body.
     case upgradeForbidden
+    /// The HTTP upgrade returned 426: the service speaks no version that this
+    /// library offers. Connecting again can't help before the app is updated.
+    case upgradeRequired
     /// The upgrade failed with a transport-level cause. `urlErrorCode` is the
     /// `URLError.Code` raw value when the failure came from URLSession, so a
     /// caller can distinguish refused from reset from blackholed instead of
@@ -110,12 +113,13 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         do {
             try await observer.awaitOpen()
         } catch {
-            let forbidden = (task.response as? HTTPURLResponse)?.statusCode == 403
+            let status = (task.response as? HTTPURLResponse)?.statusCode
             await stream.close()
             if (error as? FedWebSocketError) == .close(.accountDeleted) {
                 throw error
             }
-            if forbidden { throw FedWebSocketError.upgradeForbidden }
+            if status == 403 { throw FedWebSocketError.upgradeForbidden }
+            if status == 426 { throw FedWebSocketError.upgradeRequired }
             // Report the transport's own cause: the URLError code is the difference
             // between "refused", "reset", and "accepted nothing and never answered".
             if let urlError = error as? URLError {

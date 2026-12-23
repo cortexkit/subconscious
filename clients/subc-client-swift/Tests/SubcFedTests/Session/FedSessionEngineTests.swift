@@ -138,6 +138,37 @@ final class FedSessionEngineTests: XCTestCase {
         }
     }
 
+    /// Without a common version, the versions in the computer's hello tell which
+    /// side has to be updated. A computer that refuses our hello says only that.
+    func testNoCommonVersionSaysWhichSideIsOlder() throws {
+        func hello(_ versions: [UInt64]) throws -> FedFrame {
+            var fields = FedHelloCodec.buildLocalHello(
+                policy: try FedHelloPolicy(), incarnation: peerIncarnation, ledgerEpoch: peerLedgerEpoch, connectionAttemptID: nil
+            ).header.dictionary
+            fields["versions"] = .array(versions.map { .integer($0) })
+            return FedFrame(type: "hello", fields: fields)
+        }
+        let refusal = FedFrame(type: "bye", fields: ["code": .string("fed_version_unsupported")])
+        for (frame, older) in [(try hello([2, 3]), FedOlderSide.us), (try hello([0]), .them), (refusal, .unknown)] {
+            var gate = FedHelloGate()
+            XCTAssertThrowsError(try gate.acceptRemote(
+                frame: frame, localPolicy: try FedHelloPolicy(), localIncarnation: peerIncarnation,
+                localLedgerEpoch: peerLedgerEpoch, connectionAttemptID: nil, hasUnresolvedEffects: false
+            )) { error in
+                let failure = error as? FedFailure
+                XCTAssertEqual(failure, .noCommonVersion(older: older))
+                XCTAssertEqual(failure?.isTerminalProfileFailure, true, "another path or attempt can't help")
+                XCTAssertEqual(try? JSONDecoder().decode(FedFailure.self, from: JSONEncoder().encode(failure)), failure)
+            }
+        }
+        // Another refusal in place of a hello stays what it was.
+        var gate = FedHelloGate()
+        XCTAssertThrowsError(try gate.acceptRemote(
+            frame: FedFrame(type: "bye", fields: ["code": .string("fed_tombstoned")]), localPolicy: try FedHelloPolicy(),
+            localIncarnation: peerIncarnation, localLedgerEpoch: peerLedgerEpoch, connectionAttemptID: nil, hasUnresolvedEffects: false
+        )) { XCTAssertEqual($0 as? FedFailure, .protocolViolation(byeCode: "fed_bad_frame")) }
+    }
+
     func testRemoteCatalogFilteringDropsInvalidAndDuplicateRules() throws {
         let good = try FedCatalogCodec.parseRemote(
             frame: remoteCatalogFrame(modulesJSON: """

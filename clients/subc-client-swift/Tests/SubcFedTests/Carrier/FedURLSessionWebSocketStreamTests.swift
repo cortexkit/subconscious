@@ -150,6 +150,21 @@ final class FedURLSessionWebSocketStreamTests: XCTestCase {
             XCTAssertEqual(error as? FedWebSocketError, .upgradeForbidden)
         }
     }
+
+    func testNativeUpgradeReportsHTTP426AsUpgradeRequired() async throws {
+        let reply = try JSONDecoder().decode(AccountDeletionRecording.Sample.Reply.self, from: Data(#"""
+        {"status": 426, "headers": {"content-type": "application/json"}, "body": "{\"error\":\"upgrade_required\"}"}
+        """#.utf8))
+        let server = try await ManualWebSocketEchoServer.start(rejectUpgradeWith: reply)
+        defer { server.stop() }
+        do {
+            _ = try await FedURLSessionWebSocketStream.connect(
+                url: URL(string: "ws://127.0.0.1:\(server.port)/v1/control")!, bearerToken: "test-device-token", upgradeTimeout: 5)
+            XCTFail("The server did not upgrade")
+        } catch {
+            XCTAssertEqual(error as? FedWebSocketError, .upgradeRequired)
+        }
+    }
 }
 
 // MARK: - Minimal RFC 6455 WebSocket echo server

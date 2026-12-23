@@ -45,6 +45,7 @@ final class FedFailureDescriptionTests: XCTestCase {
             .noiseAuthenticationFailed,
             .framingViolation,
             .protocolViolation(byeCode: "bad_frame"),
+            .noCommonVersion(older: .us), .noCommonVersion(older: .them), .noCommonVersion(older: .unknown),
             .catalogTargetUnavailable,
             .fedBodyTooLarge,
             .fedEffectsUnsupported,

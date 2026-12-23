@@ -288,7 +288,7 @@ private func webSocketFailureReason(_ error: FedWebSocketError) -> CandidateFail
         }
     case .unsupportedMessage:
         return .transport(.webSocket)
-    case .connectionFailed, .upgradeForbidden:
+    case .connectionFailed, .upgradeForbidden, .upgradeRequired:
         return .transport(.webSocket)
     case .upgradeFailed(let urlErrorCode, _):
         guard let urlErrorCode else { return .transport(.webSocket) }

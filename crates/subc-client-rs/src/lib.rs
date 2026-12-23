@@ -38,6 +38,8 @@ pub use consumer::{
 pub use operator_review::*;
 pub use presence_review::PresenceReviewRequest;
 pub mod policy_cache;
+#[cfg(target_os = "linux")]
+mod process_name;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in;
 pub mod terminal_confirm;
@@ -3298,6 +3300,8 @@ async fn prepare_connection<H: ModuleHandler>(
     handler: H,
     mut options: ServeOptions,
 ) -> Result<Option<(ModuleHandle, ModuleServeFuture)>, SubcModuleError> {
+    #[cfg(target_os = "linux")]
+    process_name::restore();
     if options.live_upgrade {
         options.connection_file = Some(connection_file.to_owned());
     }

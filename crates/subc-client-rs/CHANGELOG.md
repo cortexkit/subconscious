@@ -4,6 +4,7 @@
 
 - Linux: new `terminal_confirm`. A command calls `terminal_confirm::enable()` before a request that "Verify it's you" may guard. On a computer without a screen, or over SSH, the question for the account's password then appears in that command's own terminal. It does nothing on other systems and without a terminal. Its documentation says what a command has to respect.
 - `ServerDescription::operator_prompt` says whether "Verify it's you" can be asked on the daemon's computer, before a command shows a code or starts something that needs it.
+- Linux: a module that the CortexKit service started shows its own name in `ps` and `top` again, not a number.
 
 ## 0.52.19
 

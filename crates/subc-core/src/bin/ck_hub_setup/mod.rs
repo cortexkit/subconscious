@@ -31,6 +31,7 @@ const DEVICES_UNAVAILABLE: &str = "Message-bus hub: skipped — Connected Device
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY_ENABLE: &str = "identity_log.enable";
+const REGISTRY_STATUS: &str = "identity_log.status";
 const REGISTRY_MODULE: &str = "entorhinal";
 const HUB_REMEDY: (&str, &str) = (
     "Run `ck callosum hub set self` later.",
@@ -46,6 +47,10 @@ const REGISTRY_REMEDY: (&str, &str) = (
     "Run `ck projects log enable` later.",
     "Try turning on the shared registry again later.",
 );
+
+/// Said instead of asking: the person starts the command when they are at the computer, and
+/// expects its question then.
+const REGISTRY_NEEDS_PERSON: &str = "The shared list of Fonsos and projects isn't on yet. Run `ck projects log enable`; it asks you once to verify it's you.";
 
 const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
 const HUB_READY_WINDOW: Duration = Duration::from_secs(120);
@@ -355,6 +360,64 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     })
 }
 
+/// Turns the shared list on without ever asking the person, as nobody may be there during an
+/// update. `None` once it is on, or the step to report.
+///
+/// Agents and Projects would ask when this computer already has projects or Fonsos, because
+/// they become the start of the shared list. With `only_if_empty` it refuses instead.
+async fn enable_registry_unasked(
+    calls: &mut impl ModuleCalls,
+    json: bool,
+) -> Result<Result<(), NotDone>, HubStep> {
+    let params = json!({"only_if_empty": true});
+    match retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, params).await {
+        Ok(reply) => Ok(registry_enabled(&reply)),
+        Err(CallFailure::Refused(refusal)) if retry_delay(REGISTRY_ENABLE, &refusal).is_none() => {
+            // `enable_needs_confirmation`, or a version of Agents and Projects from before
+            // `only_if_empty`. Calling that one without it could raise the question.
+            Err(skip(REGISTRY_NEEDS_PERSON, json))
+        }
+        Err(error) => Ok(Err(registry_failure(error))),
+    }
+}
+
+fn registry_enabled(reply: &Value) -> Result<(), NotDone> {
+    if reply.get("result").unwrap_or(reply)["state"] == "enabled" {
+        return Ok(());
+    }
+    Err(NotDone {
+        step: Step::Registry,
+        reason: "Fonsos and Projects did not report the shared registry as enabled".into(),
+        remedy: REGISTRY_REMEDY,
+    })
+}
+
+/// A computer that is its own hub but whose shared list never came on, because the hub or the
+/// vault wasn't ready when setup tried. `None` if there is nothing to do or the state can't be
+/// read: a person can't turn the list off, so only `disabled` and `enabling` mean "never on".
+async fn finish_registry(
+    calls: &mut impl ModuleCalls,
+    json: bool,
+    starting: impl FnOnce(),
+) -> Option<HubStep> {
+    let status = calls
+        .call(REGISTRY_MODULE, REGISTRY_STATUS, json!({}))
+        .await
+        .ok()?;
+    let state = &status.get("result").unwrap_or(&status)["state"];
+    if state != "disabled" && state != "enabling" {
+        return None;
+    }
+    starting();
+    if let Err(error) = wait_for_hub(calls).await {
+        return Some(report(Err(error), json, true));
+    }
+    Some(match enable_registry_unasked(calls, json).await {
+        Ok(result) => report(result, json, true),
+        Err(step) => step,
+    })
+}
+
 async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
     presentation::working(Component::Core, "setting up the message hub");
     if hub != Hub::ThisComputer {
@@ -375,14 +438,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
     let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
         .await
         .map_err(registry_failure)?;
-    if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
-        return Err(NotDone {
-            step: Step::Registry,
-            reason: "Fonsos and Projects did not report the shared registry as enabled".into(),
-            remedy: REGISTRY_REMEDY,
-        });
-    }
-    Ok(())
+    registry_enabled(&reply)
 }
 
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
@@ -412,8 +468,10 @@ async fn automatic_hub(
         Ok(hub) => hub,
         Err(error) => return Some(report(Err(error), json, true)),
     };
-    if hub != Hub::Missing {
-        return None;
+    match hub {
+        Hub::Missing => {}
+        Hub::ThisComputer => return finish_registry(calls, json, starting).await,
+        _ => return None,
     }
     let health = match calls.hub_health().await {
         Ok(health) => health,
@@ -580,6 +638,7 @@ mod tests {
         health_states: VecDeque<&'static str>,
         registry_failures: VecDeque<&'static str>,
         registry_delay: Duration,
+        registry_state: Option<&'static str>,
     }
 
     impl Default for FakeModules {
@@ -593,6 +652,7 @@ mod tests {
                 health_states: VecDeque::new(),
                 registry_failures: VecDeque::new(),
                 registry_delay: Duration::ZERO,
+                registry_state: None,
             }
         }
     }
@@ -628,10 +688,12 @@ mod tests {
             self.requests.push(format!("{module}/{method}"));
             assert_eq!(
                 params,
-                if method == HUB_SET {
-                    json!({"self":true,"only_if_lone":true})
-                } else {
-                    json!({})
+                match method {
+                    HUB_SET => json!({"self":true,"only_if_lone":true}),
+                    // Only the step that found the list off may promise not to ask.
+                    REGISTRY_ENABLE if self.registry_state.is_some() =>
+                        json!({"only_if_empty":true}),
+                    _ => json!({}),
                 }
             );
             Ok(match method {
@@ -655,6 +717,12 @@ mod tests {
                         )));
                     }
                     json!({"state":"enabled"})
+                }
+                "identity_log.status" => {
+                    let Some(state) = self.registry_state else {
+                        return Err(CallFailure::Unavailable);
+                    };
+                    json!({"state":state,"lastAppliedPosition":0})
                 }
                 _ => panic!("unexpected method {method}"),
             })
@@ -893,14 +961,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_hub_leaves_any_selected_hub_alone() {
-        for hub in [json!({"source":"self"}), json!({"source":"peer"})] {
+    async fn automatic_hub_leaves_a_hub_on_another_computer_alone() {
+        let mut calls = FakeModules {
+            hub: json!({"source":"peer"}),
+            registry_state: Some("disabled"),
+            ..FakeModules::default()
+        };
+        assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
+        assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
+    }
+
+    #[tokio::test]
+    async fn an_own_hub_whose_list_is_on_or_unreadable_is_left_alone() {
+        for registry_state in [
+            None,
+            Some("enabled"),
+            Some("stalled"),
+            Some("hub_switch_waiting"),
+        ] {
             let mut calls = FakeModules {
-                hub,
+                hub: json!({"source":"self"}),
+                registry_state,
                 ..FakeModules::default()
             };
-            assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
-            assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
+            let starting = || panic!("nothing starts");
+            assert!(automatic_hub(&mut calls, false, starting).await.is_none());
+            assert_eq!(
+                calls.requests,
+                [
+                    "callosum/callosum.devices_read",
+                    "entorhinal/identity_log.status"
+                ]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_own_hub_whose_list_never_came_on_gets_it_without_a_question() {
+        for state in ["disabled", "enabling"] {
+            let mut calls = FakeModules {
+                hub: json!({"source":"self"}),
+                registry_state: Some(state),
+                health_states: VecDeque::from(["ready_unlinked", "ready"]),
+                registry_failures: VecDeque::from(["epoch_key_unavailable"]),
+                ..FakeModules::default()
+            };
+            let mut started = false;
+            let step = automatic_hub(&mut calls, false, || started = true).await;
+            assert!(matches!(step, Some(HubStep::Completed { .. })), "{step:?}");
+            assert!(started);
+            assert_eq!(
+                calls.requests,
+                [
+                    "callosum/callosum.devices_read",
+                    "entorhinal/identity_log.status",
+                    "ckbus/health",
+                    "ckbus/health",
+                    "entorhinal/identity_log.enable",
+                    "entorhinal/identity_log.enable"
+                ]
+            );
+        }
+    }
+
+    /// The person starts the command, and its question, when they are there. The second code
+    /// is from an Agents and Projects that doesn't know `only_if_empty` yet.
+    #[tokio::test]
+    async fn a_list_that_needs_the_person_is_named_and_not_asked_for() {
+        for code in ["enable_needs_confirmation", "invalid_params"] {
+            let mut calls = FakeModules {
+                hub: json!({"source":"self"}),
+                registry_state: Some("disabled"),
+                registry_failures: VecDeque::from([code]),
+                ..FakeModules::default()
+            };
+            let Some(HubStep::Skipped { message }) = automatic_hub(&mut calls, false, || {}).await
+            else {
+                panic!("{code}");
+            };
+            assert!(message.contains("`ck projects log enable`"), "{message}");
+            let enables = calls
+                .requests
+                .iter()
+                .filter(|r| r.ends_with(REGISTRY_ENABLE));
+            assert_eq!(enables.count(), 1);
         }
     }
 

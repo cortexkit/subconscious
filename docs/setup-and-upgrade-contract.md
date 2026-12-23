@@ -661,6 +661,12 @@ create a hub; it prints the enrollment and pairing commands instead.
 
 After the install lock is released, applying `ck upgrade` uses the same
 automatic first-hub rule. It skips the step if a required module is missing.
+If this computer is its own hub but the shared registry never came on, because
+the hub or the vault wasn't ready when setup tried, both `ck upgrade` and an
+unattended `ck setup` turn it on now. They never ask the person for it. When
+Agents and Projects would have to ask, because this computer already has
+projects or Fonsos, the registry stays off and the output names
+`ck projects log enable`. A registry whose state can't be read is left alone.
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 

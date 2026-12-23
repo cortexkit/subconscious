@@ -21,6 +21,7 @@
 - `ck setup` no longer gives Service Connections the private keys of your GitHub bots. `ck auth github-app create` gives it the narrow permission to use one.
 - Chat files that Model Runner locked can be opened by every runner of CortexKit from the start, so a chat can move between them.
 - macOS: Backup and Restore gives memory back after a large backup. It kept about 900 MB.
+- `ck upgrade`, and `ck setup` without a terminal, turn the shared list of Fonsos and projects on when setup couldn't do it at first. They never ask you for it. If it needs your "Verify it's you", they name the command: `ck projects log enable`.
 
 ## 0.25.19
 

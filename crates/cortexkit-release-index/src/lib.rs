@@ -16,7 +16,7 @@ pub mod linux;
 
 /// A new verifying key ships in readers before the index producer switches keys.
 pub const RELEASE_INDEX_PUBKEY: [u8; 32] =
-    hex!("abee088dcc7cc2a0ddcf979ae75b58437fb50c8a0f931306b6f9db055d676897");
+    hex!("2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12");
 
 /// Key generation expected when verifying `index.json.sig`.
 pub const RELEASE_INDEX_KEY_GENERATION: u32 = 1;

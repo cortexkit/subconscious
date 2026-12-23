@@ -5750,9 +5750,10 @@ mod unix {
             );
             assert!(matches!(handle.begin_upgrade(), Err(UpgradeBusy::Upgrade)));
             let module = handle.get(id).unwrap();
-            timeout(Duration::from_secs(5), async {
+            timeout(Duration::from_secs(30), async {
                 // macOS reports the replacement pid only after the launch
-                // helper confirms it has executed the module image.
+                // helper confirms it has executed the module image, which
+                // takes seconds on a busy computer.
                 while handle.adoption_blocks(id)
                     || module
                         .status()

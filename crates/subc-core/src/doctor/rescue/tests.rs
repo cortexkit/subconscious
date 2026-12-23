@@ -570,6 +570,38 @@ fn pin_and_real_pi_fixtures_agree() {
 }
 
 #[test]
+fn a_claude_plan_is_only_used_after_its_warning_and_a_typed_yes() {
+    let ask = |typed: &str| {
+        let mut shown = Vec::new();
+        let login = Login::ask(&mut typed.as_bytes(), &mut shown).unwrap();
+        (login, String::from_utf8(shown).unwrap())
+    };
+    let warning = "Anthropic doesn't allow using a Claude plan in other companies' apps";
+    for (typed, expected) in [
+        ("1\nyes\n", "Some(Claude)"),
+        ("1\n\n", "Some(AnthropicKey)"),
+        ("1\ny\n", "Some(AnthropicKey)"),
+        ("1\n", "Some(AnthropicKey)"),
+    ] {
+        let (login, shown) = ask(typed);
+        assert_eq!(format!("{login:?}"), expected, "{typed:?}");
+        assert!(shown.contains(warning), "{shown}");
+        assert!(shown.contains("https://code.claude.com/docs/en/legal-and-compliance"));
+    }
+    for (typed, expected) in [
+        ("2\n", "Some(AnthropicKey)"),
+        ("3\n", "Some(ChatGpt)"),
+        ("\n", "None"),
+        ("6\n", "None"),
+        ("", "None"),
+    ] {
+        let (login, shown) = ask(typed);
+        assert_eq!(format!("{login:?}"), expected, "{typed:?}");
+        assert!(!shown.contains(warning), "{shown}");
+    }
+}
+
+#[test]
 fn fresh_install_and_launch_have_exact_arguments_and_clean_environment() {
     for platform in [
         Platform {

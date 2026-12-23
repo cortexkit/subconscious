@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{Duration, SystemTime},
@@ -197,20 +197,7 @@ impl Host for System {
     }
 
     fn login(&self) -> Result<Option<Login>, String> {
-        let mut terminal = io::stderr().lock();
-        write!(
-            terminal,
-            "Sign in to Pi for this rescue profile:\n{}\nChoose 1–5, or press Enter to cancel: ",
-            Login::menu()
-        )
-        .and_then(|()| terminal.flush())
-        .map_err(|error| format!("could not show Pi login choices: {error}"))?;
-        drop(terminal);
-        let mut answer = String::new();
-        io::stdin()
-            .read_line(&mut answer)
-            .map_err(|error| format!("could not read Pi login choice: {error}"))?;
-        Ok(answer.trim().parse().ok().and_then(Login::choose))
+        Login::ask(&mut io::stdin().lock(), &mut io::stderr())
     }
 
     fn node_dist(&self) -> String {

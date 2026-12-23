@@ -36,6 +36,9 @@ pub(super) fn settings_view_problems(
     rows: Vec<subc_control::config::ConfigModule>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
+    // The project folders are the same for every module, so a scan that wasn't
+    // complete is one fact about this computer and gets one finding.
+    let mut unscanned = std::collections::BTreeSet::new();
     for row in rows {
         let module = &row.module_id;
         let name = Component::module_name(None, module);
@@ -85,17 +88,23 @@ pub(super) fn settings_view_problems(
                 .for_module(module),
             );
         }
-        if row.problems.project_scan_incomplete || row.problems.more_view_problems.is_some() {
+        if row.problems.project_scan_incomplete {
+            unscanned.insert(module.clone());
+        }
+        if let Some(more) = row.problems.more_view_problems {
             findings.push(Finding::new(
                 "module.config_view_problems_partial", Layer::Module, Severity::Warning,
-                if row.problems.project_scan_incomplete {
-                    format!("{name}: some project settings could not be checked; check Settings again when the project folders are available.")
-                } else {
-                    format!("{name}: not all settings problems fit in the report; fix the listed problems and check again.")
-                },
-                json!({"project_scan_incomplete": row.problems.project_scan_incomplete, "more_view_problems": row.problems.more_view_problems}),
+                format!("{name}: not all settings problems fit in the report; fix the listed problems and check again."),
+                json!({"more_view_problems": more}),
             ).for_module(module));
         }
+    }
+    if !unscanned.is_empty() {
+        findings.push(Finding::new(
+            "module.config_project_scan_incomplete", Layer::Module, Severity::Warning,
+            "Some project settings could not be checked; check Settings again when the project folders are available.",
+            json!({"modules": unscanned}),
+        ));
     }
     findings
 }

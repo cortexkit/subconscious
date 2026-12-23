@@ -31,7 +31,7 @@ fn declare_complete_config(registry: &Registry, modules: &[ConfiguredModule]) {
     registry.catalog_configured(
         modules
             .iter()
-            .map(|module| (module.module_id.clone(), module.protocol)),
+            .map(|module| (module.module_id.clone(), module.protocol, module.enabled)),
     );
 }
 

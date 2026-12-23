@@ -2,6 +2,8 @@
 
 ## 0.25.20
 
+- After an update from the public version 0.24.99, `ck doctor` no longer warns for good that CortexKit's own modules aren't the installed version. That version kept no signed release list, so the service couldn't recognise them. The check for updates that the service runs by itself now keeps the first list if there is none. `ck upgrade --check` still changes nothing.
+- `ck doctor` says once that some project settings could not be checked, no longer once for each module. In `--json` it is one finding, `module.config_project_scan_incomplete`, with the ids of the modules.
 - Alfonso can start an update of CortexKit now, with `ck upgrade --stream`. The update runs on its own: it goes on when Alfonso closes, when the service restarts and when `ck` itself is replaced.
 - Only one update runs at a time, wherever it was started. `ck upgrade --last` says how the newest one went, and `ck upgrade --follow <run id>` shows one from its first line, also while it runs.
 - `ck --json upgrade --dry-run` has everything a review needs in `plan`: old and new versions, what restarts, the download size, whether a backup fits, and whether you will be asked "Verify it's you" twice.

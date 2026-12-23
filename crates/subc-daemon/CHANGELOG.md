@@ -2,6 +2,8 @@
 
 ## 0.69.2
 
+- A module that started before this computer had any signed release list is recognised as CortexKit's own as soon as the first list appears, without a restart. Its running program is proven at its start, as for every other module.
+- Without a module that knows projects, the settings of all modules count as completely checked. Before, `ck doctor` reported for every module that some project settings could not be checked.
 - Linux: the service gives memory back that it needed only at its start. On an empty computer it held 352 MB, of which 143 MB were free.
 - `updates.status` and `updates.watch` show the newest update run in `apply`: whether it runs, how it ended and why.
 - Connections over TCP and connections over the local endpoint (the Unix socket, or the named pipe on Windows) no longer share the 256 places for connections that haven't proven the connection key yet. Each kind has 256 of its own.

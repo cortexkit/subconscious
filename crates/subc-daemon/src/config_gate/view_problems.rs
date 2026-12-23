@@ -85,7 +85,7 @@ impl RuntimeOwner {
             return problems;
         }
         let Some(membership) = &body.registry_membership else {
-            problems.project_scan_incomplete = true;
+            problems.project_scan_incomplete = self.capturer.projects.provider_configured();
             return problems;
         };
         let project_entries: BTreeMap<_, _> = body

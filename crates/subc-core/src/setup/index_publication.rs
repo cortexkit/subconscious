@@ -9,7 +9,7 @@ use cortexkit_release_index::kept::{self, ReadError, SettledError};
 
 use super::{
     install_journal::{bootstrap::FileRecovery, sync_parent, Action, Journal, Step},
-    install_lock::InstallHold,
+    install_lock::{InstallHold, Refusal},
     inventory::Inventory,
     release_index::SignedIndex,
 };
@@ -77,6 +77,53 @@ pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<
         };
     }
     inventory.commit_transaction(&mut FileRecovery)
+}
+
+/// Keep `index` for an install that has no kept list at all. An old `ck`, such
+/// as the public 0.24.99, keeps none, and it runs the whole update to a newer
+/// version. Afterwards the service can't recognise CortexKit's own programs.
+///
+/// This never waits, and changes nothing if there is a list already, even a
+/// damaged one, or if nothing is installed. Returns whether the list was kept.
+///
+/// There is no earlier pointer to restore, so this needs no install journal: a
+/// command that is cut off here leaves either no list or a complete one, and
+/// never an install that has to be recovered.
+pub(super) fn keep_first(manifest: &Path, index: &SignedIndex) -> Result<bool, String> {
+    let root = root(manifest);
+    let wanted = || -> Result<bool, String> {
+        if !manifest.is_file()
+            || super::upgrade::unresumed_activation_refusal(manifest)?.is_some()
+            || current(&root)?.is_some()
+        {
+            return Ok(false);
+        }
+        let platform = super::PlatformObservation::current().to_string();
+        Ok(Inventory::load_snapshot(manifest, &platform)?.has_rows())
+    };
+    if !wanted()? {
+        return Ok(false);
+    }
+    let _hold = match InstallHold::take_now(manifest, "ck upgrade --check --report") {
+        Ok(hold) => hold,
+        Err(Refusal::Held { message, .. }) => {
+            tracing::debug!(%message, "the release list isn't kept now");
+            return Ok(false);
+        }
+        Err(refusal) => return Err(refusal.into()),
+    };
+    // Another command may have finished between the first look and the lock.
+    if !wanted()? {
+        return Ok(false);
+    }
+    let staged = kept::stage_generation(&root, &index.bytes, &index.signature)
+        .map_err(|error| format!("could not stage the signed release index: {error}"))?;
+    if let Err(error) = replace(&root, None, Some(&staged)) {
+        // The next check tries again, so a failure must not add up on the disk.
+        let _ = fs::remove_dir_all(root.join(&staged));
+        return Err(error);
+    }
+    Ok(true)
 }
 
 fn require_lock(manifest: &Path) -> Result<(), String> {

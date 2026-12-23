@@ -568,6 +568,9 @@ uses the following fields (`?` here denotes an optional key):
 | `module.unhealthy`, `module.degraded` | `state:string`, `health:string`, `last_probe_ms:number`, `detail:string\|null`, `consecutive_failures:number\|null`, `last_action:JSON`, `tail:Tail` |
 | `module.not_serving` | `state:string`, `last_exit:ExitRecord\|null`, `tail:Tail` |
 | `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
+| `module.config_view_problem` | the entry of `view_problems` in the [declaration receipt](module-surface.md#2-start-up) |
+| `module.config_view_problems_partial` | `more_view_problems:number` (how many problems of this module don't fit in the report) |
+| `module.config_project_scan_incomplete` | `modules:[string]` (ids of the modules whose project settings could not all be checked). One finding for the computer, with the owner `ck` |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 
 `Manager` is `running`, `loaded`, `not_loaded` or `unknown`. `Marker` is
@@ -1392,6 +1395,9 @@ whether the check succeeded or was unavailable. `--report` requires both
 `--json` and `--check`; using it without either is a usage error. Without
 `--report`, the JSON check still prints `ck.upgrade/v1`. The report check
 reads the index at most once and does not download archives or apply updates.
+The one thing it may change is the
+[first kept release list](setup-and-upgrade-contract.md#update-checks-that-the-service-runs)
+of an installation that has none.
 
 ```text
 {schema:"ck.upgrade.check/v1", checked_at_ms:number,

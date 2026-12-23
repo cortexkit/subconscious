@@ -79,7 +79,7 @@ async fn upgrade_catalog(
 
 pub(super) fn help() -> String {
     format!(
-        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints a read-only update report."
+        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints the update report that the service reads."
     )
 }
 

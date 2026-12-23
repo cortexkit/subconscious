@@ -267,6 +267,10 @@ do not stage or swap it. See [layout and retention](data-model.md#kept-release-i
 Recovery from a process crash can restore the previous pointer; Windows
 does not guarantee pointer consistency after power loss.
 
+An old `ck`, such as the public 0.24.99, keeps no list, and it runs the whole
+update to a newer version. The service's own check for updates therefore keeps the first list; see
+[update checks](#update-checks-that-the-service-runs).
+
 Setup and upgrade do not stamp the configuration store. On an unstamped
 install, the first-party mark means the running image of a ready, supervised
 spawn was verified as a release admitted by the kept index, or as a verified
@@ -798,7 +802,26 @@ block the bare command.
 `ck upgrade --check` is the explicit update-check surface. It may wait at most
 10 seconds per target. On expiry it fails with a typed failure naming that
 target. It prints the current target plan and availability without replacing
-binaries or restarting a runtime.
+binaries or restarting a runtime. It changes nothing in the installation.
+
+### Update checks that the service runs
+
+Every ten minutes the service runs `ck --json upgrade --check --report`. This
+check reads as well, with one exception: it keeps the signed list that it has
+just verified if all of these hold:
+
+- The installer's manifest exists and has rows. The check never creates an
+  installation folder.
+- There is no kept list at all, so `current` is absent. An existing list is
+  never replaced, renewed or pruned, not even a damaged one. That is left to
+  setup and upgrade.
+- Nobody else is installing. The check doesn't wait for the install lock, and
+  the next one tries again. The same holds while an installation that was cut
+  off still has to be recovered.
+
+If the list can't be kept, the report doesn't change and the debug log says why.
+The pointer is placed in one step, without the install journal: a check that is
+cut off leaves no list or a complete one, and nothing to recover.
 
 ## Update runs
 

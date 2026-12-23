@@ -171,14 +171,28 @@ impl Kit {
     /// that module's process stays running after the daemon lets it go until
     /// [`Kit::release_exit`].
     pub fn boot(name: &str, modules: &[(&str, Value)]) -> Kit {
-        Self::boot_selected(name, modules, false)
+        Self::boot_selected(name, modules, false, &[])
     }
 
     pub fn boot_with_config_gate(name: &str, modules: &[(&str, Value)]) -> Kit {
-        Self::boot_selected(name, modules, true)
+        Self::boot_selected(name, modules, true, &[])
     }
 
-    fn boot_selected(name: &str, modules: &[(&str, Value)], config_gate: bool) -> Kit {
+    /// [`Self::boot_with_config_gate`] with more environment for the daemon.
+    pub fn boot_with_config_gate_and_env(
+        name: &str,
+        modules: &[(&str, Value)],
+        env: &[(&str, &str)],
+    ) -> Kit {
+        Self::boot_selected(name, modules, true, env)
+    }
+
+    fn boot_selected(
+        name: &str,
+        modules: &[(&str, Value)],
+        config_gate: bool,
+        env: &[(&str, &str)],
+    ) -> Kit {
         let root = ScratchDir::new(name);
         let data_home = ShortRoot::create_short_socket_root();
         let daemon = root.join("daemon");
@@ -215,6 +229,15 @@ impl Kit {
                 .arg("--config-store-root")
                 .arg(daemon.join("store"));
         }
+        // `cargo test` sets these. The daemon passes its environment to the
+        // modules, and it never recognises a program that starts with one.
+        for name in [
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+        ] {
+            daemon_command.env_remove(name);
+        }
         let child = daemon_command
             .env("HOME", daemon.join("home"))
             .env("USERPROFILE", daemon.join("home"))
@@ -226,6 +249,7 @@ impl Kit {
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env_remove("CK_LOG")
+            .envs(env.iter().copied())
             .env(
                 "SUBC_CONNECTION_FILE",
                 daemon

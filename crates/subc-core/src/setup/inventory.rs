@@ -438,6 +438,10 @@ impl Inventory {
         self.changed
     }
 
+    pub(super) fn has_rows(&self) -> bool {
+        self.mutations().next().is_some()
+    }
+
     pub(super) fn manifest(&self) -> &Path {
         &self.path
     }

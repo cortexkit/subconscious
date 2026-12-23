@@ -557,3 +557,190 @@ async fn report_reaches_the_catalog_and_roster_without_warning_on_a_stale_connec
     );
     daemon.assert_complete().await;
 }
+
+fn kept_lists(fixture: &UpgradeFixture) -> PathBuf {
+    fixture_data(fixture).join("release-index")
+}
+
+/// An install as `ck` 0.24.99 leaves it: a manifest with rows, no kept list,
+/// and a folder that only its owner can open.
+fn install_without_list(name: &str) -> UpgradeFixture {
+    let fixture = UpgradeFixture::new(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(fixture_data(&fixture), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(!kept_lists(&fixture).exists());
+    fixture
+}
+
+/// Only the check that the service runs keeps a list, and only the first one.
+/// `ck upgrade --check` is what a person types.
+#[test]
+fn only_the_report_keeps_a_list_and_only_the_first() {
+    use cortexkit_release_index::kept;
+
+    let fixture = install_without_list("upgrade-report-first-list");
+    let manifest = fixture_data(&fixture).join("installer-manifest.json");
+    let receipts = fs::read(&manifest).unwrap();
+    let current = serve_signed_index(current_upgrade_index);
+    for args in [
+        &["upgrade", "--check"][..],
+        &["--json", "upgrade", "--check"],
+    ] {
+        let output = fixture.command(&current, args).output().unwrap();
+        assert_exit(&output, 0);
+        assert!(!kept_lists(&fixture).exists(), "{args:?}");
+    }
+
+    let index = serve_signed_index(dated_index);
+    let report = run_report(&mut report_command(&fixture, &index));
+    assert_eq!(report.index.state, UpgradeCheckIndexState::Ok);
+    let root = kept_lists(&fixture);
+    let generation = kept::current_generation(&root).unwrap();
+    let folder = root.join(&generation);
+    assert_eq!(fs::read(folder.join("index.json")).unwrap(), index.body);
+    assert_eq!(
+        fs::read_to_string(folder.join("index.json.sig")).unwrap(),
+        index.signature
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), receipts);
+
+    // A newer list doesn't replace it. Only an upgrade does that.
+    let newer = serve_signed_index(|base| {
+        let (mut value, assets) = dated_index(base);
+        value["generated_at_ms"] = json!(NOW);
+        (value, assets)
+    });
+    let report = run_report(&mut report_command(&fixture, &newer));
+    assert_eq!(report.index.signed_at_ms, Some(NOW));
+    assert_eq!(kept::current_generation(&root).unwrap(), generation);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+}
+
+/// What the report can't keep doesn't change the report.
+#[test]
+fn a_list_that_cannot_be_kept_does_not_fail_the_report() {
+    let fixture = install_without_list("upgrade-report-list-fails");
+    let index = serve_signed_index(dated_index);
+    fs::write(kept_lists(&fixture), "in the way").unwrap();
+    let blocked = run_report(&mut report_command(&fixture, &index));
+    assert_eq!(blocked.index.state, UpgradeCheckIndexState::Ok);
+    assert_eq!(fs::read(kept_lists(&fixture)).unwrap(), b"in the way");
+    fs::remove_file(kept_lists(&fixture)).unwrap();
+
+    // Somebody else installs at this moment.
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(fixture_data(&fixture).join("installer.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let busy = run_report(&mut report_command(&fixture, &index));
+    assert_eq!(busy, blocked);
+    assert!(!kept_lists(&fixture).exists());
+    lock.unlock().unwrap();
+    assert_eq!(run_report(&mut report_command(&fixture, &index)), blocked);
+    assert!(kept_lists(&fixture).exists());
+}
+
+/// CortexKit 0.24.99 kept no release list, and its own `ck` runs the update to
+/// this version. The modules that the new service then starts are recognised as
+/// soon as its check for updates has kept the first list.
+#[cfg(unix)]
+#[test]
+fn modules_started_before_the_first_list_are_recognized_after_the_services_check() {
+    // The fixture serves the module's own bytes as the released program.
+    let module = Path::new(env!("CARGO_BIN_EXE_channel-module-rs"));
+    let state = unique_temp_dir("ck-first-list");
+    let index = serve_signed_index(|base| {
+        let (mut value, assets) = dated_index(base);
+        for (component, binary) in [("aft", "ck-aft"), ("claustrum", "ck-claustrum")] {
+            value["components"][component]["assets"][host_target()][binary]["executable_sha256"] =
+                json!(sha256_hex(&fs::read(module).unwrap()));
+        }
+        (value, assets)
+    });
+    let modules = [("aft", "ck-aft"), ("claustrum", "ck-claustrum")].map(|(id, binary)| {
+        let folder = state.path().join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(binary);
+        common::copy_executable(module, &program);
+        let entry = json!({
+            "program": program,
+            "enabled": true,
+            "registration_channel": true,
+            "health": {"cadence_ms": 100},
+            "env": {
+                "CHANNEL_MODULE_ROOT": folder,
+                "CHANNEL_MODULE_UPGRADE_FIXTURE": "own-code",
+            },
+        });
+        (id, entry)
+    });
+    let daemon = common::kit::Kit::boot_with_config_gate_and_env(
+        "ck-first-list",
+        &modules,
+        &[("CK_TEST_RELEASE_INDEX_PUBKEY", &index.public_key)],
+    );
+    // The installed files of the service's own computer, as the old `ck` left
+    // them: a manifest with rows, and no kept list.
+    let mut installed = install_without_list("ck-first-list-install");
+    installed.connection_file = daemon.connection();
+    let data = daemon.data_home().join("cortexkit");
+    fs::copy(
+        fixture_data(&installed).join("installer-manifest.json"),
+        data.join("installer-manifest.json"),
+    )
+    .unwrap();
+    assert!(!data.join("release-index").exists());
+
+    let catalog = || -> Value {
+        let output = daemon.ck(&["--json", "catalog"]);
+        serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+    };
+    let marks = |catalog: &Value| -> Vec<(Value, Value)> {
+        let rows = catalog.as_array().cloned().unwrap_or_default();
+        ["aft", "claustrum"]
+            .into_iter()
+            .filter_map(|id| rows.iter().find(|row| row["module_id"] == id))
+            .filter(|row| row["state"] == "running" && row["ready"] == true)
+            .map(|row| (row["first_party"].clone(), row["spawn"].clone()))
+            .collect()
+    };
+    let wait = |expected: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let catalog = catalog();
+            let marks = marks(&catalog);
+            if marks.len() == 2 && marks.iter().all(|(mark, _)| *mark == json!(expected)) {
+                return marks;
+            }
+            assert!(std::time::Instant::now() < deadline, "{catalog:#}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let before = wait(false);
+
+    let mut check = report_command(&installed, &index);
+    check
+        .env("XDG_DATA_HOME", daemon.data_home())
+        .env("LOCALAPPDATA", daemon.data_home());
+    let report = run_report(&mut check);
+    assert_eq!(report.index.state, UpgradeCheckIndexState::Ok, "{report:?}");
+    let kept = data.join("release-index");
+    let generation = cortexkit_release_index::kept::current_generation(&kept).unwrap();
+    assert_eq!(
+        fs::read(kept.join(generation).join("index.json")).unwrap(),
+        index.body
+    );
+
+    let after = wait(true);
+    let spawns = |marks: &[(Value, Value)]| -> Vec<Value> {
+        marks.iter().map(|(_, spawn)| spawn.clone()).collect()
+    };
+    assert_eq!(spawns(&before), spawns(&after), "nothing was restarted");
+}

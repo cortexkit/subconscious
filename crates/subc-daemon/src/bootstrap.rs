@@ -1600,7 +1600,7 @@ async fn serve_bound_daemon(
         registry.catalog_configured(
             configured_modules
                 .iter()
-                .map(|module| (module.module_id.clone(), module.protocol)),
+                .map(|module| (module.module_id.clone(), module.protocol, module.enabled)),
         );
     }
     let process_liveness = Arc::new(SupervisorProcessLiveness::new());

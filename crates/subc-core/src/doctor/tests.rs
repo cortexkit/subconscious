@@ -677,8 +677,46 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
     assert_eq!(problem.summary, "sample: the saved user setting `/old_key` has a value this version refuses. Remove or rename `/old_key` in `/config/cortexkit/sample.jsonc`.");
     assert_eq!(problem.evidence["code"], "value_invalid");
     assert!(problem.stream_fix().is_none());
-    let coverage = finding(&result, "module.config_view_problems_partial");
-    assert_eq!(coverage.summary, "sample: some project settings could not be checked; check Settings again when the project folders are available.");
+    let coverage = finding(&result, "module.config_project_scan_incomplete");
+    assert_eq!(coverage.summary, "Some project settings could not be checked; check Settings again when the project folders are available.");
+}
+
+#[test]
+fn doctor_says_once_that_project_settings_could_not_be_checked() {
+    let row = |id: &str, extra: serde_json::Value| {
+        let mut row = json!({"module_id":id, "gated":true, "status":"active"});
+        for (key, value) in extra.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        serde_json::from_value(row).unwrap()
+    };
+    let findings = module_checks::settings_view_problems(vec![
+        row("claustrum", json!({"project_scan_incomplete":true})),
+        row(
+            "aft",
+            json!({"project_scan_incomplete":true, "more_view_problems":3}),
+        ),
+        row("insula", json!({})),
+    ]);
+    let shown: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.id.as_str(),
+                finding.owner.as_str(),
+                finding.summary.as_str(),
+                finding.evidence.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [
+        ("module.config_view_problems_partial", "aft",
+            "Agent Foundational Toolkit: not all settings problems fit in the report; fix the listed problems and check again.",
+            json!({"more_view_problems":3})),
+        ("module.config_project_scan_incomplete", "ck",
+            "Some project settings could not be checked; check Settings again when the project folders are available.",
+            json!({"modules":["aft","claustrum"]})),
+    ]);
 }
 
 #[test]

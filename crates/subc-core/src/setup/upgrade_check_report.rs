@@ -16,6 +16,7 @@ use subc_control::{
 
 use super::{
     components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
+    index_publication,
     inventory::Inventory,
     local_mcp,
     model::UpgradeObserved,
@@ -31,7 +32,10 @@ use super::{
     UpgradeState,
 };
 
-/// Observe the managed install and run the apply planner without executing its operations.
+/// Observe the managed install and run the apply planner without executing its
+/// operations. The service asks for this report every ten minutes. It changes
+/// one thing: an install without any kept release list gets the list that this
+/// check verified.
 pub async fn check_upgrade_report(
     executable: Result<PathBuf, String>,
     catalog: &[CatalogEntry],
@@ -112,6 +116,12 @@ pub async fn check_upgrade_report(
         Err(error) => return index_unavailable(report, error, cached.and_then(Result::err)),
     };
     report.index.signed_at_ms = index.as_ref().map(|index| index.generated_at_ms);
+    if let Some(index) = &index {
+        // The report doesn't depend on it, and the next check tries again.
+        if let Err(error) = index_publication::keep_first(inventory.manifest(), index) {
+            tracing::debug!(%error, "could not keep the first release list");
+        }
+    }
     // The review of an update that follows answers from this list.
     if !targets.is_empty() {
         source.checked_at_ms(&UpdateCache::from_environment());

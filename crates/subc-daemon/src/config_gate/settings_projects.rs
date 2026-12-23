@@ -764,6 +764,11 @@ impl RuntimeOwner {
         scan: &mut ProjectFileScan,
     ) -> Result<()> {
         let registry = &self.capturer.projects;
+        if !registry.provider_configured() {
+            // Without a module that knows projects there are none to check.
+            scan.enumerated = true;
+            return Ok(());
+        }
         let reply = registry.enumerate_live().await?;
         let pool = registry.root_io().ok_or_else(|| {
             GateError::new("config_unavailable", "registry capture worker stopped")

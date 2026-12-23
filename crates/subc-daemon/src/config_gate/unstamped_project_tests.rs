@@ -565,6 +565,108 @@ async fn unstamped_bare_get_ignores_missing_program_without_a_project_provider()
     assert_eq!(error.code, "project_registry_unavailable");
 }
 
+/// Whether the problems that Settings shows for module `a` say that the scan of
+/// the projects is incomplete, after a scan without an earlier result, as in a
+/// service that has just started. The reply to the module's own
+/// declaration has to say the same.
+async fn scan_incomplete(rig: &CaptureRig) -> bool {
+    rig.owner.reset_settings_project_poll().await;
+    let _ = rig.owner.refresh_settings_projects_inner(true, false).await;
+    let rows = rig
+        .owner
+        .observe_settings_rows(Default::default(), true, true)
+        .unwrap()
+        .unwrap();
+    let subc_control::config::ConfigControlResponse::Modules { modules, .. } = rows.response else {
+        panic!("expected modules")
+    };
+    let row = modules
+        .iter()
+        .find(|row| row.module_id == "a" && row.project_id.is_none())
+        .unwrap();
+    let declared = rig
+        .owner
+        .declared_view_problems("a".into(), rig.rig.declaration.clone())
+        .await;
+    assert_eq!(
+        row.problems.project_scan_incomplete,
+        declared.project_scan_incomplete
+    );
+    declared.project_scan_incomplete
+}
+
+/// The provider of projects is known by the operation it declares, so none of
+/// the modules here has the name of CortexKit's own.
+#[tokio::test]
+async fn project_scan_is_complete_with_none_only_when_no_enabled_module_offers_projects() {
+    use crate::{
+        config_gate::project_registry::{EntorhinalProjectRegistry, ENUMERATE_OP},
+        registry::CatalogLifecycle,
+        supervise::ModuleState,
+    };
+    use subc_control::ModuleProtocol::Subc;
+
+    for stamped in [false, true] {
+        let mut rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), stamped);
+        let registry = Arc::new(crate::Registry::default());
+        Arc::get_mut(&mut rig.owner).unwrap().capturer.projects = Arc::new(
+            EntorhinalProjectRegistry::new(registry.clone(), Arc::new(ForwardingTable::default())),
+        );
+        let configure = |modules: &[(&str, bool)]| {
+            registry.catalog_configured(
+                modules
+                    .iter()
+                    .map(|(id, enabled)| ((*id).to_owned(), Subc, *enabled)),
+            );
+        };
+        let register = |id: &str, connection, ops: &[&str]| {
+            registry
+                .catalog_install(
+                    id,
+                    Subc,
+                    CatalogLifecycle {
+                        state: ModuleState::Running,
+                        enabled: true,
+                        draining_to_replace: false,
+                    },
+                )
+                .unwrap();
+            registry
+                .register_with_control_ops(
+                    ModuleManifest::builder(id, "0.1.0").build(),
+                    PROTOCOL_VERSION,
+                    ConnectionId::new(connection),
+                    ops.iter().map(|op| (*op).to_owned()).collect(),
+                )
+                .unwrap();
+        };
+        assert!(scan_incomplete(&rig).await, "the settings aren't known yet");
+
+        configure(&[("a", true), ("b", true)]);
+        register("a", 20, &[]);
+        assert!(scan_incomplete(&rig).await, "b hasn't declared itself yet");
+        register("b", 21, &["config.review"]);
+        assert!(!scan_incomplete(&rig).await, "nobody offers projects");
+        registry
+            .deregister_connection(ConnectionId::new(21))
+            .unwrap();
+        assert!(
+            !scan_incomplete(&rig).await,
+            "b is known although it stopped"
+        );
+
+        configure(&[("a", true), ("b", true), ("places", true)]);
+        register("places", 22, &[ENUMERATE_OP]);
+        assert!(scan_incomplete(&rig).await, "a provider that can't answer");
+        registry
+            .deregister_connection(ConnectionId::new(22))
+            .unwrap();
+        assert!(scan_incomplete(&rig).await, "a provider that isn't running");
+        configure(&[("a", true), ("b", true), ("places", false)]);
+        assert!(!scan_incomplete(&rig).await, "the provider is disabled");
+    }
+}
+
 #[tokio::test]
 async fn unstamped_project_get_waits_for_delivery_poll_on_the_same_root() {
     let rig = unstamped();

@@ -2143,7 +2143,7 @@ pub(super) fn prepare_child_in_slot(
     let proof_file = stamp.zip(program_binding.as_ref()).filter(|_| {
         derivation
             .as_ref()
-            .is_some_and(|derived| derived.candidate.is_some())
+            .is_some_and(running_image::OriginDerivation::needs_image_proof)
     });
     #[cfg(target_os = "linux")]
     let descriptor_exec = proof_file.and_then(|(stamp, binding)| {
@@ -2270,8 +2270,9 @@ pub(super) fn prepare_child_in_slot(
     });
     #[cfg(windows)]
     let origin_file_identity = derivation.as_ref().and_then(|derived| {
-        derived.candidate?;
-        Some(derived.program.as_ref()?.identity)
+        derived
+            .needs_image_proof()
+            .then_some(derived.program.as_ref()?.identity)
     });
     let binding_publication = if spawn_admission
         .as_ref()
@@ -2305,6 +2306,9 @@ pub(super) fn prepare_child_in_slot(
                             derived.development,
                             derived.candidate,
                         );
+                        if derived.awaits_first_list {
+                            spawn.authority.await_first_release_list();
+                        }
                     }
                 }
                 handle.record_nonce_launch(&spawn);

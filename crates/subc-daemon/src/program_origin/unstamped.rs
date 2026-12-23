@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cortexkit_release_index::{
     current_target,
-    kept::{self, ReadError, VerifiedPair},
+    kept::{self, ReadError, SettledError, VerifiedPair},
     ReleaseIndex,
 };
 use semver::Version;
@@ -61,10 +61,49 @@ pub(crate) fn read_current_target(root: &Path) -> (u64, Result<PathBuf, ReadErro
     (next_origin_read_sequence(), kept::current_generation(root))
 }
 
-pub(crate) fn derive_release(root: &Path, program: &CapturedProgram) -> Option<ReleaseEvidence> {
-    let matcher = ReleaseMatcher::for_program(program)?;
+/// What the kept release list says about a program.
+#[derive(Debug)]
+pub(crate) enum ReleaseLookup {
+    Match(ReleaseEvidence),
+    /// There is no list at all: its pointer is absent. A damaged or unreadable
+    /// list is `NoMatch`, because somebody may have damaged it on purpose.
+    NoList,
+    NoMatch,
+}
+
+pub(crate) fn look_up_release(root: &Path, program: &CapturedProgram) -> ReleaseLookup {
+    if ReleaseMatcher::for_program(program).is_none() {
+        return ReleaseLookup::NoMatch;
+    }
     let (read_sequence, current) = read_current(root);
-    let current = current.ok()?;
+    match current {
+        Ok(current) => match_release(root, program, read_sequence, &current)
+            .map_or(ReleaseLookup::NoMatch, ReleaseLookup::Match),
+        Err(ReadError::Settled(SettledError::CurrentAbsent)) => ReleaseLookup::NoList,
+        Err(_) => ReleaseLookup::NoMatch,
+    }
+}
+
+/// The match of [`look_up_release`], for a caller to whom it doesn't matter why
+/// there is none. Outside tests, that is a daemon that takes over the running
+/// modules of the previous one, which doesn't exist on Windows.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+pub(crate) fn derive_release(root: &Path, program: &CapturedProgram) -> Option<ReleaseEvidence> {
+    match look_up_release(root, program) {
+        ReleaseLookup::Match(evidence) => Some(evidence),
+        ReleaseLookup::NoList | ReleaseLookup::NoMatch => None,
+    }
+}
+
+/// Compare `program` with the verified list `current` that was read at
+/// `read_sequence`.
+pub(crate) fn match_release(
+    root: &Path,
+    program: &CapturedProgram,
+    read_sequence: u64,
+    current: &VerifiedPair,
+) -> Option<ReleaseEvidence> {
+    let matcher = ReleaseMatcher::for_program(program)?;
     let matched = match matcher.in_index(&current.index) {
         GenerationMatch::None => {
             history_match(root, &current.generation, |index| matcher.in_index(index))?
@@ -75,7 +114,7 @@ pub(crate) fn derive_release(root: &Path, program: &CapturedProgram) -> Option<R
     current_admits(&current.index, &matched).then(|| ReleaseEvidence {
         matched,
         current_pair_sha256: kept::pair_digest(&current.bytes, current.signature.as_bytes()),
-        current_generation: current.generation,
+        current_generation: current.generation.clone(),
         read_sequence,
     })
 }

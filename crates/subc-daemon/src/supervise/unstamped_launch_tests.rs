@@ -163,8 +163,8 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
         overlap: Default::default(),
         carry_containment: false,
     };
-    // Keep a byte-identical start alive across the first publication. It had
-    // no origin proof at launch and must not inherit the new starts' mark.
+    // Keep a byte-identical start alive across the first publication. No
+    // recheck runs yet, and it must not inherit the new starts' mark.
     let mut incumbent = spawn_child_in_slot_async(&spec(0), &runtime, SpawnRole::Plain, false)
         .await
         .unwrap();
@@ -232,6 +232,17 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
         assert_eq!(ready.origin, CallerOrigin::Release);
         assert!(ready.first_party);
     }
+    let worker = tokio::spawn(owner.origin_rechecks.clone().run(Arc::downgrade(&owner)));
+    owner.origin_rechecks.poll_settings_tick();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !incumbent_record.first_party() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first recheck with a list must mark the start without one");
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
     let _ = incumbent.start_admission_kill();
     incumbent.wait().await.unwrap();
 }

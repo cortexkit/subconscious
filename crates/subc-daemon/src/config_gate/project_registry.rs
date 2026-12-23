@@ -811,6 +811,13 @@ pub trait ProjectRegistry: Send + Sync {
         scope: &'a RegistryScope,
     ) -> RegistryFuture<'a>;
 
+    /// Whether anything in the settings could answer for the project list. If
+    /// not, there are no projects here, and an enumeration can only fail.
+    #[doc(hidden)]
+    fn provider_configured(&self) -> bool {
+        true
+    }
+
     /// Fetch membership without opening roots, for independent live tuple reads.
     #[doc(hidden)]
     fn enumerate_live(&self) -> RegistryEnumerationFuture<'_> {

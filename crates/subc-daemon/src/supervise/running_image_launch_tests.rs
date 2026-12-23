@@ -495,6 +495,115 @@ async fn origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_runn
     }
 }
 
+/// Poll until the recheck worker has seen the present list pointer, then once
+/// more, so that everything it does about that pointer is done.
+async fn poll_twice(owner: &Arc<RuntimeOwner>) {
+    for _ in 0..2 {
+        let rechecks = owner.origin_rechecks.clone();
+        let owner = Arc::downgrade(owner);
+        tokio::task::spawn_blocking(move || rechecks.poll_for_test(&owner))
+            .await
+            .unwrap();
+    }
+}
+
+async fn ready_child(owner: &RuntimeOwner, child: &mut SupervisedChild) {
+    #[cfg(target_os = "macos")]
+    child.confirm_privacy_exec().await;
+    let delivery = child.config_delivery.as_ref().unwrap();
+    let authority = delivery.authority().unwrap();
+    finished_image_proof(authority).await;
+    assert!(authority
+        .freeze_declarations(Default::default(), true, Some(false))
+        .is_some());
+    owner.mark_ready(delivery).unwrap();
+    assert_eq!(authority.capture().unwrap().origin, CallerOrigin::Other);
+}
+
+/// An update by an old `ck` leaves no release list. The list appears later,
+/// while the modules run.
+#[tokio::test]
+async fn first_release_list_marks_a_running_module_only_with_its_launch_proof() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::first_release_list_marks_a_running_module_only_with_its_launch_proof"
+    )) else {
+        return;
+    };
+    let fixture = crate::config_gate::program::native_fixture_for_test();
+    let program = sandbox.join("program");
+    fs::copy(&fixture, &program).unwrap();
+    let index = sandbox.join("data/cortexkit/release-index");
+    let (_rig, owner, supervisor) = launch_rig();
+
+    let mut proven = launch(&supervisor, &image_spec(program.clone(), vec!["60".into()])).await;
+    ready_child(&owner, &mut proven).await;
+
+    // This one runs another file than the one that was hashed for it.
+    let swapped_dir = sandbox.join("swapped");
+    fs::create_dir(&swapped_dir).unwrap();
+    let swapped_program = swapped_dir.join("program");
+    fs::copy(&fixture, &swapped_program).unwrap();
+    let replacement = swapped_dir.join("replacement");
+    copy_distinct_image(&swapped_program, &replacement);
+    let target = swapped_program.clone();
+    owner.set_spawn_exec_hook_for_test(move || {
+        if replacement.exists() {
+            fs::rename(&replacement, &target).unwrap();
+        }
+    });
+    let mut spec = image_spec(swapped_program, vec!["60".into()]);
+    spec.module_id = "swapped-image".into();
+    let mut swapped = launch(&supervisor, &spec).await;
+    ready_child(&owner, &mut swapped).await;
+
+    let record = |child: &SupervisedChild| {
+        let delivery = child.config_delivery.as_ref().unwrap();
+        delivery.authority().unwrap().clone()
+    };
+    let (first, second) = (record(&proven), record(&swapped));
+    assert!(first.program_awaiting_first_list().is_some());
+    assert!(second.program_awaiting_first_list().is_none());
+
+    // Without a list, and with a damaged one, nobody is marked. A module that
+    // starts beside the damaged list doesn't wait for a better one either.
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    let hash = format!("{:x}", Sha256::digest(fs::read(&program).unwrap()));
+    let widget = json!({"widget": component(json!("1.0.0"), "program", &hash)});
+    publish(&index, &widget, false);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    let mut spec = image_spec(program.clone(), vec!["60".into()]);
+    spec.module_id = "started-beside-damage".into();
+    let mut beside = launch(&supervisor, &spec).await;
+    ready_child(&owner, &mut beside).await;
+    let third = record(&beside);
+    assert!(third.program_awaiting_first_list().is_none());
+
+    publish(&index, &widget, true);
+    poll_twice(&owner).await;
+    let marked = first.capture().unwrap();
+    assert!(marked.first_party);
+    assert_eq!(marked.origin, CallerOrigin::Release);
+    assert_eq!(second.capture().unwrap().origin, CallerOrigin::Other);
+    assert_eq!(third.capture().unwrap().origin, CallerOrigin::Other);
+
+    // From here on, it is a mark like any other: a list without the program
+    // withdraws it, and the old list doesn't bring it back.
+    publish(&index, &json!({}), true);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    publish(&index, &widget, true);
+    poll_twice(&owner).await;
+    assert!(!first.first_party());
+    for mut child in [proven, swapped, beside] {
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.start_admission_kill();
+        child.wait().await.unwrap();
+    }
+}
+
 async fn mark_image_for_recheck(
     owner: &RuntimeOwner,
     child: &SupervisedChild,
@@ -677,6 +786,7 @@ async fn unstamped_image_macos_verification_failure_resumes_and_non_candidate_is
     )
     .unwrap();
     let (_rig, _owner, supervisor) = launch_rig();
+    publish(&root.join("data/cortexkit/release-index"), &json!({}), true);
     for candidate in [false, true] {
         if candidate {
             sign(&root, &program);
@@ -731,6 +841,7 @@ async fn setup_main_witness_uses_existing_stamped_and_unstamped_acknowledgements
     spec.module_id = "cerebellum".into();
 
     let (_rig, _owner, unstamped) = launch_rig();
+    publish(&root.join("data/cortexkit/release-index"), &json!({}), true);
     let handle = SupervisorHandle::new();
     handle.capture_registration_channels_for_test();
     let stamped = Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())

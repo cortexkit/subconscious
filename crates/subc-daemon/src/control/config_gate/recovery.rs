@@ -190,7 +190,7 @@ impl ControlHandler {
             config
                 .modules
                 .iter()
-                .map(|module| (module.module_id.clone(), module.protocol)),
+                .map(|module| (module.module_id.clone(), module.protocol, module.enabled)),
         );
         let configured = config
             .modules

@@ -296,6 +296,11 @@ ck upgrade --dry-run   # the full plan; changes nothing
 ck upgrade
 ```
 
+The service also checks for updates by itself, every ten minutes. That check
+installs nothing. If the installation has no kept release list yet, as after an
+update from an old version such as 0.24.99, it keeps the one it has just verified. The
+service then recognises CortexKit's own modules, also those that already run.
+
 `ck upgrade` upgrades the daemon first, then modules, then `ck` itself. For
 each target it verifies the archive's SHA-256, keeps a rollback copy, places
 the new binary, restarts the target, and checks that it came back healthy at

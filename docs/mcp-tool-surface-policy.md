@@ -71,7 +71,7 @@ project) share one schema. This EXTENDS the existing `RawGatewayConfig`
     }
   },
   "harness": {                       // NEW: per-harness overlay sections
-    "<harness_name>": {
+    "<harness_name>": {              // the app, for example "claude-code"; "mcp:claude-code" works too
       "surfaceMode": "search",       // may override top-level
       "refresh": "immediate",
       "providers": { /* same provider schema */ }

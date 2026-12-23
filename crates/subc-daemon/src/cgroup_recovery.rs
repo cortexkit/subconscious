@@ -1,7 +1,7 @@
 //! Recorded cgroup cleanup uses only the daemon's current trusted placement.
 //! Directory removal is housekeeping: kernel-confirmed emptiness ends the block.
 
-use crate::live_children::{RetainedReason, SweepBounds, SweepDecision};
+use crate::live_children::{LiveChild, RetainedReason, SweepBounds, SweepDecision};
 use std::{
     fs, io,
     os::unix::fs::MetadataExt,
@@ -13,6 +13,13 @@ use subc_os::{Process, Signal};
 
 const FREEZE_BOUND: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(10);
+const ROOT_UNAVAILABLE: &str = "container root unavailable";
+/// How every text of a [`RefusedRow::Blocked`] begins. These texts are whole
+/// sentences for the person, so `RetainedReason::waiting_message` shows them
+/// without its own lead-in. They are stored in the record as an ordinary
+/// `container_unverifiable` reason because a daemon that doesn't know a new
+/// kind of reason would refuse the whole record.
+pub(crate) const EARLIER_COPY: &str = "an earlier copy of module ";
 
 fn trusted_path(
     placement: Option<&Placement>,
@@ -45,7 +52,64 @@ fn trusted_path(
 }
 
 fn root_unavailable() -> RetainedReason {
-    RetainedReason::ContainerUnverifiable("container root unavailable".into())
+    RetainedReason::ContainerUnverifiable(ROOT_UNAVAILABLE.into())
+}
+
+/// What a record row means when this daemon may not touch its cgroup folder.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RefusedRow {
+    /// Nothing of the row is left, so it can be dropped.
+    Gone,
+    /// The row keeps blocking its module. The text says why and what to do.
+    Blocked(String),
+}
+
+/// Decide about a row whose cgroup folder is not one of this daemon's own.
+/// `None` means the folder is this daemon's, so the ordinary recovery decides.
+///
+/// The usual case is a record from a daemon that ran in a systemd unit with
+/// another name. Its folder is only looked at, never written to, signalled or
+/// removed. The row is dropped only if that folder is missing and the recorded
+/// process is gone too. A missing folder rules out every process still inside
+/// it, including survivors an earlier daemon listed: the kernel keeps a cgroup
+/// while a live process or a child cgroup is in it, and cgroup v2 cannot
+/// rename or move one. The process check covers the one way out, a privileged
+/// move of the process into another cgroup.
+pub(crate) fn refused_row(
+    placement: Option<&Placement>,
+    entry: &LiveChild,
+    path: &Path,
+    record: &Path,
+) -> Option<RefusedRow> {
+    let refusal = trusted_path(placement, path).err()?;
+    let module = &entry.module_id;
+    let folder = path.display();
+    let record = record.display();
+    let cause = match placement.map(|placement| placement.outside_path_is_gone(path)) {
+        Some(Ok(true)) if crate::live_children::recorded_process_gone(entry) => {
+            return Some(RefusedRow::Gone)
+        }
+        Some(Ok(true)) => {
+            let pid = entry.pid;
+            return Some(RefusedRow::Blocked(format!(
+                "{EARLIER_COPY}{module} may still run as process {pid}, but its folder {folder} is gone (record: {record}). Stop process {pid}; the module then starts by itself."
+            )));
+        }
+        Some(Ok(false)) => {
+            return Some(RefusedRow::Blocked(format!(
+                "{EARLIER_COPY}{module} may still run in {folder} (record: {record}). Stop the old service that owns this folder; the module then starts by itself."
+            )))
+        }
+        None => "the service has no cgroup folder of its own".to_owned(),
+        Some(Err(error)) if error.kind() != io::ErrorKind::InvalidInput => error.to_string(),
+        Some(Err(_)) => match refusal {
+            RetainedReason::ContainerUnverifiable(error) if error != ROOT_UNAVAILABLE => error,
+            _ => "it is not a cgroup folder the service can look up".to_owned(),
+        },
+    };
+    Some(RefusedRow::Blocked(format!(
+        "{EARLIER_COPY}{module} can't be checked in {folder}: {cause} (record: {record}). Restart the computer; the module then starts by itself."
+    )))
 }
 
 pub(crate) fn populated(path: &Path) -> io::Result<bool> {

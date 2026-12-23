@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use subc_os::local_peer::DiagnosticProcess;
 use subc_os::socket_peer::{loopback_socket_peer, SocketPeer};
 use tokio::net::TcpStream;
 
@@ -23,6 +24,15 @@ impl CallerIdentity {
     /// Like `lookup`, this walks OS process tables and must run off async workers.
     pub(crate) fn lookup_endpoints(local: SocketAddr, peer: SocketAddr) -> Self {
         Self::from_lookup_result(loopback_socket_peer(local, peer))
+    }
+
+    /// Resolve the process that opened a connection to the local endpoint, as
+    /// the system named it when the daemon accepted the connection.
+    pub(crate) fn lookup_opener(opener: &DiagnosticProcess) -> Self {
+        Self::from_lookup_result(opener.executable().map(|executable| SocketPeer {
+            pid: opener.pid(),
+            executable,
+        }))
     }
 
     fn lookup_with(
@@ -102,6 +112,42 @@ mod tests {
         assert_eq!(caller.pid(), None);
         assert_eq!(caller.executable(), None);
         assert_eq!(caller, CallerIdentity::default());
+    }
+
+    #[test]
+    fn a_local_caller_is_named_while_it_runs() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "caller_identity::tests::waits_for_input",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let opener = DiagnosticProcess::capture(child.id());
+        let caller = CallerIdentity::lookup_opener(&opener);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+
+        assert_eq!(caller.pid(), Some(child.id()));
+        assert_eq!(
+            caller
+                .executable()
+                .and_then(|path| path.canonicalize().ok()),
+            std::env::current_exe().unwrap().canonicalize().ok()
+        );
+        assert_eq!(
+            CallerIdentity::lookup_opener(&opener),
+            CallerIdentity::default()
+        );
+    }
+
+    #[test]
+    #[ignore = "the program that a_local_caller_is_named_while_it_runs starts"]
+    fn waits_for_input() {
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 
     #[test]

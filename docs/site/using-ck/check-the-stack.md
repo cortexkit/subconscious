@@ -55,7 +55,7 @@ Useful options:
 | `--verbose` | Show every note, including the ones that passed. |
 | `--full` | Also run deeper checks, one module at a time. This can take a long time. |
 | `--fix` | Offer to fix what it found. It asks before each fix, and can undo a recent update if that's the cause. |
-| `--report <file>` | Save a full report to a file for yourself. This report is not cleaned of private details, so don't share it as is. |
+| `--report <file>` | Save a private, unsanitized report with module log lines for yourself. It holds log lines of the modules, which can contain names of folders and projects, so don't post it publicly. |
 | `--issue` | Save cleaned-up reports and ask before filing them. See [Send a report](../troubleshooting/send-a-report.md). |
 
 The [`ck doctor` reference](https://docs.cortexkit.io/using-ck/reference/doctor) lists every option.

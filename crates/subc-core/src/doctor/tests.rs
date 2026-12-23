@@ -71,6 +71,7 @@ struct Fixture {
     disk_path: Mutex<Option<PathBuf>>,
     windows: Mutex<Vec<WindowRow>>,
     window_gate: Option<Arc<Gate>>,
+    module_log_gate: Option<(String, Arc<Gate>)>,
     sweep: Option<Box<dyn Fn() -> SweepReport + Send + Sync>>,
     configured: Result<Vec<String>, String>,
     programs: BTreeMap<String, PathBuf>,
@@ -117,6 +118,7 @@ impl Fixture {
             disk_path: Mutex::new(None),
             windows: Mutex::new(Vec::new()),
             window_gate: None,
+            module_log_gate: None,
             sweep: None,
             configured: Ok(Vec::new()),
             programs: BTreeMap::new(),
@@ -263,6 +265,15 @@ impl DoctorHost for Fixture {
 
     fn data_directory(&self) -> Result<PathBuf, String> {
         Ok(self.data.clone())
+    }
+
+    fn module_log_tail(&self, module_id: &str, deadline: Instant) -> LogTailRecord {
+        if let Some((blocked, gate)) = &self.module_log_gate {
+            if module_id == blocked {
+                gate.wait();
+            }
+        }
+        super::module_log::read(self.data_directory(), module_id, deadline)
     }
 
     fn settings_directory(&self) -> Option<PathBuf> {
@@ -1846,7 +1857,22 @@ fn module_workers_do_not_start_requests_after_the_pass_cutoff() {
         &Limits::default(),
     );
     assert!(start.elapsed() < Duration::from_secs(20));
-    assert_eq!(result.log_tails.len(), 27);
+    assert!(
+        result
+            .log_tails
+            .iter()
+            .filter(|tail| tail.source == TailSource::StderrTail)
+            .count()
+            == 27
+    );
+    assert_eq!(
+        result
+            .log_tails
+            .iter()
+            .filter(|tail| tail.source == TailSource::LogFile)
+            .count(),
+        27
+    );
     let calls = daemon.calls.lock().unwrap();
     assert!(calls
         .iter()
@@ -2230,11 +2256,15 @@ fn intentionally_disabled_modules_ignore_stale_health_crashes_and_tail_timeouts(
         .unwrap()
         .iter()
         .all(|(check, _, _)| *check != "terminals"));
-    assert!(result
+    let stderr_tails = result
         .log_tails
         .iter()
+        .filter(|tail| tail.source == TailSource::StderrTail)
+        .collect::<Vec<_>>();
+    assert!(stderr_tails
+        .iter()
         .all(|tail| tail.status == TailStatus::RequestTimedOut));
-    assert_eq!(result.log_tails.len(), 2);
+    assert_eq!(stderr_tails.len(), 2);
 }
 
 #[test]
@@ -2279,8 +2309,12 @@ fn stderr_records_distinguish_quiet_not_captured_timed_out_and_future_entries() 
         .findings
         .iter()
         .all(|f| f.layer != Layer::Module));
-    let statuses = result
+    let stderr_tails = result
         .log_tails
+        .iter()
+        .filter(|tail| tail.source == TailSource::StderrTail)
+        .collect::<Vec<_>>();
+    let statuses = stderr_tails
         .iter()
         .map(|tail| (tail.module.as_str(), tail.status))
         .collect::<Vec<_>>();
@@ -2293,11 +2327,11 @@ fn stderr_records_distinguish_quiet_not_captured_timed_out_and_future_entries() 
             ("timeout", TailStatus::RequestTimedOut)
         ]
     );
-    assert_eq!(result.log_tails[0].reason.as_deref(), Some("read failed"));
-    assert_eq!(result.log_tails[1].reason.as_deref(), Some("no reader"));
-    assert_eq!(result.log_tails[2].dropped_lines, Some(0));
-    assert_eq!(result.log_tails[3].dropped_lines, None);
-    assert!(result.log_tails.iter().all(|tail| tail.entries.is_empty()));
+    assert_eq!(stderr_tails[0].reason.as_deref(), Some("read failed"));
+    assert_eq!(stderr_tails[1].reason.as_deref(), Some("no reader"));
+    assert_eq!(stderr_tails[2].dropped_lines, Some(0));
+    assert_eq!(stderr_tails[3].dropped_lines, None);
+    assert!(stderr_tails.iter().all(|tail| tail.entries.is_empty()));
 }
 
 #[test]
@@ -2468,4 +2502,255 @@ fn terminal_read_failure_or_timeout_is_module_owned_and_keeps_tail() {
         assert_eq!(finding.evidence["check"], "supervisor.terminals");
         assert_eq!(result.log_tails[0].status, TailStatus::Captured);
     }
+}
+
+fn own_log_line(module: &str, seconds: u64, body: &str) -> String {
+    format!("2026-09-19T00:00:{seconds:02}.000Z INFO  {module}: {body}")
+}
+
+fn write_own_log(host: &Fixture, module: &str, body: &str) -> String {
+    let logs = host.data.join(module).join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let line = own_log_line(module, 1, body);
+    fs::write(
+        logs.join(format!("{module}.2026-09-19.log")),
+        format!("{line}\n"),
+    )
+    .unwrap();
+    line
+}
+
+fn stderr_tail_with(text: &str) -> StderrTail {
+    StderrTail {
+        capture: StderrCaptureState::Captured,
+        entries: vec![StderrTailEntry::Line {
+            text: text.into(),
+            at_ms: Some(42),
+            truncated: false,
+        }],
+        dropped_lines: 0,
+    }
+}
+
+fn tail_for<'a>(run: &'a DoctorRun, module: &str, source: TailSource) -> &'a LogTailRecord {
+    let found = run
+        .log_tails
+        .iter()
+        .filter(|tail| tail.module == module && tail.source == source)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found.len(),
+        1,
+        "one {source:?} tail for {module}: {found:?}"
+    );
+    found[0]
+}
+
+fn tail_text(tail: &LogTailRecord) -> String {
+    tail.entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TailEntry::Line { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn online_report_keeps_stderr_and_log_file_tails_separate() {
+    const MODULE: &str = "sample-mod";
+    // (case name, write own log, daemon stderr capture state, expected statuses)
+    for case in ["both", "own log only", "stderr only", "none"] {
+        let mut host = Fixture::new("doctor-online-both-sources");
+        let has_own_log = matches!(case, "both" | "own log only");
+        let own_line = if has_own_log {
+            write_own_log(&host, MODULE, &format!("OWN_LOG_MARKER {case}"))
+        } else {
+            String::new()
+        };
+        let stderr_captured = matches!(case, "both" | "stderr only");
+        let stderr_tail = if stderr_captured {
+            stderr_tail_with(&format!("STDERR_MARKER {case}"))
+        } else {
+            StderrTail {
+                capture: StderrCaptureState::NotCaptured {
+                    reason: "module writes to its own log".into(),
+                },
+                entries: Vec::new(),
+                dropped_lines: 0,
+            }
+        };
+        host.set_daemon(FakeDaemon {
+            modules: vec![module(MODULE, "failed")],
+            tail_data: BTreeMap::from([(MODULE.into(), stderr_tail)]),
+            ..FakeDaemon::default()
+        });
+        let result = execute(host);
+        assert_eq!(result.log_tails.len(), 2, "case {case}");
+        let stderr = tail_for(&result, MODULE, TailSource::StderrTail);
+        let log_file = tail_for(&result, MODULE, TailSource::LogFile);
+        assert_eq!(stderr.source, TailSource::StderrTail);
+        assert_eq!(log_file.source, TailSource::LogFile);
+        if stderr_captured {
+            assert_eq!(stderr.status, TailStatus::Captured, "case {case}");
+            assert!(tail_text(stderr).contains(&format!("STDERR_MARKER {case}")));
+        } else {
+            assert_eq!(stderr.status, TailStatus::NotCaptured, "case {case}");
+            assert_eq!(
+                stderr.reason.as_deref(),
+                Some("module writes to its own log")
+            );
+        }
+        if has_own_log {
+            assert_eq!(log_file.status, TailStatus::Read, "case {case}");
+            assert_eq!(tail_text(log_file), own_line);
+            assert!(!log_file.truncated);
+        } else {
+            assert_eq!(log_file.status, TailStatus::Absent, "case {case}");
+            assert!(log_file.entries.is_empty());
+            assert_eq!(log_file.reason, None);
+        }
+
+        // Findings and `--json` document only ever see stderr_tail, never log_file.
+        let failed = finding(&result, "module.failed");
+        assert_eq!(failed.evidence["tail"]["source"], "stderr_tail");
+        let document_json = serde_json::to_string(&result.document).unwrap();
+        assert!(!document_json.contains("OWN_LOG_MARKER"));
+        assert!(serde_json::to_value(&result.document)
+            .unwrap()
+            .get("log_tails")
+            .is_none());
+        assert_eq!(result.exit_code, 1);
+    }
+
+    // Findings and document are byte-for-byte identical with and without log files.
+    let make_host = |name: &str, with_log: bool| {
+        let mut host = Fixture::new(name);
+        if with_log {
+            write_own_log(&host, MODULE, "OWN_LOG_MARKER_ONLY_IN_FILE");
+        }
+        host.set_daemon(FakeDaemon {
+            modules: vec![module(MODULE, "failed")],
+            tail_data: BTreeMap::from([(MODULE.into(), stderr_tail_with("STDERR_MARKER_SAME"))]),
+            ..FakeDaemon::default()
+        });
+        host
+    };
+    let with_log = execute(make_host("doctor-doc-with-own-log", true));
+    let without_log = execute(make_host("doctor-doc-without-own-log", false));
+    assert_eq!(
+        serde_json::to_value(&with_log.document).unwrap(),
+        serde_json::to_value(&without_log.document).unwrap()
+    );
+    assert_eq!(with_log.exit_code, without_log.exit_code);
+    assert!(tail_text(tail_for(&with_log, MODULE, TailSource::LogFile))
+        .contains("OWN_LOG_MARKER_ONLY_IN_FILE"));
+    assert!(tail_for(&without_log, MODULE, TailSource::LogFile)
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn online_slow_log_file_read_never_delays_report_or_changes_findings() {
+    let gate = Arc::new(Gate::default());
+    let build_host = |name: &str, gated: bool| {
+        let mut host = Fixture::new(name);
+        write_own_log(&host, "slow", "SLOW_OWN_LOG_MARKER");
+        write_own_log(&host, "fast", "FAST_OWN_LOG_MARKER");
+        if gated {
+            host.module_log_gate = Some(("slow".into(), gate.clone()));
+        }
+        host.set_daemon(FakeDaemon {
+            modules: vec![module("slow", "failed"), module("fast", "failed")],
+            tail_data: BTreeMap::from([
+                ("slow".into(), stderr_tail_with("SLOW_STDERR_MARKER")),
+                ("fast".into(), stderr_tail_with("FAST_STDERR_MARKER")),
+            ]),
+            ..FakeDaemon::default()
+        });
+        host
+    };
+    let limits = Limits {
+        rpc: Duration::from_millis(400),
+        modules: Duration::from_millis(600),
+        ..fixture_limits()
+    };
+    let control = run_with(
+        Arc::new(build_host("doctor-slow-log-control", false)),
+        DoctorOptions::default(),
+        Arc::new(FakeLogs::default()),
+        &limits,
+    );
+    assert_eq!(
+        tail_for(&control, "slow", TailSource::LogFile).status,
+        TailStatus::Read
+    );
+
+    let started = Instant::now();
+    let result = run_with(
+        Arc::new(build_host("doctor-slow-log-gated", true)),
+        DoctorOptions::default(),
+        Arc::new(FakeLogs::default()),
+        &limits,
+    );
+    gate.open();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "slow log read held the report for {elapsed:?}"
+    );
+    let slow_log = tail_for(&result, "slow", TailSource::LogFile);
+    assert_eq!(slow_log.status, TailStatus::NotRead);
+    assert!(slow_log.entries.is_empty());
+    assert!(slow_log.reason.is_some());
+    assert!(
+        tail_text(tail_for(&result, "fast", TailSource::LogFile)).contains("FAST_OWN_LOG_MARKER")
+    );
+    for module in ["slow", "fast"] {
+        let stderr = tail_for(&result, module, TailSource::StderrTail);
+        assert_eq!(stderr.status, TailStatus::Captured);
+    }
+    assert_eq!(
+        serde_json::to_value(&result.document).unwrap(),
+        serde_json::to_value(&control.document).unwrap()
+    );
+    assert_eq!(result.exit_code, control.exit_code);
+}
+
+#[test]
+fn online_connection_override_skips_local_module_log_files() {
+    let mut host = Fixture::new("doctor-online-override-logs");
+    write_own_log(&host, "sample-mod", "LOCAL_OVERRIDE_SECRET_MARKER");
+    host.set_daemon(FakeDaemon {
+        modules: vec![module("sample-mod", "failed")],
+        tail_data: BTreeMap::from([(
+            "sample-mod".into(),
+            stderr_tail_with("OVERRIDE_STDERR_MARKER"),
+        )]),
+        ..FakeDaemon::default()
+    });
+    let result = run_with(
+        Arc::new(host),
+        DoctorOptions {
+            connection_override: Some(PathBuf::from("named-connection.json")),
+            fix: false,
+        },
+        Arc::new(FakeLogs::default()),
+        &fixture_limits(),
+    );
+    let log_file = tail_for(&result, "sample-mod", TailSource::LogFile);
+    assert_eq!(log_file.status, TailStatus::NotRead);
+    assert!(log_file.entries.is_empty());
+    assert_eq!(
+        log_file.reason.as_deref(),
+        Some(super::module_log::OVERRIDE_REASON)
+    );
+    assert!(
+        tail_text(tail_for(&result, "sample-mod", TailSource::StderrTail))
+            .contains("OVERRIDE_STDERR_MARKER")
+    );
+    assert!(!serde_json::to_string(&result.log_tails)
+        .unwrap()
+        .contains("LOCAL_OVERRIDE_SECRET_MARKER"));
 }

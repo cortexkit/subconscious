@@ -88,6 +88,24 @@ pub(super) fn keep(
     kept_app::keep(inventory, &fetched.archive, &record, &kept)
 }
 
+/// Whether the download for `app` is still kept and unopened, and is the
+/// archive with this checksum.
+pub(super) fn is_kept(root: &Path, app: &InstalledApp, archive_sha256: &str) -> bool {
+    let folder = folder(root).join(&app.index_pair_sha256);
+    let recorded = matches!(
+        kept_app::read_record(&folder.join(RECORD)),
+        Ok(Some(record)) if !record.opened
+            && record.version == app.version
+            && record.index_pair_sha256 == app.index_pair_sha256
+            && record.archive_sha256.eq_ignore_ascii_case(archive_sha256)
+    );
+    recorded
+        && subc_os::open_regular_nofollow(&folder.join(ARCHIVE))
+            .ok()
+            .and_then(|mut archive| kept_app::digest(&mut archive).ok())
+            .is_some_and(|digest| digest.eq_ignore_ascii_case(archive_sha256))
+}
+
 /// Forget the kept download. Every later setup, update and removal does this
 /// under the install lock.
 pub(crate) fn discard(root: &Path) {

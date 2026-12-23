@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     bootstrap::{plane::LeafLink, store::Store},
-    credentials::{roots::RootCredential, vault::VaultSigning},
+    credentials::{refusal::KeyFailure, roots::RootCredential, vault::VaultSigning},
     issuance::{hub_unavailable_reason, HubReference, HubStatus},
 };
 
@@ -265,6 +265,11 @@ impl Retry {
         self.at = Some(now + self.backoff.failed());
     }
 
+    /// A failure that may be the vault refusing a key.
+    fn failed_key(&mut self, now: Instant, error: &KeyFailure) {
+        self.at = Some(now + self.backoff.failed_key(error.refused));
+    }
+
     fn succeeded(&mut self) {
         self.at = None;
         self.backoff.reset();
@@ -465,6 +470,12 @@ impl Inner {
     /// Forgets everything tied to the previous hub computer. What the live connection was
     /// signed with stays: it names a connection, not a hub.
     fn leave_hub(&mut self) {
+        // A key the vault refused under the last hub choice is asked for again at once.
+        self.account_retry = Retry::default();
+        self.key_backoff.reset();
+        if self.key.is_none() {
+            self.key_next_poll = None;
+        }
         self.local = None;
         self.local_next_read = None;
         self.local_backoff.reset();
@@ -967,9 +978,9 @@ impl LeafArea {
             Err(reason) => {
                 log_event(
                     "ckbus.federation.account_unavailable",
-                    json!({ "reason": reason }),
+                    json!({ "reason": reason.message }),
                 );
-                inner.account_retry.failed(now);
+                inner.account_retry.failed_key(now, &reason);
             }
         }
         inner.account.clone()
@@ -1051,8 +1062,12 @@ impl LeafArea {
                     "ckbus.federation.leaf_key_unavailable",
                     json!({ "credential_id": self.leaf_key_id, "reason": error.to_string() }),
                 );
-                let wait = inner.key_backoff.failed();
-                inner.key_next_poll = Some(now + wait.min(self.timing.key_poll));
+                let refused = error.is_refusal();
+                let mut wait = inner.key_backoff.failed_key(refused);
+                if !refused {
+                    wait = wait.min(self.timing.key_poll);
+                }
+                inner.key_next_poll = Some(now + wait);
             }
         }
         inner.key.clone()
@@ -1090,15 +1105,17 @@ impl LeafArea {
         }
         let issued = match hub {
             HubView::SelfHub { .. } => self.deps.local_hub.issue(&key.nkey).await,
-            _ => {
-                self.deps
-                    .issuer
-                    .hub_leaf_issue(&fingerprint, &key.nkey)
-                    .await
-            }
+            _ => self
+                .deps
+                .issuer
+                .hub_leaf_issue(&fingerprint, &key.nkey)
+                .await
+                .map_err(KeyFailure::from),
         };
         let unix = (self.wall_clock)();
-        let accepted = issued.and_then(|jwt| LeafCredential::accept(&jwt, key, &fingerprint, unix));
+        let accepted = issued.and_then(|jwt| {
+            LeafCredential::accept(&jwt, key, &fingerprint, unix).map_err(KeyFailure::from)
+        });
         let mut inner = self.inner();
         match accepted {
             Ok(credential) => {
@@ -1127,9 +1144,9 @@ impl LeafArea {
             Err(reason) => {
                 log_event(
                     "ckbus.federation.leaf_credential_failed",
-                    json!({ "hub": fingerprint, "reason": reason }),
+                    json!({ "hub": fingerprint, "reason": reason.message }),
                 );
-                inner.issue_retry.failed(now);
+                inner.issue_retry.failed_key(now, &reason);
             }
         }
         inner.credential.is_some()

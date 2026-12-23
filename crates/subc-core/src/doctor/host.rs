@@ -41,6 +41,7 @@ use crate::{
 };
 
 use super::{
+    report::LogTailRecord,
     stack_checks::Binary,
     window_checks::{WindowRow, WindowScan},
     ProcessEntry,
@@ -70,6 +71,11 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
         thread::sleep(Duration::from_secs(3));
     }
     fn data_directory(&self) -> Result<PathBuf, String>;
+    /// Reads one supervised module's own log files for the private report.
+    /// Runs on dedicated local workers, never on the module RPC workers.
+    fn module_log_tail(&self, module_id: &str, deadline: Instant) -> LogTailRecord {
+        super::module_log::read(self.data_directory(), module_id, deadline)
+    }
     fn settings_directory(&self) -> Option<PathBuf>;
     fn local_connection_file(&self) -> Result<Option<PathBuf>, String>;
     fn disk_space(&self, path: &Path) -> Option<DiskSpace>;

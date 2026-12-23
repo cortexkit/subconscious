@@ -593,13 +593,30 @@ pub fn read_for_client(path: impl AsRef<Path>) -> Result<ConnectionInfo, Connect
 pub fn discovery_candidates(explicit: Option<&Path>, env_named: Option<&OsStr>) -> Vec<PathBuf> {
     let runtime_dir = non_empty_os_var("XDG_RUNTIME_DIR");
     let home = non_empty_os_var("HOME");
-    discovery_candidates_with_environment(
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut candidates = discovery_candidates_with_environment(
         explicit,
         env_named,
         runtime_dir.as_deref(),
         home.as_deref(),
         &env::temp_dir(),
-    )
+    );
+    // `su` and `sudo -u` don't set XDG_RUNTIME_DIR, although this user's service
+    // runs and has its file in the folder systemd made for it. A run with a HOME
+    // of its own is isolated on purpose and must not reach the real service.
+    #[cfg(target_os = "linux")]
+    if explicit.is_none()
+        && env_named.is_none_or(OsStr::is_empty)
+        && runtime_dir.is_none()
+        && home.is_some_and(|home| subc_os::real_user_home_dir().is_ok_and(|real| real == home))
+    {
+        let usual = format!("/run/user/{}", rustix::process::geteuid().as_raw());
+        push_unique(
+            &mut candidates,
+            PathBuf::from(usual).join(CONNECTION_FILE_NAME),
+        );
+    }
+    candidates
 }
 
 /// Read the reader-side environment and return the first usable connection file.
@@ -1687,6 +1704,58 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         drop(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discovery_looks_in_the_usual_runtime_folder_last_when_the_variable_is_missing() {
+        const TEST: &str = "connection_file::tests::discovery_looks_in_the_usual_runtime_folder_last_when_the_variable_is_missing";
+        const CHILD: &str = "SUBC_TEST_USUAL_RUNTIME_CHILD";
+        let usual = PathBuf::from(format!(
+            "/run/user/{}/{CONNECTION_FILE_NAME}",
+            rustix::process::geteuid().as_raw()
+        ));
+        if let Some(expected) = env::var_os(CHILD) {
+            let asked = expected == "asked";
+            let found = discovery_candidates(None, None);
+            assert_eq!(found.last() == Some(&usual), asked, "{found:?}");
+            assert_eq!(
+                found.iter().filter(|path| **path == usual).count(),
+                usize::from(asked)
+            );
+            for (explicit, named) in [
+                (Some(Path::new("/chosen.json")), None),
+                (None, Some(OsStr::new("/chosen.json"))),
+            ] {
+                assert_eq!(
+                    discovery_candidates(explicit, named),
+                    [PathBuf::from("/chosen.json")]
+                );
+            }
+            return;
+        }
+        let home = subc_os::real_user_home_dir().unwrap();
+        for (runtime, home, expected) in [
+            (None, home.as_path(), "asked"),
+            (Some("/somewhere/else"), home.as_path(), "not asked"),
+            (None, Path::new("/isolated/home"), "not asked"),
+        ] {
+            let mut child = process::Command::new(env::current_exe().unwrap());
+            child
+                .args(["--exact", TEST])
+                .env(CHILD, expected)
+                .env("HOME", home)
+                .env_remove("XDG_RUNTIME_DIR");
+            if let Some(runtime) = runtime {
+                child.env("XDG_RUNTIME_DIR", runtime);
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
     }
 
     #[test]

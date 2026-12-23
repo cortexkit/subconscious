@@ -4,7 +4,7 @@ const VERBOSE: OptionSpec = flag("--verbose", "include every diagnostic note in 
 const REPORT: OptionSpec = value(
     "--report",
     "file",
-    "save a private report with bounded log tails",
+    "save a private report with module log lines that can name folders and projects",
 );
 const FULL: OptionSpec = flag(
     "--full",

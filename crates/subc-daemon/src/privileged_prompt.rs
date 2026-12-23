@@ -12,13 +12,28 @@ const TARGET_LIMIT: usize = 64;
 /// free-form summary or caller description for a client to supply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivilegedOperation<'a> {
-    UpgradeInPlace,
-    Restart { module_id: &'a str },
-    Swap { module_id: &'a str },
-    Reload { module_id: &'a str },
+    /// The caller names the new program by its SHA-256. The upgrade starts
+    /// only a program with that checksum. The staged form shows its own text.
+    UpgradeInPlace {
+        executable_sha256: Option<&'a str>,
+    },
+    Restart {
+        module_id: &'a str,
+    },
+    Swap {
+        module_id: &'a str,
+    },
+    Reload {
+        module_id: &'a str,
+    },
     Rescan,
-    SetEnabled { module_id: &'a str, enabled: bool },
-    ReleaseReserved { module_id: &'a str },
+    SetEnabled {
+        module_id: &'a str,
+        enabled: bool,
+    },
+    ReleaseReserved {
+        module_id: &'a str,
+    },
 }
 
 impl<'a> PrivilegedOperation<'a> {
@@ -29,7 +44,7 @@ impl<'a> PrivilegedOperation<'a> {
             | Self::Reload { module_id }
             | Self::SetEnabled { module_id, .. }
             | Self::ReleaseReserved { module_id } => Some(module_id),
-            Self::UpgradeInPlace | Self::Rescan => None,
+            Self::UpgradeInPlace { .. } | Self::Rescan => None,
         }
     }
     pub(crate) fn is_module_control(self) -> bool {
@@ -39,17 +54,26 @@ impl<'a> PrivilegedOperation<'a> {
             | Self::Reload { .. }
             | Self::Rescan
             | Self::SetEnabled { .. } => true,
-            Self::UpgradeInPlace | Self::ReleaseReserved { .. } => false,
+            Self::UpgradeInPlace { .. } | Self::ReleaseReserved { .. } => false,
         }
     }
 
     fn description(self) -> String {
-        self.description_with(None)
+        let description = self.description_with(None);
+        match self {
+            Self::UpgradeInPlace {
+                executable_sha256: Some(digest),
+            } => format!(
+                "{description} to the program with SHA-256 {}",
+                shown_digest(digest)
+            ),
+            _ => description,
+        }
     }
 
     fn description_with(self, display_name: Option<&str>) -> String {
         let (verb, target) = match self {
-            Self::UpgradeInPlace => return "Upgrade the daemon in place".into(),
+            Self::UpgradeInPlace { .. } => return "Upgrade the daemon in place".into(),
             Self::Restart { module_id } => ("Restart module", module_id),
             Self::Swap { module_id } => ("Swap module", module_id),
             Self::Reload { module_id } => ("Reload module", module_id),
@@ -100,6 +124,15 @@ pub(crate) fn service_review_document(
         label: title.clone(),
         detail: None,
     }];
+    if let Some(PrivilegedOperation::UpgradeInPlace {
+        executable_sha256: Some(digest),
+    }) = operation
+    {
+        entries.push(entry(
+            "SHA-256 of the new program",
+            shown_digest(digest).into(),
+        ));
+    }
     if let Some(target) = operation.and_then(PrivilegedOperation::named_target) {
         let safe_id = sanitize(target);
         let safe_id = safe_id.trim();
@@ -183,6 +216,16 @@ fn resolved_prompt_text(operation: PrivilegedOperation<'_>, pid: u32, path: &Pat
     let path_budget = SUMMARY_LIMIT - prefix.chars().count() - 1;
     let path = shorten_path(&sanitize(&path.to_string_lossy()), path_budget);
     format!("{prefix}{path})")
+}
+
+/// A caller can send any text here. Only a real checksum is shown.
+fn shown_digest(digest: &str) -> &str {
+    let valid = digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if valid {
+        digest
+    } else {
+        "(not a valid checksum)"
+    }
 }
 
 fn sanitize(text: &str) -> String {
@@ -324,6 +367,25 @@ mod tests {
             assert_eq!(
                 resolved(operation),
                 format!("{description} — requested by pid 4121 (/bin/node)")
+            );
+        }
+    }
+
+    #[test]
+    fn an_upgrade_names_the_checksum_of_the_program_it_starts() {
+        let digest = "0123456789abcdef".repeat(4);
+        let upgrade = |digest| PrivilegedOperation::UpgradeInPlace {
+            executable_sha256: Some(digest),
+        };
+        assert_eq!(
+            resolved(upgrade(&digest)),
+            format!("Upgrade the daemon in place to the program with SHA-256 {digest} — requested by pid 4121 (/bin/node)")
+        );
+        for wrong in ["", "abc", &"g".repeat(64), &"a".repeat(65)] {
+            let text = resolved(upgrade(wrong));
+            assert!(
+                text.contains("SHA-256 (not a valid checksum) — requested by"),
+                "{text}"
             );
         }
     }

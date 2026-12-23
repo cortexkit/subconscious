@@ -7,7 +7,7 @@ use subc_os::RunningProgram;
 
 use super::{
     super::{
-        app_lock::{self, Refused},
+        app_lock::{self, AppLock, Refused},
         desktop::{self, Place},
     },
     StillWaiting,
@@ -19,11 +19,20 @@ pub fn app_is_running() -> bool {
 }
 
 /// Why the app can't be replaced right now, if something is in the way.
-pub(super) fn in_the_way(place: &Place) -> Option<StillWaiting> {
+pub(in crate::setup) fn in_the_way(place: &Place) -> Option<StillWaiting> {
     match app_lock::look() {
         Err(refused) => Some(refused.into()),
         Ok(()) => helper_runs(place).then_some(StillWaiting::AppRunning),
     }
+}
+
+/// Take the app's lock to replace its files, unless something may use them.
+pub(in crate::setup) fn take_app(place: &Place) -> Result<AppLock, StillWaiting> {
+    let lock = AppLock::take()?;
+    if helper_runs(place) {
+        return Err(StillWaiting::AppRunning);
+    }
+    Ok(lock)
 }
 
 impl From<Refused> for StillWaiting {
@@ -37,7 +46,7 @@ impl From<Refused> for StillWaiting {
 
 /// Whether a program still runs from the app's folder. If the system can't say,
 /// the answer is yes: files are replaced only when nothing uses them.
-pub(super) fn helper_runs(place: &Place) -> bool {
+fn helper_runs(place: &Place) -> bool {
     match subc_os::running_programs() {
         Ok(programs) => any_runs(&programs, &real(place.folder())),
         Err(error) => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1
+
+- On Linux, `discover` also looks in `/run/user/<uid>` when `XDG_RUNTIME_DIR` isn't set and `HOME` is the account's own home folder. After `su - ada` or `sudo -u ada`, `ck` and modules' commands find that user's running service without further help.
+
 ## 0.20.0
 
 - Use the `subc-protocol` 0.40 release line for the frames passed by transport.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.69.0
+
+- The module `privileged_prompt` is no longer public. Nothing outside this crate used it, and every change to a question would have needed a new minor version.
+- On Linux, modules start again after the service's systemd unit gets another name. A record from the old unit blocked each of its modules for ever, because the service refuses to touch a folder outside its own unit. Now it looks whether the recorded folder still exists. When the folder and the recorded process are both gone, the row is dropped. A folder that still exists is left alone and keeps the module blocked. (issue #179)
+- When such a record still blocks a module, `ck module status` and `ck module list` name the module, the record file and the recorded folder, and say what to do.
+- A planned stop waits until the last change to `live-children.json` is on disk. Before, the process could end between writing the new file and putting it in place, so the next start found stopped modules in the record. The wait stays inside the existing time limit for a stop. The next start removes temporary record files left by earlier versions.
+- On Linux, the Credential Vault is recognised as CortexKit's own program. It hides its program file from every other process, so the service couldn't prove what it runs, other modules could refuse some of its functions, and `ck doctor` warned about it. The service now uses what it saw itself when it started that same process. That also works where Linux hides such a process completely (`hidepid=invisible`).
+- "Verify it's you" names the program that asks also when it reached the service over its local socket or pipe, as `ck` does. The question said "an unidentified local process". After three refusals, the ten-minute pause then counts for that program and not only for one connection.
+- The question before an in-place upgrade of the daemon (`daemon.upgrade_in_place`) shows the SHA-256 of the program it starts. Only a program with that checksum can start. Suggested in issue #177.
+- Built with subc-cgroup 0.1.11.
+
 ## 0.68.35
 
 - `app.open` lets the installed `ck` put a waiting new version of Alfonso in place before it opens the app. While another `ck` does that, or when it takes longer than a minute, the call refuses with `app_updating`.

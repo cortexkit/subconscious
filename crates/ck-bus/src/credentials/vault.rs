@@ -74,6 +74,20 @@ impl fmt::Display for VaultError {
 }
 
 impl VaultError {
+    /// Whether ck-bus isn't allowed to use the key. The vault answers `not_found` for a
+    /// key without a grant (its own record of the refusal says `no_grant`); the daemon
+    /// answers `no_grant` when it refuses the route itself.
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Self::RootKeyUnreachable { .. } => true,
+            Self::Refused { code, .. }
+            | Self::Route {
+                code: Some(code), ..
+            } => code == "no_grant",
+            Self::Route { code: None, .. } | Self::Malformed(_) => false,
+        }
+    }
+
     fn from_reply(credential_id: &str, error: ReplyError) -> Self {
         match error {
             ReplyError::Refused { code, .. } if code == "not_found" => Self::RootKeyUnreachable {

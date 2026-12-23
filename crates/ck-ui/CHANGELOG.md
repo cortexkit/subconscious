@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.44
+
+- Require `subc-transport` 0.20.1, so that the terminal app also finds the service of a user reached with `su` or `sudo -u` on Linux.
+
 ## 0.9.43
 
 - The restart view follows a module through a long drain. Before, it gave up two minutes after the restart began.

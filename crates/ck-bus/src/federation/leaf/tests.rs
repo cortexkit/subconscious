@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{
     bootstrap::{plane::LeafLink, store::Store},
-    credentials::roots::RootCredential,
+    credentials::{refusal::KeyFailure, roots::RootCredential},
     federation::test_support::KeyVault,
 };
 
@@ -180,7 +180,7 @@ impl LocalHub for FakeLocalHub {
         })
     }
 
-    async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {
+    async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
         self.issued.fetch_add(1, Ordering::SeqCst);
         Ok(jwt_at(leaf_nkey, WALL_START, &self.publish.lock().unwrap()))
     }
@@ -258,7 +258,7 @@ struct FixedAccount;
 
 #[async_trait]
 impl FederationAccounts for FixedAccount {
-    async fn ensure(&self) -> Result<String, String> {
+    async fn ensure(&self) -> Result<String, KeyFailure> {
         Ok(ACCOUNT.to_string())
     }
 }
@@ -1415,5 +1415,79 @@ async fn health_gains_fed_entries_and_keeps_everything_else() {
             "fed.jwt_expires_at_ms": null,
             "fed.leaf_reconnect_pending": null,
         })
+    );
+}
+
+fn key_reads(vault: &KeyVault, id: &str) -> usize {
+    let read = format!("public_key {id}");
+    vault
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| **call == read)
+        .count()
+}
+
+fn without_leaf_key() -> Fixture {
+    Fixture::with_vault(
+        Arc::new(NoLocalHub),
+        Arc::new(AlwaysQuiet),
+        tempfile::tempdir().unwrap(),
+        Arc::new(KeyVault::default()),
+    )
+}
+
+/// The seconds up to `last` at which the leaf key was read.
+async fn seconds_read(fixture: &Fixture, seconds: std::ops::RangeInclusive<u64>) -> Vec<u64> {
+    let mut read = Vec::new();
+    for second in seconds {
+        let before = key_reads(&fixture.vault, &leaf_id());
+        fixture.at(second).await;
+        if key_reads(&fixture.vault, &leaf_id()) > before {
+            read.push(second);
+        }
+    }
+    read
+}
+
+#[tokio::test]
+async fn a_refused_leaf_key_is_read_less_often_until_the_hub_choice_changes() {
+    let fixture = without_leaf_key();
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(
+        seconds_read(&fixture, 0..=1_300).await,
+        [0, 5, 15, 35, 75, 155, 315, 635, 1_235]
+    );
+    fixture.area.apply_hub(HubView::None);
+    fixture.at(1_301).await;
+    fixture.vault.mint(&leaf_id(), KeyPair::new_user());
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(1_302).await;
+    assert_eq!(fixture.remotes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_leaf_key_the_vault_cannot_serve_yet_is_still_read_every_minute() {
+    let fixture = without_leaf_key();
+    fixture.vault.down.store(true, Ordering::SeqCst);
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(
+        seconds_read(&fixture, 0..=250).await,
+        [0, 1, 3, 7, 15, 31, 63, 123, 183, 243]
+    );
+}
+
+#[tokio::test]
+async fn a_leaf_key_read_that_succeeds_resets_the_wait_after_a_refusal() {
+    let fixture = without_leaf_key();
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(seconds_read(&fixture, 0..=74).await, [0, 5, 15, 35]);
+    fixture.vault.mint(&leaf_id(), KeyPair::new_user());
+    assert_eq!(seconds_read(&fixture, 75..=134).await, [75]);
+    fixture.vault.forget();
+    assert_eq!(
+        seconds_read(&fixture, 135..=170).await,
+        [135, 140, 150, 170]
     );
 }

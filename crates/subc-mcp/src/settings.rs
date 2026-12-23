@@ -349,6 +349,14 @@ impl GatewayConfig {
             .unwrap_or_else(|| provider.tools.default_enabled.unwrap_or(true))
     }
 
+    #[cfg(test)]
+    pub(super) fn describing(mut self, module_id: &str, tool_name: &str, text: &str) -> Self {
+        let provider = self.providers.entry(module_id.to_owned()).or_default();
+        let tool = provider.tools.overrides.entry(tool_name.to_owned());
+        tool.or_default().description = Some(text.to_owned());
+        self
+    }
+
     pub(super) fn tool_description(&self, module_id: &str, tool_name: &str) -> Option<String> {
         self.providers
             .get(module_id)?
@@ -581,19 +589,26 @@ impl From<RawGatewayOverlayConfig> for RawGatewayLayer {
     }
 }
 
+/// The settings of one app. An MCP app connects as `mcp:<name>`, and its settings may stand under
+/// that name or under the plain one; the full name wins where both set the same thing.
 fn matching_harness_layers(
     harness_layers: HashMap<String, RawGatewayOverlayConfig>,
     harness_name: &str,
 ) -> Vec<RawGatewayLayer> {
     let wanted = harness_name.to_ascii_lowercase();
+    let plain = wanted.strip_prefix("mcp:");
     let mut matches = harness_layers
         .into_iter()
-        .filter(|(name, _)| name.to_ascii_lowercase() == wanted)
+        .filter_map(|(name, layer)| {
+            let lower = name.to_ascii_lowercase();
+            let full = lower == wanted;
+            (full || Some(lower.as_str()) == plain).then_some((full, name, layer))
+        })
         .collect::<Vec<_>>();
-    matches.sort_by(|(left, _), (right, _)| left.cmp(right));
+    matches.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
     matches
         .into_iter()
-        .map(|(_, layer)| RawGatewayLayer::from(layer))
+        .map(|(_, _, layer)| RawGatewayLayer::from(layer))
         .collect()
 }
 
@@ -1477,6 +1492,33 @@ mod tests {
             Some("harness write")
         );
         assert!(config.provider_enabled("aft"));
+    }
+
+    #[test]
+    fn an_apps_settings_may_stand_under_its_plain_name() {
+        let user = r#"
+        {
+          "version": 1,
+          "harness": {
+            "zed": {
+              "refresh": "immediate",
+              "providers": { "aft": { "namespace": "plain" } }
+            },
+            "mcp:zed": { "providers": { "aft": { "namespace": "full" } } }
+          }
+        }
+        "#;
+        let zed = compose_test_config(Some(user), None, "mcp:zed");
+        assert_eq!(zed.refresh, RefreshMode::Immediate);
+        assert_eq!(zed.provider_namespace("aft"), "full");
+
+        // An app that names itself without the prefix never gets the settings of an MCP app.
+        let other = compose_test_config(Some(user), None, "zed");
+        assert_eq!(other.provider_namespace("aft"), "plain");
+        assert_eq!(
+            compose_test_config(Some(user), None, "mcp:cursor").refresh,
+            RefreshMode::OnAttach
+        );
     }
 
     #[test]

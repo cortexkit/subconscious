@@ -52,7 +52,7 @@ mod peer_identity_lane;
 #[cfg(any(test, target_os = "macos"))]
 mod permission_setup;
 mod policy_root;
-pub mod privileged_prompt;
+mod privileged_prompt;
 pub(crate) mod program_origin;
 #[allow(dead_code)]
 mod provenance;

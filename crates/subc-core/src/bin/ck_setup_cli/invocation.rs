@@ -13,6 +13,8 @@ mod bootstrap;
 use bootstrap::{DesktopBootstrap, BOOTSTRAP_DESKTOP};
 
 const EXPECT_BOOTSTRAP_ARCHIVE: &str = "--expect-bootstrap-archive";
+/// The small downloaded app started this setup on an existing installation.
+const CONTINUE_DESKTOP_SETUP: &str = "--continue-desktop-setup";
 const PARENT_WINDOW: &str = "--parent-window";
 const BAD_STREAM_ARGS: &str = "Those arguments aren't supported by the setup stream.";
 
@@ -49,9 +51,11 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             eprintln!("ck setup {BOOTSTRAP_DESKTOP} requires --stream");
             return Some(2);
         }
-        if tail.iter().any(|arg| arg == EXPECT_BOOTSTRAP_ARCHIVE) {
-            eprintln!("ck setup {EXPECT_BOOTSTRAP_ARCHIVE} requires --stream");
-            return Some(2);
+        for flag in [EXPECT_BOOTSTRAP_ARCHIVE, CONTINUE_DESKTOP_SETUP] {
+            if tail.iter().any(|arg| arg == flag) {
+                eprintln!("ck setup {flag} requires --stream");
+                return Some(2);
+            }
         }
         if choosing {
             let refusal = if ckni {
@@ -104,7 +108,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Ok(parsed) => parsed,
         Err(_) => return refusal("bad_args", BAD_STREAM_ARGS),
     };
-    request.first_install = options.expected_archive.is_some();
+    request.first_install = options.expected_archive.is_some() || options.continues;
     let log = if options.expected_archive.is_some() {
         Ok(None)
     } else {
@@ -140,6 +144,13 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     }
     let session = SetupSession::Stream(stream.clone());
     let _events = session.event_scope();
+    if let Some(note) = options
+        .continues
+        .then(subc_core::setup::replaced_ck_note)
+        .flatten()
+    {
+        presentation::log(note);
+    }
     {
         let stream = stream.clone();
         std::thread::spawn(move || {
@@ -171,6 +182,11 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Ok(_) => 0,
         Err(super::CkError::RenderedExit { exit_code }) => exit_code,
         Err(error) => {
+            // A handover opens its log only after its first checks. The reader
+            // is about to be sent to that log.
+            if let Err(error) = stream.enable_log() {
+                eprintln!("could not create the setup log: {error}");
+            }
             presentation::log(error.to_string());
             presentation::emit_with_stream(
                 SetupEvent::Notice {
@@ -202,6 +218,7 @@ fn stream_refusal(
 struct StreamOptions {
     args: Vec<OsString>,
     expected_archive: Option<String>,
+    continues: bool,
 }
 
 fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
@@ -209,6 +226,7 @@ fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
     let mut stream = false;
     let mut parent_window = false;
     let mut expected_archive = None;
+    let mut continues = false;
     let mut tail = tail.iter();
     while let Some(arg) = tail.next() {
         match arg.to_str()? {
@@ -224,6 +242,7 @@ fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
                 }
                 expected_archive = Some(value.to_owned());
             }
+            CONTINUE_DESKTOP_SETUP if !continues => continues = true,
             PARENT_WINDOW if !parent_window => {
                 // Setup currently delegates its system prompts to the daemon
                 // or child tools. Only in-process Windows prompts may use this handle.
@@ -248,12 +267,16 @@ fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
             _ => return None,
         }
     }
-    if expected_archive.is_some() && (!args.is_empty() || (parent_window && !cfg!(windows))) {
+    let desktop = expected_archive.is_some() || continues;
+    if (expected_archive.is_some() && continues)
+        || desktop && (!args.is_empty() || (parent_window && !cfg!(windows)))
+    {
         return None;
     }
     stream.then_some(StreamOptions {
         args,
         expected_archive,
+        continues,
     })
 }
 

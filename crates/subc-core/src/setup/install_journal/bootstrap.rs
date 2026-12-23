@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::setup) mod desktop;
 pub(in crate::setup) mod freshness;
+pub(in crate::setup) mod installed;
 
 const VERB: &str = "__install-bootstrap";
 

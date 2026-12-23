@@ -43,6 +43,8 @@ use common::{
 mod command_json;
 #[path = "ck_cli/doctor_agent.rs"]
 mod doctor_agent;
+#[path = "ck_cli/doctor_log_files.rs"]
+mod doctor_log_files;
 mod inline_actions;
 mod inline_views;
 #[path = "ck_cli/install_crashes.rs"]

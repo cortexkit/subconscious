@@ -5,10 +5,12 @@ use hpke::{
 use rand_core::{CryptoRng, RngCore};
 
 use super::{
+    production::start_when_possible,
     store::{unix_secs, Source, Store},
     wire::{self, Envelope, Frame, Refusal, SizeLimit, Stamp},
-    Address, BoxId,
+    Address, BoxId, Health,
 };
+use crate::credentials::{roots::RootCredential, Credentials};
 
 pub(crate) const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub(crate) const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -188,6 +190,24 @@ impl RngCore for FixedEphemeralInput {
 impl CryptoRng for FixedEphemeralInput {}
 
 type Kem = hpke::kem::X25519HkdfSha256;
+
+/// The hand-off's start loop with no hub route: each attempt only asks the vault for the
+/// federation key, and it ends once the vault gives it.
+pub(crate) async fn start_once_the_key_is_allowed(credentials: &Credentials) {
+    let key = RootCredential::FederationAccount.credential_id().unwrap();
+    let (_route, mut routes) = tokio::sync::watch::channel(None);
+    let started = start_when_possible(
+        &mut routes,
+        &credentials.federation_key_allowed,
+        &Health::default(),
+        |_| async {
+            credentials.vault.public_key(&key).await?;
+            Ok(())
+        },
+    )
+    .await;
+    assert_eq!(started, Some(()));
+}
 
 pub(crate) fn hpke_open(
     secret: &<Kem as hpke::Kem>::PrivateKey,

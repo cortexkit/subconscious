@@ -19,6 +19,7 @@ use super::{
     classify_service_and_daemon, fix,
     host::{DoctorDaemon, RpcError, RpcResult, SystemHost},
     module_checks::{self, ModuleFindings, OfflineLogs, HEALTH, LIST},
+    module_log::LogFileReads,
     placement_checks::{self, ProgramFacts},
     program_checks::{self, CheckedProgram, CompletedCheck, ProgramChecks, ProgramConfig},
     program_fixes::Programs,
@@ -693,7 +694,8 @@ fn pass(
         module_names,
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
-        // in flight while the local checks below run.
+        // in flight while the local checks below run. Local log files belong to
+        // this computer's data folder, so skip them for an override daemon.
         let local = describe.override_path.is_none();
         online(host.clone(), daemon, start + limits.modules, limits, local)
     } else {
@@ -798,6 +800,7 @@ fn online(
     Option<usize>,
     BTreeMap<String, String>,
 ) {
+    let log_host = host.clone();
     let list = launch_rpc(limits.budget(Budget::List), {
         let daemon = daemon.clone();
         move |deadline| daemon.list(deadline)
@@ -860,6 +863,13 @@ fn online(
                 module_checks::missing_hub(daemon.as_ref(), deadline)
             })
         });
+    let log_files = LogFileReads::start(
+        log_host,
+        modules.iter().map(|row| row.module_id.clone()).collect(),
+        cutoff,
+        limits.rpc,
+        local,
+    );
     let reads = module_checks::collect_modules(daemon, &modules, cutoff, limits.rpc);
     if let Some(hub) = hub {
         match check_rpc(hub.receive()) {
@@ -882,6 +892,9 @@ fn online(
         }
     };
     let mut module = reads.findings(&modules, &health, now_ms());
+    // Findings and their stderr previews above never read log_file tails; only
+    // the private report's log_tails list carries them.
+    module.tails.extend(log_files.collect());
     module.lost_at = first_loss.or(module.lost_at);
     module.findings.extend(module_findings);
     let settings = check_rpc(settings.receive()).ok();

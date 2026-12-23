@@ -6,6 +6,10 @@
 
 use std::{error::Error, fmt, io};
 
+/// What a person reads when another installer holds the install lock.
+pub const SETUP_RUNNING: &str =
+    "Another installer is changing this installation. Wait for it to finish, then try again.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootstrapErrorClass {
     DownloadFailed,
@@ -17,6 +21,10 @@ pub enum BootstrapErrorClass {
     UnsupportedComputer,
     OtherCk,
     OtherApp,
+    /// Another installer command holds the install lock.
+    SetupRunning,
+    /// The install folder isn't one that this setup may use.
+    UnknownFiles,
     SetupUnavailable,
 }
 
@@ -40,6 +48,18 @@ impl BootstrapError {
 
     pub fn unavailable(detail: impl Into<String>) -> Self {
         Self::new(BootstrapErrorClass::SetupUnavailable, detail)
+    }
+
+    /// An error of the code that ordinary setup shares. It reports a second
+    /// installer only in its text.
+    pub fn install(detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        let class = if detail.starts_with(super::install_lock::BUSY) {
+            BootstrapErrorClass::SetupRunning
+        } else {
+            BootstrapErrorClass::CannotWrite
+        };
+        Self::new(class, detail)
     }
 
     /// Preserve the operating-system cause through the journal's existing text
@@ -92,7 +112,10 @@ impl BootstrapError {
             BootstrapErrorClass::UnsupportedComputer => "unsupported_computer",
             BootstrapErrorClass::OtherCk => "other_ck",
             BootstrapErrorClass::OtherApp => "other_app",
-            BootstrapErrorClass::SetupUnavailable => "setup_unavailable",
+            BootstrapErrorClass::SetupRunning => "setup_running",
+            BootstrapErrorClass::UnknownFiles | BootstrapErrorClass::SetupUnavailable => {
+                "setup_unavailable"
+            }
         }
     }
 
@@ -120,14 +143,20 @@ impl BootstrapError {
                 "CortexKit doesn't run on this kind of computer yet."
             }
             BootstrapErrorClass::OtherCk => {
-                "A program named ck that CortexKit didn't install is in the way. Setup changed nothing."
+                "A program named ck that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing."
             }
             BootstrapErrorClass::OtherApp => {
                 "An Alfonso app that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing."
             }
+            BootstrapErrorClass::SetupRunning => SETUP_RUNNING,
+            BootstrapErrorClass::UnknownFiles => {
+                "CortexKit's folder on this computer holds files that Setup doesn't know, so it changed nothing."
+            }
             // Unclassified failures still have a stable plain sentence; the old
             // technical explanation is available separately as `detail`.
-            BootstrapErrorClass::SetupUnavailable => "Setup couldn't start on this computer.",
+            BootstrapErrorClass::SetupUnavailable => {
+                "Setup couldn't start on this computer. Restart the computer, then open Alfonso Setup again."
+            }
         }
     }
 
@@ -135,7 +164,7 @@ impl BootstrapError {
         !matches!(
             self.class,
             BootstrapErrorClass::UnsupportedComputer
-                | BootstrapErrorClass::OtherCk
+                | BootstrapErrorClass::UnknownFiles
                 | BootstrapErrorClass::SetupUnavailable
         )
     }
@@ -297,6 +326,14 @@ mod tests {
                 BootstrapErrorClass::OtherApp,
                 "Setup did not install ~/Applications/Alfonso.app, so it won't replace it. Move it aside, then try again. Nothing was changed.",
             ),
+            (
+                BootstrapErrorClass::SetupRunning,
+                "refusal: another installer command (pid 4242, ck setup) is changing the install at /example/state/cortexkit; it still held /example/state/cortexkit/installer.lock after 30 s. Wait for it to finish and run the command again",
+            ),
+            (
+                BootstrapErrorClass::UnknownFiles,
+                "refusal: first install at /example/state/cortexkit/notes.txt: unexpected entry in first-install root; it can't be continued either: setup has no record of this installation",
+            ),
         ] {
             sample(class, detail);
         }
@@ -333,6 +370,8 @@ mod tests {
             BootstrapErrorClass::UnsupportedComputer,
             BootstrapErrorClass::OtherCk,
             BootstrapErrorClass::OtherApp,
+            BootstrapErrorClass::SetupRunning,
+            BootstrapErrorClass::UnknownFiles,
             BootstrapErrorClass::SetupUnavailable,
         ] {
             let sentence = BootstrapError::new(class, "technical detail").sentence();

@@ -24,6 +24,7 @@ use crate::{
     credentials::{
         jwt::JWT_HEADER,
         nkey::{encode_public, NkeyRole},
+        refusal::KeyFailure,
         vault::VaultSigning,
         wire::VaultPublicKey,
     },
@@ -59,12 +60,12 @@ pub async fn sign_claims(
     credential_id: &str,
     role: NkeyRole,
     build: impl Fn(&str) -> Value,
-) -> Result<Signed, String> {
+) -> Result<Signed, KeyFailure> {
     for _ in 0..2 {
         let signer = vault
             .public_key(credential_id)
             .await
-            .map_err(|error| format!("{credential_id}: {error}"))?;
+            .map_err(|error| KeyFailure::for_key(credential_id, &error))?;
         let issuer = encode_public(role, &signer.public);
         let mut claims = build(&issuer);
         claims["jti"] = Value::String(String::new());
@@ -80,7 +81,7 @@ pub async fn sign_claims(
         let signature = vault
             .sign(credential_id, input.as_bytes())
             .await
-            .map_err(|error| format!("{credential_id}: {error}"))?;
+            .map_err(|error| KeyFailure::for_key(credential_id, &error))?;
         if signature.key_id != signer.key_id {
             continue;
         }
@@ -98,7 +99,8 @@ pub async fn sign_claims(
     Err(format!(
         "{credential_id} changed key_id between its public-key read and its signature twice \
          in a row"
-    ))
+    )
+    .into())
 }
 
 /// The operator JWT, self-signed by the hub operator key.

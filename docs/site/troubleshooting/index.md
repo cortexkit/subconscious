@@ -28,7 +28,7 @@ More detail:
 ```sh
 ck doctor --verbose          # every note, in full sentences
 ck doctor --full             # deep checks, one module at a time
-ck doctor --report <file>    # save a private report with recent log lines
+ck doctor --report <file>    # save a private report with module log lines (can name folders and projects)
 ```
 
 If you can't solve the problem yourself, see [Send a report](./send-a-report.md).

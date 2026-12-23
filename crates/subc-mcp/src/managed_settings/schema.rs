@@ -32,7 +32,7 @@ pub(super) fn document() -> Value {
     let mut properties = layer.clone();
     properties["harness"] = map(
         "App overlays",
-        "Overlays by app name",
+        "Settings for one app, by its name, for example claude-code",
         object("App", "App settings overlay", layer),
     );
     let mut root = object("MCP Gateway", "MCP gateway settings", properties);

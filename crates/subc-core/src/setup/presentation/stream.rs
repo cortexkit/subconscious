@@ -181,7 +181,9 @@ impl SetupStream {
         self.0.state.lock().expect("setup stream lock poisoned")
     }
 
-    pub(in crate::setup) fn enable_log(&self) -> Result<(), String> {
+    /// Create the log unless the stream has one or has already said that it
+    /// has none.
+    pub fn enable_log(&self) -> Result<(), String> {
         let mut state = self.state();
         if !state.started && state.log.is_none() {
             state.log = Some(SetupLog::create()?);

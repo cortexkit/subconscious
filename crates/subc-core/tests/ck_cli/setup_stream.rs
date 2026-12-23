@@ -90,8 +90,18 @@ impl SetupRun {
             if predicate(&value) {
                 return value;
             }
-            assert_ne!(value["type"], "end", "{:?}", self.captured);
+            if value["type"] == "end" {
+                panic!("early end: {:?}; log: {}", self.captured, self.log());
+            }
         }
+    }
+
+    fn log(&self) -> String {
+        let start: Value = serde_json::from_str(&self.captured[0]).unwrap();
+        start["log_path"]
+            .as_str()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default()
     }
 
     fn event(&mut self, kind: &str) -> Value {
@@ -111,14 +121,10 @@ impl SetupRun {
     fn finish_recording(mut self, code: i32, sample: Option<&str>, compare: bool) -> Vec<Value> {
         let end = self.event("end");
         if end["exit_code"] != code {
-            let start: Value = serde_json::from_str(&self.captured[0]).unwrap();
-            let log = start["log_path"]
-                .as_str()
-                .and_then(|path| fs::read_to_string(path).ok())
-                .unwrap_or_default();
             panic!(
-                "expected exit {code}, got {end}; stream: {:?}; log: {log}",
-                self.captured
+                "expected exit {code}, got {end}; stream: {:?}; log: {}",
+                self.captured,
+                self.log()
             );
         }
         self.input.take();

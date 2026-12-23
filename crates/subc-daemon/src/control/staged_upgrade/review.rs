@@ -111,7 +111,9 @@ impl ControlHandler {
         };
         let mut review = self.service_review(
             ctx.connection_id,
-            Some(PrivilegedOperation::UpgradeInPlace),
+            Some(PrivilegedOperation::UpgradeInPlace {
+                executable_sha256: None,
+            }),
             &caller,
         );
         review.document.title = "Prepare daemon update".into();

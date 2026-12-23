@@ -89,6 +89,7 @@ use crate::{
 };
 use account_jwt::{decode_claims, revocations, sign_account_jwt, AccountClaims};
 use config::{BrokerConfig, OperatorFacts};
+use federation_account::Fedout;
 use plane::{apply_account_jwt, ApplyError, BoxPlane, Broker, NatsBroker, Reconnect, SystemPlane};
 use store::{AccountFile, AccountRecord, OwnUsers, OwnUsersFile, Store};
 
@@ -523,7 +524,11 @@ pub async fn boot(
         &account.machine_id,
     )
     .await
-    .map_err(|error| Failure::retry(cause::STREAMS_UNAVAILABLE, error))?;
+    .map_err(|error| Failure::retry(cause::STREAMS_UNAVAILABLE, error.message))?;
+    let fedout = match fedout {
+        Fedout::Ready(account) => Some(account),
+        Fedout::Waiting(_) => None,
+    };
     let federation_account =
         fedout
             .clone()

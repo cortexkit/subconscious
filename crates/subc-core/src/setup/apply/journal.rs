@@ -547,12 +547,18 @@ impl SetupBackend {
             }
             self.inventory.commit_transaction(&mut recovery)?;
             self.keep_first_app();
+            let left = component == Component::AlfonsoDesktop && self.finish_continued_app();
             if let Some(choice) = &mut choice {
                 if installs_program {
                     choice.installed.insert(component);
                 }
             }
-            self.complete_part(component, &subplan.operations);
+            if left {
+                super::super::presentation::done(component, "not changed");
+                self.active_part = None;
+            } else {
+                self.complete_part(component, &subplan.operations);
+            }
         }
         check_stop(stopping)?;
         if pending_index {
@@ -618,33 +624,89 @@ impl SetupBackend {
         let mut run = || -> Result<(), String> {
             let app = super::super::first_app::installed_app(self.artifacts.loaded_index()?)?;
             self.installed_app = Some(app.clone());
-            self.inventory.start_transaction()?;
-            let kept = super::super::first_app::keep(
-                &mut self.inventory,
-                &placed,
-                &app,
-                self.artifacts.target(),
-            );
-            let mut recovery = SystemRecovery {
-                module_control: self.module_control.clone(),
-                lifecycle: Default::default(),
-                executable: &self.executable,
-                connection: None,
-                platform: self.platform,
-                paths: &self.paths.runtime_paths,
-                runner: &mut self.runner,
-            };
-            match kept {
-                Ok(()) => self.inventory.commit_transaction(&mut recovery),
-                Err(error) => {
-                    self.inventory.undo_transaction(&mut recovery)?;
-                    Err(error)
-                }
-            }
+            // A continued first install can still have an older download.
+            super::super::first_app::discard(&self.paths.data_dir);
+            let target = self.artifacts.target();
+            self.keep_download(|inventory| {
+                super::super::first_app::keep(inventory, &placed, &app, target)
+            })
         };
         if let Err(error) = run() {
             super::super::presentation::log(format!("could not keep the app download: {error}"));
         }
+    }
+
+    /// Keep a download in an install transaction of its own.
+    fn keep_download(
+        &mut self,
+        keep: impl FnOnce(&mut Inventory) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.inventory.start_transaction()?;
+        let kept = keep(&mut self.inventory);
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
+            executable: &self.executable,
+            connection: None,
+            platform: self.platform,
+            paths: &self.paths.runtime_paths,
+            runner: &mut self.runner,
+        };
+        match kept {
+            Ok(()) => self.inventory.commit_transaction(&mut recovery),
+            Err(error) => {
+                self.inventory.undo_transaction(&mut recovery)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// In a continued first install, bring the version that waits for the app
+    /// to be closed in line with what happened to the app. Returns whether the
+    /// app was left as it is.
+    fn finish_continued_app(&mut self) -> bool {
+        use super::super::{first_app, presentation, waiting_app};
+
+        let Some((download, why)) = self.left_app.take() else {
+            if self.continues_first_install {
+                waiting_app::forget_overtaken(&self.paths.data_dir);
+            }
+            return false;
+        };
+        // Continue checks the app that the list names, and that isn't this one.
+        first_app::discard(&self.paths.data_dir);
+        let mut run = || -> Result<String, String> {
+            let index = self.artifacts.loaded_index()?.clone();
+            let version = super::super::desktop::version(&index)?.to_owned();
+            if let Some(download) = &download {
+                let target = self.artifacts.target();
+                self.keep_download(|inventory| {
+                    waiting_app::keep(
+                        inventory,
+                        &download.archive,
+                        waiting_app::Download {
+                            version: &version,
+                            archive_sha256: &download.archive_sha256,
+                            index: &index,
+                            target,
+                        },
+                    )
+                })?;
+                waiting_app::kept(&self.paths.data_dir);
+            }
+            Ok(version)
+        };
+        let version = run().inspect_err(|error| {
+            presentation::log(format!(
+                "could not keep the new version of the app: {error}"
+            ));
+        });
+        presentation::summary_note(waiting_app::left_alone(
+            version.as_deref().unwrap_or_default(),
+            why,
+            version.is_ok(),
+        ));
+        true
     }
 
     /// A removed app needs no new version.

@@ -48,9 +48,12 @@ const REGISTRY_REMEDY: (&str, &str) = (
 
 const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
 const HUB_READY_WINDOW: Duration = Duration::from_secs(120);
-const REGISTRY_WINDOW: Duration = Duration::from_secs(60);
+// Long enough for the vault's own next try to reach a hub that has just started.
+// On a clean computer that came 35 seconds after the hub was ready.
+const REGISTRY_WINDOW: Duration = Duration::from_secs(150);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+const VAULT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 enum CallFailure {
@@ -184,6 +187,9 @@ fn retry_delay(method: &str, refusal: &ErrorBody) -> Option<Duration> {
             REGISTRY_ENABLE,
             "hub_not_ready" | "hub_unavailable" | "identity_log_contended" | "agents_not_imported",
         ) => Some(RETRY_INTERVAL),
+        // The vault makes this computer's registry key, and it can only do so once it
+        // has reached the hub, which it tries in intervals of its own.
+        (REGISTRY_ENABLE, "epoch_key_unavailable") => Some(VAULT_RETRY_INTERVAL),
         (HUB_SET, "fed_operator_confirmation_backoff") => Some(
             refusal
                 .detail
@@ -730,7 +736,7 @@ mod tests {
     async fn registry_deadline_preserves_the_last_refusal_when_a_retry_takes_too_long() {
         let mut calls = FakeModules {
             registry_failures: VecDeque::from(["hub_unavailable"]),
-            registry_delay: Duration::from_secs(31),
+            registry_delay: REGISTRY_WINDOW / 2 + Duration::from_secs(1),
             ..FakeModules::default()
         };
         let started = Instant::now();
@@ -749,6 +755,26 @@ mod tests {
         };
         first_computer(&mut calls).await.unwrap();
         assert_eq!(&calls.requests[3..], ["entorhinal/identity_log.enable"; 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registry_waits_until_the_vault_has_reached_the_new_hub() {
+        let mut calls = FakeModules {
+            registry_failures: VecDeque::from(["epoch_key_unavailable"; 20]),
+            ..FakeModules::default()
+        };
+        let started = Instant::now();
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(started.elapsed(), VAULT_RETRY_INTERVAL * 20);
+
+        let mut calls = FakeModules {
+            registry_failures: VecDeque::from(["epoch_key_unavailable"; 100]),
+            ..FakeModules::default()
+        };
+        let started = Instant::now();
+        let error = first_computer(&mut calls).await.unwrap_err();
+        assert!(started.elapsed() <= REGISTRY_WINDOW);
+        assert!(error.summary(false).contains("is missing a key"));
     }
 
     #[test]

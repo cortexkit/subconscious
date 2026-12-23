@@ -611,6 +611,68 @@ pub(crate) fn quarantine_block(path: &Path) -> Option<String> {
     None
 }
 
+/// Remove the temporary record files that an earlier daemon left behind when
+/// it ended between writing one and renaming it over the record.
+///
+/// Requiring the run-directory lock means no running daemon can still be about
+/// to rename one. The caller runs this before this daemon's first record
+/// write, because an in-place upgrade keeps the process id: a leftover could
+/// otherwise have the very name the new image wants to create.
+///
+/// Only regular files with exactly the name [`write_atomically`] gives them
+/// go. A failure is logged and startup continues.
+pub(crate) fn remove_leftover_temporaries(owner: &RunDirLock) {
+    let record = owner.live_children_record();
+    let directory = record.parent().unwrap_or_else(|| Path::new("."));
+    let name = record.file_name().unwrap_or_default().to_string_lossy();
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            warn!(path = %directory.display(), %error, "could not look for leftover temporary record files");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        // `file_type` does not follow a symlink.
+        if !file
+            .to_str()
+            .is_some_and(|file| is_temporary_name(file, &name))
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let path = entry.path();
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                info!(path = %path.display(), "removed a temporary record file left by an earlier daemon")
+            }
+            Err(error) => {
+                warn!(path = %path.display(), %error, "could not remove a leftover temporary record file")
+            }
+        }
+    }
+}
+
+fn temporary_name(record: &str, pid: u32, sequence: u64) -> String {
+    format!(".{record}.{pid}.{sequence}.tmp")
+}
+
+fn is_temporary_name(file: &str, record: &str) -> bool {
+    let numbers = file
+        .strip_prefix(&format!(".{record}."))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|numbers| numbers.split_once('.'));
+    let Some((Ok(pid), Ok(sequence))) =
+        numbers.map(|(pid, sequence)| (pid.parse::<u32>(), sequence.parse::<u64>()))
+    else {
+        return false;
+    };
+    // Rebuilding the name refuses spellings such as `+1` or `007`, which parse
+    // as numbers but which the daemon never writes.
+    file == temporary_name(record, pid, sequence)
+}
+
 /// Write `bytes` to a new file beside `path`, then rename it over `path`.
 ///
 /// Rename within one directory is atomic, so `path` always holds either the
@@ -630,10 +692,10 @@ fn write_atomically(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| LIVE_CHILDREN_FILE_NAME.to_owned());
-    let temp = directory.join(format!(
-        ".{file_name}.{}.{}.tmp",
+    let temp = directory.join(temporary_name(
+        &file_name,
         std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
     ));
     let result = write_new_owner_only(&temp, bytes)
         .and_then(|()| before_rename(&temp))
@@ -888,6 +950,12 @@ impl RetainedReason {
             Self::ContainerSurvivors(pids) => {
                 return format!("waiting: container survivors (pids {pids:?})")
             }
+            #[cfg(target_os = "linux")]
+            Self::ContainerUnverifiable(error)
+                if error.starts_with(crate::cgroup_recovery::EARLIER_COPY) =>
+            {
+                return format!("waiting: {error}")
+            }
             Self::ContainerUnverifiable(error) => {
                 return format!("waiting: container survivors could not be verified: {error}")
             }
@@ -903,6 +971,7 @@ impl RetainedReason {
 pub(crate) fn recheck_container(
     entry: &LiveChild,
     #[cfg(target_os = "linux")] placement: Option<&subc_cgroup::Placement>,
+    #[cfg(target_os = "linux")] record: &Path,
 ) -> Option<RetainedReason> {
     let container = entry.container.as_ref()?;
     match container.current_boot() {
@@ -912,7 +981,12 @@ pub(crate) fn recheck_container(
     }
     #[cfg(target_os = "linux")]
     if let Some(path) = &container.cgroup_path {
-        return crate::cgroup_recovery::recheck(placement, path);
+        use crate::cgroup_recovery::{recheck, refused_row, RefusedRow};
+        return match refused_row(placement, entry, path, record) {
+            Some(RefusedRow::Gone) => None,
+            Some(RefusedRow::Blocked(why)) => Some(RetainedReason::ContainerUnverifiable(why)),
+            None => recheck(placement, path),
+        };
     }
     match container.group() {
         Ok(group) => crate::group_recovery::recheck(group),
@@ -993,6 +1067,7 @@ pub(crate) async fn sweep_orphans_with_placement(
     bounds: SweepBounds,
     placement: Option<&subc_cgroup::Placement>,
 ) -> Vec<(LiveChild, SweepDecision)> {
+    let record = owner.live_children_record();
     sweep_orphans_with(owner, adopted, bounds, |entries, bounds| async move {
         let mut decisions = Vec::new();
         let mut other = Vec::new();
@@ -1018,8 +1093,12 @@ pub(crate) async fn sweep_orphans_with_placement(
                     reason: ContainerEndReason::BootRecovery,
                     ..Default::default()
                 };
-                let decision =
-                    crate::cgroup_recovery::sweep(placement, path, bounds, &mut end).await;
+                use crate::cgroup_recovery::{refused_row, sweep, RefusedRow};
+                let decision = match refused_row(placement, &entry.child, path, record) {
+                    Some(RefusedRow::Gone) => SweepDecision::Gone,
+                    Some(RefusedRow::Blocked(why)) => SweepDecision::Unverifiable(why),
+                    None => sweep(placement, path, bounds, &mut end).await,
+                };
                 if !matches!(decision, SweepDecision::Gone) || end.members.is_some() {
                     end.failed |= matches!(
                         decision,
@@ -2675,6 +2754,73 @@ pub(crate) mod tests {
             leftovers.is_empty(),
             "temp files left behind: {leftovers:?}"
         );
+    }
+
+    /// Only our own files go: the exact name the writer gives them, and only
+    /// if they are regular files.
+    #[test]
+    fn startup_removes_only_exact_leftover_temporary_files() {
+        let dir = ScratchDir::new("live-children-leftovers");
+        let path = record_path(&dir);
+        write_record(&path, &[]).unwrap();
+        let owner = RunDirLock::acquire(&path).unwrap();
+        let leftovers = [
+            ".live-children.json.12.0.tmp",
+            ".live-children.json.4294967295.77.tmp",
+        ];
+        let kept = [
+            ".live-children.json.12.tmp",
+            ".live-children.json.12.0.3.tmp",
+            ".live-children.json.+12.0.tmp",
+            ".live-children.json.012.0.tmp",
+            ".live-children.json.12.x.tmp",
+            ".live-children.json.12.0.tmp.old",
+            "live-children.json.12.0.tmp",
+            ".terminals.jsonl.12.0.tmp",
+            "live-children.json.quarantined.12.0",
+        ];
+        for name in leftovers.iter().chain(&kept) {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        fs::create_dir(dir.join(".live-children.json.13.0.tmp")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.join("live-children.json.12.0.tmp"),
+            dir.join(".live-children.json.14.0.tmp"),
+        )
+        .unwrap();
+
+        remove_leftover_temporaries(&owner);
+
+        for name in leftovers {
+            assert!(!dir.join(name).exists(), "{name} is a leftover");
+        }
+        for name in kept {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"x", "{name}");
+        }
+        assert!(dir.join(".live-children.json.13.0.tmp").is_dir());
+        #[cfg(unix)]
+        assert!(fs::symlink_metadata(dir.join(".live-children.json.14.0.tmp")).is_ok());
+        assert!(read_record(&path).unwrap().is_empty());
+    }
+
+    /// The cleanup matches the names the writer really uses.
+    #[test]
+    fn a_write_cut_before_its_rename_is_cleaned_at_the_next_start() {
+        let dir = ScratchDir::new("live-children-cut-write");
+        let path = record_path(&dir);
+        let mut temporary = None;
+        write_atomically(&path, b"new", |temp| {
+            temporary = Some(temp.to_owned());
+            // Keep a copy, as if the process had ended here.
+            fs::copy(temp, dir.join("copy")).map(|_| ())
+        })
+        .unwrap();
+        let temporary = temporary.unwrap();
+        fs::rename(dir.join("copy"), &temporary).unwrap();
+        remove_leftover_temporaries(&RunDirLock::acquire(&path).unwrap());
+        assert!(!temporary.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
     /// A reader racing a writer only ever sees a complete record. Records of

@@ -1,23 +1,42 @@
 //! Transfer the original setup pipes only after the installed ck is committed.
 
-use std::{ffi::OsString, path::Path};
+use std::{ffi::OsString, io, path::Path};
 
 use super::{
     bootstrap_archive,
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     data_directory, desktop, desktop_bootstrap_preflight,
     first_app::{self, Refusal},
-    install_journal::{bootstrap::destination, files},
-    kept_app, place_desktop_bootstrap, DesktopBootstrapError as Failure, PlatformObservation,
+    install_journal::{
+        bootstrap::{
+            destination,
+            installed::{self, is_recorded, Installed},
+        },
+        files, Journal,
+    },
+    kept_app, place_desktop_bootstrap,
+    presentation::{SetupLog, SetupStream},
+    DesktopBootstrapError as Failure, PlatformObservation, SetupBackend, SetupRequest,
 };
 
+/// `child_argv` builds the installed program's arguments. It gets the digest of
+/// the archive that a first install placed, or none when setup continues on an
+/// existing installation.
 pub fn run(
     allow_test_source: bool,
-    child_argv: impl FnOnce(&str) -> Vec<OsString>,
+    child_argv: impl FnOnce(Option<&str>) -> Vec<OsString>,
 ) -> Result<i32, Failure> {
     let root =
         data_directory().map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?;
-    desktop_bootstrap_preflight(&root).map_err(Failure::NoChange)?;
+    if let Err(refusal) = desktop_bootstrap_preflight(&root) {
+        let sha256 = continue_install(&root, &refusal, allow_test_source)?;
+        return launch(
+            &destination(&root),
+            child_argv(None),
+            &sha256,
+            allow_test_source,
+        );
+    }
     let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
         refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;
@@ -25,10 +44,62 @@ pub fn run(
     let installed = place_desktop_bootstrap(&root, &prepared)?;
     let metadata = prepared.metadata();
     let executable_sha256 = metadata.executable_sha256.clone();
-    let args = child_argv(&metadata.archive_sha256);
+    let args = child_argv(Some(&metadata.archive_sha256));
     let preserve_test_source = metadata.preserve_test_source;
     prepared.close().map_err(Failure::Partial)?;
     launch(&installed, args, &executable_sha256, preserve_test_source)
+}
+
+/// Make sure that an installation of ours has an intact `ck` at least as new as
+/// this one, and return that program's digest. Ordinary setup does the rest.
+fn continue_install(
+    root: &Path,
+    refusal: &BootstrapError,
+    allow_test_source: bool,
+) -> Result<String, Failure> {
+    let inspect = || installed::inspect(root, refusal).map_err(Failure::NoChange);
+    let mut found = inspect()?;
+    if found == (Installed::Replace { unfinished: true }) {
+        recover(root).map_err(|error| match error.class() {
+            BootstrapErrorClass::SetupRunning => Failure::NoChange(error),
+            _ => Failure::Partial(error),
+        })?;
+        found = inspect()?;
+    }
+    match found {
+        Installed::HandOver { sha256 } => Ok(sha256),
+        Installed::Replace { .. } => {
+            let prepared =
+                bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
+            let sha256 = installed::replace(root, &prepared, refusal)?;
+            prepared.close().map_err(Failure::Partial)?;
+            Ok(sha256)
+        }
+    }
+}
+
+/// Finish or undo an interrupted install transaction the way every ordinary
+/// setup does before it plans anything.
+fn recover(root: &Path) -> Result<(), BootstrapError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        BootstrapError::unavailable(format!("could not locate this ck: {error}"))
+    })?;
+    // The person's stream belongs to the setup that follows. Only the log
+    // keeps what recovery reports.
+    let log = SetupLog::create().ok();
+    let stream = SetupStream::new(io::sink(), log, false, false);
+    let _events = stream.event_scope();
+    let mut request = SetupRequest::install(Vec::new());
+    request.first_install = true;
+    let recovered = SetupBackend::current_for_request(executable, &request, None).map(drop);
+    match recovered {
+        // Undoing a half-placed `ck` counts as an error there, because the
+        // terminal installer has to run again. Here its replacement follows.
+        Err(error) if Journal::exists(&root.join("installer-manifest.json")) != Ok(false) => {
+            Err(BootstrapError::install(error))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn refuse_other_app(found: Result<Option<String>, String>) -> Result<(), BootstrapError> {
@@ -41,7 +112,8 @@ fn refuse_other_app(found: Result<Option<String>, String>) -> Result<(), Bootstr
 
 /// Hand a Continue over to the installed `ck`, which may be newer than this
 /// one and reads its own records. This `ck` only makes sure that the installed
-/// one is the program that the kept release list names.
+/// one is the program that the kept release list names, or the one that setup
+/// recorded: setup keeps an installed `ck` that is older than the list.
 pub fn continue_after_setup(
     pair: &str,
     args: Vec<OsString>,
@@ -57,13 +129,14 @@ pub fn continue_after_setup(
         .components
         .get("core")
         .and_then(|core| core.assets.get(target.label())?.get("ck"))
-        .and_then(|asset| asset.executable_sha256.clone())
-        .ok_or_else(|| other("the kept release list names no ck for this computer".into()))?;
+        .and_then(|asset| asset.executable_sha256.clone());
     let installed = destination(&root);
-    if !matches!(files::digest(&installed), Ok(Some(digest)) if digest == expected) {
-        return Err(other(format!("{} is another ck", installed.display())));
-    }
-    launch(&installed, args, &expected, preserve_test_source)
+    let digest = files::digest(&installed)
+        .ok()
+        .flatten()
+        .filter(|digest| expected.as_ref() == Some(digest) || is_recorded(&root, digest))
+        .ok_or_else(|| other(format!("{} is another ck", installed.display())))?;
+    launch(&installed, args, &digest, preserve_test_source)
         .map_err(|error| first_app::refuse(Refusal::OpenFailed, error.to_string()))
 }
 

@@ -701,6 +701,11 @@ impl crate::bootstrap::plane::SystemPlane for UnusedSystem {
     }
 }
 
+/// A finished bootstrap on a computer whose federation account has no FEDOUT stream.
+pub(crate) fn ready_without_fedout() -> Arc<Ready> {
+    ready_plane(Arc::new(StoredPlane::default()))
+}
+
 fn ready_plane(plane: Arc<dyn crate::bootstrap::plane::BoxPlane>) -> Arc<Ready> {
     Arc::new(Ready {
         orphaned_module_durables: 0,

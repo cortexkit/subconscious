@@ -1508,6 +1508,10 @@ async fn serve_bound_daemon(
         updates.read_app_records_in(install);
     }
     let mut publication_lock = bound.publication_lock.take();
+    // Before anything in this image writes the record.
+    if let Some(owner) = &run_dir_lock {
+        crate::live_children::remove_leftover_temporaries(owner);
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let adoption = resume
         .map(|resume| {

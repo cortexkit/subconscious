@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.18
+
+- `ck stack stop` and `ck stack start` say in a sentence why "Verify it's you" couldn't be asked, for example that it needs `ck setup operator-prompt` first. They showed internal words such as `SetupRequired`. A cancelled Touch ID window counts as declined.
+- The private report of `ck doctor --report <file>` now also has the last lines of each module's own log file while the service runs. It had only what modules print to stderr, which for most is almost nothing. The new entries have `source: "log_file"`. The lines are not cleaned and can name folders and projects, so look at the report before you send it. `--json` without `--report` and `--issue` don't contain them.
+- Setup turns on the shared registry of Fonsos and projects also when the Credential Vault needs a moment to reach the new message hub. On a fast start setup asked too early and ended with "this computer is missing a key". Now it asks again for up to two and a half minutes.
+- After you choose a safety level in setup, its last page says what the level means and no longer lists the settings behind it by their technical names. They are in the setup log.
+- `ck doctor` no longer ends with two technical lines about Alfonso on Linux and Windows. They are in `ck doctor --verbose`. When you can do something so that CortexKit recognises Alfonso on Linux, one sentence says what.
+- `ck doctor` counts all notes in one line. It listed every module with "1 note", mostly because the module runs and its store is in use. `ck doctor --verbose` still lists them.
+- After `su` or `sudo -u` on Linux, `ck` finds the running service of that user. It looks in the user's own runtime folder when `XDG_RUNTIME_DIR` isn't set.
+- "Try again" in Alfonso Setup continues a first install that stopped halfway. Before, it refused the folder that the first run had made, for ever. It also adds the Alfonso app to a CortexKit that was installed in the terminal. If the installed `ck` is older, missing or changed, it is first replaced with the listed one; a changed one is kept beside setup's logs. If Alfonso is open and works, but isn't the current version, it stays as it is and the current version waits until Alfonso is closed.
+- When Alfonso Setup finds a folder it doesn't know, or another installer at work, it says so in plain words. When a program named `ck` of somebody else is in the way, it says to move it aside and offers "Try again".
+- When setup in Alfonso leaves out a part that needs a newer CortexKit, it names the part and says what to do. The first setup after the download now names its log also when it fails in its first checks.
+
 ## 0.25.17
 
 - Upgrades on Linux, macOS and Windows no longer change the desktop app's files while it may be running. `ck upgrade` downloads and checks a new version with everything else and keeps it.

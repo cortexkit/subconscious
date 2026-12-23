@@ -251,8 +251,18 @@ fn record_as_current(fixture: &SetupFixture, index: &SignedIndex) {
 
 /// A release list with that `ck` and an app whose main program is `main`.
 fn index_with_ck(version: &str, archive: &[u8], main: &[u8], ck_digest: &str) -> SignedIndex {
+    index_with_modules(version, archive, main, ck_digest, None)
+}
+
+fn index_with_modules(
+    version: &str,
+    archive: &[u8],
+    main: &[u8],
+    ck_digest: &str,
+    mc: Option<&[u8]>,
+) -> SignedIndex {
     serve_signed_index(|base| {
-        let (mut document, mut assets) = setup_index(base, None);
+        let (mut document, mut assets) = setup_index(base, mc);
         add_app_version(&mut document, &mut assets, base, archive, version);
         if !cfg!(target_os = "macos") {
             document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
@@ -299,6 +309,10 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 fn assert_placed(fixture: &SetupFixture) {
+    assert_placed_version(fixture, APP_VERSION);
+}
+
+fn assert_placed_version(fixture: &SetupFixture, version: &str) {
     let folder = app_folder(fixture);
     for name in programs() {
         assert!(folder.join(name).is_file(), "missing {name}");
@@ -312,7 +326,7 @@ fn assert_placed(fixture: &SetupFixture) {
     };
     let main = row(programs()[0]);
     assert_eq!(main["component"], APP);
-    assert_eq!(main["version"], APP_VERSION);
+    assert_eq!(main["version"], version);
     assert_eq!(
         main["sha256"],
         sha256_hex(&fs::read(folder.join(programs()[0])).unwrap())

@@ -4,6 +4,7 @@ mod doctor;
 mod held_call;
 mod managed_settings;
 mod manifest;
+mod meta_tools;
 mod outage_output;
 mod prompts;
 mod result_size;
@@ -12,6 +13,10 @@ mod settings;
 mod tasks;
 
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
+use meta_tools::{
+    is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
+    TOOLS_SEARCH_NAME,
+};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -120,8 +125,6 @@ const CATALOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const REVERSE_RELAY_PENDING_PER_SESSION: usize = 8;
 const DEFAULT_REVERSE_RELAY_TTL: Duration = Duration::from_secs(10 * 60);
 const REVERSE_RELAY_TTL_MS_ENV: &str = "SUBC_MCP_REVERSE_RELAY_TTL_MS";
-const TOOLS_SEARCH_NAME: &str = "tools_search";
-const TOOLS_INVOKE_NAME: &str = "tools_invoke";
 const ACK_ONLY_TOOL_RESPONSE_TEXT: &str = "Queued for context compaction.";
 const MANIFEST_MODULE_ID: &str = "ck-subc-mcp";
 /// Capability a tool-provider module lists in its manifest's
@@ -2920,9 +2923,7 @@ fn desired_session_from_catalog(
                 continue;
             }
 
-            let description = config
-                .tool_description(&entry.module_id, &tool.name)
-                .unwrap_or_else(|| default_tool_description(&exposed_name));
+            let description = tool_description(config, &entry.module_id, &tool, &exposed_name);
             let mut exposed_manifest = tool.clone();
             exposed_manifest.name = exposed_name;
             let upfront = config.tool_upfront(&entry.module_id, &tool.name);
@@ -3172,61 +3173,6 @@ impl SessionState {
         *inner = next;
         changed
     }
-}
-
-fn default_tool_description(name: &str) -> String {
-    format!("subc tool {name}")
-}
-
-fn is_reserved_meta_tool_name(name: &str) -> bool {
-    matches!(name, TOOLS_SEARCH_NAME | TOOLS_INVOKE_NAME)
-}
-
-fn search_meta_tools() -> Vec<ExposedTool> {
-    vec![
-        ExposedTool {
-            manifest: ManifestTool {
-                name: TOOLS_SEARCH_NAME.to_owned(),
-                description: None,
-                execution_mode: ExecutionMode::Pure,
-                schema: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "limit": { "type": "integer", "minimum": 0 }
-                    },
-                    "required": ["query"],
-                    "additionalProperties": false
-                }),
-            },
-            description: "Search the policy-enabled live subc tool catalog".to_owned(),
-            upfront: false,
-        },
-        ExposedTool {
-            manifest: ManifestTool {
-                name: TOOLS_INVOKE_NAME.to_owned(),
-                description: None,
-                execution_mode: ExecutionMode::Unfenceable,
-                schema: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "arguments": { "type": "object" }
-                    },
-                    "required": ["name"],
-                    "additionalProperties": false
-                }),
-            },
-            description: "Invoke a policy-enabled live subc tool by name".to_owned(),
-            upfront: false,
-        },
-    ]
-}
-
-fn meta_tool(name: &str) -> Option<ExposedTool> {
-    search_meta_tools()
-        .into_iter()
-        .find(|tool| tool.manifest.name == name)
 }
 
 fn validate_mcp_name_component(kind: &str, value: &str) -> std::result::Result<(), String> {
@@ -7165,6 +7111,50 @@ mod tests {
             "only the overlong combined name should be omitted"
         );
         assert_eq!(tools[0].exposed_tool.manifest.name.len(), 64);
+    }
+
+    #[test]
+    fn a_tool_is_described_by_the_person_then_the_module_then_its_name() {
+        let tool = |name: &str, description: Option<&str>| ManifestTool {
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+            execution_mode: ExecutionMode::Pure,
+            schema: serde_json::json!({"type":"object"}),
+        };
+        let modules = vec![CatalogEntry::new(
+            "provider",
+            vec![ProviderRole::ToolProvider {
+                tools: vec![
+                    tool("replaced", Some("From the module")),
+                    tool("described", Some("From the module")),
+                    tool("blank", Some("  ")),
+                    tool("bare", None),
+                ],
+                identity_scope: Vec::new(),
+                concurrency: subc_protocol::manifest::Concurrency::Serial,
+                emits_push: false,
+                sub_supervises: false,
+            }],
+            Vec::new(),
+        )];
+        let config =
+            GatewayConfig::facade_default().describing("provider", "replaced", "From the person");
+        let desired = desired_session_from_catalog(&config, &modules).unwrap();
+        let shown: Vec<_> = desired
+            .providers
+            .iter()
+            .flat_map(|provider| &provider.tools)
+            .map(|tool| tool.exposed_tool.description.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "From the person",
+                "From the module",
+                "CortexKit tool provider_blank",
+                "CortexKit tool provider_bare",
+            ]
+        );
     }
 
     #[test]

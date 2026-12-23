@@ -41,7 +41,12 @@ use super::{
     Issuance, LiveGenerations, Plane, PlaneSource, Refusal,
 };
 use crate::{
-    bootstrap::{config::BrokerConfig, upgrade_window::UpgradeWindow, Ready},
+    bootstrap::{
+        config::BrokerConfig,
+        federation_account::{provision_fedout, Fedout, SHARING_NOT_SET_UP},
+        upgrade_window::UpgradeWindow,
+        Ready,
+    },
     credentials::Credentials,
     grants,
     membership::{self, Membership},
@@ -360,13 +365,10 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
         } else {
             self.inner.health().await
         };
-        if self.issuance.fedout_waiting() {
+        if let Some(waiting) = self.issuance.fedout_waiting() {
             let mut metrics = report.metrics.take().unwrap_or_else(|| json!({}));
             if let Some(fields) = metrics.as_object_mut() {
-                fields.insert(
-                    "fed.fedout".into(),
-                    json!("FEDOUT is waiting for the federation signing key"),
-                );
+                fields.insert("fed.fedout".into(), json!(waiting));
             }
             report.metrics = Some(metrics);
         }
@@ -498,11 +500,18 @@ impl ReadyHub {
 
 #[async_trait]
 impl HubSource for ReadyHub {
-    fn fedout_waiting(&self) -> bool {
+    fn fedout_waiting(&self) -> Option<&'static str> {
         self.ready
             .borrow()
             .as_ref()
-            .is_some_and(|ready| ready.fedout_account.get().is_none())
+            .filter(|ready| ready.fedout_account.get().is_none())?;
+        Some(
+            if (self.status)().state == hub_unavailable_reason::NOT_SET_UP {
+                SHARING_NOT_SET_UP
+            } else {
+                "Waiting for the key for sharing messages between computers."
+            },
+        )
     }
 
     async fn current(&self) -> Result<HubPlane, Refusal> {
@@ -521,15 +530,24 @@ impl HubSource for ReadyHub {
                     self.server_url.clone(),
                     self.credentials.clone(),
                 );
-                crate::bootstrap::federation_account::provision_fedout(
+                let fedout = provision_fedout(
                     ready.system.as_ref(),
                     &broker,
                     &self.credentials,
                     &self.store,
                     box_id.as_str(),
                 )
-                .await?
-                .ok_or_else(|| "FEDOUT is waiting for the federation signing key".to_owned())
+                .await
+                .map_err(|error| error.message)?;
+                match fedout {
+                    Fedout::Ready(account) => {
+                        self.credentials.federation_key_allowed.notify_waiters();
+                        Ok(account)
+                    }
+                    Fedout::Waiting(_) => {
+                        Err("FEDOUT is waiting for the federation signing key".to_owned())
+                    }
+                }
             })
             .await
             .map_err(Refusal::hub_unreachable)?

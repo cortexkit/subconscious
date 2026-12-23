@@ -23,6 +23,7 @@ use super::{
     inventory::Inventory,
     model::{AlphaTarget, Component},
     release_index::SignedIndex,
+    waiting_app::{self, StillWaiting},
 };
 
 #[cfg(unix)]
@@ -444,15 +445,58 @@ fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
         .any(|kind| inventory.owns_path(kind, path))
 }
 
-/// Install the app or repair it, and return the download it was placed from.
-/// An intact app is kept and returns none.
+/// When an app that is already in place is good enough.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Want {
+    /// It is the one setup recorded.
+    Intact,
+    /// It is also the one in the release list.
+    Listed,
+    /// The same, and the caller needs its download to check it later.
+    ListedAndDownload,
+}
+
+/// What [`install`] did.
+pub(super) enum Installed {
+    /// The app is good enough or was just placed. The download is there if the
+    /// app was placed from it, or if `want` asks for it.
+    InPlace(Option<FetchedCandidate>),
+    /// An intact app of another release stays, because it may be open. The
+    /// download of the listed version is there unless that version already
+    /// waits.
+    Left(Option<FetchedCandidate>, StillWaiting),
+}
+
+/// Install the app or repair it.
 pub(super) fn install(
     source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
-) -> Result<Option<FetchedCandidate>, String> {
+    want: Want,
+) -> Result<Installed, String> {
     let place = Place::from_env()?;
     let component = Component::AlfonsoDesktop;
-    let kept = place.is_intact(inventory)?;
+    let intact = place.is_intact(inventory)?;
+    let mut kept = intact;
+    if intact && want != Want::Intact {
+        let listed = source.lookup_app_asset()?.sha256;
+        kept = OWNED_BINARY_KINDS.iter().any(|kind| {
+            inventory
+                .entry_for_path(kind, &place.app)
+                .and_then(|row| row["archive_sha256"].as_str())
+                .is_some_and(|archive| archive.eq_ignore_ascii_case(&listed))
+        });
+        let waits = inventory
+            .manifest()
+            .parent()
+            .and_then(waiting_app::find)
+            .is_some_and(|waiting| waiting.record.archive_sha256.eq_ignore_ascii_case(&listed));
+        if let Some(why) = (!kept && waits)
+            .then(|| waiting_app::in_the_way(&place))
+            .flatten()
+        {
+            return Ok(Installed::Left(None, why));
+        }
+    }
     let platform = source.target();
     let mut placed = None;
     if !kept {
@@ -463,13 +507,26 @@ pub(super) fn install(
             }
         }
         let fetched = source.fetch_candidate(component, APP_ID)?;
-        // The person asked for a repair, which also replaces an app that runs.
-        if let Some(lock) = super::app_lock::AppLock::take_if_free() {
+        let lock = if intact {
+            // Another version for an app that works is an update and not a
+            // repair. Its files don't change while something may use them.
+            match waiting_app::take_app(&place) {
+                Ok(lock) => Some(lock),
+                Err(why) => return Ok(Installed::Left(Some(fetched), why)),
+            }
+        } else {
+            // The person asked for a repair, which also replaces an app that
+            // runs.
+            super::app_lock::AppLock::take_if_free()
+        };
+        if let Some(lock) = lock {
             transaction(inventory)?.hold_app(lock);
         }
         place.put(source, inventory, &fetched)?;
         record(&place, source, inventory, &fetched)?;
         placed = Some(fetched);
+    } else if want == Want::ListedAndDownload {
+        placed = Some(source.fetch_candidate(component, APP_ID)?);
     }
     let index = source.loaded_index()?;
     if !kept {
@@ -482,7 +539,7 @@ pub(super) fn install(
         placed.as_ref().map(|fetched| fetched.candidate.as_path()),
     )?;
     transaction(inventory)?.finish_desktop();
-    Ok(placed)
+    Ok(Installed::InPlace(placed))
 }
 
 /// Record the app that was just put in place, with its notices.

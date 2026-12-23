@@ -587,6 +587,14 @@ fn masked(run: &Run, kit_root: &str) -> (String, Vec<&'static str>) {
                 }
             }
         }
+        // Only Linux says whether it can ask for a confirmation, and the answer
+        // depends on the computer.
+        if run.pin == "daemon.json" {
+            if let Some(prompt) = value.as_object_mut().unwrap().remove("operator_prompt") {
+                serde_json::from_value::<subc_control::operator_prompt::OperatorPrompt>(prompt)
+                    .expect("the daemon's answer about confirmations must retain its wire shape");
+            }
+        }
         for rule in RULES.iter().filter(|rule| applies(rule, run.pin)) {
             if mask_json(&mut value, rule) {
                 fired.push(rule.name);

@@ -854,11 +854,11 @@ fn vendored_foundation_and_golden_match_their_source_record() {
     assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.14");
     assert_eq!(
         field("hub_golden_commit"),
-        "8fc0449e317f5cb941b8b75973ae2b819a184a4a"
+        "8b03794fcf3291327b873eb31de903f59f354a7a"
     );
     assert_eq!(
         field("hub_golden_crate_version"),
-        "cortexkit-bus-naming 0.5.26"
+        "cortexkit-bus-naming 0.5.30"
     );
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),

@@ -2,7 +2,9 @@
 
 use std::io;
 
-use subc_control::operator_prompt::{OperatorPrompt, OperatorPromptState};
+use subc_control::operator_prompt::OperatorPrompt;
+#[cfg(any(target_os = "linux", feature = "test-support", test))]
+use subc_control::operator_prompt::OperatorPromptState;
 
 #[cfg(target_os = "linux")]
 use subc_presence::polkit::RuleState;

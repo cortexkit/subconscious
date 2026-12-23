@@ -593,6 +593,21 @@ impl Sidecar {
     }
 }
 
+/// Remove a database that didn't exist before the update.
+pub(super) fn remove_new_store(
+    root: &Path,
+    data_folder: &Path,
+    relative: &str,
+    anchor: &StoreAnchor,
+) -> Result<(), String> {
+    Sidecar::AbsentStore(
+        data_folder.into(),
+        relative.into(),
+        Box::new(anchor.clone()),
+    )
+    .apply(root)
+}
+
 fn absent_store_paths(
     root: &Path,
     folder: &Path,

@@ -280,7 +280,7 @@ fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
     })
 }
 
-fn parent_window_value(value: &OsStr) -> Option<&str> {
+pub(in super::super) fn parent_window_value(value: &OsStr) -> Option<&str> {
     let value = value.to_str()?;
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;

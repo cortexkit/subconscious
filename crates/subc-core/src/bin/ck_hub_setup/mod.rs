@@ -399,7 +399,11 @@ pub(super) enum HubStep {
     Failed { message: String },
 }
 
-async fn automatic_hub(calls: &mut impl ModuleCalls, json: bool) -> Option<HubStep> {
+async fn automatic_hub(
+    calls: &mut impl ModuleCalls,
+    json: bool,
+    starting: impl FnOnce(),
+) -> Option<HubStep> {
     let body = match read_devices(calls).await {
         Ok(body) => body,
         Err(_) => return Some(skip(DEVICES_UNAVAILABLE, json)),
@@ -421,6 +425,7 @@ async fn automatic_hub(calls: &mut impl ModuleCalls, json: bool) -> Option<HubSt
     if metrics["fed.hub_state"] != "not_set_up" || metrics["fed.hub_never_linked"] != true {
         return None;
     }
+    starting();
     Some(report(make_first_hub(calls, hub).await, json, true))
 }
 
@@ -543,11 +548,22 @@ pub(super) async fn run_automatic(
     bus_installed: bool,
     json: bool,
 ) -> Option<HubStep> {
+    run_automatic_with(subc, bus_installed, json, || {}).await
+}
+
+/// The same. `starting` is called if this computer becomes the hub now, which
+/// can take minutes.
+pub(super) async fn run_automatic_with(
+    subc: Option<&Path>,
+    bus_installed: bool,
+    json: bool,
+    starting: impl FnOnce(),
+) -> Option<HubStep> {
     if !bus_installed {
         return Some(skip(BUS_NOT_INSTALLED, json));
     }
     let mut calls = connect(subc).await.ok()?;
-    automatic_hub(&mut calls, json).await
+    automatic_hub(&mut calls, json, starting).await
 }
 
 #[cfg(test)]
@@ -883,7 +899,7 @@ mod tests {
                 hub,
                 ..FakeModules::default()
             };
-            assert!(automatic_hub(&mut calls, false).await.is_none());
+            assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
             assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
         }
     }
@@ -899,7 +915,7 @@ mod tests {
                 eligibility_health: Some(health),
                 ..FakeModules::default()
             };
-            assert!(automatic_hub(&mut calls, false).await.is_none());
+            assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
             assert_eq!(
                 calls.requests,
                 ["callosum/callosum.devices_read", "ckbus/health"]

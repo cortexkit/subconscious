@@ -154,9 +154,26 @@ fn note(root: &Path, outcome: &Outcome, sha256: &str) {
     }
 }
 
+/// What became of the app's new version by now, for the end of an update that
+/// had one.
+pub(super) fn state() -> Option<super::update_run::AppState> {
+    let root = super::data_directory().ok()?;
+    if let Some(waiting) = find(&root) {
+        return Some(super::update_run::AppState {
+            version: waiting.record.version,
+            state: "waiting",
+        });
+    }
+    let result: AppPlacement = serde_json::from_value(last_result(&root)?).ok()?;
+    (result.state == AppPlacementState::Placed).then_some(super::update_run::AppState {
+        version: result.version,
+        state: "placed",
+    })
+}
+
 /// The last result as the check report shows it: a version that still waits has
 /// the reason of this moment and not of the last attempt.
-pub(super) fn current_result(root: &Path) -> Option<serde_json::Value> {
+pub fn current_result(root: &Path) -> Option<serde_json::Value> {
     let recorded = last_result(root)?;
     let Ok(mut result) = serde_json::from_value::<AppPlacement>(recorded.clone()) else {
         return Some(recorded);

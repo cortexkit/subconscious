@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.83
+
+- Add `hold_readable_lock` and `is_readable_lock_held`: a lock that tells whether the program that writes a file still runs, while others read the file. The system lets go of it when that program ends, however it ends.
+
 ## 0.1.82
 
 - Add `keep_new_files_private()`, for programs that write only CortexKit's own files: on Unix, everything they create is closed to other accounts.

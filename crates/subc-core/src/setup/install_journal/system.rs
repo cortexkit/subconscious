@@ -176,6 +176,13 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
         }
     }
 
+    fn start_new_again(&mut self, step: &Step) -> Result<(), String> {
+        if self.lifecycle.person_stopped() || self.module_stop_to_preserve(step).is_some() {
+            return Ok(());
+        }
+        activation::start_new_again(step, &mut self.step_control(step))
+    }
+
     fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String> {
         match (&step.action, phase) {
             (Action::Directory(_), Undo::Restore) => super::directory::undo(id, step),
@@ -294,8 +301,9 @@ pub(in crate::setup) fn recover_with_module_control(
     runner: &mut impl CommandRunner,
     module_control: Option<crate::setup::ModuleControl>,
     decision: Option<crate::setup::protected::Decision>,
-) -> Result<(), String> {
+) -> Result<Option<super::Outcome>, String> {
     super::retired::sweep(manifest)?;
+    let mut outcome = None;
     if let Some(journal) = Journal::open(manifest)? {
         // An interrupted replacement of the app has to end complete, also when
         // somebody has opened the app since.
@@ -337,10 +345,16 @@ pub(in crate::setup) fn recover_with_module_control(
             runner,
             paths,
         };
-        bootstrap::recover_open(manifest, journal, &mut recovery, false)?;
+        outcome = Some(bootstrap::recover_open(
+            manifest,
+            journal,
+            &mut recovery,
+            false,
+        )?);
         if lifecycle.person_stopped() {
             crate::setup::messages::notice(crate::setup::protected::NEXT_START.into());
         }
     }
-    super::legacy::reconcile(manifest)
+    super::legacy::reconcile(manifest)?;
+    Ok(outcome)
 }

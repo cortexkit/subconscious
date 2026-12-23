@@ -1,0 +1,1 @@
+{"backup":false,"backup_bytes":0,"error":{"code":"check_refused","sentence":"No safe update plan could be made for this installation. Nothing was changed."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

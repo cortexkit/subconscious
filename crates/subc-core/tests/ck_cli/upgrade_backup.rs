@@ -380,6 +380,7 @@ fn install_files(root: &Path, config: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 "installer-manifest.json",
                 "nats",
                 "claustrum",
+                "updates", // What the update said while it ran.
             ]
             .into_iter()
             .any(|name| path == root.join(name))

@@ -157,7 +157,15 @@ impl Transaction {
     /// Prepare the ownership update without publishing it. Recovery can
     /// publish it after the daemon or module proves it is running the new
     /// release; otherwise recovery restores the previous installation.
-    pub fn leave_unconfirmed(mut self, inventory: &Inventory) -> Result<(), String> {
+    /// With `keep_new` recovery never restores the previous installation.
+    pub fn leave_unconfirmed(
+        mut self,
+        inventory: &Inventory,
+        keep_new: bool,
+    ) -> Result<(), String> {
+        if keep_new {
+            self.journal.append(super::Record::KeepNew {})?;
+        }
         let data = inventory.serialized();
         files::prepare(
             &mut self.journal,
@@ -197,7 +205,9 @@ impl Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::install_journal::bootstrap::FileRecovery;
+    use crate::setup::install_journal::{
+        activation, bootstrap::FileRecovery, Action, Build, Step, Undo,
+    };
     use serde_json::{Map, Value};
     use std::fs;
 
@@ -280,7 +290,7 @@ mod tests {
         assert_eq!(transaction.journal().next_index(), 0);
         transaction.write(&target, b"new", 0o700).unwrap();
         ownership.record("managed-binary", &target, Map::new());
-        transaction.leave_unconfirmed(&ownership).unwrap();
+        transaction.leave_unconfirmed(&ownership, false).unwrap();
         assert!(!manifest.exists());
         assert_eq!(
             Journal::open(&manifest)
@@ -293,5 +303,81 @@ mod tests {
         assert!(Inventory::read(manifest, "test")
             .unwrap()
             .owns_path("managed-binary", &target));
+    }
+
+    /// The new version of a module doesn't start.
+    #[derive(Default)]
+    struct BrokenModule {
+        started: usize,
+        undone: usize,
+    }
+
+    impl Recovery for BrokenModule {
+        fn is_applied(&mut self, step: &Step) -> Result<bool, String> {
+            match step.action {
+                Action::Activation { .. } => Ok(false),
+                _ => FileRecovery.is_applied(step),
+            }
+        }
+        fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
+            match step.action {
+                Action::Activation { .. } => Ok(false),
+                _ => FileRecovery.can_replay(id, step),
+            }
+        }
+        fn replay(&mut self, id: &str, step: &Step) -> Result<(), String> {
+            FileRecovery.replay(id, step)
+        }
+        fn start_new_again(&mut self, _step: &Step) -> Result<(), String> {
+            self.started += 1;
+            Ok(())
+        }
+        fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String> {
+            self.undone += 1;
+            match step.action {
+                Action::Activation { .. } => Ok(()),
+                _ => FileRecovery.undo(id, phase, step),
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_a_broken_new_version_only_if_its_data_was_updated() {
+        for keep_new in [true, false] {
+            let scratch = cortexkit_test_support::ScratchDir::new("journal-keep-new");
+            let root = fs::canonicalize(scratch.path()).unwrap();
+            let manifest = root.join("manifest");
+            let target = root.join("binary");
+            fs::write(&target, "old").unwrap();
+            let ownership = Inventory::read(manifest.clone(), "test").unwrap();
+            let mut transaction = Transaction::begin(&manifest).unwrap();
+            activation::prepare_with_before(
+                transaction.journal(),
+                &target,
+                Some("module"),
+                activation::Prior::module(None, true),
+                Some(Build::Image {
+                    sha256: "ab".repeat(32),
+                }),
+            )
+            .unwrap();
+            transaction.write(&target, b"new", 0o700).unwrap();
+            transaction.leave_unconfirmed(&ownership, keep_new).unwrap();
+            let mut backend = BrokenModule::default();
+            let outcome = Journal::open(&manifest)
+                .unwrap()
+                .unwrap()
+                .recover(&mut backend)
+                .unwrap();
+            if keep_new {
+                assert_eq!(outcome, Outcome::Committed);
+                assert_eq!((backend.started, backend.undone), (1, 0));
+                assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+            } else {
+                assert_eq!(outcome, Outcome::Undone);
+                assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+            }
+            assert!(!Journal::exists(&manifest).unwrap());
+        }
     }
 }

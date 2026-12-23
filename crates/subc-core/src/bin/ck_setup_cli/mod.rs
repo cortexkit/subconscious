@@ -21,7 +21,7 @@ mod operator_prompt;
 mod recovery;
 mod synapse;
 use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
-pub(super) use invocation::stream_invocation;
+pub(super) use invocation::{parent_window_value, stream_invocation};
 
 pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit installation
 

@@ -335,6 +335,20 @@ kept.
   finish it with that build, which understands its recovery records, before
   retrying. Do not delete recovery files.
 
+### Watch an update, or find it again
+
+Only one update runs on a computer at a time, whether you started it in a
+terminal or in Alfonso. A second `ck upgrade` says that one is running.
+
+```sh
+ck upgrade --last              # how the newest update went
+ck upgrade --follow <run id>   # its events as JSON lines, until it ends
+```
+
+Closing Alfonso doesn't stop an update that it started. An update in a terminal
+ends with the terminal. If one was cut off, run `ck upgrade` again, or press
+Update in Alfonso.
+
 ### Alfonso
 
 An upgrade never changes Alfonso's files while Alfonso may be open. It downloads

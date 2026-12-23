@@ -257,6 +257,7 @@ fn assert_recovery_left_stopped(fixture: Fixture) {
             None,
             None,
         )
+        .map(drop)
     })
     .unwrap();
     assert!(!Journal::exists(&manifest).unwrap());

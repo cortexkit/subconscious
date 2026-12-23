@@ -190,6 +190,22 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
     wait_verified(step, control)
 }
 
+pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result<(), String> {
+    let (module, _, _) = facts(step);
+    if !control.daemon_live()? {
+        return Err(daemon_needed(step, "daemon is not running"));
+    }
+    let works = control
+        .restart(module)
+        .and_then(|()| wait_verified(step, control));
+    if let Err(error) = works {
+        crate::setup::presentation::log(format!(
+            "the new version stays, because its data was updated: {error}"
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::setup) fn wait_verified(
     step: &Step,
     control: &mut impl Control,
@@ -481,6 +497,18 @@ pub(super) fn undo_with_store_fallback(
     control: &mut impl Control,
 ) -> Result<(), String> {
     use crate::window::upgrade_recording::record;
+    if let (
+        Undo::Reactivate,
+        Action::Activation {
+            module: Some(module),
+            ..
+        },
+    ) = (phase, &step.action)
+    {
+        // The new version is stopped and the old program is back. It must not
+        // start on data that the new version has updated.
+        record(|recording| recording.restore_data(module))?;
+    }
     let result = undo(step, phase, control);
     if let (
         Err(_),

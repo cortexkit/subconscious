@@ -93,6 +93,8 @@ pub mod config_keychain;
 mod detached;
 #[cfg(any(unix, windows))]
 pub use detached::spawn_detached;
+mod readable_lock;
+pub use readable_lock::{hold_readable_lock, is_readable_lock_held};
 mod durable_replace;
 #[cfg(target_os = "linux")]
 pub mod linux_app_child;

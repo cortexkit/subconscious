@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.85
+
+- Built with subc-os 0.1.83 and subc-control 0.52.12. Nothing changes in how the message bus works.
+
 ## 0.13.84
 
 - Files that wait on the hub for another computer are deleted by the hub's message bus, when the computer that sent or received them asks. Each computer writes only below its own id. This needs the Backup and Restore of the same release; an older one can't send files to a hub with this version.

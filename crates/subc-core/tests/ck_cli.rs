@@ -80,6 +80,11 @@ mod upgrade_contract;
 mod upgrade_record;
 #[path = "ck_cli/upgrade_report.rs"]
 mod upgrade_report;
+#[path = "ck_cli/upgrade_run.rs"]
+mod upgrade_run;
+#[cfg(target_os = "linux")]
+#[path = "ck_cli/upgrade_run_service.rs"]
+mod upgrade_run_service;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
 #[path = "ck_cli/ux.rs"]
@@ -6352,26 +6357,28 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         )
         .await
         .unwrap();
-        let request = read_frame(&mut stream).await.unwrap().unwrap();
-        assert_eq!(request.header.ty, FrameType::Request);
-        assert_eq!(request.header.channel, 0);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&request.body).unwrap(),
-            json!({"op":"supervisor.authorize_module_control"})
-        );
-        let response = Frame::build_with_version(
-            request.header.ver,
-            FrameType::Error,
-            Flags::new(false, Priority::Passive, false).with_daemon_origin(),
-            0,
-            0,
-            request.header.corr,
-            serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
-                .unwrap(),
-        )
-        .unwrap();
-        write_frame(&mut stream, &response).await.unwrap();
-        stream.flush().await.unwrap();
+        // `ck` first asks whether there will be a prompt. This service knows
+        // neither request.
+        for op in ["config.show", "supervisor.authorize_module_control"] {
+            let request = read_frame(&mut stream).await.unwrap().unwrap();
+            assert_eq!(request.header.ty, FrameType::Request);
+            assert_eq!(request.header.channel, 0);
+            let asked: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(asked["op"], op);
+            let response = Frame::build_with_version(
+                request.header.ver,
+                FrameType::Error,
+                Flags::new(false, Priority::Passive, false).with_daemon_origin(),
+                0,
+                0,
+                request.header.corr,
+                serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
+                    .unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut stream, &response).await.unwrap();
+            stream.flush().await.unwrap();
+        }
     });
     let tools = fixture._root.join("tools");
     fs::create_dir(&tools).unwrap();

@@ -1,0 +1,1 @@
+{"backup":false,"backup_bytes":0,"error":{"code":"recovery_needed","plan_digest":null,"sentence":"The last update was cut off before it was finished. Run ck upgrade in a terminal to finish it."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

@@ -461,7 +461,10 @@ fn report_does_not_recover_or_print_a_pending_install_journal() {
     create_private_journal(&journal).write_all(pending).unwrap();
     let index = serve_signed_index(current_upgrade_index);
     let report = run_report(&mut report_command(&fixture, &index));
-    assert_eq!(report.index.state, UpgradeCheckIndexState::Ok);
+    // The journal has no update behind it, so setup left it.
+    let message = reason(&report, "recovery_needed", None);
+    assert!(message.starts_with("Setup was cut off"), "{message}");
+    assert!(index.requests.lock().unwrap().is_empty());
     assert_eq!(fs::read(&journal).unwrap(), pending);
 
     let legacy = fixture

@@ -1,0 +1,410 @@
+//! What `ck upgrade` would do, in the words of the person's review: the `plan`
+//! member of `ck --json upgrade --dry-run` and the `plan` line of a run.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+use serde_json::{json, Value};
+use subc_control::UpgradeCheckHeld;
+
+use super::{
+    local_mcp,
+    model::{Component, UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget},
+    presentation::part_plain_name,
+    release_index::{IndexAsset, SignedIndex},
+    update_cache::UpdateMetadata,
+    update_check::upgrade_target_index_path,
+    upgrade_backup::UpgradeBackupPlan,
+    upgrade_check_report::{describe_plan, index_failure, Planned},
+    upgrade_prefetch::Asset,
+    IndexReleaseSource, ManagedUpgradeTarget, UpdateCheckError, UpgradePlan,
+};
+
+/// One row: a part that changes.
+#[derive(Clone, Debug)]
+pub struct Part {
+    /// The id of the part, the same as in the check report.
+    pub(super) component: String,
+    pub(super) name: String,
+    module_id: Option<String>,
+    from: Option<String>,
+    to: String,
+    finish: String,
+    notes_url: Option<String>,
+    pub(super) download_bytes: u64,
+    /// The programs and files that this row stands for.
+    pub(super) labels: Vec<&'static str>,
+}
+
+impl Part {
+    fn value(&self) -> Value {
+        json!({
+            "component": self.component, "name": self.name, "module_id": self.module_id,
+            "action": "update", "planned": "would update", "limit": null,
+            "from_version": self.from, "version": self.to,
+            "download_bytes": self.download_bytes, "finish": self.finish,
+        })
+    }
+}
+
+/// Whether this update can be backed up, and what that takes.
+#[derive(Clone, Debug, Default)]
+pub struct BackupReview {
+    pub bytes: u64,
+    pub free_bytes: Option<u64>,
+    /// Why no backup is possible: the sentence for the person and the technical
+    /// cause.
+    pub refusal: Option<(String, String)>,
+    /// The run first completes the record of an update that stopped between two
+    /// parts.
+    pub finishes_last: bool,
+}
+
+/// What the review says about that.
+pub const FINISHES_LAST: &str =
+    "The last update stopped halfway. This one finishes it first and keeps its undo copy.";
+
+/// Modules that are off now.
+#[derive(Clone, Debug, Default)]
+pub struct OffModules {
+    pub stay_off: BTreeSet<String>,
+    pub start_again: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UpgradePreview {
+    pub digest: String,
+    pub parts: Vec<Part>,
+    pub(super) assets: Vec<Asset>,
+    /// The version of CortexKit in the release list.
+    pub version: Option<String>,
+    pub(super) held: Vec<UpgradeCheckHeld>,
+}
+
+#[cfg(test)]
+pub(super) mod sample;
+
+impl UpgradePreview {
+    /// Describe `plan`, or give the code and the technical cause why nothing can
+    /// be planned.
+    pub fn new(
+        plan: &UpgradePlan,
+        observed: &UpgradeObserved,
+        discovered: &[ManagedUpgradeTarget],
+        metadata: &UpdateMetadata,
+        index: &SignedIndex,
+    ) -> Result<Self, (&'static str, String)> {
+        let Planned {
+            digest,
+            updates,
+            labels,
+            held,
+        } = describe_plan(plan, observed, discovered, metadata, Some(index))?;
+        let mut parts: Vec<_> = updates
+            .into_iter()
+            .zip(labels)
+            .map(|(row, labels)| {
+                let component = Component::ALL.into_iter().find(|c| c.label() == row.id);
+                let (name, module_id) = match component {
+                    Some(Component::Core) => ("CortexKit".into(), Some("subconscious")),
+                    Some(component) => {
+                        (part_plain_name(component).to_owned(), component.module_id())
+                    }
+                    // The programs for local MCP servers are a module of their
+                    // own and no component.
+                    None => (row.name, Some(local_mcp::MODULE)),
+                };
+                Part {
+                    component: row.id,
+                    name,
+                    module_id: module_id.map(str::to_owned),
+                    from: row.from,
+                    to: row.to,
+                    finish: row.finish,
+                    notes_url: row.notes_url,
+                    download_bytes: 0,
+                    labels,
+                }
+            })
+            .collect();
+        parts.sort_by_key(|part| {
+            let place = |id: &str| Component::ALL.iter().position(|c| c.label() == id);
+            place(&part.component).map_or((place("plexus"), true), |at| (Some(at), false))
+        });
+        let assets = assets(plan, observed, index, &parts);
+        for (at, part) in parts.iter_mut().enumerate() {
+            part.download_bytes = assets
+                .iter()
+                .filter(|asset| asset.part == at)
+                .map(|asset| asset.bytes)
+                .sum();
+        }
+        Ok(Self {
+            digest,
+            parts,
+            assets,
+            version: index
+                .components
+                .get(Component::Core.label())
+                .and_then(|core| core.version.clone()),
+            held,
+        })
+    }
+
+    pub fn total_download_bytes(&self) -> u64 {
+        self.parts.iter().map(|part| part.download_bytes).sum()
+    }
+
+    /// The rows of a run's `plan` line.
+    pub(super) fn rows(&self) -> Vec<Value> {
+        self.parts.iter().map(Part::value).collect()
+    }
+
+    /// The `plan` member of the dry run.
+    pub fn plan(
+        &self,
+        checked_at_ms: u64,
+        backup: &BackupReview,
+        off: &OffModules,
+        asks_again: bool,
+    ) -> Value {
+        let parts: Vec<_> = self
+            .parts
+            .iter()
+            .map(|part| {
+                let mut row = part.value();
+                row["notes_url"] = json!(part.notes_url);
+                row
+            })
+            .collect();
+        let modules = |ids: &BTreeSet<String>| -> Vec<_> {
+            ids.iter()
+                .map(|id| json!({"module_id": id, "name": Component::module_name(None, id)}))
+                .collect()
+        };
+        json!({
+            "digest": self.digest, "checked_at_ms": checked_at_ms, "parts": parts,
+            "total_download_bytes": self.total_download_bytes(),
+            "backup": {
+                "bytes": backup.bytes, "free_bytes": backup.free_bytes,
+                "possible": backup.refusal.is_none(),
+                "reason": backup.refusal.as_ref().map(|(sentence, _)| sentence),
+            },
+            "stays_off": modules(&off.stay_off), "starts_again": modules(&off.start_again),
+            "held": self.held, "asks_again": asks_again,
+            "note": backup.finishes_last.then_some(FINISHES_LAST),
+        })
+    }
+}
+
+/// Every download of `plan`, in the order in which the plan needs them.
+fn assets(
+    plan: &UpgradePlan,
+    observed: &UpgradeObserved,
+    index: &SignedIndex,
+    parts: &[Part],
+) -> Vec<Asset> {
+    let platform = super::components::host_alpha_target();
+    let mut assets = Vec::new();
+    let mut add = |target: UpgradeTarget, required: bool| {
+        let (component, binary) = upgrade_target_index_path(target);
+        let asset: Option<&IndexAsset> = index
+            .components
+            .get(component)
+            .and_then(|entry| entry.assets.get(platform.label())?.get(binary));
+        let part = parts
+            .iter()
+            .position(|part| part.labels.contains(&target.label()));
+        if let (Some(asset), Some(part)) = (asset, part) {
+            assets.push(Asset {
+                target,
+                part,
+                name: format!("{binary}-{}.zip", platform.label()),
+                url: asset.url.clone(),
+                sha256: asset.sha256.clone(),
+                bytes: asset.bytes,
+                required,
+            });
+        }
+    };
+    for operation in &plan.operations {
+        match operation {
+            UpgradeOperation::DownloadAndVerify { target } => add(*target, true),
+            // A failed download of these doesn't stop the other parts.
+            UpgradeOperation::KeepApp { target } => add(*target, false),
+            UpgradeOperation::InstallLocalMcp { .. } => {
+                for target in observed.roster.iter().filter(|t| t.is_local_mcp()) {
+                    add(*target, false);
+                }
+            }
+            UpgradeOperation::RefreshPlexusCatalog { target }
+                if matches!(
+                    observed.target_state(*target),
+                    UpgradeState::UpdateAvailable { .. } | UpgradeState::FirstPlacement { .. }
+                ) =>
+            {
+                add(*target, true);
+            }
+            _ => {}
+        }
+    }
+    assets
+}
+
+/// Whether the plan asks the person a second time on a computer that confirms
+/// module control: the approval ends with the old service, and a part that
+/// restarts later needs a new one.
+pub fn restarts_modules_after_the_service(plan: &UpgradePlan) -> bool {
+    plan.operations
+        .iter()
+        .skip_while(|operation| {
+            !matches!(
+                operation,
+                UpgradeOperation::RestartDaemonViaServiceManager { .. }
+            )
+        })
+        .any(|operation| {
+            matches!(
+                operation,
+                UpgradeOperation::InitiateModuleRestart { .. }
+                    | UpgradeOperation::StopModule { .. }
+                    | UpgradeOperation::InstallLocalMcp { .. }
+            )
+        })
+}
+
+/// Whether the service on this computer asks "Verify it's you" before it stops
+/// or starts a module.
+pub fn confirms_module_control(connection: Option<&Path>) -> bool {
+    super::owner_control::confirms_module_control(connection)
+}
+
+/// The code and the technical cause for a release list that can't be used.
+pub fn list_failure(
+    error: &UpdateCheckError,
+    source: &IndexReleaseSource,
+) -> (&'static str, String) {
+    let refusal = source.peek_index().and_then(Result::err);
+    index_failure(error, refusal.as_ref())
+}
+
+/// What a person reads when nothing can be planned.
+pub fn plan_error_sentence(code: &str) -> &'static str {
+    match code {
+        "offline" => {
+            "The list of updates couldn't be downloaded. Check the network connection, then try again."
+        }
+        "index_stale" => "The list of updates is out of date. Try again later.",
+        "signature_invalid" | "index_invalid" | "key_list_refresh_failed" => {
+            "The list of updates couldn't be verified. Nothing was changed. Try again later."
+        }
+        "unsupported_platform" => "Updates aren't available for this system.",
+        "release_incomplete" => {
+            "An update hasn't been published for this system yet. Try again later."
+        }
+        "discovery_failed" => "The records of this installation couldn't be read.",
+        _ => "No safe update plan could be made for this installation. Nothing was changed.",
+    }
+}
+
+/// The answer of `ck --json upgrade`. `review` is what a dry run found: its
+/// `plan` or its `error`. `running` is the run that goes on already.
+pub fn answer(
+    backup: bool,
+    backup_bytes: u64,
+    left_stopped: &BTreeSet<String>,
+    review: Option<Result<Value, Value>>,
+    running: Option<&str>,
+) -> Value {
+    let mut answer = json!({
+        "schema": "ck.upgrade/v1", "backup": backup, "backup_bytes": backup_bytes,
+        "left_stopped": left_stopped,
+    });
+    match review {
+        Some(Ok(plan)) => answer["plan"] = plan,
+        Some(Err(error)) => {
+            answer["plan"] = Value::Null;
+            answer["error"] = error;
+        }
+        None => {}
+    }
+    if let Some(run_id) = running {
+        answer["error"] = json!({
+            "code": "upgrade_running", "sentence": super::update_run::running_sentence(),
+            "run_id": run_id,
+        });
+    }
+    answer
+}
+
+/// The `error` member of a dry run whose `plan` is null.
+pub fn plan_error(code: &str) -> Value {
+    json!({"code": code, "sentence": plan_error_sentence(code)})
+}
+
+pub(super) fn no_space_sentence(needed_bytes: u64) -> String {
+    let megabytes = needed_bytes.div_ceil(1_000_000).max(1);
+    let size = if megabytes < 1000 {
+        format!("{megabytes} MB")
+    } else {
+        format!("{:.1} GB", needed_bytes as f64 / 1e9)
+    };
+    format!(
+        "There isn't enough free space for a backup. It needs {size}, and 1 GB has to stay free."
+    )
+}
+
+impl UpgradeBackupPlan {
+    /// Whether this backup can be taken. This may ask the service.
+    pub fn review(&self, connection: Option<&Path>) -> BackupReview {
+        let mut review = BackupReview {
+            bytes: self.bytes,
+            free_bytes: self.free_bytes(),
+            refusal: None,
+            finishes_last: false,
+        };
+        let open = self.check_open_updates(connection);
+        review.finishes_last = open == Ok(true);
+        if !self.changes_install() {
+            return review;
+        }
+        let refusal = if !self.fits() {
+            Some((
+                no_space_sentence(self.needed_bytes()),
+                "the backup does not fit".to_owned(),
+            ))
+        } else if let Err(error) = open {
+            Some((
+                "An earlier update is still being finished or undone, so no backup can be taken now."
+                    .into(),
+                error,
+            ))
+        } else if let Err(error) = self.protection(connection) {
+            Some((
+                "The settings on this computer are protected in a way that a backup can't put back."
+                    .into(),
+                error,
+            ))
+        } else {
+            self.capture_error().map(|error| {
+                (
+                    "Some files of this installation couldn't be read for a backup.".into(),
+                    error.to_owned(),
+                )
+            })
+        };
+        review.refusal = refusal;
+        review
+    }
+}
+
+/// Which row stands for a program or file.
+pub(super) fn part_of(parts: &[Part]) -> BTreeMap<&'static str, usize> {
+    parts
+        .iter()
+        .enumerate()
+        .flat_map(|(at, part)| part.labels.iter().map(move |label| (*label, at)))
+        .collect()
+}

@@ -441,7 +441,7 @@ fn setup_stream_bootstrap_expectation_names_the_app_it_placed() {
     let question = run.question("confirm_plan");
     run.answer(&question, Some(0));
     run.input.take();
-    let events = run.finish(0, Some("first-install-app"));
+    let events = run.finish(0, Some("first-install-app-alfonso"));
     let (end, before) = events.split_last().unwrap();
     assert_eq!(end["installed_app"]["app"], setup_desktop_app::APP);
     assert_eq!(
@@ -449,6 +449,13 @@ fn setup_stream_bootstrap_expectation_names_the_app_it_placed() {
         setup_desktop_app::APP_VERSION
     );
     assert!(before.iter().all(|event| event["installed_app"].is_null()));
+    let app = before
+        .iter()
+        .filter_map(|event| event["parts"].as_array())
+        .flatten()
+        .find(|part| part["component"] == setup_desktop_app::APP)
+        .unwrap();
+    assert_eq!(app["name"], "Alfonso");
 
     // Nothing was left to place, so there is nothing to name.
     let mut run = SetupRun::new(&mut adopted.command(&index, ARCHIVE));

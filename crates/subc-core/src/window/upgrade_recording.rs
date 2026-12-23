@@ -56,7 +56,66 @@ pub(crate) fn require_idle(updates: &[OpenUpdate]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an upgrade stopped between two parts: the process that wrote its
+/// record is gone, and nobody has begun to undo it. Without an open install
+/// journal, everything that it began is complete then. That isn't so for the
+/// records that placement scripts write, because they use no install journal.
+pub(crate) fn stopped_halfway(update: &OpenUpdate) -> bool {
+    abandoned(update) && !without_backup(update)
+}
+
+/// The same for an update without a backup. There is nothing to undo, so the next
+/// `ck upgrade` just closes its record.
+pub(crate) fn stopped_without_backup(update: &OpenUpdate) -> bool {
+    abandoned(update) && without_backup(update)
+}
+
+fn without_backup((_, metadata): &OpenUpdate) -> bool {
+    metadata.as_ref().is_some_and(|metadata| metadata.unbacked)
+}
+
+fn abandoned((snapshot, metadata): &OpenUpdate) -> bool {
+    metadata.as_ref().is_some_and(|metadata| {
+        metadata.finished_ms.is_none()
+            && !metadata.fleet
+            && snapshot.revert_owner.is_none()
+            && metadata
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.liveness() == journal::Liveness::Gone)
+    })
+}
+
 impl UpdateSet {
+    /// Complete the records of updates that stopped between two parts, so that
+    /// each can be undone on its own. The caller holds the install lock and has
+    /// found no install journal. Returns whether there was one.
+    pub(crate) fn finish_stopped_halfway(&self, now: u64) -> Result<bool, String> {
+        let mut found = false;
+        for update in self.open()?.into_iter().rev().filter(stopped_halfway) {
+            let (snapshot, Some(metadata)) = update else {
+                continue;
+            };
+            let locked = self
+                .windows
+                .lock(&snapshot.id, snapshot.record_count)
+                .map_err(|error| error.message)?;
+            self.finish(
+                Recording {
+                    locked,
+                    root: self.windows.root.clone(),
+                    metadata,
+                    before: BTreeMap::new(),
+                    binaries: BTreeSet::new(),
+                    module_binaries: BTreeMap::new(),
+                },
+                now,
+            )?;
+            found = true;
+        }
+        Ok(found)
+    }
+
     pub(crate) fn open(&self) -> Result<Vec<OpenUpdate>, String> {
         self.windows.open_upgrade_updates()
     }
@@ -402,6 +461,10 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
+    pub(crate) fn id(&self) -> &str {
+        &self.locked.snapshot().id
+    }
+
     pub(crate) fn prepare_directory(
         &mut self,
         transaction: &str,
@@ -600,6 +663,44 @@ impl Recording {
         self.save()
     }
 
+    /// From now on, undoing the open install transaction also puts the databases
+    /// of `module` back. A command that finishes an interrupted undo does it too.
+    pub(crate) fn put_data_back(&mut self, module: &str) -> Result<(), String> {
+        self.metadata.put_data_back.insert(module.into());
+        self.save()
+    }
+
+    /// Put the databases of `module` back if [`put_data_back`](Self::put_data_back)
+    /// asked for it. The module must be stopped, and its old program must not
+    /// have started yet.
+    pub(crate) fn restore_data(&mut self, module: &str) -> Result<(), String> {
+        if !self.metadata.put_data_back.contains(module) {
+            return Ok(());
+        }
+        for at in (0..self.metadata.changes.len()).rev() {
+            let change = &self.metadata.changes[at];
+            let ours = matches!(
+                &change.action,
+                ChangeAction::Snapshot { module: id, .. }
+                    | ChangeAction::AbsentStore { module: id, .. } if id == module
+            );
+            if !ours || change.state != ChangeState::Done {
+                continue;
+            }
+            super::revert::restore_store(
+                &self.root,
+                self.locked.directory(),
+                self.locked.snapshot(),
+                &change.action,
+            )?;
+            // The update has changed nothing about this database any more.
+            self.metadata.changes[at].state = ChangeState::Undone;
+            self.save()?;
+        }
+        self.metadata.put_data_back.remove(module);
+        self.save()
+    }
+
     pub(crate) fn has_armed_store(&self, module: &str) -> Result<bool, String> {
         for change in &self.metadata.changes {
             if let ChangeAction::Snapshot {
@@ -699,6 +800,8 @@ impl Recording {
             durable::remove_artifact(&retired)?;
             return Ok(None);
         }
+        #[cfg(feature = "test-support")]
+        crate::setup::install_journal::crash_hook("update-record-before-finish");
         self.metadata.finished_ms = Some(now);
         self.save()?;
         Ok(Some(now))

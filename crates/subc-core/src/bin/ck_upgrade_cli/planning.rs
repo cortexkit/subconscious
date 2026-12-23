@@ -1,0 +1,320 @@
+//! What an upgrade would do. The check, the dry run and the upgrade itself all
+//! plan here.
+
+use std::path::{Path, PathBuf};
+
+use subc_core::setup::{
+    self,
+    update_run::{self, UpdateRun},
+    upgrade_preview::{list_failure, OffModules, UpgradePreview},
+};
+
+use super::{
+    super::connection_choice::{
+        discover_connection_file, discover_connection_file_quiet, supervised_roster,
+        SupervisedRoster,
+    },
+    planned_module_stops, upgrade_catalog, CkError,
+};
+
+/// Where the lines for the person go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Out {
+    Terminal,
+    /// Stdout has the JSON answer.
+    Stderr,
+    /// This plan is only looked at.
+    Nobody,
+}
+
+impl Out {
+    pub(super) fn text(self, text: impl std::fmt::Display) {
+        match self {
+            Self::Terminal => print!("{text}"),
+            Self::Stderr => eprint!("{text}"),
+            Self::Nobody => {}
+        }
+    }
+
+    pub(super) fn line(self, line: impl std::fmt::Display) {
+        self.text(format_args!("{line}\n"));
+    }
+
+    fn json(self) -> bool {
+        self != Self::Terminal
+    }
+}
+
+pub(super) struct Request<'a> {
+    pub executable: &'a Path,
+    pub subc: Option<&'a Path>,
+    pub check: bool,
+    /// Take no lock and change nothing, also not for an interrupted upgrade.
+    pub read_only: bool,
+    pub out: Out,
+    /// Shared by several plans of one command, so that they see one list.
+    pub source: &'a setup::IndexReleaseSource,
+    pub run: Option<&'a UpdateRun>,
+    /// The approval that an earlier plan of this command got. Asking for each
+    /// plan would show the person the same question again.
+    pub authorization: Option<(setup::Decision, setup::ModuleControl)>,
+}
+
+pub(super) struct Planned {
+    pub hold: Option<setup::InstallHold>,
+    pub authorization: Option<(setup::Decision, setup::ModuleControl)>,
+    pub connection: Option<PathBuf>,
+    pub discovered: Vec<setup::ManagedUpgradeTarget>,
+    pub index: setup::SignedIndex,
+    pub observed: setup::UpgradeObserved,
+    pub plan: setup::UpgradePlan,
+    pub off: OffModules,
+    pub has_vault: bool,
+    pub backup: setup::UpgradeBackupPlan,
+    /// The same plan in the words of a review, or why there is none.
+    pub preview: Result<UpgradePreview, (&'static str, String)>,
+    /// What an earlier command left was finished or undone on the way.
+    pub recovered: Option<setup::Recovered>,
+    /// The record of an update that stopped between two parts was completed on
+    /// the way.
+    pub completed: bool,
+}
+
+pub(super) enum Planning {
+    Planned(Box<Planned>),
+    /// An interrupted upgrade was finished or undone first, and maybe has a
+    /// backup.
+    Recovered {
+        backup: bool,
+        recovered: Option<setup::Recovered>,
+        authorization: Option<(setup::Decision, setup::ModuleControl)>,
+    },
+}
+
+/// Why nothing was planned: the error of the command, and the code of the check
+/// report for it.
+pub(super) struct Stopped {
+    pub error: CkError,
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl Stopped {
+    fn new(code: &'static str, error: CkError) -> Self {
+        Self {
+            code,
+            detail: error.to_string(),
+            error,
+        }
+    }
+
+    fn installation(error: String) -> Self {
+        Self::new("discovery_failed", CkError::rejected(error))
+    }
+}
+
+pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
+    let &Request {
+        executable,
+        subc,
+        check,
+        read_only,
+        out,
+        source,
+        ..
+    } = request;
+    // Keep the discovered path for post-restart verification.
+    let discover = if out == Out::Nobody {
+        discover_connection_file_quiet
+    } else {
+        discover_connection_file
+    };
+    let connection = discover(subc).ok().map(|found| found.path);
+    let connection = subc.map(Path::to_path_buf).or(connection);
+    let mut diagnostics = Vec::new();
+    let catalog = upgrade_catalog(discover(connection.as_deref()))
+        .await
+        .unwrap_or_else(|error| {
+            diagnostics.push(format!("Module catalog: {error}"));
+            Vec::new()
+        });
+    let discovery = setup::with_upgrade_output(out.json(), || {
+        let mut lock = None;
+        let authorization = if read_only {
+            None
+        } else if let Some(authorization) = request.authorization.clone() {
+            Some(authorization)
+        } else {
+            let (hold, decision, control) = setup::authorize_cli_upgrade(
+                connection.as_deref(),
+                request.run.map(UpdateRun::prompt_watcher),
+            )?;
+            lock = Some(hold);
+            Some((decision, control))
+        };
+        let discovery = setup::discover_cli_upgrade(
+            executable,
+            connection.as_deref(),
+            read_only,
+            out.json(),
+            &catalog,
+            &mut diagnostics,
+            authorization
+                .as_ref()
+                .map(|(decision, control)| (*decision, control.clone())),
+        )?;
+        drop(lock);
+        Ok::<_, String>((discovery, authorization))
+    });
+    for detail in diagnostics {
+        tracing::debug!(%detail, "Installed version discovery");
+    }
+    let (discovery, authorization) = discovery.map_err(Stopped::installation)?;
+    let person_stopped = authorization
+        .as_ref()
+        .is_some_and(|(decision, _)| decision.person_stopped());
+    let (hold, discovered, recovered, completed) = match discovery {
+        setup::UpgradeDiscovery::Ready {
+            hold,
+            discovered,
+            recovered,
+            completed,
+        } => (hold, discovered, recovered, completed),
+        setup::UpgradeDiscovery::Recovered(finished, recovered) => {
+            if let Some(finished) = finished {
+                out.line(super::backup::undo_line(finished));
+            }
+            return Ok(Planning::Recovered {
+                backup: finished.is_some(),
+                recovered,
+                authorization,
+            });
+        }
+    };
+    if completed {
+        out.line(update_run::FINISHING_LAST);
+    }
+    let ownership = setup::upgrade_ownership_outcomes(executable, &discovered)
+        .map_err(Stopped::installation)?;
+    for outcome in &ownership {
+        if let setup::PlanOutcome::SetupNote { message } = outcome {
+            out.line(message);
+        }
+    }
+    if let Some(refusal) = setup::text::upgrade_ownership_refusal(&ownership) {
+        out.line(&refusal);
+        return Err(Stopped {
+            error: CkError::RenderedExit { exit_code: 1 },
+            code: "check_refused",
+            detail: refusal,
+        });
+    }
+    let has_vault = discovered
+        .iter()
+        .any(|item| item.target.binary == "ck-auth");
+    if !has_vault {
+        out.line("the vault and message bus are not installed yet; run ck setup");
+    }
+    let cache = setup::UpdateCache::from_environment();
+    let targets = discovered
+        .iter()
+        .map(|item| item.target)
+        .collect::<Vec<setup::UpgradeTarget>>();
+    let metadata = match setup::check_update_metadata(&cache, source, &targets).await {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            match &error {
+                setup::UpdateCheckError::IndexStale { .. } => out.line(&error),
+                setup::UpdateCheckError::IndexUnreachable { .. } => {
+                    out.line(setup::not_checked_from_cache(&cache).render());
+                }
+                _ => {}
+            }
+            let (code, detail) = list_failure(&error, source);
+            return Err(Stopped {
+                error: CkError::UpdateCheck(error),
+                code,
+                detail,
+            });
+        }
+    };
+    if out == Out::Nobody || request.run.is_some() {
+        // A run that refuses an old plan sends the person back to the review,
+        // which would otherwise answer with the old list again.
+        source.checked_at_ms(&cache);
+    }
+    // Availability is a signed-index observation, not an activation attempt.
+    // A stopped daemon must not prevent a read-only update check.
+    let roster = if check || person_stopped {
+        Ok(SupervisedRoster::default())
+    } else {
+        supervised_roster(subc, discover).await
+    };
+    let index = source
+        .cloned_index()
+        .map_err(|error| Stopped::new("index_invalid", CkError::Message(error.to_string())))?;
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    if source.key_list_refresh_failed() {
+        out.line(setup::KEY_LIST_REFRESH_WARNING);
+    }
+    let supervised = roster
+        .as_ref()
+        .map(|roster| roster.modules.clone())
+        .map_err(Clone::clone);
+    let reachable = supervised.is_ok();
+    let observe = |supervised, index| {
+        setup::observed_upgrade_targets(&metadata, &discovered, supervised, index)
+    };
+    let observed = observe(supervised, (!check).then_some(&index.index));
+    let plan = setup::plan_upgrade(&observed);
+    let preview = if reachable {
+        UpgradePreview::new(&plan, &observed, &discovered, &metadata, &index)
+    } else {
+        // The check report also plans without a running service. The upgrade
+        // starts it before it does anything else.
+        let observed = observe(Ok(Default::default()), Some(&index.index));
+        let plan = setup::plan_upgrade(&observed);
+        UpgradePreview::new(&plan, &observed, &discovered, &metadata, &index)
+    };
+    let (stay_off, start_again) = roster
+        .as_ref()
+        .ok()
+        .filter(|_| plan.is_authorized())
+        .map(|roster| planned_module_stops(&plan, roster))
+        .unwrap_or_default();
+    let cerebellum = cfg!(target_os = "macos")
+        .then(|| {
+            discovered
+                .iter()
+                .find(|item| item.target.module_id() == Some("cerebellum"))
+        })
+        .flatten();
+    if let Some(module) = cerebellum.filter(|_| plan.is_authorized()) {
+        if module
+            .chrome_extension_refresh_needed(&index)
+            .map_err(Stopped::installation)?
+        {
+            out.line("run ck setup to refresh the Chrome extension");
+        }
+    }
+    let backup = setup::plan_backup(&plan, &discovered, &index, connection.as_deref(), check)
+        .map_err(Stopped::installation)?;
+    Ok(Planning::Planned(Box::new(Planned {
+        hold,
+        authorization,
+        connection,
+        discovered,
+        index,
+        observed,
+        plan,
+        off: OffModules {
+            stay_off,
+            start_again,
+        },
+        has_vault,
+        backup,
+        preview,
+        recovered,
+        completed,
+    })))
+}

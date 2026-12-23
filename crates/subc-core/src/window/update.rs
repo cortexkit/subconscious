@@ -33,6 +33,10 @@ pub struct UpdateMetadata {
     pub health: BTreeMap<String, Observation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) native_stores: BTreeMap<String, NativeStores>,
+    /// Modules whose databases go back together with their old program when the
+    /// open install transaction is undone.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) put_data_back: BTreeSet<String>,
     pub close_reason: Option<String>,
     pub closed_ms: Option<u64>,
     #[serde(default)]
@@ -195,6 +199,7 @@ impl UpdateMetadata {
             modules: Vec::new(),
             health: BTreeMap::new(),
             native_stores: BTreeMap::new(),
+            put_data_back: BTreeSet::new(),
             close_reason: None,
             closed_ms: None,
             changes: Vec::new(),

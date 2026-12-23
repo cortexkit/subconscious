@@ -4,27 +4,27 @@ use std::collections::BTreeSet;
 use subc_core::window::update::{ChangeAction, UpdateMetadata};
 
 #[cfg(unix)]
-const STORE_PROGRAM: &str = "ck-mc";
+pub(super) const STORE_PROGRAM: &str = "ck-mc";
 #[cfg(windows)]
-const STORE_PROGRAM: &str = "ck-auth";
+pub(super) const STORE_PROGRAM: &str = "ck-auth";
 #[cfg(unix)]
-const STORE_MODULE: &str = "magic-context";
+pub(super) const STORE_MODULE: &str = "magic-context";
 #[cfg(windows)]
-const STORE_MODULE: &str = "claustrum";
-const COMPANION: &str = "ck-script-runner-python";
-const NOW: u64 = 1_704_067_200_000;
+pub(super) const STORE_MODULE: &str = "claustrum";
+pub(super) const COMPANION: &str = "ck-script-runner-python";
+pub(super) const NOW: u64 = 1_704_067_200_000;
 const NOTICES: &str = "THIRD-PARTY-NOTICES.md";
 const OLD_NOTICE: &str = "License text for the original program.";
 const NEW_NOTICE: &str = "License text for the replacement program.";
 const COMPANION_NOTICE: &str = "License text for the new companion.";
 
-fn install_root(fixture: &UpgradeFixture) -> PathBuf {
+pub(super) fn install_root(fixture: &UpgradeFixture) -> PathBuf {
     // Join cortexkit to the data home just as setup does. The Windows task
     // XML preserves this spelling when it writes the daemon command.
     fixture.home.join(".local/share").join("cortexkit")
 }
 
-fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Command {
+pub(super) fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Command {
     let template = fixture.command(index, args);
     let mut command = Command::new(
         install_root(fixture)
@@ -50,7 +50,11 @@ fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Comm
     command
 }
 
-fn release(base: &str, upgraded: bool, with_notice: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
+pub(super) fn release(
+    base: &str,
+    upgraded: bool,
+    with_notice: bool,
+) -> (Value, BTreeMap<String, Vec<u8>>) {
     let mut release = current_upgrade_index(base);
     // Setup installed the CortexKit account program, so upgrade needs its release.
     release.0["components"]["account"] =
@@ -136,12 +140,12 @@ fn release(base: &str, upgraded: bool, with_notice: bool) -> (Value, BTreeMap<St
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum Artifact {
+pub(super) enum Artifact {
     Bytes(Vec<u8>),
     Symlink(PathBuf),
 }
 
-fn installation(
+pub(super) fn installation(
     fixture: &UpgradeFixture,
     root: &Path,
     db: Option<&Path>,
@@ -151,6 +155,7 @@ fn installation(
         root.join("installer.lock"), // Installer coordination, not installed state.
         root.join("stack.lock"),     // Stack coordination, not installed state.
         root.join("stack-stopped"),  // The service manager could not restart the stack.
+        root.join("updates"),        // What each update said while it ran.
         root.join("nats"),           // Bus trust written by ck-bus install-apply.
         root.join("claustrum"),      // The vault owns this data.
         root.join("run"),            // The daemon owns runtime state.
@@ -243,7 +248,7 @@ fn upgrade_undo_restores_the_configured_off_program_and_store_without_starting_i
 }
 
 /// An installation whose own `ck` and service definition the undo can restore.
-fn undoable_installation() -> (UpgradeFixture, PathBuf) {
+pub(super) fn undoable_installation() -> (UpgradeFixture, PathBuf) {
     #[cfg(target_os = "macos")]
     let fixture = {
         // Setup sees its executable through /private/var, even when the temp
@@ -271,7 +276,7 @@ fn undoable_installation() -> (UpgradeFixture, PathBuf) {
 
 /// An installation that can be updated with one program, and that has version
 /// 1.2.3 of the desktop app. Returns the app's main program and its lock file.
-fn installation_with_app() -> (UpgradeFixture, PathBuf, PathBuf, PathBuf) {
+pub(super) fn installation_with_app() -> (UpgradeFixture, PathBuf, PathBuf, PathBuf) {
     let (fixture, root) = undoable_installation();
     let companion = root.join("bin").join(platform_binary(COMPANION));
     fs::remove_file(&companion).unwrap();
@@ -315,7 +320,7 @@ fn installation_with_app() -> (UpgradeFixture, PathBuf, PathBuf, PathBuf) {
 }
 
 /// The release that adds a program, with or without a new version of the app.
-fn release_with_app(app: bool) -> SignedIndex {
+pub(super) fn release_with_app(app: bool) -> SignedIndex {
     serve_signed_index(|base| {
         let (mut document, mut assets) = release(base, true, true);
         if app {
@@ -826,7 +831,7 @@ fn assert_module_configured_off(daemon: &common::kit::Kit) {
     assert!(!daemon.root().join(format!("{STORE_MODULE}.pid")).exists());
 }
 
-fn expect_kept_history(
+pub(super) fn expect_kept_history(
     expected: &mut BTreeMap<PathBuf, Artifact>,
     root: &Path,
     index: &SignedIndex,
@@ -841,7 +846,7 @@ fn expect_kept_history(
     }
 }
 
-fn assert_same_install(
+pub(super) fn assert_same_install(
     expected: &BTreeMap<PathBuf, Artifact>,
     after: &BTreeMap<PathBuf, Artifact>,
 ) {

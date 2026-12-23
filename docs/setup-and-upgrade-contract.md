@@ -792,6 +792,45 @@ block the bare command.
 target. It prints the current target plan and availability without replacing
 binaries or restarting a runtime.
 
+## Update runs
+
+Every applying `ck upgrade` is a run with a file of its own,
+`updates/<run id>.jsonl` in the installation folder, with one flushed JSON line
+per event. The folder and its files belong to their owner alone. The process that
+updates holds an exclusive lock on its file until it ends, however it ends, so
+nobody has to clean up after a run that was cut off. Two starts at the same time
+take turns on `updates/.lock`; the second one finds the first one's run and
+follows it. The five newest files are kept.
+
+`ck upgrade --stream` starts that process apart from its own, so that it doesn't
+end with the program that called it: in a session of its own on macOS and Linux,
+in a systemd scope of its own on Linux, and on Windows outside the caller's job
+object, which ends all its processes together. If that job object forbids its
+processes to leave, the update doesn't start. On macOS the process also answers
+for itself when the system asks about privacy permissions, not in the name of the
+calling app.
+This process asks the service for "Verify it's you" itself, on its own
+connection, because the approval belongs to the connection.
+
+A streamed run refuses a plan that isn't the current one before it changes
+anything. It also downloads and verifies everything before the first change. The
+file never contains a secret, an environment value or the query of a URL.
+
+The install journal of an update records the digest of its plan. As long as a
+journal is there and nobody holds `installer.lock`, commands that only look
+answer `recovery_needed` and change nothing. The next applying command finishes
+or undoes the transaction.
+
+An update can also stop between two parts. Then no journal is open, every part is
+complete, and only the record for `ck upgrade --undo` is unfinished. The next
+applying `ck upgrade` completes that record, under `installer.lock` and only if
+the process that wrote it is proven gone by its id and start time. The record
+keeps its copies and gets its own 24 hours, so undoing the newer update and then
+this one leads back to the start. A half-finished undo still refuses, and so does
+an unfinished record that a placement script wrote with `--record-begin`: it has
+no install journal that could tell whether its last step was completed. The [stream](ck-json.md#updates) and the
+[review](ck-json.md#ckupgradev1) describe what the app reads.
+
 ## Upgrade ordering and target restarts
 
 `ck upgrade` discovers installed targets, reads binary `--version` output and
@@ -805,8 +844,21 @@ journals the previous and candidate files, places and warm-executes the
 candidate, and verifies the resulting process identity, destination, health,
 and version. Failed activation leaves the journal available for recovery;
 accepting rollback restores the previous files and verifies the previous live
-build before closing the transaction. The command prints evidence for each
-completed stage.
+build before closing the transaction. If the new version was started and may have
+updated its databases, they go back to this update's copies before the previous
+version starts. A streamed run has nobody to ask. It rolls back if the databases
+are unchanged or in the backup, and otherwise keeps the new version. If the
+person doesn't approve the rest after the service has restarted, it restores the
+part whose new version was placed and not started yet.
+
+An old program never starts on data that a newer one may have updated. When the
+new version of a module stays, in a streamed run or because the person declined
+the rollback, the journal records what recovery may do. If this update's backup
+has the databases, recovery restores them together with the old program. If
+nothing has a copy, recovery never restores the old program: it starts the new
+version once more, and commits the transaction whether or not that works.
+
+The command prints evidence for each completed stage.
 
 The ladder runs the daemon first, then the modules, then `ck`. A module built
 against a newer wire crate can send a HELLO that an older daemon refuses (the

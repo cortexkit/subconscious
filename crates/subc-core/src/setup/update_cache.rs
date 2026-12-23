@@ -93,6 +93,11 @@ impl UpdateCache {
         self.path.as_ref().expect("test caches always have a path")
     }
 
+    /// Another file in the folder of this cache.
+    pub(super) fn beside(&self, name: &str) -> Option<PathBuf> {
+        self.path.as_ref().map(|path| path.with_file_name(name))
+    }
+
     pub fn load(&self) -> CacheRead {
         let Some(path) = &self.path else {
             return CacheRead::Absent;

@@ -858,7 +858,7 @@ older `ck` without the stream.
 
 | Type | Fields and meaning |
 |---|---|
-| `start` | `mode` (`install` or `remove`), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
+| `start` | `mode` (`install`, `remove`, or `upgrade` for [an update](#updates)), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
@@ -1033,6 +1033,83 @@ Exit codes: 0 finished or nothing changed; 1 a part failed, setup stopped
 part-way, or `--choose` requires an installed, running setup in working order;
 2 refused before applying changes; 130 interrupted. Recorded samples
 are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
+
+#### Updates
+
+```text
+ck upgrade --stream --plan <digest> (--backup | --no-backup) [--parent-window <handle>]
+ck upgrade --follow <run id>
+```
+
+`--stream` starts an update and prints its lines. It asks no questions and reads
+nothing from stdin, so the plan and the answer about the backup are both
+required. `--plan` takes the `digest` that the person approved in
+[the review](#ckupgradev1). `--parent-window` is checked and has no effect: the
+service shows "Verify it's you", and it isn't told about a window.
+
+The update is a process of its own that belongs to nobody. It writes each line to
+`updates/<run id>.jsonl` in the installation folder, readable only by its owner,
+and flushes it. `--stream` only prints that file. The update goes on when the app
+closes, when `--stream` is ended, when the service restarts, and when it replaces
+`ck` itself. There is one update at a time on a computer, also when it runs in a
+terminal or in the full-screen `ck`; every one of them writes such a file. The
+five newest files are kept. Later runs have greater ids, also after the clock was
+set back.
+
+`--follow` prints the file of a run from its first line and ends with it. Both
+commands exit with the `exit_code` of the last line.
+
+The lines are those of setup, with these differences. Unknown types, fields,
+codes and phases can come later; ignore what you don't know.
+
+| Type | For an update |
+|---|---|
+| `start` | `mode` is `upgrade`. New: `run_id`, `plan_digest` and `at_ms`. `version` is null when the plan comes later. |
+| `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
+| `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
+| `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
+| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. |
+| `nothing_changed` | New: `reason`, which is `up_to_date` or `not_approved`. A "no" from the person is no error, so there is no `error` line. |
+| `error` | Can have `detail`, as described above. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup. `upgrade` is null when there was no run or when it was cut off. |
+
+`at_ms` is wall-clock time, which can jump. Don't compute with it.
+
+Every `text` and `sentence` is one line of at most 300 characters, without
+control characters, paths or ids.
+
+Nothing in the app cancels a run after the approval. The person can still say no
+when a later prompt comes. Then the run ends as `partly`: what is updated stays,
+the rest goes on with its old version, and no part stays stopped.
+
+A part that doesn't work after its update goes back to its old version if that
+can still run: its databases are unchanged, or this run's backup has them and
+they go back too. Otherwise the new version stays, and the part's `text` says
+that it doesn't run. The next answer of the dry run is then `recovery_needed`,
+although this run ended normally. The next run starts the new version once more.
+If it still doesn't work, it stays all the same and the run goes on, so that a
+repaired release can replace it.
+
+| `error` code | Meaning |
+|---|---|
+| `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. |
+| `upgrade_running` | Another run goes on. This is the first line, with `seq` 0 and the `run_id`, `phase` and `component` of that run, which may be null. The lines of that run follow from its first one. |
+| `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
+| `busy` | Another `ck` works on the installation. |
+| `download_failed` | Nothing was changed. |
+| `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
+| `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
+| `cannot_verify` | The service couldn't ask "Verify it's you", so nobody answered. |
+| `interrupted` | The process of the run ended without a last line. The command that prints adds this line and an `end`; the file doesn't have them. |
+| `bad_args`, `ckni`, `not_installed`, `run_not_found`, `not_started` | There is no run, and `run_id` is null. `ckni` means that `ckni`, the `ck` for scripts that never asks anything, was called. `not_started` can be tried again. |
+
+The `index.reason.code` values of the [check report](#ckupgradecheckv1) come when
+the release list can't be used.
+
+Exit codes: 0 updated, up to date or not approved; 1 partly updated, failed or
+interrupted; 2 refused before any change. Recorded samples are in
+[`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
 ### `ck.app.open_after_setup/v1`
 
@@ -1238,7 +1315,16 @@ prints one object to stdout once the command has been accepted:
 {schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number, left_stopped:[string],
  updates?:[{component:string, target:string, module_id:string|null,
             from:string, to:string, reason:string|null}],
- hub_step?:{status:"completed"|"skipped"|"failed", message:string}}
+ hub_step?:{status:"completed"|"skipped"|"failed", message:string},
+ plan?:{digest:string, checked_at_ms:number, parts:[object],
+        total_download_bytes:number,
+        backup:{bytes:number, free_bytes:number|null, possible:boolean,
+                reason:string|null},
+        stays_off:[{module_id:string, name:string}],
+        starts_again:[{module_id:string, name:string}],
+        held:[object], asks_again:boolean, note:string|null}|null,
+ error?:{code:string, sentence:string, plan_digest?:string|null,
+         installed?:number, of?:number, run_id?:string}}
 ```
 
 `backup` is true when the run recorded a backup or finished recovering a
@@ -1256,6 +1342,41 @@ you run `--check`. A temporary stop does not survive a daemon restart.
 an empty `from` indicates a target that is not installed yet. `module_id` is
 `null` for a target without a supervised module. Check the exit status before
 treating an empty list as meaning there are no updates.
+
+`plan` appears only for `--dry-run`. It is the review of an update for the app.
+`digest` is the check report's `plan_digest`; pass it to
+[`ck upgrade --stream`](#updates). `checked_at_ms` is when the release list was
+read. The review answers from the list of the last check or run while that is
+under ten minutes old. `parts` has the rows of the stream's `plan` line, plus
+`notes_url` as in the check report. It is empty when everything is up to date.
+If `backup.possible` is false, `reason` is a sentence for the person and only
+`--no-backup` works. `stays_off` names parts that are off and stay off, and
+`starts_again` those that start because the service restarts. `held` is the check
+report's. `asks_again` is true when the person will be asked "Verify it's you" a
+second time, after the service has restarted. `note` is a sentence to show, or
+null: the last update stopped between two parts, and this one completes it first.
+
+When nothing can be planned, `plan` is null, `error` says why, and the exit
+status is 1. The codes are those of the check report. For `recovery_needed`, an
+update or a setup was cut off, and nothing can be planned until that is finished
+or undone:
+
+- `plan_digest` is the plan of the update that was cut off. Starting
+  `ck upgrade --stream` with it finishes that update: the run first finishes or
+  undoes the part at which it stopped, and then goes on if the plan is still the
+  current one. Otherwise it ends with `plan_stale` and `recovered`.
+- `plan_digest` is null when that isn't possible. The `sentence` then says what
+  helps: setup's own "try again", or `ck upgrade` in a terminal. This is the only
+  sentence that names a command.
+- `installed` and `of` count the parts that the run called done and the parts in
+  its plan. Parts that were done stay installed. Both are absent when the run
+  left no file that tells.
+- The answer has no facts about a backup. They need a plan. If the backup isn't
+  possible, the run says so with `backup_not_possible` before it changes anything
+  new.
+
+`error` also appears without `plan` when `ck --json upgrade` finds that another
+update runs: `upgrade_running` with its `run_id`.
 
 `hub_step` reports the automatic first-hub step after a successful upgrade,
 or why it was skipped when a required module was missing or did not answer.
@@ -1287,10 +1408,14 @@ reads the index at most once and does not download archives or apply updates.
  app_placement?:{version:string, sha256:string,
                  state:"waiting"|"placed"|"failed",
                  reason:string|null, at_ms:number,
-                 error:{code:string, message:string}|null}}
+                 error:{code:string, message:string}|null},
+ apply?:{run_id:string, state:"running"|"succeeded"|"failed"|"interrupted",
+         result:string|null, reason:string|null, plan_digest:string|null,
+         started_at_ms:number|null, finished_at_ms:number|null,
+         error:{code:string, sentence:string}|null}}
 ```
 
-All keys except `app_placement` are present, including nullable keys. `checked_at_ms` is the check's
+All keys except `app_placement` and `apply` are present, including nullable keys. `checked_at_ms` is the check's
 time in Unix milliseconds. `index.signed_at_ms` is the verified index's signed
 generation time, including when it is stale, or null when no verified time is
 available. An unavailable check has a `reason`, empty `updates` and `held`,
@@ -1347,6 +1472,16 @@ result of keeping or placing a version, with the codes of
 a version waits at the moment of this report: `app_running`,
 `app_state_unknown`, `busy` or `placing`. It is null when nothing is in the way
 and for the other states. `app_placement` is absent if there is none.
+
+`apply` is the newest run of `ck upgrade`, whoever started it, and absent if there
+is none. Look at `result` and `reason` first: `state` is `failed` also when the
+person said no (`result: "nothing_changed"`, `reason: "not_approved"`,
+`error: null`). `result` has the values of the stream's last line and is null
+while the run goes on and when it was interrupted. `reason` is `up_to_date`,
+`not_approved` or null. `error` is the run's last `error` line, with `recovered`
+where that has it. `ck` asks the service for a fresh check at the start and at the
+end of every run, so `updates.status` shows both at once.
+
 `unmanaged` lists unowned entries found at the
 installer's program destinations, including uninstalled components. Its `id`
 is the program label, `name` is the component name, and `version` is always
@@ -1367,10 +1502,25 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | `index_invalid` | The index is malformed or otherwise invalid. |
 | `unsupported_platform` | The planner does not support this platform. |
 | `release_incomplete` | The release is missing a required asset. |
+| `recovery_needed` | An update or a setup was cut off. The reason also has `plan_digest`, `installed` and `of`, as in [the review](#ckupgradev1). |
+| `busy` | Another `ck` is in the middle of changing the installation. |
 
 The [daemon control API](control-plane.md#update-checks) also uses this schema
 and can report failures of the check process itself. See the
 [update vectors](../vectors/updates-v1/README.md) for examples.
+
+### `ck.upgrade.last/v1`
+
+`ck --json upgrade --last` prints one object and changes nothing:
+
+```text
+{schema:"ck.upgrade.last/v1", run:object|null, app_placement:object|null}
+```
+
+`run` is the newest run of `ck upgrade`, the same object as `apply` in the
+[check report](#ckupgradecheckv1), and null if none has run. `app_placement` is
+the report's member of that name. Without `--json`, `ck upgrade --last` prints one
+sentence.
 
 ### `ck.upgrade.undo/v1`
 

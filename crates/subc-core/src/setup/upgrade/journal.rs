@@ -514,11 +514,14 @@ impl SystemUpgradeBackend {
         };
         if commit {
             self.inventory.commit_transaction(&mut recovery)?;
+            #[cfg(feature = "test-support")]
+            crate::setup::install_journal::crash_hook("upgrade-part-committed");
         } else {
             self.inventory.undo_transaction(&mut recovery)?;
         }
         self.journal_activations.clear();
         self.activated_inodes.clear();
+        self.rollback.started.clear();
         self.grouped_placement = false;
         Ok(())
     }
@@ -905,7 +908,10 @@ mod prompt_tests {
         backend
             .resume_app_rollback(RollbackDecision::Declined)
             .unwrap();
-        backend.inventory.leave_transaction_unconfirmed().unwrap();
+        backend
+            .inventory
+            .leave_transaction_unconfirmed(false)
+            .unwrap();
         assert_eq!(fs::read(path).unwrap(), b"unconfirmed");
         assert!(super::super::super::install_journal::Journal::exists(&manifest).unwrap());
     }

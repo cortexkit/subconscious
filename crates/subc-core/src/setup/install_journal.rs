@@ -152,6 +152,10 @@ enum Record {
         id: String,
         #[serde(default, skip_serializing_if = "JournalKind::is_install")]
         kind: JournalKind,
+        /// The plan that the update follows. Only an update has one: a `ck` that
+        /// doesn't know this member can't read the journal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_digest: Option<String>,
     },
     Step {
         step: Step,
@@ -169,6 +173,9 @@ enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reported_build: Option<Build>,
     },
+    /// The previous files must not come back, because a program among the new
+    /// ones has updated its data and nothing has a copy of it.
+    KeepNew {},
     Undo {
         phase: Undo,
     },
@@ -193,6 +200,32 @@ enum End {
     Sealed,
 }
 
+/// What an unfinished journal says about itself.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Active {
+    /// Missing if the command ended while it created the journal.
+    pub id: Option<String>,
+    pub plan_digest: Option<String>,
+}
+
+thread_local! {
+    static PLAN_DIGEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Write `digest` into every journal that `apply` begins, so that the update can
+/// be finished if it is cut off.
+#[doc(hidden)]
+pub fn with_plan_digest<T>(digest: Option<&str>, apply: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PLAN_DIGEST.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(PLAN_DIGEST.with(|slot| slot.replace(digest.map(str::to_owned))));
+    apply()
+}
+
 pub(super) enum Status {
     Open,
     NeedsCleanup,
@@ -203,10 +236,12 @@ pub(super) enum Status {
 struct State {
     id: Option<String>,
     kind: JournalKind,
+    plan_digest: Option<String>,
     steps: Vec<Step>,
     done: Vec<bool>,
     end: End,
     untrusted_seal: bool,
+    keep_new: bool,
     undo: Option<Undo>,
     undo_done: Vec<bool>,
     outcome: Option<Outcome>,
@@ -218,10 +253,12 @@ impl Default for State {
         Self {
             id: None,
             kind: JournalKind::Install,
+            plan_digest: None,
             steps: Vec::new(),
             done: Vec::new(),
             end: End::Open,
             untrusted_seal: false,
+            keep_new: false,
             undo: None,
             undo_done: Vec::new(),
             outcome: None,
@@ -261,9 +298,15 @@ impl State {
                     "unsupported journal format {version}; this ck supports format {VERSION}"
                 ));
             }
-            Record::Begin { id, kind, .. } if self.id.is_none() && valid_id(&id) => {
+            Record::Begin {
+                id,
+                kind,
+                plan_digest,
+                ..
+            } if self.id.is_none() && valid_id(&id) => {
                 self.id = Some(id);
                 self.kind = kind;
+                self.plan_digest = plan_digest;
             }
             Record::Step { step }
                 if self.end == End::Open
@@ -300,6 +343,7 @@ impl State {
                     .ok_or("done mark for unknown step")?;
                 *done = true;
             }
+            Record::KeepNew {} if self.undo.is_none() => self.keep_new = true,
             Record::Undo { phase } if next_undo(self.undo) == Some(phase) => {
                 if self.undo.is_some() && self.undo_done.contains(&false) {
                     return Err("undo phase started before the previous phase finished".into());
@@ -504,6 +548,7 @@ impl Journal {
             version: VERSION,
             id: format!("{:x}-{timestamp:x}", std::process::id()),
             kind,
+            plan_digest: PLAN_DIGEST.with(|digest| digest.borrow().clone()),
         })?;
         crate::window::upgrade_recording::record(|recording| {
             recording.begin_transaction(journal.id())
@@ -513,6 +558,11 @@ impl Journal {
     }
 
     pub(super) fn active_id(manifest: &Path) -> Result<Option<String>, String> {
+        Ok(Self::active(manifest)?.and_then(|active| active.id))
+    }
+
+    /// Look at the journal without changing it. `None` means that there is none.
+    pub(super) fn active(manifest: &Path) -> Result<Option<Active>, String> {
         let path = Self::path(manifest);
         let mut file = match subc_os::open_regular_nofollow(&path) {
             Ok(file) => file,
@@ -525,7 +575,10 @@ impl Journal {
         };
         verify_journal_owner(&file).map_err(|error| journal_error(&path, error))?;
         let (state, _) = read_state(&mut file, &path)?;
-        Ok(state.id)
+        Ok(Some(Active {
+            id: state.id,
+            plan_digest: state.plan_digest,
+        }))
     }
 
     pub fn open(manifest: &Path) -> Result<Option<Self>, String> {
@@ -740,9 +793,14 @@ impl Journal {
             && self.state.kind != JournalKind::Removal
             && self.state.end == End::Sealed
             && self.state.undo.is_none()
-            && self.finish_forward(backend)?
         {
-            return self.commit(backend);
+            if self.state.keep_new {
+                self.finish_new(backend)?;
+                return self.commit(backend);
+            }
+            if self.finish_forward(backend)? {
+                return self.commit(backend);
+            }
         }
         // Check before quiescing: a module stopped by this recovery must not
         // be mistaken for one that was already switched off.
@@ -855,6 +913,34 @@ impl Journal {
             self.done(index)?;
         }
         Ok(true)
+    }
+
+    /// Bring every step to its new state. A program that still doesn't start
+    /// stays anyway, so that a repaired release can replace it.
+    fn finish_new(&mut self, backend: &mut impl Recovery) -> Result<(), String> {
+        for index in 0..self.state.steps.len() {
+            let step = &self.state.steps[index];
+            if self.state.steps[index + 1..]
+                .iter()
+                .any(|later| step.same_target(later))
+                || backend.is_applied_with_mark(step, self.state.done[index])?
+            {
+                continue;
+            }
+            if let Action::Activation { .. } = step.action {
+                backend.start_new_again(step)?;
+                continue;
+            }
+            if self.state.done[index] || !backend.can_replay(self.id(), step)? {
+                return Err(format!(
+                    "refusal: {} has changed since it was installed",
+                    step.target.display()
+                ));
+            }
+            backend.replay(self.id(), step)?;
+            self.done(index)?;
+        }
+        Ok(())
     }
 
     pub(super) fn commit(mut self, backend: &mut impl Recovery) -> Result<Outcome, String> {
@@ -1064,6 +1150,11 @@ pub(super) trait Recovery {
     /// Check the recorded old state and that the new state can be replayed.
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String>;
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String>;
+    /// Start the new program of an activation once more and wait until it works
+    /// or its time is over. It stays in both cases.
+    fn start_new_again(&mut self, _step: &Step) -> Result<(), String> {
+        Ok(())
+    }
     fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String>;
     fn restore_removed_modules(&mut self, _steps: &[Step]) -> Result<(), String> {
         Err("refusal: module control is required to undo setup removals; rerun ck setup".into())
@@ -1238,7 +1329,7 @@ fn sync_parent_bootstrap(path: &Path) -> Result<(), BootstrapError> {
 }
 
 #[cfg(feature = "test-support")]
-pub(in crate::setup) fn crash_hook(point: &str) {
+pub(crate) fn crash_hook(point: &str) {
     if std::env::var("CK_TEST_INSTALL_CRASH_POINT").as_deref() != Ok(point) {
         return;
     }
@@ -1250,8 +1341,12 @@ pub(in crate::setup) fn crash_hook(point: &str) {
         let partial = marker.with_extension("partial");
         fs::write(&partial, point).expect("write installer crash marker");
         fs::rename(&partial, &marker).expect("publish installer crash marker");
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        // On Windows `ck` doesn't let other processes end it. A test that isn't
+        // its parent asks for the end with this file. No destructor runs then.
+        let end = marker.with_extension("end");
+        while !end.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        std::process::exit(137);
     }
 }

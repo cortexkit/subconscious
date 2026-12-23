@@ -8,20 +8,30 @@ use std::{
     pin::Pin,
 };
 
+use serde_json::Value;
 use subc_control::CatalogEntry;
-use subc_core::setup::{self, text::upgrade_current_summary};
+use subc_core::setup::{
+    self,
+    text::upgrade_current_summary,
+    update_run::{self, Begin, Phase, Recorder, UpdateRun},
+    upgrade_preview::{
+        answer, confirms_module_control, plan_error, restarts_modules_after_the_service,
+        FINISHES_LAST,
+    },
+};
 
 use super::{
-    ck_hub_setup,
-    connection_choice::{fetch_supervised_roster_with_off_state, SupervisedRoster},
-    discover_connection_file, fetch_supervised_roster, CkClient, CkError, Command,
-    ResolvedConnection, UPGRADE_HELP,
+    ck_hub_setup, connection_choice::SupervisedRoster, discover_connection_file,
+    fetch_supervised_roster, CkClient, CkError, Command, ResolvedConnection, UPGRADE_HELP,
 };
 
 mod backup;
 pub(super) mod check_report;
+mod planning;
 pub(super) mod record;
+pub(super) mod stream;
 mod undo_command;
+use planning::{Out, Planned, Planning, Request};
 
 /// The app and CLI read the same daemon catalog when planning upgrades.
 pub(super) struct CkUpgradeDaemon {
@@ -73,6 +83,27 @@ pub(super) fn help() -> String {
     )
 }
 
+/// What a command shows that only reads.
+#[derive(Clone, Copy)]
+pub(super) enum Show {
+    /// The report of the updates that there are.
+    Report,
+    /// The newest update that ran.
+    Last,
+}
+
+pub(super) async fn show(
+    show: Show,
+    subc: Option<&Path>,
+    json: bool,
+    output: super::ckni::JsonOutput,
+) -> Result<(), CkError> {
+    match show {
+        Show::Report => check_report::run(subc, json).await,
+        Show::Last => stream::last(output),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Undo {
     Restore,
@@ -90,6 +121,9 @@ pub(super) struct Options {
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
+    if matches!(tail, [flag] if flag == "--last") {
+        return Ok(Command::UpgradeShow(Show::Last));
+    }
     if let Some((flag, args)) = tail.split_first() {
         if flag.as_encoded_bytes().starts_with(b"--record-") {
             return record::parse(flag, args).map(Command::UpgradeRecord);
@@ -136,7 +170,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     }
     if report {
         return if check {
-            Ok(Command::UpgradeReport)
+            Ok(Command::UpgradeShow(Show::Report))
         } else {
             Err(usage("--report requires --check and --json".into()))
         };
@@ -165,6 +199,8 @@ struct Report {
     hub_step: Option<ck_hub_setup::HubStep>,
     updates: Vec<CheckUpdate>,
     left_stopped: BTreeSet<String>,
+    /// The review of a dry run: its `plan`, or its `error`.
+    review: Option<Result<Value, Value>>,
 }
 
 #[derive(serde::Serialize)]
@@ -190,6 +226,15 @@ impl CheckUpdate {
     }
 }
 
+/// How an upgrade runs: a person at a terminal, or a process of its own that
+/// only writes down what it does.
+#[derive(Clone, Copy)]
+struct Applying<'a> {
+    run: Option<&'a UpdateRun>,
+    /// The plan that the person approved in the app. The run asks nothing.
+    approved: Option<&'a str>,
+}
+
 pub(super) async fn upgrade_command(
     executable: &Path,
     subc: Option<&Path>,
@@ -204,8 +249,70 @@ pub(super) async fn upgrade_command(
         return result;
     }
     let mut report = Report::default();
-    let result = apply_command(executable, subc, options, &mut report).await;
-    if !options.check && !options.dry_run && (result.is_ok() || report.finished_record) {
+    let mut running = None;
+    let result = if options.check || options.dry_run {
+        look(executable, subc, options, &mut report).await
+    } else {
+        match stream::begin() {
+            Some(Begin::Running(seen)) => {
+                running = Some(seen.run.run_id.clone());
+                eprintln!(
+                    "{} `ck upgrade --follow {}` shows it.",
+                    update_run::running_sentence(),
+                    seen.run.run_id
+                );
+                Err(CkError::RenderedExit { exit_code: 1 })
+            }
+            begun => {
+                let run = match begun {
+                    Some(Begin::Started(run)) => Some(run),
+                    _ => None,
+                };
+                let applying = Applying {
+                    run: run.as_ref(),
+                    approved: None,
+                };
+                apply(executable, subc, options, &mut report, applying).await
+            }
+        }
+    };
+    if options.json {
+        let mut output = answer(
+            report.backup,
+            report.backup_bytes,
+            &report.left_stopped,
+            report.review,
+            running.as_deref(),
+        );
+        if options.check {
+            output["updates"] = serde_json::json!(report.updates);
+        }
+        if let Some(hub_step) = report.hub_step {
+            output["hub_step"] = serde_json::json!(hub_step);
+        }
+        println!("{output}");
+    }
+    result
+}
+
+/// Upgrade, then clean up and tell the service, whatever came out.
+async fn apply(
+    executable: &Path,
+    subc: Option<&Path>,
+    options: Options,
+    report: &mut Report,
+    applying: Applying<'_>,
+) -> Result<(), CkError> {
+    // Every window shows that an update runs, also one from a terminal.
+    if applying.run.is_some() {
+        super::app_cli::tell_service(subc).await;
+    }
+    let result = apply_command(executable, subc, options, report, applying).await;
+    if let Some(run) = applying.run.filter(|run| !run.has_ended()) {
+        let detail = result.as_ref().err().map(ToString::to_string);
+        run.stop_unfinished(detail.as_deref());
+    }
+    if result.is_ok() || report.finished_record {
         let connection = subc.map(Path::to_owned);
         let swept = tokio::task::spawn_blocking(move || {
             subc_core::window::Windows::sweep_after_upgrade(connection.as_deref())
@@ -218,28 +325,20 @@ pub(super) async fn upgrade_command(
             eprintln!("Could not check saved updates: {error}");
         }
     }
-    if !options.check && !options.dry_run {
-        super::app_cli::tell_service(subc).await;
-    }
-    if options.json {
-        let mut output = serde_json::json!({
-            "schema": "ck.upgrade/v1",
-            "backup": report.backup,
-            "backup_bytes": report.backup_bytes,
-            "left_stopped": report.left_stopped,
-        });
-        if options.check {
-            output["updates"] = serde_json::json!(report.updates);
-        }
-        if let Some(hub_step) = report.hub_step {
-            output["hub_step"] = serde_json::json!(hub_step);
-        }
-        println!("{output}");
-    }
+    super::app_cli::tell_service(subc).await;
     result
 }
 
-async fn apply_command(
+fn out(options: Options) -> Out {
+    if options.json {
+        Out::Stderr
+    } else {
+        Out::Terminal
+    }
+}
+
+/// `--check` and `--dry-run`.
+async fn look(
     executable: &Path,
     subc: Option<&Path>,
     options: Options,
@@ -249,262 +348,424 @@ async fn apply_command(
         check,
         verbose,
         dry_run,
-        backup: flag,
         json,
+        ..
     } = options;
-    macro_rules! line {
-        ($($args:tt)*) => { if json { eprintln!($($args)*); } else { println!($($args)*); } };
-    }
-    let text = |message: String| {
-        if json {
-            eprint!("{message}");
-        } else {
-            print!("{message}");
-        }
-    };
-    // Keep the discovered path for post-restart verification.
-    let connection = discover_connection_file(subc).ok();
-    let connection_path = subc
-        .map(Path::to_path_buf)
-        .or_else(|| connection.as_ref().map(|found| found.path.clone()));
-    let mut diagnostics = Vec::new();
-    let catalog = fetch_upgrade_catalog(connection_path.as_deref())
-        .await
-        .unwrap_or_else(|error| {
-            diagnostics.push(format!("Module catalog: {error}"));
-            Vec::new()
-        });
-    let discovery = setup::with_upgrade_output(json, || {
-        let authorization = if check || dry_run {
-            None
-        } else {
-            Some(setup::authorize_cli_upgrade(connection_path.as_deref())?)
-        };
-        let discovery = setup::discover_cli_upgrade(
-            executable,
-            connection_path.as_deref(),
-            check || dry_run,
-            json,
-            &catalog,
-            &mut diagnostics,
-            authorization
-                .as_ref()
-                .map(|(_, decision, control)| (*decision, control.clone())),
-        )?;
-        Ok::<_, String>((
-            discovery,
-            authorization.map(|(_, decision, control)| (decision, control)),
-        ))
-    });
-    for detail in diagnostics {
-        tracing::debug!(%detail, "Installed version discovery");
-    }
-    let (discovery, authorization) = discovery.map_err(CkError::rejected)?;
-    let person_stopped = authorization
-        .as_ref()
-        .is_some_and(|(decision, _)| decision.person_stopped());
-    let (install_hold, discovered) = match discovery {
-        setup::UpgradeDiscovery::Ready(hold, discovered) => (hold, discovered),
-        setup::UpgradeDiscovery::Recovered(finished) => {
-            if let Some(finished) = finished {
-                summary.backup = true;
-                line!("{}", backup::undo_line(finished));
-            }
-            line!("Run `ck upgrade` again to continue.");
-            return Ok(());
-        }
-    };
-    let ownership_outcomes =
-        setup::upgrade_ownership_outcomes(executable, &discovered).map_err(CkError::rejected)?;
-    for outcome in &ownership_outcomes {
-        if let setup::PlanOutcome::SetupNote { message } = outcome {
-            line!("{message}");
-        }
-    }
-    if let Some(refusal) = setup::text::upgrade_ownership_refusal(&ownership_outcomes) {
-        line!("{refusal}");
+    let out = out(options);
+    let cache = setup::UpdateCache::from_environment();
+    #[cfg(all(feature = "key-list", feature = "test-support"))]
+    let status = check.then(|| setup::IndexReleaseSource::for_status(setup::TARGET_CHECK_BUDGET));
+    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
+    let status = None;
+    let review = dry_run && json;
+    if let Some(unfinished) = setup::current_install()
+        .filter(|_| review)
+        .and_then(|install| setup::unfinished(&install).ok().flatten())
+    {
+        out.line(unfinished.sentence());
+        summary.review = Some(Err(unfinished.error()));
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    let has_vault = discovered
-        .iter()
-        .any(|item| item.target.binary == "ck-auth");
-    if !has_vault {
-        line!("the vault and message bus are not installed yet; run ck setup");
-    }
-    let cache = setup::UpdateCache::from_environment();
-    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    let source = if check {
-        setup::IndexReleaseSource::for_status(setup::TARGET_CHECK_BUDGET)
-    } else {
-        source
-    };
-    let upgrade_roster = discovered
-        .iter()
-        .map(|item| item.target)
-        .collect::<Vec<setup::UpgradeTarget>>();
-    let metadata = match setup::check_update_metadata(&cache, &source, &upgrade_roster).await {
-        Ok(metadata) => metadata,
-        Err(error @ setup::UpdateCheckError::IndexStale { .. }) => {
-            line!("{error}");
-            return Err(CkError::UpdateCheck(error));
-        }
-        Err(error @ setup::UpdateCheckError::IndexUnreachable { .. }) => {
-            line!("{}", setup::not_checked_from_cache(&cache).render());
-            return Err(CkError::UpdateCheck(error));
-        }
-        Err(error) => return Err(CkError::UpdateCheck(error)),
-    };
-    // Availability is a signed-index observation, not an activation attempt.
-    // A stopped daemon must not prevent a read-only update check.
-    let roster = if check || person_stopped {
-        Ok(SupervisedRoster::default())
-    } else {
-        fetch_supervised_roster_with_off_state(subc).await
-    };
-    let cerebellum = cfg!(target_os = "macos")
-        .then(|| {
-            discovered
-                .iter()
-                .find(|item| item.target.module_id() == Some("cerebellum"))
+    let source = status
+        .or_else(|| {
+            // The person looks at this right after a check, so it needn't
+            // download the list again.
+            let install = setup::current_install().filter(|_| review)?;
+            Some(setup::IndexReleaseSource::for_review(&cache, &install))
         })
-        .flatten();
-    let index = source
-        .cloned_index()
-        .map_err(|error| CkError::Message(error.to_string()))?;
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    if source.key_list_refresh_failed() {
-        line!("{}", setup::KEY_LIST_REFRESH_WARNING);
-    }
-    let planning_index = if check { None } else { Some(&index.index) };
-    let supervised_ids = roster
-        .as_ref()
-        .map(|roster| roster.modules.clone())
-        .map_err(Clone::clone);
-    let observed =
-        setup::observed_upgrade_targets(&metadata, &discovered, supervised_ids, planning_index);
-    let plan = setup::plan_upgrade(&observed);
-    let (planned_left_stopped, starts_after_daemon_restart) = roster
-        .as_ref()
-        .ok()
-        .filter(|_| plan.is_authorized())
-        .map(|roster| planned_module_stops(&plan, roster))
-        .unwrap_or_default();
-    if plan.is_authorized() {
-        if let Some(module) = cerebellum {
-            if module
-                .chrome_extension_refresh_needed(&index)
-                .map_err(CkError::rejected)?
-            {
-                line!("run ck setup to refresh the Chrome extension");
-            }
-        }
-    }
-    let backup_plan = setup::plan_backup(
-        &plan,
-        &discovered,
-        &index,
-        connection_path.as_deref(),
+        .unwrap_or_else(|| setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET));
+    let planned = planning::plan(&Request {
+        executable,
+        subc,
         check,
-    )
-    .map_err(CkError::rejected)?;
-    summary.backup_bytes = backup_plan.bytes;
-    if dry_run {
-        line!("{}", plan.render_with_off_modules(&planned_left_stopped));
-        for module in starts_after_daemon_restart {
-            line!("{module} will start again because CortexKit will restart.");
+        read_only: true,
+        out,
+        source: &source,
+        run: None,
+        authorization: None,
+    })
+    .await;
+    let planned = match planned {
+        Ok(Planning::Planned(planned)) => planned,
+        Ok(Planning::Recovered { .. }) => unreachable!("a read-only plan recovers nothing"),
+        Err(stopped) => {
+            if review {
+                tracing::debug!(detail = %stopped.detail, "no plan");
+                summary.review = Some(Err(plan_error(stopped.code)));
+            }
+            return Err(stopped.error);
         }
-        summary.left_stopped = planned_left_stopped;
-        line!("Backup size: {} bytes.", backup_plan.bytes);
+    };
+    summary.backup_bytes = planned.backup.bytes;
+    if review {
+        summary.review = Some(review_of(&planned, source.checked_at_ms(&cache)).await?);
+    }
+    let Planned {
+        plan,
+        observed,
+        discovered,
+        off,
+        backup,
+        connection,
+        ..
+    } = *planned;
+    if dry_run {
+        let connection = connection.as_deref();
+        if tokio::task::block_in_place(|| backup.review(connection)).finishes_last {
+            out.line(FINISHES_LAST);
+        }
+        out.line(plan.render_with_off_modules(&off.stay_off));
+        for module in off.start_again {
+            out.line(format_args!(
+                "{module} will start again because CortexKit will restart."
+            ));
+        }
+        summary.left_stopped = off.stay_off;
+        out.line(format_args!("Backup size: {} bytes.", backup.bytes));
         return if plan.is_authorized() {
             Ok(())
         } else {
             Err(CkError::RenderedExit { exit_code: 1 })
         };
     }
+    show_notes_or_refusal(&plan, verbose, out)?;
+    let mut updates = plan
+        .outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            setup::PlanOutcome::UpgradeAvailable {
+                target,
+                from,
+                to,
+                reason,
+            } => Some(CheckUpdate::new(
+                *target,
+                from.clone(),
+                to.clone(),
+                reason.clone(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if updates.is_empty() {
+        out.line(upgrade_current_summary(&discovered));
+    } else {
+        for update in &updates {
+            out.line(format_args!(
+                "{}. Run ck upgrade.",
+                setup::version_transition(update.target, &update.from, &update.to)
+            ));
+        }
+    }
+    if json {
+        // Plexus refreshes its catalog with the programs but only the programs
+        // have outcomes. A refresh of a current catalog does not replace it.
+        updates.extend(plan.operations.iter().filter_map(|operation| {
+            let setup::UpgradeOperation::RefreshPlexusCatalog { target } = operation else {
+                return None;
+            };
+            match observed.target_state(*target) {
+                setup::UpgradeState::UpdateAvailable { from, to, reason } => {
+                    Some(CheckUpdate::new(*target, from, to, reason))
+                }
+                _ => None,
+            }
+        }));
+        summary.updates = updates;
+    }
+    out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+    out.line(format_args!("Backup size: {} bytes.", backup.bytes));
+    Ok(())
+}
+
+/// The `plan` of a dry run, or its `error`.
+async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value, Value>, CkError> {
+    let preview = match &planned.preview {
+        Ok(preview) => preview,
+        Err((code, detail)) => {
+            tracing::debug!(%detail, "no plan");
+            return Ok(Err(plan_error(code)));
+        }
+    };
+    let asks_again = restarts_modules_after_the_service(&planned.plan);
+    // Both questions go to the service and wait for it.
+    let (backup, confirms) = tokio::task::block_in_place(|| {
+        let connection = planned.connection.as_deref();
+        (
+            planned.backup.review(connection),
+            asks_again && confirms_module_control(connection),
+        )
+    });
+    if let Some((_, detail)) = &backup.refusal {
+        tracing::debug!(%detail, "no backup is possible");
+    }
+    Ok(Ok(preview.plan(
+        checked_at_ms,
+        &backup,
+        &planned.off,
+        confirms,
+    )))
+}
+
+fn show_notes_or_refusal(
+    plan: &setup::UpgradePlan,
+    verbose: bool,
+    out: Out,
+) -> Result<(), CkError> {
     for outcome in &plan.outcomes {
         if let setup::PlanOutcome::SetupNote { message } = outcome {
-            line!("{message}");
+            out.line(message);
         }
     }
-    if let Some(message) = setup::text::upgrade_plan_refusal(&plan) {
-        line!("{message}");
-        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+    if let Some(message) = setup::text::upgrade_plan_refusal(plan) {
+        out.line(message);
+        out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    let planned_mutations = plan
-        .operations
-        .iter()
-        .filter(|operation| operation.mutates())
-        .count();
-    if check {
-        let mut updates = plan
-            .outcomes
-            .iter()
-            .filter_map(|outcome| match outcome {
-                setup::PlanOutcome::UpgradeAvailable {
-                    target,
-                    from,
-                    to,
-                    reason,
-                } => Some(CheckUpdate::new(
-                    *target,
-                    from.clone(),
-                    to.clone(),
-                    reason.clone(),
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if updates.is_empty() {
-            line!("{}", upgrade_current_summary(&discovered));
-        } else {
-            for update in &updates {
-                line!(
-                    "{}. Run ck upgrade.",
-                    setup::version_transition(update.target, &update.from, &update.to)
-                );
-            }
+    Ok(())
+}
+
+fn mutates(plan: &setup::UpgradePlan) -> bool {
+    plan.operations.iter().any(setup::UpgradeOperation::mutates)
+}
+
+/// Look at the plan before the first question, so that a run says what it is
+/// about, and so that nobody approves a plan that can't be done. The answer says
+/// whether the run has a plan by now. `Err` means that the run has ended.
+async fn introduce(
+    run: &UpdateRun,
+    approved: Option<&str>,
+    request: &Request<'_>,
+    backup: Option<bool>,
+) -> Result<bool, CkError> {
+    // What an earlier command left has to be finished or undone first. Until
+    // then nothing can be planned, and that needs the person's approval.
+    let left = setup::current_install()
+        .and_then(|install| setup::unfinished(&install).ok())
+        .flatten();
+    if let Some(left) = left {
+        run.set_recovering(matches!(left, setup::Unfinished::CutOff(_)));
+        run.start(approved.or(left.plan_digest()), None);
+        return Ok(false);
+    }
+    if approved.is_none() {
+        // A person at a terminal waits for the install lock first, as ever, and
+        // the plan is made after that.
+        return Ok(false);
+    }
+    let planned = planning::plan(&Request {
+        read_only: true,
+        out: Out::Nobody,
+        run: None,
+        authorization: None,
+        ..*request
+    })
+    .await;
+    let planned = match planned {
+        Ok(Planning::Planned(planned)) => planned,
+        Ok(Planning::Recovered { .. }) => unreachable!("a read-only plan recovers nothing"),
+        Err(stopped) => {
+            run.start(approved, None);
+            return refuse_unplanned(run, approved, stopped.code, &stopped.detail).map(|()| true);
         }
-        if json {
-            // Plexus refreshes its catalog with the programs but only the programs
-            // have outcomes. A refresh of a current catalog does not replace it.
-            updates.extend(plan.operations.iter().filter_map(|operation| {
-                let setup::UpgradeOperation::RefreshPlexusCatalog { target } = operation else {
-                    return None;
-                };
-                match observed.target_state(*target) {
-                    setup::UpgradeState::UpdateAvailable { from, to, reason } => {
-                        Some(CheckUpdate::new(*target, from, to, reason))
-                    }
-                    _ => None,
-                }
-            }));
-            summary.updates = updates;
-        }
-        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
-        line!("Backup size: {} bytes.", backup_plan.bytes);
+    };
+    settle(run, approved, &planned, backup, None).map(|()| true)
+}
+
+/// End a run that has no plan. A command at a terminal says it in its own words.
+fn refuse_unplanned(
+    run: &UpdateRun,
+    approved: Option<&str>,
+    code: &str,
+    detail: &str,
+) -> Result<(), CkError> {
+    if approved.is_none() {
         return Ok(());
     }
-    if planned_mutations == 0 {
+    run.stop_unplanned(code, detail);
+    Err(CkError::RenderedExit { exit_code: 2 })
+}
+
+/// Write down the plan of a run, if it is the approved one and can be done.
+fn settle(
+    run: &UpdateRun,
+    approved: Option<&str>,
+    planned: &Planned,
+    backup: Option<bool>,
+    recovered: Option<setup::Recovered>,
+) -> Result<(), CkError> {
+    let preview = match &planned.preview {
+        Ok(preview) => preview,
+        Err((code, detail)) => {
+            run.start(approved, None);
+            return refuse_unplanned(run, approved, code, detail);
+        }
+    };
+    run.start(
+        Some(approved.unwrap_or(&preview.digest)),
+        preview.version.as_deref(),
+    );
+    let Some(approved) = approved else {
+        run.plan(preview);
+        return Ok(());
+    };
+    if preview.digest != approved {
+        run.stop_stale(recovered);
+        return Err(CkError::RenderedExit { exit_code: 2 });
+    }
+    run.plan(preview);
+    if !mutates(&planned.plan) {
+        run.up_to_date();
+        return Err(CkError::RenderedExit { exit_code: 0 });
+    }
+    if backup == Some(true) {
+        let connection = planned.connection.as_deref();
+        let review = tokio::task::block_in_place(|| planned.backup.review(connection));
+        if let Some((sentence, detail)) = &review.refusal {
+            run.stop("backup_not_possible", sentence, false, Some(detail));
+            return Err(CkError::RenderedExit { exit_code: 2 });
+        }
+    }
+    Ok(())
+}
+
+async fn apply_command(
+    executable: &Path,
+    subc: Option<&Path>,
+    options: Options,
+    summary: &mut Report,
+    applying: Applying<'_>,
+) -> Result<(), CkError> {
+    let Options {
+        verbose,
+        backup: flag,
+        json,
+        ..
+    } = options;
+    let Applying { run, approved } = applying;
+    let out = out(options);
+    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
+    let request = Request {
+        executable,
+        subc,
+        check: false,
+        read_only: false,
+        out,
+        source: &source,
+        run,
+        authorization: None,
+    };
+    let introduced = match run {
+        Some(run) => introduce(run, approved, &request, flag).await?,
+        None => true,
+    };
+    let mut planning = planning::plan(&request).await;
+    let mut recovered = None;
+    if approved.is_some() {
+        if let Ok(Planning::Recovered {
+            recovered: end,
+            authorization,
+            ..
+        }) = &mut planning
+        {
+            // Nobody is there to start the command again. If the recovery
+            // changed what there is to update, the comparison below notices it.
+            recovered = *end;
+            let again = Request {
+                authorization: authorization.take(),
+                ..request
+            };
+            if let Some(run) = run {
+                run.set_recovering(false);
+            }
+            planning = planning::plan(&again).await;
+        }
+    }
+    if let (Some(run), Ok(Planning::Planned(planned)), false) = (run, &planning, introduced) {
+        run.set_recovering(false);
+        recovered = recovered.or(planned.recovered);
+        settle(run, approved, planned, flag, recovered)?;
+    }
+    if let (Some(run), Ok(Planning::Planned(planned))) = (run, &planning) {
+        if planned.completed {
+            run.notice(update_run::FINISHING_LAST);
+        }
+    }
+    let Planned {
+        hold: install_hold,
+        authorization,
+        connection: connection_path,
+        discovered,
+        index,
+        observed,
+        plan,
+        off,
+        has_vault,
+        backup: backup_plan,
+        preview,
+        recovered: _,
+        completed: _,
+    } = match planning {
+        Ok(Planning::Planned(planned)) => *planned,
+        Ok(Planning::Recovered { backup, .. }) => {
+            summary.backup = backup;
+            if let Some(run) = run {
+                run.stop(
+                    "recovered",
+                    "An earlier update that was cut off was finished or undone first. Start the update again.",
+                    true,
+                    None,
+                );
+            }
+            out.line("Run `ck upgrade` again to continue.");
+            return Ok(());
+        }
+        Err(stopped) => {
+            // Without an introduction, the file doesn't say yet why there is no
+            // plan. The reason isn't about the list if the run got no further
+            // than the lock, the approval or the recovery.
+            if let Some(run) = run.filter(|_| !introduced && stopped.code != "discovery_failed") {
+                run.stop_unplanned(stopped.code, &stopped.detail);
+            }
+            return Err(stopped.error);
+        }
+    };
+    let person_stopped = authorization
+        .as_ref()
+        .is_some_and(|(decision, _)| decision.person_stopped());
+    summary.backup_bytes = backup_plan.bytes;
+    show_notes_or_refusal(&plan, verbose, out)?;
+    let preview = preview.ok();
+    if let (Some(run), Some(approved)) = (run, approved) {
+        if preview.as_ref().map(|preview| preview.digest.as_str()) != Some(approved) {
+            run.stop_stale(recovered);
+            return Err(CkError::RenderedExit { exit_code: 2 });
+        }
+    }
+    if !mutates(&plan) {
         setup::SystemUpgradeBackend::publish_without_upgrade(&index).map_err(CkError::rejected)?;
-        line!("{}", upgrade_current_summary(&discovered));
+        out.line(upgrade_current_summary(&discovered));
         if let Some(app) = setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
         {
-            line!("{app}");
+            out.line(app);
         }
-        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
-        line!("Backup size: {} bytes.", backup_plan.bytes);
+        out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+        out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
+        if let Some(run) = run {
+            run.up_to_date();
+        }
         return Ok(());
     }
 
-    for module in &planned_left_stopped {
-        line!("{module} will be left stopped.");
+    for module in &off.stay_off {
+        out.line(format_args!("{module} will be left stopped."));
     }
-    for module in starts_after_daemon_restart {
-        line!("{module} will start again because CortexKit will restart.");
+    for module in &off.start_again {
+        out.line(format_args!(
+            "{module} will start again because CortexKit will restart."
+        ));
     }
 
     #[cfg(feature = "test-support")]
@@ -514,14 +775,14 @@ async fn apply_command(
                 target, from, to, ..
             } = outcome
             {
-                line!("{}", setup::upgraded_line(*target, from, to));
+                out.line(setup::upgraded_line(*target, from, to));
             }
         }
-        line!("Done.");
+        out.line("Done.");
         if person_stopped {
-            line!("{}", setup::protected::NEXT_START);
+            out.line(setup::protected::NEXT_START);
         }
-        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+        out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
         return Ok(());
@@ -543,98 +804,175 @@ async fn apply_command(
             Ok(()) => backup::choose(&backup_plan, flag, open)?,
             Err(reason) => {
                 backup::require_backup_consent(flag, open, &reason)?;
-                line!("Upgrading without a backup: {reason}");
+                out.line(format_args!("Upgrading without a backup: {reason}"));
                 false
             }
         }
     } else {
         false
     };
-    let execution = setup::with_upgrade_output(json, || {
-        backup_plan.apply(connection_path.as_deref(), use_backup, || {
-            let mut backend = setup::SystemUpgradeBackend::new(
-                executable,
-                connection_path.clone(),
-                discovered,
-                index,
-                if json {
-                    setup::UpgradeOutput::Json
-                } else {
-                    setup::UpgradeOutput::Terminal
-                },
-            )
-            .map_err(CkError::rejected)?;
-            if let Some((decision, control)) = authorization {
-                backend.set_lifecycle_decision(decision);
-                backend.set_module_control(Some(control));
-            }
-            backend.set_supervised_modules(observed.supervised_modules.clone());
-            for &target in &observed.roster {
-                match observed.target_state(target) {
-                    setup::UpgradeState::UpdateAvailable { from, to, .. } => {
-                        backend.set_planned_from(target, from);
-                        backend.set_expected_version(target, to);
-                    }
-                    setup::UpgradeState::FirstPlacement { to } => {
-                        backend.set_planned_from(target, String::new());
-                        backend.set_expected_version(target, to);
-                    }
-                    _ => {}
-                }
-            }
-            let result = setup::execute_upgrade(&plan, &mut backend);
-            if result.is_ok() {
-                backend
-                    .finish_index_publication()
-                    .map_err(CkError::rejected)?;
-            }
-            backend.finish_menu_upgrade(&plan, &result);
-            Ok::<_, CkError>(result)
-        })
-    })
+    let mut recorder = run
+        .zip(preview.as_ref())
+        .map(|(run, preview)| Recorder::new(run.clone(), &plan, preview));
+    let mut backend = setup::SystemUpgradeBackend::new(
+        executable,
+        connection_path.clone(),
+        discovered,
+        index,
+        if json {
+            setup::UpgradeOutput::Json
+        } else {
+            setup::UpgradeOutput::Terminal
+        },
+    )
     .map_err(CkError::rejected)?;
-    let result = execution.result?;
+    if let Some((decision, control)) = authorization {
+        backend.set_lifecycle_decision(decision);
+        backend.set_module_control(Some(control));
+    }
+    backend.set_supervised_modules(observed.supervised_modules.clone());
+    backend.set_data_changes(&backup_plan, use_backup);
+    if approved.is_some() {
+        backend.set_unattended();
+    }
+    for &target in &observed.roster {
+        match observed.target_state(target) {
+            setup::UpgradeState::UpdateAvailable { from, to, .. } => {
+                backend.set_planned_from(target, from);
+                backend.set_expected_version(target, to);
+            }
+            setup::UpgradeState::FirstPlacement { to } => {
+                backend.set_planned_from(target, String::new());
+                backend.set_expected_version(target, to);
+            }
+            _ => {}
+        }
+    }
+    // Everything is downloaded before anything changes.
+    let downloads = preview.as_ref().map_or(Ok(None), |preview| {
+        if let Some(run) = run.filter(|_| !preview.parts.is_empty()) {
+            run.phase(Phase::Download(preview.parts.len()));
+        }
+        setup::prefetch(preview, &mut |part, done, total| {
+            if let Some(recorder) = &mut recorder {
+                recorder.downloading(part, done, total);
+            }
+        })
+        .map(Some)
+    });
+    let (execution, backend) = match downloads {
+        Err(failure) => (
+            setup::BackupExecution {
+                result: Err(*failure),
+                recorded: false,
+                finished_ms: None,
+                update_id: None,
+            },
+            backend,
+        ),
+        Ok(downloads) => {
+            if let Some(recorder) = &mut recorder {
+                recorder.downloaded_before();
+            }
+            if let Some(run) = run.filter(|_| use_backup) {
+                run.phase(Phase::Backup);
+            }
+            let execution = setup::with_upgrade_output(json, || {
+                backup_plan.apply(connection_path.as_deref(), use_backup, || {
+                    let mut record = |event| {
+                        if let Some(recorder) = &mut recorder {
+                            recorder.event(&event);
+                        }
+                    };
+                    let digest = preview.as_ref().map(|preview| preview.digest.as_str());
+                    let (result, mut backend) = setup::with_plan_digest(digest, || {
+                        setup::wizard::execute_reported(&plan, backend, &mut record)
+                    });
+                    let published = match &result {
+                        Ok(_) => backend.finish_index_publication(),
+                        Err(_) => Ok(()),
+                    };
+                    if published.is_ok() {
+                        backend.finish_menu_upgrade(&plan, &result);
+                    }
+                    (published.map(|()| result), backend)
+                })
+            })
+            .map_err(CkError::rejected)?;
+            drop(downloads);
+            let setup::BackupExecution {
+                result: (result, backend),
+                recorded,
+                finished_ms,
+                update_id,
+            } = execution;
+            (
+                setup::BackupExecution {
+                    result: result.map_err(CkError::rejected)?,
+                    recorded,
+                    finished_ms,
+                    update_id,
+                },
+                backend,
+            )
+        }
+    };
+    let result = execution.result;
     summary.backup = execution.recorded;
     let finished = execution.finished_ms;
     summary.finished_record = finished.is_some();
-    match result {
+    if let Some(recorder) = &mut recorder {
+        let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
+        recorder.stays_off(report.left_stopped());
+    }
+    let finish_run = |result: &_, recorder: Option<Recorder>| {
+        if let Some(mut recorder) = recorder {
+            let code = recorder.finish(result, &backend, execution.update_id.clone(), finished);
+            // Whoever started the run gets its exit code from its last line.
+            tracing::debug!(code, "the update has ended");
+        }
+    };
+    match &result {
         Ok(report) => {
             summary
                 .left_stopped
                 .extend(report.left_stopped().map(str::to_owned));
-            line!(
-                "{}",
-                if report.nothing_changed() {
-                    "Nothing changed."
-                } else {
-                    "Done."
-                }
-            );
-            text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+            out.line(if report.nothing_changed() {
+                "Nothing changed."
+            } else {
+                "Done."
+            });
+            out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
             if verbose {
-                setup::render_execution_report(&report, json);
+                setup::render_execution_report(report, json);
             }
             let app_failure = report.app_failure().map(setup::wizard::app_download_failed);
             if let Some(failure) = &app_failure {
-                line!("{failure}");
+                out.line(failure);
             }
             if let Some(app) =
                 setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
             {
-                line!("{app}");
+                out.line(app);
             }
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
-                line!("{}", setup::protected::NEXT_START);
+                out.line(setup::protected::NEXT_START);
             }
-            summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
+            summary.hub_step = ck_hub_setup::run_automatic_with(subc, has_vault, json, || {
+                if let Some(run) = run {
+                    run.phase(Phase::Sharing);
+                }
+            })
+            .await;
             if let Some(finished) = finished {
-                line!("{}", backup::undo_line(finished));
+                out.line(backup::undo_line(finished));
             } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {
-                line!("{}", backup::NO_BACKUP);
+                out.line(backup::NO_BACKUP);
             } else if report.nothing_changed() {
-                line!("Backup size: {} bytes.", backup_plan.bytes);
+                out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
             }
+            finish_run(&result, recorder);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {
                 Some(failure) if report.nothing_changed() => Err(CkError::rejected(failure)),
@@ -651,7 +989,10 @@ async fn apply_command(
             } else if !use_backup && !failure.report.nothing_changed() {
                 eprintln!("{}", backup::NO_BACKUP);
             }
-            Err(CkError::rejected(failure.to_string()))
+            let error = CkError::rejected(failure.to_string());
+            drop(install_hold);
+            finish_run(&result, recorder);
+            Err(error)
         }
     }
 }

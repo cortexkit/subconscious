@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.25.20
+
+- Alfonso can start an update of CortexKit now, with `ck upgrade --stream`. The update runs on its own: it goes on when Alfonso closes, when the service restarts and when `ck` itself is replaced.
+- Only one update runs at a time, wherever it was started. `ck upgrade --last` says how the newest one went, and `ck upgrade --follow <run id>` shows one from its first line, also while it runs.
+- `ck --json upgrade --dry-run` has everything a review needs in `plan`: old and new versions, what restarts, the download size, whether a backup fits, and whether you will be asked "Verify it's you" twice.
+- An update that Alfonso starts downloads and checks everything before it changes anything. It refuses a plan that is out of date.
+- If an update was cut off in the middle, the review and the check report say so (`recovery_needed`), and starting the update again finishes it. Before, they only said that nothing could be planned.
+- If an update with a backup stopped between two parts, for example in a power cut, the next `ck upgrade` completes its undo copy by itself, says so and goes on. Before, it refused until you ran `ck upgrade --undo` or `ck upgrade --undo --forget`. Both updates can still be undone, one after the other. An undo that was cut off still has to be finished with `ck upgrade --undo`.
+- When a part doesn't work after its update and goes back to its old version, its databases go back too if this update's backup has them. Before, the old version could start on data that the new one had already changed. If there is no copy, an update that Alfonso started keeps the new version and says so.
+- If the new version of a part doesn't work and you keep it, the next `ck upgrade` no longer puts the old version back on databases that the new one has already changed. It tries the new version once more and keeps it, so a repaired release can replace it. If the backup has the databases, they go back together with the old version.
+- Setup and upgrades call the app "Alfonso" everywhere, no longer "Alfonso Desktop".
+
 ## 0.25.19
 
 - Linux: `ck setup operator-prompt` installs a rule with which "Verify it's you" also works over SSH, and replaces an older rule. It says so when nothing is left to do.

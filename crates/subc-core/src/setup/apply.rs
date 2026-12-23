@@ -481,6 +481,7 @@ impl SetupBackend {
                     module_control.clone(),
                     None,
                 )
+                .map(drop)
             })?;
             // A continued first install may still have the right download. It
             // is replaced only when the app has been checked.
@@ -1061,7 +1062,10 @@ impl SetupBackend {
                 SetupOperation::InstallComponent {
                     component: Component::AlfonsoDesktop,
                 } => {
-                    steps.push("would install or repair Alfonso Desktop and save the matching signed index".to_string());
+                    steps.push(
+                        "would install or repair Alfonso and save the matching signed index"
+                            .to_string(),
+                    );
                 }
                 SetupOperation::InstallComponent { component } => {
                     let release = self.artifacts.release_summary(*component)?;

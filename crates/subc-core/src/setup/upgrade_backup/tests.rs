@@ -16,6 +16,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         files: BTreeMap::new(),
         stores: Vec::new(),
         native_stores: BTreeMap::new(),
+        data_changes: BTreeMap::new(),
         capture_error: None,
         names: BTreeSet::from(["Fixture".into()]),
         bytes: 0,
@@ -436,6 +437,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         files: BTreeMap::new(),
         stores: Vec::new(),
         native_stores: BTreeMap::new(),
+        data_changes: BTreeMap::new(),
         capture_error: None,
         names: BTreeSet::from(["Magic Context".into()]),
         bytes: 0,
@@ -620,7 +622,7 @@ fn upgrade_backup_declined_transaction_finishes_at_recovery_but_unrelated_recove
                 .unwrap();
             inventory.commit_transaction(&mut recovery).unwrap();
             record_files(&root, &mut inventory, b"unconfirmed executable");
-            inventory.leave_transaction_unconfirmed().unwrap();
+            inventory.leave_transaction_unconfirmed(false).unwrap();
         })
         .unwrap();
     let (dir, mut update) = read_update(&root);
@@ -768,7 +770,7 @@ fn upgrade_backup_matching_live_owner_prevents_unrecorded_recovery() {
     let mut inventory = inventory(&root);
     plan.apply(None, true, || {
         record_files(&root, &mut inventory, b"pending update");
-        inventory.leave_transaction_unconfirmed().unwrap();
+        inventory.leave_transaction_unconfirmed(false).unwrap();
     })
     .unwrap();
     let error = recover(&root, || panic!("must not recover outside the recorder")).unwrap_err();

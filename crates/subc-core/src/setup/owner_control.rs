@@ -34,6 +34,23 @@ fn operator_budget() -> Duration {
     Duration::from_secs(290)
 }
 
+fn prompt_outcome(reply: &Result<Value, RpcError>) -> PromptEvent {
+    let error = match reply {
+        Ok(_) => return PromptEvent::Approved,
+        Err(RpcError::Refusal(Some(error), _)) => error,
+        Err(_) => return PromptEvent::CouldNotAsk,
+    };
+    let reason = error
+        .detail
+        .as_ref()
+        .and_then(|detail| detail["reason"].as_str());
+    match (error.code.as_str(), reason) {
+        (error_codes::OPERATOR_DECLINED, None | Some("person"))
+        | (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some("timeout")) => PromptEvent::NotApproved,
+        _ => PromptEvent::CouldNotAsk,
+    }
+}
+
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
 
@@ -116,6 +133,33 @@ impl Client {
         }
     }
 
+    /// The service's own setting. `None` when it doesn't say.
+    async fn confirms_module_control(&mut self) -> Option<bool> {
+        self.daemon_settings().await?["confirm_module_control"].as_bool()
+    }
+
+    /// The settings of the service that are in effect. `None` when they can't
+    /// be read, for example because the settings file has a mistake.
+    async fn daemon_settings(&mut self) -> Option<Value> {
+        use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigThrough};
+        let request = ConfigControlRequest::Show {
+            module_id: "daemon".into(),
+            project_id: None,
+            through: Some(ConfigThrough::User),
+        };
+        let reply = self.request(request, CONTROL_RESPONSE_TIMEOUT).await.ok()?;
+        match serde_json::from_value::<ConfigControlResponse>(reply).ok()? {
+            ConfigControlResponse::Show {
+                module_id,
+                project_id: None,
+                effective,
+                file_error: None,
+                ..
+            } if module_id == "daemon" => Some(effective),
+            _ => None,
+        }
+    }
+
     async fn request(
         &mut self,
         request: impl Serialize,
@@ -181,12 +225,32 @@ enum Grant {
     },
 }
 
+/// What happens with "Verify it's you", for whoever shows the person where an
+/// update is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptEvent {
+    /// The service asks now. `again` tells that it has restarted since the
+    /// person approved this run.
+    Asking {
+        again: bool,
+    },
+    Approved,
+    /// The person said no or didn't answer in time.
+    NotApproved,
+    /// The service couldn't ask, so nobody has answered.
+    CouldNotAsk,
+}
+
+pub type PromptWatcher = Arc<dyn Fn(PromptEvent) + Send + Sync>;
+
 struct Session {
     path: Option<PathBuf>,
     client: Option<Client>,
     grant: Grant,
     now: fn() -> Instant,
     stopped: Option<String>,
+    watcher: Option<PromptWatcher>,
+    approved_before: bool,
 }
 
 struct Runtime(Option<tokio::runtime::Runtime>);
@@ -221,9 +285,16 @@ impl ModuleControl {
                 grant: Grant::Unchecked,
                 now: Instant::now,
                 stopped: None,
+                watcher: None,
+                approved_before: false,
             })),
             rerun,
         })
+    }
+
+    /// Tell `watcher` about every prompt from now on.
+    pub(super) fn watch_prompts(&self, watcher: Option<PromptWatcher>) {
+        self.session.lock().expect("module control state").watcher = watcher;
     }
 
     fn block<T: Send>(&self, future: impl std::future::Future<Output = T> + Send) -> T {
@@ -453,10 +524,19 @@ impl Session {
             return Err(error.clone());
         }
         let asking = super::presentation::terminal_for_question();
-        let reply = self
-            .client
-            .as_mut()
-            .expect("connected")
+        let client = self.client.as_mut().expect("connected");
+        // The reply comes only after the prompt, so whoever shows the prompt
+        // has to know before whether there is one.
+        let watcher = match self.watcher.clone() {
+            Some(watcher) if client.confirms_module_control().await == Some(true) => Some(watcher),
+            _ => None,
+        };
+        if let Some(watcher) = &watcher {
+            watcher(PromptEvent::Asking {
+                again: self.approved_before,
+            });
+        }
+        let reply = client
             .request(
                 SupervisorAuthorizeModuleControlRequest::Authorize {},
                 CONTROL_RESPONSE_TIMEOUT + operator_budget(),
@@ -464,6 +544,10 @@ impl Session {
             .await;
         drop(asking);
         let received = (self.now)();
+        self.approved_before |= reply.is_ok();
+        if let Some(watcher) = &watcher {
+            watcher(prompt_outcome(&reply));
+        }
         let result = match reply {
             Ok(value) => serde_json::from_value::<SupervisorAuthorizeModuleControlReply>(value)
                 .map_err(|error| format!("invalid module-control authorization: {error}"))
@@ -774,22 +858,35 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
 }
 
 pub(crate) fn update_undo_needs_confirmation(connection: Option<&Path>) -> bool {
-    use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigThrough};
-    let Ok(owner) = ModuleControl::new(connection, "ck upgrade --undo") else {
-        return true;
-    };
-    owner.block(async {
-        let path = match connection_file::discover(connection) {
-            Ok(found) => found.path,
-            Err(_) => return true,
+    service_setting(connection, "confirm_update_undo") != Some(false)
+}
+
+/// Whether the service asks the person before it stops or starts a module. A
+/// service that doesn't answer is asked through its settings on disk.
+pub(super) fn confirms_module_control(connection: Option<&Path>) -> bool {
+    service_setting(connection, "confirm_module_control").unwrap_or_else(|| {
+        let from_disk = || {
+            let root = super::upgrade::load_current_inventory_root()?;
+            let paths = super::runtime::session_runtime_paths(
+                super::runtime::RuntimePlatform::current(),
+                &root.join("bin"),
+                &super::apply::user_home()?,
+            )?;
+            module_control_from_disk(
+                &paths.config_store_root,
+                &subc_daemon::daemon_config::default_config_home().join("cortexkit/daemon.jsonc"),
+            )
         };
-        let Ok(mut client) = Client::connect(&path).await else { return true; };
-        let Ok(reply) = client.request(ConfigControlRequest::Show {
-            module_id: "daemon".into(), project_id: None, through: Some(ConfigThrough::User),
-        }, CONTROL_RESPONSE_TIMEOUT).await else { return true; };
-        !matches!(serde_json::from_value::<ConfigControlResponse>(reply),
-            Ok(ConfigControlResponse::Show { module_id, project_id: None, effective, file_error: None, .. })
-                if module_id == "daemon" && effective["confirm_update_undo"].as_bool() == Some(false))
+        from_disk().unwrap_or(false)
+    })
+}
+
+fn service_setting(connection: Option<&Path>, name: &str) -> Option<bool> {
+    let owner = ModuleControl::new(connection, "ck upgrade").ok()?;
+    owner.block(async {
+        let path = connection_file::discover(connection).ok()?.path;
+        let mut client = Client::connect(&path).await.ok()?;
+        client.daemon_settings().await?[name].as_bool()
     })
 }
 

@@ -128,6 +128,8 @@ mod stop_for_update;
 pub use stop_for_update::*;
 mod tree;
 pub use tree::*;
+mod update_run;
+pub use update_run::*;
 mod updates;
 pub use updates::*;
 mod upgrade_check;

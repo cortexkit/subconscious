@@ -1,0 +1,559 @@
+//! One run of `ck upgrade`: the file that says what it does while it does it.
+//!
+//! The run holds a lock on its file for as long as its process lives. Whoever
+//! wants to show the run reads the file; nobody is told anything directly, so
+//! nobody has to be there. `subc_daemon::update_runs` reads the files.
+
+use std::{
+    fs::{self, File, TryLockError},
+    io::{self, Seek as _, SeekFrom, Write as _},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, Instant},
+};
+
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use serde_json::{json, Value};
+use subc_control::{UpdateRunResult, UpdateRunState};
+use subc_daemon::update_runs::{self as records, Seen};
+
+use super::{
+    file_modes,
+    owner_control::{PromptEvent, PromptWatcher},
+    presentation::{sorted, technical_detail, SetupLog},
+    upgrade_backup::now_ms,
+    upgrade_preview::{plan_error_sentence, UpgradePreview},
+    Recovered,
+};
+
+mod follow;
+mod recorder;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+pub use follow::{follow, refuse, Refusal};
+pub use recorder::{AppState, Outcome, Recorder};
+pub use worker::{answer_starter, start_worker, Started};
+
+/// How many run files stay.
+const KEPT: usize = 5;
+/// The longest text for a person.
+const TEXT: usize = 300;
+/// How long a start waits for another start.
+const START_LIMIT: Duration = Duration::from_secs(20);
+const STAMP: &str = "%Y%m%dT%H%M%SZ";
+
+/// What a run is doing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Download(usize),
+    Backup,
+    Install,
+    Restart,
+    Check,
+    Sharing,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Download(_) => "download",
+            Self::Backup => "backup",
+            Self::Install => "install",
+            Self::Restart => "restart",
+            Self::Check => "check",
+            Self::Sharing => "sharing",
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Download(1) => "Downloading 1 part.".into(),
+            Self::Download(count) => format!("Downloading {count} parts."),
+            Self::Backup => "Saving a backup, so that you can go back for 24 hours.".into(),
+            Self::Install => "Installing.".into(),
+            Self::Restart => "CortexKit restarts now. Your chats wait until it's back.".into(),
+            Self::Check => "Checking that every part works.".into(),
+            Self::Sharing => "Setting up sharing between your computers.".into(),
+        }
+    }
+}
+
+/// What a start found.
+pub enum Begin {
+    /// This process is the run from now on.
+    Started(UpdateRun),
+    /// Another process is.
+    Running(Box<Seen>),
+}
+
+/// The run of this process. Clones share its file, and the last one lets go of
+/// its lock.
+#[derive(Clone)]
+pub struct UpdateRun(Arc<Shared>);
+
+struct Shared {
+    id: String,
+    state: Mutex<State>,
+}
+
+struct State {
+    file: File,
+    written: u64,
+    seq: u64,
+    log: Option<SetupLog>,
+    started: bool,
+    ended: bool,
+    phase: Option<Phase>,
+    last_prompt: Option<PromptEvent>,
+    /// It first has to finish or undo what an earlier command left.
+    recovering: bool,
+}
+
+impl UpdateRun {
+    /// Start a run in the install at `root`, unless one goes on already. Of two
+    /// starts at the same moment, one waits for the other and then finds it.
+    pub fn begin(root: &Path) -> Result<Begin, String> {
+        Self::begin_if(root, || true).map(|begun| begun.expect("this start is wanted"))
+    }
+
+    /// The same, unless `wanted` says no once it is this start's turn.
+    fn begin_if(root: &Path, wanted: impl FnOnce() -> bool) -> Result<Option<Begin>, String> {
+        let folder = records::folder(root);
+        file_modes::create_private_directory(&folder)?;
+        let _starting = lock_starts(&folder)?;
+        if !wanted() {
+            return Ok(None);
+        }
+        let ids = records::ids(root).map_err(|error| at(&folder, error))?;
+        for id in ids.iter().rev() {
+            match records::read(root, id)? {
+                Some(seen) if seen.run.state == UpdateRunState::Running => {
+                    return Ok(Some(Begin::Running(Box::new(seen))));
+                }
+                Some(_) => {}
+                // Its process ended before it wrote anything.
+                None => remove(root, id),
+            }
+        }
+        let id = next_id(ids.last().map(String::as_str), Utc::now())?;
+        let path = records::file(root, &id);
+        let file = create_private(&path).map_err(|error| at(&path, error))?;
+        subc_os::hold_readable_lock(&file).map_err(|error| at(&path, error))?;
+        let kept = records::ids(root).map_err(|error| at(&folder, error))?;
+        for old in kept.iter().rev().skip(KEPT) {
+            remove(root, old);
+        }
+        #[cfg(not(test))]
+        let log = SetupLog::create();
+        // Never in the log folder of the person who runs the tests.
+        #[cfg(test)]
+        let log = SetupLog::at(root.join("logs").join(format!("{id}.log")));
+        let log = log
+            .map_err(|error| tracing::debug!(%error, "this update has no log"))
+            .ok();
+        Ok(Some(Begin::Started(Self(Arc::new(Shared {
+            id,
+            state: Mutex::new(State {
+                file,
+                written: 0,
+                seq: 0,
+                log,
+                started: false,
+                ended: false,
+                phase: None,
+                last_prompt: None,
+                recovering: false,
+            }),
+        })))))
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn write(&self, kind: &str, fields: Value) {
+        let mut state = self.state();
+        if !state.started {
+            drop(state);
+            self.start(None, None);
+            state = self.state();
+        }
+        state.write(kind, fields);
+    }
+
+    /// The first line. `version` is the one that CortexKit gets.
+    pub fn start(&self, plan_digest: Option<&str>, version: Option<&str>) {
+        let mut state = self.state();
+        if std::mem::replace(&mut state.started, true) {
+            return;
+        }
+        let log_path = state.log.as_ref().map(|log| log.path().to_owned());
+        let fields = json!({
+            "mode": "upgrade", "dry_run": false, "run_id": self.id(), "at_ms": now_ms(),
+            "plan_digest": plan_digest, "version": version, "log_path": log_path,
+        });
+        state.write("start", fields);
+    }
+
+    pub fn plan(&self, preview: &UpgradePreview) {
+        self.write(
+            "plan",
+            json!({"parts": preview.rows(), "total_download_bytes": preview.total_download_bytes()}),
+        );
+    }
+
+    /// Say what the run does now, unless that was the last thing it said.
+    pub fn phase(&self, phase: Phase) {
+        if self.state().phase.replace(phase) != Some(phase) {
+            self.write(
+                "phase",
+                json!({"phase": phase.name(), "text": phase.text()}),
+            );
+        }
+    }
+
+    /// `bytes` is how much of a download is there, and its size.
+    pub fn working(&self, component: &str, text: &str, bytes: Option<(u64, u64)>) {
+        let (done, total) = bytes.unzip();
+        self.write(
+            "part",
+            json!({"component": component, "state": "working", "text": person_text(text),
+                "done_bytes": done, "total_bytes": total}),
+        );
+    }
+
+    /// `state` is `done`, `failed` or `skipped`.
+    pub fn part(&self, component: &str, state: &str, text: &str) {
+        self.write(
+            "part",
+            json!({"component": component, "state": state, "text": person_text(text)}),
+        );
+    }
+
+    pub fn notice(&self, text: &str) {
+        self.write("notice", json!({"text": person_text(text)}));
+    }
+
+    /// `detail` is the technical cause. It is meant for a report, not for the
+    /// person.
+    pub fn error(&self, code: &str, sentence: &str, retry: bool, detail: Option<&str>) {
+        self.write("error", error(code, sentence, retry, detail));
+    }
+
+    pub fn nothing_changed(&self, reason: &str) {
+        self.write("nothing_changed", json!({"reason": reason}));
+    }
+
+    /// The last line, after the summary. Nothing can follow it.
+    pub fn end(&self, outcome: &Outcome) {
+        let log_path = self.state().log.as_ref().map(|log| log.path().to_owned());
+        self.write(
+            "summary",
+            json!({"settings_path": subc_daemon::daemon_config::default_config_path(),
+                "log_path": log_path}),
+        );
+        self.write(
+            "end",
+            json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": {
+                "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
+            }}),
+        );
+        self.state().ended = true;
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.state().ended
+    }
+
+    /// End a run that had nothing to do.
+    pub fn up_to_date(&self) {
+        self.nothing_changed("up_to_date");
+        self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
+    }
+
+    /// Whether this run is still busy with what an earlier command left.
+    pub fn set_recovering(&self, recovering: bool) {
+        self.state().recovering = recovering;
+    }
+
+    fn current_phase(&self) -> Option<Phase> {
+        self.state().phase
+    }
+
+    /// End a run that stopped before the engine could say how far it got. `detail` is the
+    /// technical cause. A "no" from the person is no error.
+    pub fn stop_unfinished(&self, detail: Option<&str>) {
+        match self.last_prompt() {
+            Some(PromptEvent::NotApproved) => {
+                if let Some(detail) = detail {
+                    self.log(detail);
+                }
+                self.nothing_changed("not_approved");
+                self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
+            }
+            Some(PromptEvent::CouldNotAsk) => self.stop(
+                "cannot_verify",
+                "This computer couldn't ask you to verify it's you, so nothing was changed.",
+                true,
+                detail,
+            ),
+            _ if detail.is_some_and(|cause| cause.starts_with("refusal: another installer")) => {
+                self.stop(
+                    "busy",
+                    "CortexKit is being installed or changed right now. Try again when that is done.",
+                    true,
+                    detail,
+                );
+            }
+            _ if self.state().recovering => {
+                self.error(
+                    "update_failed",
+                    "The update that was cut off couldn't be finished. Try again. If that doesn't help, send us the log.",
+                    true,
+                    detail,
+                );
+                self.end(&Outcome::new(1, UpdateRunResult::Failed));
+            }
+            _ if matches!(self.current_phase(), Some(Phase::Backup)) => self.stop(
+                "backup_not_possible",
+                "The backup couldn't be saved, so nothing was changed.",
+                true,
+                detail,
+            ),
+            _ if self
+                .current_phase()
+                .is_some_and(|phase| !matches!(phase, Phase::Download(_))) =>
+            {
+                self.error(
+                    "update_failed",
+                    "The update stopped in the middle. Start it again to finish it.",
+                    true,
+                    detail,
+                );
+                self.end(&Outcome::new(1, UpdateRunResult::Failed));
+            }
+            _ => self.stop(
+                "update_failed",
+                "The update couldn't start, so nothing was changed. Try again later.",
+                true,
+                detail,
+            ),
+        }
+    }
+
+    /// End a run that refuses to change anything.
+    pub fn stop(&self, code: &str, sentence: &str, retry: bool, detail: Option<&str>) {
+        self.error(code, sentence, retry, detail);
+        self.end(&Outcome::new(2, UpdateRunResult::Failed));
+    }
+
+    /// End a run whose approved plan isn't the current one any more. `recovered`
+    /// is what became of the part at which an earlier update was cut off.
+    pub fn stop_stale(&self, recovered: Option<Recovered>) {
+        let (sentence, recovered) = match recovered {
+            None => (
+                "The list of updates has changed since you looked at it, so nothing was changed. Look at the new list first.",
+                None,
+            ),
+            Some(Recovered::Finished) => (
+                "The part at which the last update was cut off is finished now. Look at what is left to update.",
+                Some("finished"),
+            ),
+            Some(Recovered::PutBack) => (
+                "The part at which the last update was cut off has its old version again. The list of updates has changed since, so look at it first.",
+                Some("put_back"),
+            ),
+        };
+        let mut fields = error("plan_stale", sentence, true, None);
+        if let Some(recovered) = recovered {
+            fields[records::RECOVERED] = json!(recovered);
+        }
+        self.write("error", fields);
+        self.end(&Outcome::new(2, UpdateRunResult::Failed));
+    }
+
+    /// End a run for which nothing can be planned. `code` is the one of the check
+    /// report.
+    pub fn stop_unplanned(&self, code: &str, detail: &str) {
+        let retry = code == "offline";
+        self.stop(code, plan_error_sentence(code), retry, Some(detail));
+    }
+
+    /// Write a line to the log that the run names. It may be technical.
+    pub fn log(&self, line: &str) {
+        if let Some(log) = self.state().log.as_mut() {
+            let _ = log.line(line);
+        }
+    }
+
+    /// Writes down every "Verify it's you" of this run.
+    pub fn prompt_watcher(&self) -> PromptWatcher {
+        let run = self.clone();
+        Arc::new(move |event| {
+            run.state().last_prompt = Some(event);
+            match event {
+                PromptEvent::Asking { again } => {
+                    let sentence = if again {
+                        "CortexKit restarted during the update. Verify it's you once more to finish it."
+                    } else {
+                        "Verify it's you to update CortexKit."
+                    };
+                    run.write("prompt", json!({ "sentence": sentence }));
+                }
+                _ => run.write("prompt_end", json!({})),
+            }
+        })
+    }
+
+    /// How the last prompt ended, if there was one.
+    pub fn last_prompt(&self) -> Option<PromptEvent> {
+        self.state().last_prompt
+    }
+}
+
+impl State {
+    fn write(&mut self, kind: &str, mut fields: Value) {
+        if self.ended {
+            return;
+        }
+        let seq = self.seq + 1;
+        envelope(&mut fields, kind, seq);
+        let line = line(fields);
+        match self.file.write_all(&line).and_then(|()| self.file.flush()) {
+            Ok(()) => {
+                self.seq = seq;
+                self.written += line.len() as u64;
+            }
+            // The update goes on without this line, for example on a full disk.
+            // A half-written one must not damage the next.
+            Err(error) => {
+                let _ = self.file.set_len(self.written);
+                let _ = self.file.seek(SeekFrom::Start(self.written));
+                if let Some(log) = self.log.as_mut() {
+                    let _ = log.line(&format!("could not write to the run file: {error}"));
+                }
+            }
+        }
+    }
+}
+
+fn envelope(fields: &mut Value, kind: &str, seq: u64) {
+    fields["schema"] = json!("ck.setup.event/v1");
+    fields["seq"] = json!(seq);
+    fields["type"] = json!(kind);
+}
+
+fn line(fields: Value) -> Vec<u8> {
+    let mut line = sorted(fields).to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+fn error(code: &str, sentence: &str, retry: bool, detail: Option<&str>) -> Value {
+    let mut fields = json!({"code": code, "sentence": person_text(sentence), "retry": retry});
+    if let Some(detail) = detail {
+        fields["detail"] = json!(technical_detail(detail));
+    }
+    fields
+}
+
+/// One line for the person, without control characters and not too long.
+fn person_text(text: &str) -> String {
+    super::presentation::plain(text, TEXT)
+}
+
+/// What a run says before it completes the record of an update that stopped
+/// between two parts.
+pub const FINISHING_LAST: &str =
+    "The last update stopped halfway. Finishing it now; its undo copy is kept.";
+
+/// The answer of `ck --json upgrade --last`.
+pub fn last_answer(run: Option<Value>, app_placement: Option<Value>) -> Value {
+    json!({"schema": "ck.upgrade.last/v1", "run": run, "app_placement": app_placement})
+}
+
+/// What a second start of an update says in a terminal.
+pub fn running_sentence() -> &'static str {
+    "An update is already running."
+}
+
+/// The start of a run, for one process at a time.
+fn lock_starts(folder: &Path) -> Result<File, String> {
+    let path = folder.join(".lock");
+    let file = super::install_lock::open_lock_file(&path)?;
+    let deadline = Instant::now() + START_LIMIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err("another update is starting and doesn't come to an end".into())
+            }
+            Err(TryLockError::Error(error)) => return Err(at(&path, error)),
+        }
+    }
+}
+
+/// An id that is greater than every earlier one, also when the clock was set
+/// back since.
+fn next_id(newest: Option<&str>, now: DateTime<Utc>) -> Result<String, String> {
+    let newest = newest
+        .and_then(|id| id.split('-').next())
+        .and_then(|stamp| NaiveDateTime::parse_from_str(stamp, STAMP).ok());
+    let mut time = now.naive_utc();
+    if let Some(newest) = newest {
+        time = time.max(newest + TimeDelta::seconds(1));
+    }
+    let mut suffix = [0; 2];
+    getrandom::fill(&mut suffix).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "{}-{:04x}",
+        time.format(STAMP),
+        u16::from_be_bytes(suffix)
+    ))
+}
+
+fn create_private(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    }
+    #[cfg(windows)]
+    {
+        subc_os::windows_acl::create_private_file(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    }
+}
+
+fn remove(root: &Path, id: &str) {
+    if let Err(error) = fs::remove_file(records::file(root, id)) {
+        tracing::debug!(%error, id, "could not remove an old run file");
+    }
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", path.display())
+}

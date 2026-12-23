@@ -91,6 +91,12 @@ pub trait UpgradeExecutionBackend {
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         Ok(false)
     }
+    /// The person didn't approve the rest. Put a new version that was placed but
+    /// never started back, when nobody is there to start the command again.
+    /// `None` means that nothing was there to do.
+    fn undo_unstarted(&mut self) -> Option<Result<String, String>> {
+        None
+    }
     fn leave_unconfirmed(&mut self, _target: UpgradeTarget) -> Result<(), String> {
         Ok(())
     }
@@ -415,6 +421,13 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 });
             }
             Err(reason) if backend.module_control_stopped() => {
+                if let Some(undone) = backend.undo_unstarted() {
+                    report.evidence.push(UpgradeEvidence {
+                        target,
+                        stage: "rollback",
+                        detail: undone.unwrap_or_else(|error| format!("{FAILED}{error}")),
+                    });
+                }
                 return Err(UpgradeExecutionFailure {
                     target,
                     stage,

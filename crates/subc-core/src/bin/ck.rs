@@ -189,7 +189,7 @@ const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--
 
 const MACHINE_HELP: &str = "ck machine — this machine's id, the name the daemon gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running daemon serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next daemon start, and\n  every module on this machine then reports the new id. It refuses while the\n  daemon is running unless --force is given; even then the running daemon keeps\n  serving its current id until it restarts.";
 
-const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --undo [--list | --forget]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
+const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --undo [--list | --forget]\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
 #[tokio::main]
 pub(crate) async fn main() {
@@ -342,8 +342,8 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::UpgradeRecord(action) = args.command {
         return ck_upgrade_cli::record::run(action, args.subc).await;
     }
-    if let Command::UpgradeReport = args.command {
-        return ck_upgrade_cli::check_report::run(args.subc.as_deref(), args.json).await;
+    if let Command::UpgradeShow(show) = args.command {
+        return ck_upgrade_cli::show(show, args.subc.as_deref(), args.json, json_output).await;
     }
     if matches!(&args.command, Command::DaemonTriage) {
         return daemon_triage(args.subc.as_deref(), json_output);
@@ -564,7 +564,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::UpgradeRecord(_)
-        | Command::UpgradeReport
+        | Command::UpgradeShow(_)
         | Command::Help(_)
         | Command::External { .. }
         | Command::Activity(_)
@@ -1128,7 +1128,7 @@ enum Command {
     PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),
     UpgradeRecord(ck_upgrade_cli::record::Action),
-    UpgradeReport,
+    UpgradeShow(ck_upgrade_cli::Show),
     Activity(activity::Options),
     Routes {
         module_id: Option<String>,

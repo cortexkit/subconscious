@@ -1,0 +1,4 @@
+{"at_ms":1797955200000,"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"upgrade","plan_digest":"7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34","run_id":"20261222T160000Z-4f9a","schema":"ck.setup.event/v1","seq":1,"type":"start","version":null}
+{"code":"plan_stale","recovered":"finished","retry":true,"schema":"ck.setup.event/v1","sentence":"The part at which the last update was cut off is finished now. Look at what is left to update.","seq":2,"type":"error"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":3,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"at_ms":1797955200000,"exit_code":2,"schema":"ck.setup.event/v1","seq":4,"type":"end","upgrade":{"app":null,"result":"failed","undo":null}}

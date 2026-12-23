@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.69.2
+
+- `updates.status` and `updates.watch` show the newest update run in `apply`: whether it runs, how it ended and why.
+
 ## 0.69.1
 
 - Linux: with the new rule from `ck setup operator-prompt`, "Verify it's you" can also ask a person who is logged in over SSH.

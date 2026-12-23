@@ -1,0 +1,1 @@
+{"backup":false,"backup_bytes":0,"error":{"code":"recovery_needed","plan_digest":"7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34","sentence":"The last update was cut off before it was finished. Start it again to finish it."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

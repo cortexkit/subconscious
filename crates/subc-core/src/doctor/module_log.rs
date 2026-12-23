@@ -99,12 +99,7 @@ impl LogFileReads {
                         let mut record = read(module, job_deadline);
                         record.module = module.clone();
                         record.source = TailSource::LogFile;
-                        let finished = Instant::now();
-                        // Like the RPC module workers, drop a late answer rather
-                        // than delivering stale log lines after the budget.
-                        if finished <= job_deadline
-                            && sender.send((finished, index, record)).is_err()
-                        {
+                        if sender.send((Instant::now(), index, record)).is_err() {
                             break;
                         }
                     }

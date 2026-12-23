@@ -332,6 +332,14 @@ public actor FedSessionEngine {
     /// Closing the transport can wake the reader before the timer task catches
     /// its error, so both paths need the original timeout reason for logging.
     private(set) var timerFailureCause: String?
+    /// The most time a goodbye may keep the transport open, counted from the
+    /// request to disconnect. iOS gives an app only moments when it leaves the
+    /// screen.
+    static let goodbyeTimeout: Duration = .milliseconds(500)
+    /// Set while a goodbye is being written. Whichever of the write and its
+    /// timer ends first takes it, so the transport is closed once.
+    private var goodbyeWaiter: CheckedContinuation<Void, Never>?
+    private var goodbyeTasks: [Task<Void, Never>] = []
     private var timerDeadlineChanged: (@Sendable () -> Void)?
     private var pollingTimers = false
     /// In-flight origin-side reconciliation for this reconnect, if any. Present
@@ -1284,6 +1292,82 @@ public actor FedSessionEngine {
     /// queue, and continuation activity owned by this session.
     public func disconnect(reason: FedFailure = .disconnected) async {
         guard !cancelledActivities else { return }
+        stopActivities(reason: reason)
+        await effectLog?.retireLaneWaiters(for: mutationLaneSession)
+        // Close I/O before durable cleanup can suspend. Cancellation does not
+        // interrupt a carrier read, and a lost session must not send a goodbye.
+        await deps.transport.close()
+        await releaseSharedResources(reason: reason)
+    }
+
+    /// Ends an established session because the app asked for it: the same as
+    /// `disconnect`, except that the peer first gets `bye` with the code
+    /// `fed_shutdown`, so it does not take the closed transport for a lost
+    /// connection.
+    ///
+    /// No other frame can start once this is called. A frame whose write has
+    /// already started is finished first, because a goodbye inside it would
+    /// garble both; frames still waiting to write fail as `disconnect` fails
+    /// them. Only the closing of the transport waits for the goodbye, and only
+    /// for `goodbyeTimeout`: the returned task ends once the transport is closed.
+    ///
+    /// Returns nil, and changes nothing, when the session is not established,
+    /// has already ended, or can no longer write.
+    func disconnectSayingGoodbye(reason: FedFailure) async -> Task<Void, Never>? {
+        guard !cancelledActivities, !transportWriteFailed, phase == .ready || phase == .draining else { return nil }
+        let bye = FedFrame(
+            type: FedFrameType.bye.rawValue,
+            fields: ["code": .string("fed_shutdown")]
+        )
+        guard let bytes = try? encodeForPeer(bye) else { return nil }
+        let startedWrite = frameWriteTasks.first
+        stopActivities(reason: reason, keepingStartedWrite: true)
+        let closing = startGoodbye(bye, bytes: bytes, after: startedWrite)
+        // The transport closes on its own task, so nothing here can hold it open.
+        await effectLog?.retireLaneWaiters(for: mutationLaneSession)
+        await releaseSharedResources(reason: reason)
+        return closing
+    }
+
+    /// The tasks here are not children of the caller's task, so cancelling the
+    /// caller neither stops the goodbye nor leaves the transport open.
+    private func startGoodbye(_ bye: FedFrame, bytes: Data, after startedWrite: Task<Void, Never>?) -> Task<Void, Never> {
+        let deadline = deadline(after: Self.goodbyeTimeout)
+        return Task {
+            await withCheckedContinuation { waiter in
+                goodbyeWaiter = waiter
+                goodbyeTasks = [Task {
+                    await startedWrite?.value
+                    // The started write may have failed partway, or may have
+                    // returned only after the time was up.
+                    if goodbyeWaiter != nil, !transportWriteFailed,
+                       (try? await deps.transport.send(bytes)) != nil, goodbyeWaiter != nil {
+                        emittedFrames.append(bye)
+                    }
+                    finishGoodbye()
+                }, Task {
+                    // A clock that cannot sleep must not keep the transport open.
+                    try? await deps.clock.sleep(untilNanoseconds: deadline)
+                    finishGoodbye()
+                }]
+            }
+            startedWrite?.cancel()
+            await deps.transport.close()
+        }
+    }
+
+    private func finishGoodbye() {
+        guard let waiter = goodbyeWaiter else { return }
+        goodbyeWaiter = nil
+        goodbyeTasks.forEach { $0.cancel() }
+        goodbyeTasks.removeAll()
+        waiter.resume()
+    }
+
+    /// Runs without suspending, so once it returns no request can reach the
+    /// transport any more. `keepingStartedWrite` leaves a carrier write that is
+    /// already running alone; its caller is answered either way.
+    private func stopActivities(reason: FedFailure, keepingStartedWrite: Bool = false) {
         cancelledActivities = true
         reconciliationCompleted = nil
         catalogApplied = nil
@@ -1291,7 +1375,9 @@ public actor FedSessionEngine {
         lastFailure = reason
         phase = .closed
         mutationLaneSession.end()
-        if let id = frameWriteID { finishFrameWrite(id: id, result: .failure(reason)) }
+        if let id = frameWriteID {
+            finishFrameWrite(id: id, result: .failure(reason), keepingStartedWrite: keepingStartedWrite)
+        }
         for waiter in writeWaiters { waiter.resume(throwing: reason) }
         writeWaiters.removeAll()
         if var activeKeepalive = keepalive {
@@ -1308,10 +1394,9 @@ public actor FedSessionEngine {
             task.cancel()
         }
         listBusyRetryTasks.removeAll()
-        await effectLog?.retireLaneWaiters(for: mutationLaneSession)
-        // Close I/O before durable cleanup can suspend. Cancellation does not
-        // interrupt a carrier read, and a lost session must not send a goodbye.
-        await deps.transport.close()
+    }
+
+    private func releaseSharedResources(reason: FedFailure) async {
         // Peer-scoped admission: tear down session permits without dropping
         // ledgered recovery ownership. Full shutdown only if we own the controller.
         if ownsAdmission {
@@ -1502,23 +1587,12 @@ public actor FedSessionEngine {
                 throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
             }
         }
-        let complete = negotiationComplete ?? helloGate.isComplete
-        let features = negotiation?.features ?? []
-        let peerCap = negotiation?.peerMaxBodyBytes ?? UInt64(FedFrameCodec.defaultMaximumBodyLength)
-        let maxBody = UInt32(clamping: peerCap)
-        let bytes = try FedFrameCodec.encode(
-            frame,
-            negotiatedMaximumBodyLength: maxBody,
-            negotiationComplete: complete,
-            negotiatedFeatures: features
-        )
+        let bytes = try encodeForPeer(frame, negotiationComplete: negotiationComplete)
         try await acquireFrameWriter()
         defer { releaseFrameWriter() }
         guard !cancelledActivities else { throw FedFailure.cancelled }
         guard !transportWriteFailed else { throw FedFailure.disconnected }
-        let now = deps.clock.nowNanoseconds()
-        let sum = now.addingReportingOverflow(fedDurationNanoseconds(deps.transportWriteTimeout))
-        let deadline = sum.overflow ? UInt64.max : sum.partialValue
+        let deadline = deadline(after: deps.transportWriteTimeout)
         try await withCheckedThrowingContinuation { continuation in
             let id = UUID()
             frameWriteID = id
@@ -1536,7 +1610,9 @@ public actor FedSessionEngine {
                     do {
                         try await deps.transport.send(bytes)
                     } catch {
-                        if frameWriteID == id { transportWriteFailed = true }
+                        // Also when the caller was already answered: a goodbye
+                        // waiting behind this write must not follow half a frame.
+                        transportWriteFailed = true
                         throw error
                     }
                     finishFrameWrite(id: id, result: .success(()))
@@ -1570,14 +1646,30 @@ public actor FedSessionEngine {
         }
     }
 
-    private func finishFrameWrite(id: UUID, result: Result<Void, Error>) {
+    private func encodeForPeer(_ frame: FedFrame, negotiationComplete: Bool? = nil) throws -> Data {
+        let peerCap = negotiation?.peerMaxBodyBytes ?? UInt64(FedFrameCodec.defaultMaximumBodyLength)
+        return try FedFrameCodec.encode(
+            frame,
+            negotiatedMaximumBodyLength: UInt32(clamping: peerCap),
+            negotiationComplete: negotiationComplete ?? helloGate.isComplete,
+            negotiatedFeatures: negotiation?.features ?? []
+        )
+    }
+
+    private func deadline(after duration: Duration) -> UInt64 {
+        let sum = deps.clock.nowNanoseconds().addingReportingOverflow(fedDurationNanoseconds(duration))
+        return sum.overflow ? UInt64.max : sum.partialValue
+    }
+
+    /// `frameWriteTasks` holds the carrier write first, then its timer.
+    private func finishFrameWrite(id: UUID, result: Result<Void, Error>, keepingStartedWrite: Bool = false) {
         guard frameWriteID == id else { return }
         frameWriteID = nil
         let continuation = frameWriteContinuation
         frameWriteContinuation = nil
         let tasks = frameWriteTasks
         frameWriteTasks.removeAll()
-        tasks.forEach { $0.cancel() }
+        tasks.dropFirst(keepingStartedWrite ? 1 : 0).forEach { $0.cancel() }
         continuation?.resume(with: result)
     }
 

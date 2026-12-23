@@ -2,6 +2,9 @@
 
 ## 0.25.20
 
+- `ck module logs` and the reports of `ck doctor` show the newest lines again for a module whose log has lines that `ck` can't read completely. Such a line has a time, but it was sorted as if it had none, so the last lines shown could be weeks old.
+- `ck doctor --issue` can report a problem of a module that writes its log only to its error output, such as AI Model Routing. It left such a module out with "The module did not provide a valid manifest".
+- The title of a public problem report names the worst finding. It named the first one, which could be a mere note such as `store.in_use`. Without an error or a warning, the title is "problem report" with the module's name.
 - After an update from the public version 0.24.99, `ck doctor` no longer warns for good that CortexKit's own modules aren't the installed version. That version kept no signed release list, so the service couldn't recognise them. The check for updates that the service runs by itself now keeps the first list if there is none. `ck upgrade --check` still changes nothing.
 - `ck doctor` says once that some project settings could not be checked, no longer once for each module. In `--json` it is one finding, `module.config_project_scan_incomplete`, with the ids of the modules.
 - Alfonso can start an update of CortexKit now, with `ck upgrade --stream`. The update runs on its own: it goes on when Alfonso closes, when the service restarts and when `ck` itself is replaced.

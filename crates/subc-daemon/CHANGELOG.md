@@ -2,6 +2,7 @@
 
 ## 0.69.2
 
+- A log line with a time that the strict reader refuses for another reason, such as a bracket at its end, keeps its place in time. It was sorted after all lines with a time.
 - A module that started before this computer had any signed release list is recognised as CortexKit's own as soon as the first list appears, without a restart. Its running program is proven at its start, as for every other module.
 - Without a module that knows projects, the settings of all modules count as completely checked. Before, `ck doctor` reported for every module that some project settings could not be checked.
 - Linux: the service gives memory back that it needed only at its start. On an empty computer it held 352 MB, of which 143 MB were free.

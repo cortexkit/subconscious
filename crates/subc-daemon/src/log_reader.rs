@@ -271,13 +271,13 @@ fn capture_stamp_time(line: &str) -> Option<SystemTime> {
     split_capture_stamp(line).map(|(at_ms, _)| UNIX_EPOCH + Duration::from_millis(at_ms))
 }
 
-/// A line's own leading timestamp for `--since`, read without requiring the
-/// rest of the fleet grammar: the strict reader rejects a stamped line for
-/// its level padding, logger spelling, or bracket placement, and none of
-/// those changes when the line was written. Only a leading UTC stamp counts,
-/// using the same shapes the r1 stamp reader accepts; anything else leaves
-/// the line undated, exactly as the strict reader left it.
-fn since_stamp(line: &str) -> Option<SystemTime> {
+/// A line's own leading timestamp, read without requiring the rest of the
+/// fleet grammar: the strict reader rejects a stamped line for its level
+/// padding, logger spelling, or bracket placement, and none of those changes
+/// when the line was written. Only a leading UTC stamp counts, using the same
+/// shapes the r1 stamp reader accepts; anything else leaves the line undated,
+/// exactly as the strict reader left it.
+fn leading_stamp(line: &str) -> Option<SystemTime> {
     parse_r1_timestamp(line.split_once(' ')?.0)
 }
 
@@ -759,21 +759,21 @@ impl<'a> SourceLines<'a> {
                 return;
             }
         }
-        // `--since` compares each line's own time. A stamped capture line
-        // already carries the daemon's capture time above, whatever the
-        // module wrote after it. A stamped line otherwise keeps its own time
-        // even when the strict fleet grammar rejects it for something
-        // unrelated to the time itself: an unpadded level, a trailing context
-        // bracket, or another shape the module's own writer emits. Without a
-        // fallback the module's own dated segments are immune to `--since`,
-        // and their old lines fill the `-n` tail because undated lines sort
-        // after dated ones. Lines with no stamp at all stay undated: capture
-        // lines inherit a neighbour's stamp above, and the rest are shown and
-        // counted below, exactly as before.
-        let since_time = timestamp.or_else(|| since_stamp(line));
+        // `--since` and the order both use each line's own time. A stamped
+        // capture line already carries the daemon's capture time above,
+        // whatever the module wrote after it. A stamped line otherwise keeps
+        // its own time even when the strict fleet grammar rejects it for
+        // something unrelated to the time itself: an unpadded level, a
+        // trailing context bracket, or another shape the module's own writer
+        // emits. Treated as undated, such lines would sort after all dated
+        // ones, and the oldest of them would fill the `-n` tail for as long as
+        // their files are kept. Lines with no stamp at all stay undated:
+        // capture lines inherit a neighbour's stamp above, and the rest are
+        // shown and counted below.
+        let timestamp = timestamp.or_else(|| leading_stamp(line));
         if self
             .since
-            .is_some_and(|since| since_time.is_some_and(|time| time < since))
+            .is_some_and(|since| timestamp.is_some_and(|time| time < since))
         {
             counts.before_since += 1;
             return;

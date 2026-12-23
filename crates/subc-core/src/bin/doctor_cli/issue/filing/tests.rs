@@ -93,6 +93,30 @@ fn program(data: &Path, owner: &str) -> CheckedProgram {
     }
 }
 
+#[test]
+fn the_title_names_the_worst_finding_and_never_an_info_one() {
+    let data = ScratchDir::new("ck-issue-title");
+    let title = |rows: &[(&str, Severity)]| {
+        let mut program = program(&data, "alpha");
+        let findings = rows
+            .iter()
+            .map(|(id, severity)| {
+                let id = FindingId::new(*id).unwrap();
+                let fix = Fix::safe(&id, false, vec!["Reset the fixture.".into()], 4_000).unwrap();
+                Finding::new(id, *severity, "A fixture finding.", vec![], fix).unwrap()
+            })
+            .collect();
+        program.check = CheckOutput::new(findings).unwrap();
+        default_title(&program)
+    };
+    let in_use = ("store.in_use", Severity::Info);
+    let stale = ("index.stale", Severity::Warning);
+    let damaged = ("store.damaged", Severity::Error);
+    assert_eq!(title(&[in_use, stale, damaged]), "alpha: store.damaged");
+    assert_eq!(title(&[in_use, stale]), "alpha: index.stale");
+    assert_eq!(title(&[in_use]), "alpha: problem report");
+}
+
 fn manifest_for(owner: &str, first_tail: &str) -> ManifestOutcome {
     ManifestOutcome::Valid(
         Manifest::new(

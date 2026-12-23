@@ -232,6 +232,26 @@ fn incoming(auth: &mut vault::Auth<'_>, from: &str) -> Result<Vec<Incoming>, Str
     Ok(pending)
 }
 
+/// Let Model Runner read a deployment key. Asks the person only when the
+/// permission is new. Returns whether it was.
+fn allow_reading(
+    auth: &mut vault::Auth<'_>,
+    credential: &str,
+    otherwise: &str,
+) -> Result<bool, String> {
+    let grant = auth.retry_lease(&vault::grant_args(
+        broca::PRINCIPAL,
+        "exact",
+        credential,
+        "read",
+    ))?;
+    let reply = checked(
+        grant,
+        &format!("ck auth grant Broca read on {credential}{otherwise}"),
+    )?;
+    Ok(!reply.trim_start().starts_with("already granted"))
+}
+
 fn settle(
     auth: &mut vault::Auth<'_>,
     row: &Incoming,
@@ -243,16 +263,7 @@ fn settle(
     let verb = if held.contains_key(&row.key) {
         "reject"
     } else {
-        let grant = auth.retry_lease(&vault::grant_args(
-            broca::PRINCIPAL,
-            "exact",
-            &credential,
-            "read",
-        ))?;
-        checked(
-            grant,
-            &format!("ck auth grant Broca read on {credential}; left {transfer} pending"),
-        )?;
+        allow_reading(auth, &credential, &format!("; left {transfer} pending"))?;
         "accept"
     };
     let result = auth.retry_lease(&["transfer", verb, transfer, "--from", from])?;
@@ -271,9 +282,11 @@ fn settle(
     }
     let stdout = checked(result, &action)?;
     match (verb, stdout.trim()) {
-        ("reject", reply) if reply.split_whitespace().eq([transfer.as_str(), "rejected"]) => Ok(
-            format!("Rejected {credential} ({transfer}) because this vault already holds that ID."),
-        ),
+        ("reject", reply) if reply.split_whitespace().eq([transfer.as_str(), "rejected"]) => {
+            Ok(format!(
+                "This computer already has {credential}; the copy in {transfer} wasn't needed."
+            ))
+        }
         ("accept", reply) if reply.starts_with("accepted ") => {
             held.insert(row.key, true);
             Ok(format!(
@@ -313,6 +326,18 @@ pub fn share_keys(
     check_receiving(&mut auth, &records, &local, &peer)?;
     let mut held = broca::deployment_records(&records)?;
     let mut issues = Vec::new();
+    // The vaults also exchange keys by themselves. A key that came that way is
+    // here, but nobody has let Model Runner read it yet.
+    for (&key, _) in held.iter().filter(|(_, active)| **active) {
+        let credential = broca::id(key);
+        match allow_reading(&mut auth, &credential, "") {
+            Ok(true) => report(format!(
+                "Model Runner may read {credential} now, which this computer already had."
+            )),
+            Ok(false) => {}
+            Err(error) => issues.push(error),
+        }
+    }
     for &key in held.keys() {
         match send(&mut auth, &broca::id(key), &peer) {
             Ok(line) => report(line),

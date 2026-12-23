@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
 
 - A module written with `SubcProvider` can be a full tool provider. Declare
   `capabilities: { provides: ["tool-provider/v1"] }` in the manifest so that

@@ -59,8 +59,27 @@ subc-protocol tests/golden/decision_tables.json.
 | Egress bytes queued per client connection | 4 MiB | `CONNECTION_EGRESS_BYTE_BUDGET`, server.rs:38 |
 | Egress frame-count backstop | 32,768 frames | `CONNECTION_EGRESS_FRAME_CAP`, server.rs |
 | Full module→client queue: oldest-frame grace | 250 ms | `CONNECTION_EGRESS_STALL_GRACE`, server.rs |
-| Unauthenticated connections | 256 | `DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`, server.rs:64 |
-| Handshake deadline | 2 s | `DEFAULT_AUTH_DEADLINE`, server.rs:59 |
+| Handshake slots for connections over TCP | 256 | `DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`, server.rs |
+| Handshake slots for connections over the local endpoint | 256 | the same constant, a second pool |
+| Wait for a handshake slot | 2 s | `DEFAULT_AUTH_DEADLINE`, server.rs |
+| Handshake deadline, from the moment a connection has its slot | 2 s | `DEFAULT_AUTH_DEADLINE`, server.rs |
+| Time a connection keeps its slot while others wait | 500 ms | `EVICTABLE_AFTER`, server/handshake_slots.rs |
+
+A connection holds a handshake slot until it has proven the connection key. Connections over TCP
+share one pool. Connections over the local endpoint (the Unix socket, or the named pipe on Windows)
+share the other, so neither kind can use up the other's slots. A supervised module's own
+registration channel takes no slot.
+
+When a pool is full, new connections wait in line, first come, first served. While someone waits, a
+connection that has held its slot for at least 500 ms without completing the handshake is closed,
+the oldest first, one for each connection in line. A younger one is never closed for this, and while
+nobody waits every connection keeps its whole deadline. The closed peer sees a closed connection, as
+at the deadline. The log shows it at INFO with reason `slot_given_to_newer_connection`, at most one
+line per second for each pool, with the number of lines left out.
+
+A flood of new connections over TCP can therefore still slow down clients that connect over TCP: each
+256 silent connections ahead of a client cost it about half a second, and after 2 s in line it is
+refused. The flood does not take slots from the local endpoint.
 
 When a module→client frame fits the byte budget on its own but cannot enter the connection's
 queue (byte budget or frame-count backstop), the daemon checks its atomic backlog age: time since

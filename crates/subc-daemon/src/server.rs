@@ -17,7 +17,7 @@ use subc_transport::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     net::TcpListener,
-    sync::{mpsc, watch, Semaphore},
+    sync::{mpsc, watch},
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
@@ -30,6 +30,9 @@ use crate::{
     router::{FrameSink, RouteCtx, Router},
     write_frame, FrameIoError, RouterError,
 };
+
+mod handshake_slots;
+use handshake_slots::HandshakeSlots;
 
 /// Bytes (envelope header plus body) one connection's egress queue may hold
 /// before a module-to-client enqueue must wait for room.
@@ -78,10 +81,13 @@ pub const MAX_PENDING_ROUTE_OPENS_PER_CONNECTION: usize = 8;
 pub(crate) const MAX_PENDING_ROUTE_BINDS_PER_TARGET: usize =
     MAX_PENDING_ROUTE_OPENS_PER_CONNECTION * 2;
 pub const DEFAULT_AUTH_DEADLINE: Duration = Duration::from_secs(2);
+/// The size of each of the two pools of handshake slots: one for connections
+/// over TCP, one for connections over the local endpoint.
 // Sized for the restart-herd shape: after a daemon bounce, every live client
 // connection plus all supervised children re-dial within the same second
 // (~120+ observed on the 2026-07-14 fleet). Handshakes are cheap loopback
-// HMAC exchanges; the deadline, not the permit count, is the DoS bound.
+// HMAC exchanges. A connection that never proves the key keeps its slot until
+// the deadline, or only for `handshake_slots::EVICTABLE_AFTER` when others wait.
 pub const DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS: usize = 256;
 const CLOSE_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const REJECTION_LOG_INTERVAL: Duration = Duration::from_secs(1);
@@ -104,9 +110,12 @@ enum PreAuthRejectStage {
     MalformedMessage,
     PeerClosed,
     OtherAuthenticationFailure,
+    SlotGivenToNewerConnection,
 }
 
 impl PreAuthRejectStage {
+    const COUNT: usize = 7;
+
     const fn index(self) -> usize {
         match self {
             Self::WaitingForHandshakeSlot => 0,
@@ -115,6 +124,7 @@ impl PreAuthRejectStage {
             Self::MalformedMessage => 3,
             Self::PeerClosed => 4,
             Self::OtherAuthenticationFailure => 5,
+            Self::SlotGivenToNewerConnection => 6,
         }
     }
 
@@ -126,6 +136,7 @@ impl PreAuthRejectStage {
             Self::MalformedMessage => "malformed_message",
             Self::PeerClosed => "peer_closed",
             Self::OtherAuthenticationFailure => "authentication",
+            Self::SlotGivenToNewerConnection => "holding_handshake_slot",
         }
     }
 
@@ -137,6 +148,7 @@ impl PreAuthRejectStage {
             Self::MalformedMessage => "malformed_or_oversized_message",
             Self::PeerClosed => "peer_closed_before_authentication_completed",
             Self::OtherAuthenticationFailure => "authentication_failed_before_routing",
+            Self::SlotGivenToNewerConnection => "slot_given_to_newer_connection",
         }
     }
 }
@@ -180,8 +192,10 @@ impl RejectionLogSlot {
     }
 }
 
-/// Rate-limit state for pre-authentication rejection logs, owned by one
-/// `ServerAuth` so each listener (and each test) counts only its own rejects.
+/// Rate-limit state for pre-authentication rejection logs. Each `ServerAuth`
+/// has one per pool of handshake slots, so one daemon's (or one test's) rejects
+/// never silence another's, and rejects over TCP never silence the local
+/// endpoint's.
 #[derive(Debug)]
 struct PreAuthRejectLog {
     epoch: Instant,
@@ -199,7 +213,7 @@ impl PreAuthRejectLog {
 
 #[derive(Debug)]
 struct PreAuthRejectLimiter {
-    stages: [RejectionLogSlot; 6],
+    stages: [RejectionLogSlot; PreAuthRejectStage::COUNT],
 }
 
 impl PreAuthRejectLimiter {
@@ -215,13 +229,13 @@ impl PreAuthRejectLimiter {
 }
 
 fn log_pre_auth_rejection(
-    error: &ConnectionError,
-    peer_addr: SocketAddr,
+    failure: &ConnectionFailure,
+    peer_addr: Option<SocketAddr>,
     elapsed: Duration,
     now: Duration,
     limiter: &PreAuthRejectLimiter,
 ) {
-    let Some(stage) = error.pre_auth_reject_stage() else {
+    let Some(stage) = failure.pre_auth_reject_stage() else {
         return;
     };
     let Some(suppressed_since_last) = limiter.allow_at(stage, now) else {
@@ -229,16 +243,28 @@ fn log_pre_auth_rejection(
     };
     let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
 
-    info!(
-        peer_addr = %peer_addr,
-        elapsed_ms,
-        stage = stage.stage(),
-        reason = stage.reason(),
-        auth_stage = ?error.auth_stage(),
-        suppressed_since_last,
-        error = %error,
-        "subc TCP connection rejected before routing"
-    );
+    let (stage, reason) = (stage.stage(), stage.reason());
+    match peer_addr {
+        Some(peer_addr) => info!(
+            peer_addr = %peer_addr,
+            elapsed_ms,
+            stage,
+            reason,
+            auth_stage = ?failure.auth_stage(),
+            suppressed_since_last,
+            error = %failure,
+            "subc TCP connection rejected before routing"
+        ),
+        None => info!(
+            elapsed_ms,
+            stage,
+            reason,
+            auth_stage = ?failure.auth_stage(),
+            suppressed_since_last,
+            error = %failure,
+            "subc local-endpoint connection rejected before routing"
+        ),
+    }
 }
 
 async fn handle_accepted_connection<S>(
@@ -251,25 +277,43 @@ async fn handle_accepted_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let reject_log = Arc::clone(&auth.pre_auth_reject_log);
-    let result = handle_connection(stream, router, auth).await;
-    if let Err(error) = &result {
-        if error.is_quiet_reject() {
+    let reject_log = Arc::clone(&auth.tcp.reject_log);
+    let result =
+        handle_connection_with_peer(stream, router, auth, LocalOrigin::Tcp, None, None).await;
+    if let Err(failure) = &result {
+        if failure.is_quiet_reject() {
             log_pre_auth_rejection(
-                error,
-                peer_addr,
+                failure,
+                Some(peer_addr),
                 accepted_at.elapsed(),
                 reject_log.epoch.elapsed(),
                 &reject_log.limiter,
             );
         } else {
-            warn!(?peer_addr, error = %error, "subc connection ended with error");
+            warn!(?peer_addr, error = %failure, "subc connection ended with error");
         }
     }
-    result
+    result.map_err(ConnectionError::from)
 }
 
-/// Authentication material and DoS bounds applied before a TCP connection may
+/// What one kind of endpoint shares between its connections before they have
+/// proven the connection key.
+#[derive(Clone)]
+struct PreAuthPool {
+    slots: Arc<HandshakeSlots>,
+    reject_log: Arc<PreAuthRejectLog>,
+}
+
+impl PreAuthPool {
+    fn new(limit: usize) -> Self {
+        Self {
+            slots: HandshakeSlots::new(limit),
+            reject_log: Arc::new(PreAuthRejectLog::new()),
+        }
+    }
+}
+
+/// Authentication material and DoS bounds applied before a connection may
 /// reach the frame router.
 #[derive(Clone)]
 pub struct ServerAuth {
@@ -277,9 +321,12 @@ pub struct ServerAuth {
     daemon_id: [u8; DAEMON_ID_LEN],
     daemon_ver: Arc<str>,
     deadline: Duration,
-    unauthenticated: Arc<Semaphore>,
+    /// Every loopback TCP listener. Any account on this computer can connect.
+    tcp: PreAuthPool,
+    /// The Unix socket or named pipe. Only the account that runs the daemon can
+    /// connect, so it has slots that connections over TCP can never take.
+    local: PreAuthPool,
     connected_clients: ConnectedClients,
-    pre_auth_reject_log: Arc<PreAuthRejectLog>,
 }
 
 impl ServerAuth {
@@ -297,6 +344,8 @@ impl ServerAuth {
         )
     }
 
+    /// `max_unauthenticated` is the number of handshake slots for connections
+    /// over TCP, and again for connections over the local endpoint.
     // Production limits are deliberately not config-routed: loosening pre-auth DoS posture changes attack surface.
     pub fn with_limits(
         key: Vec<u8>,
@@ -310,9 +359,20 @@ impl ServerAuth {
             daemon_id,
             daemon_ver: Arc::from(daemon_ver.into()),
             deadline,
-            unauthenticated: Arc::new(Semaphore::new(max_unauthenticated.max(1))),
+            tcp: PreAuthPool::new(max_unauthenticated),
+            local: PreAuthPool::new(max_unauthenticated),
             connected_clients: ConnectedClients::new(),
-            pre_auth_reject_log: Arc::new(PreAuthRejectLog::new()),
+        }
+    }
+
+    /// The slots a connection from `origin` shares with others until it has
+    /// proven the key. Each supervised child receives exactly one registration
+    /// channel, which doesn't compete with other connections for a slot.
+    fn handshake_slots(&self, origin: &LocalOrigin) -> Option<&Arc<HandshakeSlots>> {
+        match origin {
+            LocalOrigin::Tcp => Some(&self.tcp.slots),
+            LocalOrigin::Local => Some(&self.local.slots),
+            LocalOrigin::RegistrationChannel(_) => None,
         }
     }
 
@@ -643,13 +703,25 @@ async fn handle_accepted_local_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let accepted_at = Instant::now();
+    let reject_log = Arc::clone(&auth.local.reject_log);
     let result =
         handle_connection_with_peer(stream, router, auth, LocalOrigin::Local, Some(peer), opener)
             .await;
-    if let Err(error) = &result {
-        debug!(error = %error, "local-endpoint connection ended");
+    match &result {
+        // Something of this account fills the local endpoint's slots, which a
+        // person must be able to see at the default log level.
+        Err(failure @ ConnectionFailure::HandshakeSlotEvicted) => log_pre_auth_rejection(
+            failure,
+            None,
+            accepted_at.elapsed(),
+            reject_log.epoch.elapsed(),
+            &reject_log.limiter,
+        ),
+        Err(failure) => debug!(error = %failure, "local-endpoint connection ended"),
+        Ok(()) => {}
     }
-    result
+    result.map_err(ConnectionError::from)
 }
 
 /// Where a connection came in. Only a spawn's inherited channel carries its
@@ -776,7 +848,9 @@ pub(crate) async fn handle_connection_with_origin<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    handle_connection_with_peer(stream, router, auth, origin, None, None).await
+    handle_connection_with_peer(stream, router, auth, origin, None, None)
+        .await
+        .map_err(ConnectionError::from)
 }
 
 fn clone_tcp_socket(stream: &tokio::net::TcpStream) -> io::Result<std::net::TcpStream> {
@@ -810,7 +884,7 @@ async fn handle_connection_with_peer<S>(
     origin: LocalOrigin,
     peer: Option<subc_os::local_peer::CapturedPeer>,
     opener: Option<subc_os::local_peer::DiagnosticProcess>,
-) -> Result<(), ConnectionError>
+) -> Result<(), ConnectionFailure>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -857,25 +931,33 @@ where
     // the handshake budget would hand a herd-queued supervised module a
     // near-zero handshake window under CPU saturation, recreating the fatal
     // auth-failure -> restart-budget-burn path this queue exists to prevent.
-    // On a loopback-only, key-authenticated listener the doubled bound is a
-    // per-connection occupancy cost, not a meaningful DoS surface.
-    // Each supervised child receives exactly one registration channel. It does
-    // not compete with unauthenticated TCP callers for a pre-auth pool slot.
-    let permit = if channel_spawn.is_some() {
-        None
-    } else {
-        Some(tokio::select! {
-            biased;
-            _ = wait_for_upgrade_listener_pause(&mut upgrade_admission) => return Ok(()),
-            _ = &mut channel_closed => return Ok(()),
-            result = tokio::time::timeout(auth.deadline, auth.unauthenticated.clone().acquire_owned()) => match result {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) | Err(_) => {
+    //
+    // Without a line the doubled bound only costs an idle slot. With one, a
+    // holder that has had its slot for `handshake_slots::EVICTABLE_AFTER` can
+    // lose it to the connection at the head of the line. That time also starts
+    // when the slot is taken, so waiting in line never counts against it.
+    let slot = match auth.handshake_slots(&origin) {
+        None => None,
+        Some(slots) => {
+            let slot = slots.enter();
+            tokio::select! {
+                biased;
+                _ = wait_for_upgrade_listener_pause(&mut upgrade_admission) => return Ok(()),
+                _ = &mut channel_closed => return Ok(()),
+                granted = timeout(auth.deadline, slot.granted()) => if granted.is_err() {
+                    drop(slot);
                     let _ = stream.shutdown().await;
-                    return Err(ConnectionError::UnauthenticatedCapacity);
-                }
+                    return Err(ConnectionError::UnauthenticatedCapacity.into());
+                },
             }
-        })
+            Some(slot)
+        }
+    };
+    let evicted = async {
+        match &slot {
+            Some(slot) => slot.evicted().await,
+            None => std::future::pending().await,
+        }
     };
     let handshake_budget = channel_spawn.as_ref().map_or(auth.deadline, |spawn| {
         spawn
@@ -893,8 +975,14 @@ where
         auth.daemon_ver.as_ref(),
         handshake_budget,
         ) => result.map_err(ConnectionError::Auth)?,
+        // Polled after the handshake: a peer whose proof has been checked stays
+        // connected even if its slot went to someone else at the same moment.
+        _ = evicted => {
+            let _ = stream.shutdown().await;
+            return Err(ConnectionFailure::HandshakeSlotEvicted);
+        }
     };
-    drop(permit);
+    drop(slot);
 
     // Keep shutdown until after writer drain, including when the connection
     // future is cancelled. Authentication refusals retain their existing path.
@@ -1088,7 +1176,7 @@ where
         ),
     }
 
-    result
+    result.map_err(ConnectionFailure::from)
 }
 
 async fn until_approval_write_failure(
@@ -2389,6 +2477,8 @@ impl Error for ServerError {
 #[derive(Debug)]
 pub enum ConnectionError {
     Auth(AuthError),
+    /// The connection got no handshake slot in time, or lost its slot to a newer
+    /// connection before it had proven the key.
     UnauthenticatedCapacity,
     FrameIo(FrameIoError),
     Router(RouterError),
@@ -2458,10 +2548,9 @@ impl fmt::Display for ConnectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Auth(err) => write!(f, "connection auth failed: {err}"),
-            Self::UnauthenticatedCapacity => write!(
-                f,
-                "too many concurrent unauthenticated subc TCP connections"
-            ),
+            Self::UnauthenticatedCapacity => {
+                write!(f, "too many concurrent unauthenticated subc connections")
+            }
             Self::FrameIo(err) => write!(f, "frame connection error: {err}"),
             Self::Router(err) => write!(f, "router connection error: {err}"),
             Self::WriterTask(err) => write!(f, "connection writer task failed: {err}"),
@@ -2481,9 +2570,72 @@ impl Error for ConnectionError {
     }
 }
 
+/// How a connection failed, in more detail than [`ConnectionError`] tells
+/// callers outside this crate, so that the log can name an eviction.
+#[derive(Debug)]
+enum ConnectionFailure {
+    /// The connection held a handshake slot for a while without proving the key,
+    /// and a newer connection needed the slot.
+    HandshakeSlotEvicted,
+    Error(ConnectionError),
+}
+
+impl From<ConnectionError> for ConnectionFailure {
+    fn from(error: ConnectionError) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl From<ConnectionFailure> for ConnectionError {
+    fn from(failure: ConnectionFailure) -> Self {
+        match failure {
+            ConnectionFailure::HandshakeSlotEvicted => Self::UnauthenticatedCapacity,
+            ConnectionFailure::Error(error) => error,
+        }
+    }
+}
+
+impl ConnectionFailure {
+    fn is_quiet_reject(&self) -> bool {
+        match self {
+            Self::HandshakeSlotEvicted => true,
+            Self::Error(error) => error.is_quiet_reject(),
+        }
+    }
+
+    fn pre_auth_reject_stage(&self) -> Option<PreAuthRejectStage> {
+        match self {
+            Self::HandshakeSlotEvicted => Some(PreAuthRejectStage::SlotGivenToNewerConnection),
+            Self::Error(error) => error.pre_auth_reject_stage(),
+        }
+    }
+
+    fn auth_stage(&self) -> Option<AuthStage> {
+        match self {
+            Self::HandshakeSlotEvicted => None,
+            Self::Error(error) => error.auth_stage(),
+        }
+    }
+}
+
+impl fmt::Display for ConnectionFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HandshakeSlotEvicted => write!(
+                f,
+                "handshake not finished in time while newer connections waited for a slot"
+            ),
+            Self::Error(error) => error.fmt(f),
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 #[path = "server/peer_liveness_test.rs"]
 mod peer_liveness_test;
+
+#[cfg(test)]
+pub(crate) mod handshake_slot_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3277,11 +3429,7 @@ mod tests {
         let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
         let deadline = Duration::from_millis(60);
         let (auth, _) = test_auth_with_deadline_and_limit(deadline, 1);
-        let held_slot = auth
-            .unauthenticated
-            .clone()
-            .try_acquire_owned()
-            .expect("the only pre-auth slot is available");
+        let held_slot = auth.tcp.slots.enter();
         let (client, server_stream) = duplex(512);
         let port = 41005;
         let server = handle_accepted_connection(
@@ -3311,12 +3459,13 @@ mod tests {
     fn pre_auth_rejection_limiter_suppresses_bursts_and_reports_count() {
         let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
         let limiter = PreAuthRejectLimiter::new();
-        let capacity = ConnectionError::UnauthenticatedCapacity;
-        let handshake_timeout = ConnectionError::Auth(AuthError::Timeout {
-            stage: AuthStage::ClientHello,
-            deadline: Duration::from_millis(200),
-        });
-        let peer_addr = SocketAddr::from(([127, 0, 0, 1], 41006));
+        let capacity = ConnectionFailure::from(ConnectionError::UnauthenticatedCapacity);
+        let handshake_timeout =
+            ConnectionFailure::from(ConnectionError::Auth(AuthError::Timeout {
+                stage: AuthStage::ClientHello,
+                deadline: Duration::from_millis(200),
+            }));
+        let peer_addr = Some(SocketAddr::from(([127, 0, 0, 1], 41006)));
 
         log_pre_auth_rejection(
             &capacity,
@@ -3539,19 +3688,18 @@ mod tests {
         // rejected at the deadline with a closed stream. The slot is held DIRECTLY
         // (not by another connection) so nothing can free it mid-test — a squatting
         // connection's own auth deadline would release the slot at exactly the
-        // waiter's timeout, making the outcome racy.
+        // waiter's timeout, making the outcome racy. The deadline is shorter than
+        // the time after which a waiting peer can take the slot from its holder.
+        let deadline = Duration::from_millis(400);
+        assert!(deadline < handshake_slots::EVICTABLE_AFTER);
         let (mut second_client, second_server_stream) = duplex(512);
-        let (auth, conn) = test_auth_with_limit(1);
+        let (auth, conn) = test_auth_with_deadline_and_limit(deadline, 1);
         let registry = Arc::new(Registry::default());
         let router = Arc::new(Router::with_control_handler(Arc::new(ControlHandler::new(
             Arc::clone(&registry),
         ))));
 
-        let held_slot = auth
-            .unauthenticated
-            .clone()
-            .try_acquire_owned()
-            .expect("sole pre-auth slot");
+        let held_slot = auth.tcp.slots.enter();
 
         let second_server = tokio::spawn(handle_connection(
             second_server_stream,

@@ -29,7 +29,7 @@ use crate::{
     local_listener::{self, LocalListenerConfig},
     read_frame,
     registry::Registry,
-    server::{serve_local_listener, ServerAuth},
+    server::{handshake_slot_tests::handshake_up_to_the_proof, serve_local_listener, ServerAuth},
     write_frame, Router,
 };
 
@@ -127,9 +127,114 @@ fn ping_frame(corr: u64) -> Frame {
     .unwrap()
 }
 
+/// With one handshake slot for each kind of endpoint, a connection that holds
+/// the only slot of one of them neither delays nor loses it to a client of the
+/// other. The held connection finishes its handshake last, which it could not if
+/// it had been closed to make room.
+async fn each_endpoint_uses_its_own_slots<S>(
+    serve_local: impl FnOnce(Arc<Router>, ServerAuth) -> tokio::task::JoinHandle<()>,
+    connect_local: impl AsyncFn() -> S,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let info = test_connection_info(tcp.local_addr().unwrap().port());
+    let deadline = Duration::from_secs(30);
+    let auth = ServerAuth::with_limits(
+        info.key.clone(),
+        info.daemon_id,
+        info.daemon_ver.clone(),
+        deadline,
+        1,
+    );
+    let (router, _registry) = router_with_registry();
+    let tcp_server = tokio::spawn(crate::server::serve_listeners(
+        vec![tcp],
+        Arc::clone(&router),
+        auth.clone(),
+    ));
+    let local_server = serve_local(router, auth);
+    let connect_tcp = || tokio::net::TcpStream::connect(("127.0.0.1", info.endpoints[0].port));
+
+    let mut held = connect_tcp().await.unwrap();
+    let proof = handshake_up_to_the_proof(&mut held, &info).await;
+    let mut client = connect_local().await;
+    authenticate_client(&mut client, &info, deadline)
+        .await
+        .expect("the local endpoint has a slot while TCP has none");
+    finish_and_ping(held, &proof).await;
+
+    let mut held = connect_local().await;
+    let proof = handshake_up_to_the_proof(&mut held, &info).await;
+    let mut client = connect_tcp().await.unwrap();
+    authenticate_client(&mut client, &info, deadline)
+        .await
+        .expect("TCP has a slot while the local endpoint has none");
+    finish_and_ping(held, &proof).await;
+
+    tcp_server.abort();
+    local_server.abort();
+}
+
+async fn finish_and_ping<S>(mut held: S, proof: &[u8])
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    held.write_all(proof).await.unwrap();
+    write_frame(&mut held, &ping_frame(21)).await.unwrap();
+    let reply = read_frame(&mut held)
+        .await
+        .unwrap()
+        .expect("the connection that held the slot is still open");
+    assert_eq!(reply.header.ty, FrameType::Pong);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_socket_and_tcp_use_their_own_handshake_slots() {
+        let dir = ScratchDir::new("hs");
+        let bound =
+            local_listener::bind(&short_config(&dir, "hs"), &short_connection_file(&dir)).unwrap();
+        let LocalEndpoint::Unix { path } = bound.endpoint() else {
+            panic!("a Unix listener publishes a socket path");
+        };
+        each_endpoint_uses_its_own_slots(
+            |router, auth| {
+                tokio::spawn(async move {
+                    let _ = serve_local_listener(bound, router, auth).await;
+                })
+            },
+            async || tokio::net::UnixStream::connect(&path).await.unwrap(),
+        )
+        .await;
+    }
+
+    /// After an in-place upgrade the daemon serves the same socket through a
+    /// function of its own.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_socket_and_tcp_use_their_own_handshake_slots() {
+        let dir = ScratchDir::new("hr");
+        let bound =
+            local_listener::bind(&short_config(&dir, "hr"), &short_connection_file(&dir)).unwrap();
+        let LocalEndpoint::Unix { path } = bound.endpoint() else {
+            panic!("a Unix listener publishes a socket path");
+        };
+        each_endpoint_uses_its_own_slots(
+            |router, auth| {
+                tokio::spawn(async move {
+                    let _ = crate::server::serve_resumed_local_listener(bound, router, auth, || {})
+                        .await;
+                })
+            },
+            async || tokio::net::UnixStream::connect(&path).await.unwrap(),
+        )
+        .await;
+    }
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -440,6 +545,24 @@ mod windows {
         let (bound, name) = bound_pipe();
         assert!(name.contains("subc-"));
         drop(bound);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_pipe_and_tcp_use_their_own_handshake_slots() {
+        let (bound, name) = bound_pipe();
+        each_endpoint_uses_its_own_slots(
+            |router, auth| {
+                tokio::spawn(async move {
+                    let _ = serve_local_listener(bound, router, auth).await;
+                })
+            },
+            async || {
+                tokio::net::windows::named_pipe::ClientOptions::new()
+                    .open(&name)
+                    .expect("open the daemon's pipe")
+            },
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -517,7 +517,7 @@ fn megabytes(bytes: u64) -> u64 {
 }
 
 /// A rough size for people: "1.2 GB" from a gigabyte up, whole megabytes below.
-pub(super) fn rough_size(bytes: u64) -> String {
+pub fn rough_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
     } else {

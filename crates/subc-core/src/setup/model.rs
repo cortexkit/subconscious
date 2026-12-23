@@ -161,6 +161,15 @@ impl Component {
             .unwrap_or(id)
     }
 
+    /// The name of any component in a sentence for people, CortexKit's own
+    /// programs included.
+    pub(super) fn person_name(self) -> &'static str {
+        match self {
+            Self::Core => "CortexKit",
+            _ => self.display_name().unwrap_or_else(|| self.repair_name()),
+        }
+    }
+
     pub(super) fn repair_name(self) -> &'static str {
         Self::module_name(None, self.module_id().unwrap_or(self.label()))
     }

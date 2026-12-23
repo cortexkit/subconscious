@@ -371,8 +371,13 @@ async fn run_setup(
                 if joining {
                     join_summary(session, program, may_join).await;
                 } else if request.computer.is_none() && !may_ask {
-                    ck_hub_setup::run_automatic(connection, plan.configures_message_bus(), false)
-                        .await;
+                    ck_hub_setup::run_automatic(
+                        connection,
+                        plan.configures_message_bus(),
+                        true,
+                        false,
+                    )
+                    .await;
                 }
                 if !recovery_done {
                     recovery.after_join()?;
@@ -499,7 +504,7 @@ async fn run_setup(
                 join_summary(session, program, may_join).await;
             }
             None if !may_ask => {
-                ck_hub_setup::run_automatic(connection, bus_installed, false).await;
+                ck_hub_setup::run_automatic(connection, bus_installed, true, false).await;
             }
             _ if bus_installed => {
                 ck_hub_setup::run_first_computer(

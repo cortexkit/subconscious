@@ -6689,8 +6689,11 @@ fn upgrade_previews_and_adds_a_missing_registration_channel_without_replacing_th
 
     let apply = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&apply, 0);
-    for module in ["aft", "subc-mcp"] {
-        let added = format!("Only the program that CortexKit starts can register as {module} now");
+    for (module, name) in [
+        ("aft", "Agent Foundational Toolkit"),
+        ("subc-mcp", "MCP Gateway"),
+    ] {
+        let added = format!("Only the program that CortexKit starts can register as {name} now");
         assert!(text(&apply.stdout).contains(&added), "{apply:?}");
         original["modules"][module]["reserved"] = Value::Bool(true);
     }

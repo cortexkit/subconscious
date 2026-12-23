@@ -346,7 +346,7 @@ pub(super) fn plan_backup_at(
         if !replaced && !available {
             continue;
         }
-        backup.names.insert(target.component.to_string());
+        backup.names.insert(target.component.person_name().into());
         backup.plan_binary(found, platform)?;
         backup.file(
             super::release_notices::path(&backup.root, target.component, target.label())?,
@@ -392,7 +392,7 @@ pub(super) fn plan_backup_at(
                 }
             }
             UpgradeOperation::AddRegistrationChannel { target } => {
-                backup.names.insert(target.component.to_string());
+                backup.names.insert(target.component.person_name().into());
                 backup.file(config.clone(), false, false);
             }
             UpgradeOperation::ConfigureMessageBus { .. } => {
@@ -402,7 +402,9 @@ pub(super) fn plan_backup_at(
                 }
             }
             UpgradeOperation::RefreshPlexusCatalog { .. } => {
-                backup.names.insert("Plexus".into());
+                backup
+                    .names
+                    .insert(super::model::Component::Plexus.person_name().into());
                 backup.file(super::plexus_catalog::path(&backup.root), true, false);
                 backup.file(
                     super::release_notices::path(

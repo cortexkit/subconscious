@@ -9,6 +9,7 @@ use crate::setup::install_journal::is_reparse_point;
 use crate::setup::{
     owner_control,
     runtime::{self, RuntimePlatform},
+    Component,
 };
 use crate::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
@@ -208,7 +209,11 @@ pub(super) fn check(
                 let have = versions.get(format).and_then(integer);
                 if have.is_none_or(|have| have < required) {
                     let have = have.map_or_else(|| "nothing".into(), |have| have.to_string());
-                    return Err(error_at(&display, format!("{module}: {format} floor {required}, restored image reads {have} (map {map})")));
+                    let name = Component::module_name(None, module);
+                    return Err(format!(
+                        "{name} has saved data that its previous version can't read, so this update can't be undone.\n({module}: {format} floor {required}, restored image reads {have}, map {map}, {})",
+                        display.display()
+                    ));
                 }
             }
         }

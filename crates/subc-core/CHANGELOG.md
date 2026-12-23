@@ -2,6 +2,8 @@
 
 ## 0.25.22
 
+- `ck upgrade` and its undo name what they changed by the names people know ("Updated CortexKit and Credential Vault at 20:16"), give the size of a backup in MB or GB, and no longer mention the message hub on a computer without Connected Devices.
+- When an update can't be undone because a part has saved data that its previous version can't read, `ck upgrade --undo` says so in one sentence, with the technical detail below it.
 - `ck setup` starts its last page with "Not finished:" when a part failed, no longer with "Done."
 - On Linux and Windows, Setup's recovery key page no longer talks about Face ID and iCloud Drive.
 - Linux: `ck harness` can ask for your password in the terminal, too, when it installs a chat program on a computer without a screen.

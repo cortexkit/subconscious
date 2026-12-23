@@ -9,10 +9,10 @@ mod screen;
 mod stream;
 
 #[doc(hidden)]
-pub use render::model_download_progress_text;
-#[doc(hidden)]
 pub use render::{ask_model_download, ask_paragraph_question};
 pub(crate) use render::{command_output, diagnostic};
+#[doc(hidden)]
+pub use render::{model_download_progress_text, rough_size};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 #[cfg(unix)]
 pub use screen::signal_setup_group;

@@ -117,6 +117,7 @@ export type {
   ScopeAttributes, FederatedAttributes, FederatedProject, RootKey, RemoteClaim, ScopeParent, ScopeCarrier, ScopeRecord, ScopeEnd,
   ScopeRecordResult, ScopeEndResult, ScopeEnded, ScopeSyncReply, ScopeApplyReply,
 } from "./scope.js";
+export type { CallMode, ScopeStamp, ScopeStampParent } from "./scope-stamp.js";
 export {
   launchNonce,
   launchNonceOrUndefined,
@@ -143,8 +144,11 @@ export {
   type BindDecision,
   type Principal,
   type BindingsInput,
+  type CapabilityDeclarations,
+  type CapabilityRequirement,
   type Concurrency,
   type ConsumerRoleInput,
+  type EventDeclaration,
   type ExecutionMode,
   type IdentityBindingInput,
   type IdentityScope,
@@ -172,6 +176,7 @@ export {
   type ProviderHealthHandler,
   type ProviderRoleInput,
   type RouteBindRequest,
+  type SelfSignalDeclaration,
   type StorageBindingInput,
   type StorageKind,
   type StorageScope,
@@ -188,7 +193,7 @@ export {
   type UpgradeFailedBody,
   type DaemonUpgradeReloadingBody,
 } from "./live-upgrade.js";
-export type { CallerAttestation, CallerClaim, CallerOrigin, ProviderDeclarations, RouteOpenTarget } from "./attestation.js";
+export type { CallerAttestation, CallerClaim, CallerOrigin, ObservedPeer, OperatorApp, ProviderDeclarations, RouteOpenTarget } from "./attestation.js";
 export { ACCEPTS_CLOSE_REASONS, CAPABILITY_PROBE_TIMEOUT } from "./client.js";
 export { prepareHelperClaim } from "./registration-channel.js";
 export type { HelperClaimHandoff, RegistrationErrorCode } from "./registration-channel.js";

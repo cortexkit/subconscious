@@ -298,6 +298,10 @@ the daemon predates it, never that the machine has none.
   capability is unprovided refuses routes to the module with the retryable
   `module_warming` (`detail.reason: "required_capability_unprovided"`). See [`capability-grammar.md`](capability-grammar.md)
   and [`machine-id-and-required-capabilities.md`](machine-id-and-required-capabilities.md).
+  Set it with `ModuleManifestBuilder::capabilities` in Rust or the manifest's
+  `capabilities` in TypeScript, where `SubcProvider.connect()` checks the same
+  grammar before it connects. A module that serves agent tools provides
+  `tool-provider/v1` beside its `tool_provider` role, so that other modules find it.
   A capability name means the same thing in every module that declares it, so
   new names are agreed with the subconscious maintainers before a module ships
   them. Names that other modules' settings may point at with `x-ck-requires`:
@@ -354,9 +358,16 @@ The bind carries:
 | `consumer_capabilities`, `role_versions` | Nobody. | Choosing which optional behaviours and role versions to speak. |
 | `admission_facts` | The configured carrier module. | Whatever the carrier and target agree. |
 
+Both SDKs hand these fields to the module's bind handler as `RouteBindRequest`
+(`on_bind` in Rust, `onBind` in TypeScript). `scope` is absent when the daemon
+sent none; neither SDK fills it in. When a bind carries a `scope` or
+`role_versions` that the SDK can't decode, it refuses the bind with
+`invalid_request` without calling the handler, and the module's other routes keep
+working. `call_mode` is derived from `scope` when the daemon sends none.
+
 Optional peer facts sit beside these fields in the same bind body. Rust modules
 decode them as `subc_protocol::peer::RouteBindPeer`; the Rust SDK exposes them
-on `RouteBindRequest.peer`:
+on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest`:
 
 - `observed_peer` requires `observed-peer/v1` in the target manifest's
   `capabilities.provides`. It reports the daemon's connection observation,

@@ -4,6 +4,7 @@ import { AuthError, authenticateClient } from "./auth.js";
 import {
   DEFAULT_RECONNECT_BACKOFF,
   isEstablishedRouteDead,
+  isValidCapabilityIdentifier,
   parseRouteCloseReason,
   type RouteCloseReason,
   SUBC_MODULE_ID_ENV,
@@ -14,13 +15,17 @@ import {
   type SubcCallErrorKind,
 } from "./client.js";
 import { ConnectionFileError, readConnectionFile, readConnectionFileWithLocalEndpoint, type ConnectionInfo } from "./connection-file.js";
-import { readCaller, type CallerAttestation } from "./attestation.js";
+import {
+  readBindPeerFacts, readCaller,
+  type CallerAttestation, type ObservedPeer, type OperatorApp, type ProviderDeclarations,
+} from "./attestation.js";
 import { presentClaim, registrationOwner } from "./registration-channel.js";
 import { ClaimError } from "./claim.js";
 import {
   scopeEndWire, scopeInteger, scopeRecordWire,
   type ScopeApplyReply, type ScopeEnd, type ScopeEndResult, type ScopeRecord, type ScopeSyncReply,
 } from "./scope.js";
+import { readCallMode, readRoleVersions, readScopeStamp, type CallMode, type ScopeStamp } from "./scope-stamp.js";
 import {
   AdmissionClass,
   buildFlags,
@@ -110,8 +115,61 @@ export interface RichUiDescriptor {
   chunks: number;
 }
 
+/** One capability that a module uses, and whether it can work without it. */
+export interface CapabilityRequirement {
+  capability: string;
+  need: "required" | "optional";
+}
+
+/**
+ * The versioned capabilities a module declares. Names look like
+ * `tool-provider/v1`: lowercase letters, digits and single hyphens, then `/v`
+ * and a number. The daemon and other modules act on these claims, so
+ * `connect()` rejects an unknown member, a name that breaks the rule and a name
+ * listed twice with code `invalid_manifest`, before it connects.
+ */
+export interface CapabilityDeclarations {
+  /** What this module offers. A module that serves agent tools is found by `tool-provider/v1`. */
+  provides?: string[];
+  /** While a `required` one is missing, the daemon refuses routes to this module. */
+  requires?: CapabilityRequirement[];
+  /** The daemon refuses this module's routes to a module that provides one of these. */
+  must_never_reach?: string[];
+}
+
+/** A bus event this module publishes. The daemon refuses HELLO when one is invalid. */
+export interface EventDeclaration {
+  /** One to four dot-separated tokens of lowercase letters, digits and underscores. */
+  name: string;
+  /** At least 1. */
+  version: number;
+  /** Header names a notice may carry, for filtering only. */
+  headers: string[];
+  /** One line for a person, at most 200 characters. */
+  summary?: string;
+  /** JSON Schema of the event's body, at most 8192 bytes of compact JSON. */
+  body_schema?: Record<string, unknown>;
+}
+
+/** Something this module does on its own, periodically or on an event, that others can observe. */
+export interface SelfSignalDeclaration {
+  name: string;
+  /** The daemon waits for the gauges of a `busy` signal to reach zero before it stops the module. */
+  kind: "keepalive" | "busy" | "poller" | "cron" | "sweep" | "watchdog" | "heartbeat" | (string & {});
+  effect: "observe" | "mutate";
+  /** For `busy`, name the health metrics that count the work: `{ health_gauges: { gauges: [...] } }`. */
+  anchored_to: "fixed_interval" | { event: { event: string } } | { health_gauges: { gauges: string[] } };
+  /** The interval in force, or where its value comes from. */
+  cadence?: { literal: { interval_ms: number } } | { derived: { source: string } };
+  /** The external surface it affects. */
+  domain?: string;
+  note?: string;
+}
+
 export interface ManifestInput {
   registration_channel?: boolean;
+  /** Human-readable name. Apps fall back to `module_id` without it. */
+  display_name?: string;
   /** The module's own name, with its original spelling and capitalization. */
   module_name?: string;
   /** Lucide icon name. Older daemons ignore it. */
@@ -125,6 +183,12 @@ export interface ManifestInput {
   provides: ProviderRoleInput[];
   consumes: ConsumerRoleInput[];
   bindings: BindingsInput;
+  /** Left out of HELLO when it isn't declared. */
+  capabilities?: CapabilityDeclarations;
+  /** An empty list says that the module publishes no events; leaving it out says nothing. */
+  events?: EventDeclaration[];
+  /** An empty list says that the module has none to declare; leaving it out says nothing. */
+  self_signals?: SelfSignalDeclaration[];
   /**
    * Facts about the running build, sent in HELLO only when declared. When it is
    * declared without `launch_nonce_source`, the provider fills that field in
@@ -139,6 +203,32 @@ export interface ManifestInput {
   operation_groups?: Record<string, OperationGroup>;
   /** Required local operation names or foreign module_id/operation references. */
   operation_requires?: Record<string, string[]>;
+  /**
+   * The management operations this module accepts from a flow. An empty list
+   * accepts none; leaving it out says nothing. It needs `flow-scopes/v1` or
+   * `call-modes/v1` in `capabilities.provides`. The daemon drops an invalid list.
+   */
+  flow_operations?: string[];
+  /**
+   * Operations that are safe to run later, when a paired computer reconnects,
+   * keyed by `tool:<name>` or `management:<name>`. It needs `scope-federated/v1`
+   * in `capabilities.provides`. The daemon drops an invalid map.
+   */
+  operation_deferral?: Record<string, true>;
+  /**
+   * Management operations that the daemon may confirm without asking the person,
+   * depending on its settings. Leaving it out says nothing. The daemon drops an
+   * invalid list.
+   */
+  confirm_operations?: string[];
+  /**
+   * The part of `confirm_operations` that may also skip the question for a
+   * terminal or a script. List only what the person can undo and what grants no
+   * access. The daemon refuses HELLO when a name is missing from `confirm_operations`.
+   */
+  routine_operations?: string[];
+  /** Entries this module asks other providers for, by provider. The provider owns each entry's schema. */
+  provider_declarations?: ProviderDeclarations;
   /** Opaque rich-UI manifest descriptor relayed to `catalog.list`. */
   rich_ui?: RichUiDescriptor;
   /** Opaque per-role objects; each role owns its schema, and older daemons drop this field. */
@@ -219,6 +309,8 @@ export interface ManagementOperationInput {
   kind: ManagementOperationKind;
   /** Title emitted by managementSurfaceManifest in the top-level operation_titles map. */
   title?: string;
+  /** One plain sentence saying what the operation does for the person. */
+  description?: string;
 }
 
 export interface OperationGroup {
@@ -328,6 +420,60 @@ export interface RouteBindRequest {
   caller?: CallerAttestation;
   /** Consumer-declared reverse-request capabilities for this bind. This is a declaration, not a verified privilege; providers must treat an omitted field as no reverse-request capability. Known MCP method-family values today are "elicitation", "sampling", and "roots". */
   consumer_capabilities?: string[];
+  /**
+   * The versions of provider roles that the caller says it speaks, such as
+   * `{ "tool-provider": "v1" }`. Use it to choose the wire shape. It is the
+   * caller's own claim and grants nothing. Absent when the caller declared none.
+   * The bind is refused, as described for `scope`, when a value isn't a string.
+   */
+  role_versions?: Record<string, string>;
+  /** What the daemon's configured carrier module says about this route, unchanged. */
+  admission_facts?: unknown;
+  /**
+   * Who is calling, stamped by the daemon: which agent, and whether the session
+   * is a `head` or a `worker`. Absent means that the route has no attested
+   * scope: it was opened without one, the daemon predates scopes, or the call
+   * comes from a paired computer and this module doesn't provide
+   * `scope-federated/v1`. The SDK never fills it in, so don't derive one from
+   * `identity`, which the caller chooses. A module that needs a scope refuses
+   * the bind.
+   *
+   * When the stamp is present but malformed, `onBind` isn't called: the SDK
+   * refuses the bind with code `invalid_request`, names the wrong member in the
+   * message, and keeps serving the other routes, as the Rust SDK does.
+   */
+  scope?: ScopeStamp;
+  /**
+   * How calls on this route are made. The SDK sets it on every bind; it is
+   * optional only for requests you build yourself. The daemon sends it to
+   * modules that provide `call-modes/v1`; otherwise it is derived from `scope`.
+   * Refuse a value you don't know.
+   */
+  call_mode?: CallMode;
+  /** Sent only to a module that provides `observed-peer/v1`. */
+  observed_peer?: ObservedPeer;
+  /** Sent only to a module that provides `operator-app/v1`. */
+  operator_app?: OperatorApp;
+  /** `production` for an attested phone build. Sent only to a module that provides `peer-build/v1`. */
+  peer_build?: string;
+}
+
+/** The members of a daemon's `route.bind` body as they arrive, before any of them is checked. */
+interface RawRouteBind {
+  route_channel?: unknown;
+  epoch?: unknown;
+  target?: unknown;
+  identity?: unknown;
+  principal?: unknown;
+  caller?: unknown;
+  consumer_capabilities?: unknown;
+  role_versions?: unknown;
+  admission_facts?: unknown;
+  scope?: unknown;
+  call_mode?: unknown;
+  observed_peer?: unknown;
+  operator_app?: unknown;
+  peer_build?: unknown;
 }
 
 export interface ProviderEmitOptions {
@@ -595,7 +741,10 @@ export function managementSurfaceManifest(opts: ManagementSurfaceManifestOptions
   const operations = opts.operations.map((operation) => {
     if (typeof operation === "string") return { name: operation, kind: "query" as const };
     if (operation.title !== undefined) titles.push([operation.name, operation.title]);
-    return { name: operation.name, kind: operation.kind };
+    return {
+      name: operation.name, kind: operation.kind,
+      ...(operation.description === undefined ? {} : { description: operation.description }),
+    };
   });
 
   return {
@@ -1032,6 +1181,9 @@ export class SubcProvider {
       );
     }
 
+    // HELLO is built after the socket opens; refuse bad capabilities before that.
+    if (opts.manifest.capabilities !== undefined) normalizeCapabilities(opts.manifest.capabilities);
+
     const normalized = await normalizeProviderConnectOptions(opts);
     const opened = await SubcProvider.openConnection(normalized);
     const provider = new SubcProvider(opened.sock, opened.conn, normalized, opened.ack);
@@ -1331,16 +1483,7 @@ export class SubcProvider {
   }
 
   private async handleControlRequest(frame: Frame, sock: SubcSocket, generation: number, control?: ControlPushState): Promise<void> {
-    const request = parseJson(frame.body) as {
-      op?: string;
-      route_channel?: unknown;
-      epoch?: unknown;
-      target?: unknown;
-      identity?: unknown;
-      principal?: unknown;
-      caller?: unknown;
-      consumer_capabilities?: unknown;
-    };
+    const request = parseJson(frame.body) as RawRouteBind & { op?: string };
     if (request.op === HEALTH_CHECK_OP) {
       void this.handleHealthRequest(frame, sock, generation).catch((error) => {
         if (!this.closeStarted && this.sock === sock && this.generation === generation) {
@@ -1373,11 +1516,29 @@ export class SubcProvider {
     }
   }
 
-  private async bindRoute(frame: Frame, sock: SubcSocket, generation: number, request: {
-    route_channel?: unknown; epoch?: unknown; target?: unknown; identity?: unknown;
-    principal?: unknown; caller?: unknown; consumer_capabilities?: unknown;
-  }, stop?: AbortSignal): Promise<void> {
+  private async bindRoute(frame: Frame, sock: SubcSocket, generation: number, request: RawRouteBind, stop?: AbortSignal): Promise<void> {
     if (!this.isCurrentConnection(sock, generation)) return;
+    // Read before the stale route below is torn down, so a refused bind changes nothing.
+    let stamped: Pick<RouteBindRequest, "role_versions" | "scope" | "call_mode">;
+    try {
+      const role_versions = readRoleVersions(request.role_versions);
+      const scope = readScopeStamp(request.scope);
+      stamped = {
+        ...(role_versions === undefined ? {} : { role_versions }),
+        ...(scope === undefined ? {} : { scope }),
+        call_mode: readCallMode(request.call_mode, scope),
+      };
+    } catch (error) {
+      await this.sendError(
+        frame,
+        "invalid_request",
+        `route.bind could not be decoded by this module: ${error instanceof Error ? error.message : String(error)}`,
+        controlFlags(),
+        sock,
+        generation,
+      );
+      return;
+    }
     const boundChannel = numberField(request.route_channel, "route_channel");
     const boundEpoch = numberField(request.epoch, "epoch");
     // Implicit-replace rule (wire spec 3.3.0): the daemon never rebinds a live
@@ -1412,6 +1573,11 @@ export class SubcProvider {
       principal: request.principal as Principal | undefined,
       caller: readCaller(request.caller),
       consumer_capabilities: request.consumer_capabilities as string[] | undefined,
+      ...(request.admission_facts === undefined || request.admission_facts === null
+        ? {}
+        : { admission_facts: request.admission_facts }),
+      ...stamped,
+      ...readBindPeerFacts(request),
     };
 
     let decision: BindDecision | undefined;
@@ -2314,6 +2480,7 @@ function bindRejection(
 export function normalizeManifest(manifest: ManifestInput, sentNonce: string | undefined): ManifestInput {
   return {
     module_id: manifest.module_id,
+    ...(manifest.display_name === undefined ? {} : { display_name: manifest.display_name }),
     ...(manifest.module_name === undefined ? {} : { module_name: manifest.module_name }),
     ...(manifest.icon === undefined ? {} : { icon: manifest.icon }),
     ...(manifest.hosts_third_party_code === undefined ? {} : { hosts_third_party_code: manifest.hosts_third_party_code }),
@@ -2338,6 +2505,9 @@ export function normalizeManifest(manifest: ManifestInput, sentNonce: string | u
         optional: [...manifest.bindings.identity.optional],
       },
     },
+    ...(manifest.capabilities === undefined ? {} : { capabilities: normalizeCapabilities(manifest.capabilities) }),
+    ...(manifest.events === undefined ? {} : { events: manifest.events.map((event) => ({ ...event })) }),
+    ...(manifest.self_signals === undefined ? {} : { self_signals: manifest.self_signals.map((signal) => ({ ...signal })) }),
     ...(manifest.provenance === undefined
       ? {}
       : { provenance: normalizeProvenance(manifest.provenance, sentNonce) }),
@@ -2357,10 +2527,68 @@ export function normalizeManifest(manifest: ManifestInput, sentNonce: string | u
     ...(manifest.operation_requires === undefined || Object.keys(manifest.operation_requires).length === 0
       ? {}
       : { operation_requires: Object.fromEntries(Object.entries(manifest.operation_requires).map(([name, requires]) => [name, [...requires]])) }),
+    ...(manifest.flow_operations === undefined ? {} : { flow_operations: [...manifest.flow_operations] }),
+    ...(manifest.operation_deferral === undefined ? {} : { operation_deferral: { ...manifest.operation_deferral } }),
+    ...(manifest.confirm_operations === undefined ? {} : { confirm_operations: [...manifest.confirm_operations] }),
+    ...(manifest.routine_operations === undefined ? {} : { routine_operations: [...manifest.routine_operations] }),
     ...(manifest.rich_ui === undefined ? {} : { rich_ui: { ...manifest.rich_ui } }),
     ...(manifest.role_declarations === undefined || Object.keys(manifest.role_declarations).length === 0
       ? {}
       : { role_declarations: { ...manifest.role_declarations } }),
+    ...(manifest.provider_declarations === undefined ? {} : { provider_declarations: { ...manifest.provider_declarations } }),
+  };
+}
+
+/** The value isn't quoted in the message, because a misplaced credential could be in it. */
+function invalidCapabilities(field: string, rule: string): SubcProviderError {
+  return new SubcProviderError(`invalid manifest: ${field} ${rule}`, "invalid_manifest", undefined, { field });
+}
+
+function capabilityObject(value: unknown, field: string, allowed: readonly string[]): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalidCapabilities(field, "must be an object");
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw invalidCapabilities(`${field}.${key}`, "is not a known member");
+  }
+  return value as Record<string, unknown>;
+}
+
+function capabilityName(value: unknown, field: string): string {
+  if (typeof value === "string" && isValidCapabilityIdentifier(value)) return value;
+  throw invalidCapabilities(field, "must be a capability name such as \"tool-provider/v1\"");
+}
+
+/** Reads one list and refuses a name that appears in it twice. An undeclared list is sent empty. */
+function capabilityList<T>(value: unknown, field: string, read: (entry: unknown, field: string) => T, nameOf: (entry: T) => string): T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw invalidCapabilities(field, "must be a list");
+  const seen = new Set<string>();
+  return Array.from(value, (raw: unknown, index) => {
+    const entry = read(raw, `${field}[${index}]`);
+    if (seen.has(nameOf(entry))) throw invalidCapabilities(`${field}[${index}]`, "repeats a capability");
+    seen.add(nameOf(entry));
+    return entry;
+  });
+}
+
+/**
+ * The declarations as Rust serializes them, with all three lists present.
+ * Applies the daemon's own rules, so the caller learns which member is wrong
+ * instead of having HELLO refused.
+ */
+function normalizeCapabilities(declared: CapabilityDeclarations): Required<CapabilityDeclarations> {
+  const from = capabilityObject(declared, "capabilities", ["provides", "requires", "must_never_reach"]);
+  const name = (entry: string): string => entry;
+  return {
+    provides: capabilityList(from.provides, "capabilities.provides", capabilityName, name),
+    requires: capabilityList(from.requires, "capabilities.requires", (raw, field): CapabilityRequirement => {
+      const entry = capabilityObject(raw, field, ["capability", "need"]);
+      const capability = capabilityName(entry.capability, `${field}.capability`);
+      if (entry.need !== "required" && entry.need !== "optional") {
+        throw invalidCapabilities(`${field}.need`, "must be \"required\" or \"optional\"");
+      }
+      return { capability, need: entry.need };
+    }, (entry) => entry.capability),
+    must_never_reach: capabilityList(from.must_never_reach, "capabilities.must_never_reach", capabilityName, name),
   };
 }
 
@@ -2424,6 +2652,7 @@ function normalizeProviderRole(role: ProviderRoleInput): ProviderRoleInput {
         operations: role.operations.map((operation) => ({
           name: operation.name,
           kind: operation.kind,
+          ...(operation.description === undefined ? {} : { description: operation.description }),
         })),
         config_schema: role.config_schema,
         observability: role.observability.map((surface) => ({

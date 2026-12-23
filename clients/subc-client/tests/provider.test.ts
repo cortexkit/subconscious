@@ -24,8 +24,10 @@ import {
   PROTOCOL_VERSION,
   SubcProvider,
   SubcProviderError,
+  type CapabilityDeclarations,
   type Frame,
   type HealthReport,
+  type ManagementOperationInput,
   type ManifestInput,
   type ManifestProvenance,
   type ProviderConnectionState,
@@ -35,6 +37,7 @@ import {
   type ModuleConfigOptions,
 } from "../src/index.js";
 import { LaunchNonceError, resetLaunchNonceForTests } from "../src/launch-nonce.js";
+import { normalizeManifest } from "../src/provider.js";
 import { createRouteHandle, newConnectionToken, type RouteHandle } from "../src/route-handle.js";
 import { rejectionOf, throwerOf } from "./settle.js";
 
@@ -665,11 +668,10 @@ describe("SubcProvider serve loop", () => {
     expect(provider.liveRoutes.get(8)?.epoch).toBe(5);
   });
 
-  // A daemon that admits routes under scopes stamps the bind with a `scope`
-  // object this SDK does not know. The provider reads only the fields it knows,
-  // so a module built on this SDK must still accept the bind. The body is the
-  // Rust golden vector, so a change to the stamped shape is checked here too.
-  test("accepts a route.bind stamped with a scope it does not read", async () => {
+  // A module that has no `onBind` ignores the scope of a route, so a stamped
+  // bind must not need one to be accepted. The body is the Rust golden vector,
+  // so a change to the stamped shape is checked here too.
+  test("accepts a route.bind stamped with a scope when the module has no onBind", async () => {
     const stamped = JSON.parse(
       readFileSync(
         join(
@@ -725,7 +727,7 @@ describe("SubcProvider serve loop", () => {
     ]);
   });
 
-  test("accepts route.bind goldens with unread call_mode and scope expires_at_ms", async () => {
+  test("hands over call_mode and a scope with expires_at_ms from the route.bind goldens", async () => {
     // Exercise the provider's real projection: parsing a fixture by itself would
     // not detect a serve-loop regression that rejects new bind fields.
     for (const mode of ["classic", "codemode", "flow"] as const) {
@@ -789,9 +791,7 @@ describe("SubcProvider serve loop", () => {
       expect(request.handle).toBe(provider.liveRoutes.get(42)!);
       expect(request.target).toEqual({ kind: "tool_provider", module_id: "aft-tools" });
       // The goldens are protocol 0.34 binds, which carry no project fields.
-      // The provider passes the identity through as received. This SDK never
-      // declares `bind-no-project/v1`, so a real daemon 0.39 always fills
-      // `project_root` for it, which is why `BindIdentity` still requires it.
+      // The provider passes the identity through as received.
       expect(request.identity as unknown).toEqual({
         harness: "opencode",
         session: "session-0001",
@@ -799,8 +799,9 @@ describe("SubcProvider serve loop", () => {
       expect(request.principal).toEqual(
         mode === "classic" ? { kind: "direct" } : { kind: "reserved", module_id: "broca" },
       );
-      expect("call_mode" in request).toBe(false);
-      expect("scope" in request).toBe(false);
+      expect(request.call_mode).toBe(mode);
+      if (mode === "classic") expect("scope" in request).toBe(false);
+      else expect(request.scope as unknown).toEqual(stamped.scope);
     }
   });
 
@@ -1599,6 +1600,218 @@ describe("SubcProvider closed", () => {
   });
 });
 
+describe("SubcProvider capability declarations", () => {
+  const manifest = managementSurfaceManifest({ moduleId: "tools", operations: ["echo"] });
+
+  async function connectRefusal(capabilities: unknown): Promise<SubcProviderError> {
+    // The connection file doesn't exist, so an error about the manifest shows
+    // that the declarations were checked before anything was opened.
+    const error = await rejectionOf(SubcProvider.connect({
+      connectionFile: join(tmpdir(), "subc-provider-no-such-connection-file"),
+      manifest: { ...manifest, capabilities: capabilities as CapabilityDeclarations },
+      handler: (_route, body) => body,
+      launchNonce: "",
+    }));
+    expect(error).toBeInstanceOf(SubcProviderError);
+    expect(error).toMatchObject({ code: "invalid_manifest" });
+    return error as SubcProviderError;
+  }
+
+  async function helloManifest(sent: ManifestInput): Promise<Record<string, unknown>> {
+    const daemon = await ScriptedProviderDaemon.start();
+    const provider = await SubcProvider.connect({
+      connectionFile: writeConnectionFile(trackedTempDir("subc-provider-capabilities-"), daemon.port),
+      manifest: sent,
+      handler: (_route, body) => body,
+    });
+    await provider.close();
+    return daemon.hellos[0]!.manifest as Record<string, unknown>;
+  }
+
+  test("declared capabilities reach HELLO in the Rust wire form", async () => {
+    const { capabilities } = protocolGolden<{ capabilities: CapabilityDeclarations }>("module_manifest_builder_full");
+    expect(capabilities.provides).toEqual(["embedding/v2"]);
+    expect((await helloManifest({ ...manifest, capabilities })).capabilities).toEqual(capabilities);
+    // Lists left out are sent empty, as Rust sends them.
+    expect((await helloManifest({ ...manifest, capabilities: { provides: ["embedding/v2"] } })).capabilities).toEqual(capabilities);
+
+    const all: CapabilityDeclarations = {
+      provides: ["tool-provider/v1"],
+      requires: [{ capability: "credentials-provider/v1", need: "required" }, { capability: "search/v2", need: "optional" }],
+      must_never_reach: ["payments/v1"],
+    };
+    expect((await helloManifest({ ...manifest, capabilities: all })).capabilities).toEqual(all);
+  });
+
+  test("HELLO has no capabilities member when none are declared", async () => {
+    expect(await helloManifest(manifest)).not.toHaveProperty("capabilities");
+  });
+
+  test("the Rust grammar vectors accept and refuse the same declarations before connecting", async () => {
+    const golden = protocolGolden<{
+      identifier_accepts: string[];
+      identifier_rejects: string[];
+      refusals: Array<{ field: string; capabilities?: unknown }>;
+    }>("capability_grammar_validation");
+    expect(normalizeManifest({ ...manifest, capabilities: { provides: golden.identifier_accepts } }, undefined).capabilities?.provides)
+      .toEqual(golden.identifier_accepts);
+    for (const identifier of golden.identifier_rejects) {
+      expect((await connectRefusal({ provides: [identifier] })).detail).toEqual({ field: "capabilities.provides[0]" });
+      expect((await connectRefusal({ must_never_reach: [identifier] })).detail).toEqual({ field: "capabilities.must_never_reach[0]" });
+      expect((await connectRefusal({ requires: [{ capability: identifier, need: "required" }] })).detail)
+        .toEqual({ field: "capabilities.requires[0].capability" });
+    }
+    const refusals = golden.refusals.filter((refusal) => refusal.capabilities !== undefined);
+    expect(refusals.length).toBeGreaterThan(0);
+    for (const { field, capabilities } of refusals) {
+      const error = await connectRefusal(capabilities);
+      expect(error.detail).toEqual({ field });
+      expect(error.message).toContain(field);
+    }
+  });
+
+  test("an unknown or wrongly typed capabilities member is refused by name before connecting", async () => {
+    for (const [capabilities, field] of [
+      [{ provides: ["tool-provider/v1"], offers: [] }, "capabilities.offers"],
+      [{ requires: [{ capability: "search/v1", need: "optional", reason: "x" }] }, "capabilities.requires[0].reason"],
+      [{ requires: [{ capability: "search/v1" }] }, "capabilities.requires[0].need"],
+      [{ requires: ["search/v1"] }, "capabilities.requires[0]"],
+      [{ provides: "tool-provider/v1" }, "capabilities.provides"],
+      [{ provides: null }, "capabilities.provides"],
+      [{ provides: [7] }, "capabilities.provides[0]"],
+      [["tool-provider/v1"], "capabilities"],
+      [null, "capabilities"],
+    ] as const) {
+      const error = await connectRefusal(capabilities);
+      expect(error.detail).toEqual({ field });
+      expect(error.message).toContain(field);
+    }
+  });
+
+  test("the other declarations reach HELLO unchanged and stay out when absent", async () => {
+    const declared = {
+      display_name: protocolGolden("module_manifest_builder_full").display_name,
+      events: protocolGolden("module_manifest_with_events").events,
+      self_signals: protocolGolden("module_manifest_with_self_signals").self_signals,
+      confirm_operations: protocolGolden("management_surface_manifest_with_confirm_operations").confirm_operations,
+      routine_operations: [],
+      flow_operations: ["echo"],
+      operation_deferral: { "management:echo": true },
+      provider_declarations: { provider: { phone_operations: ["read"] } },
+    };
+    const sent = await helloManifest({ ...manifest, ...declared } as ManifestInput);
+    const without = await helloManifest(manifest);
+    for (const [field, value] of Object.entries(declared)) {
+      expect(value).toBeDefined();
+      expect(sent[field]).toEqual(value);
+      expect(without).not.toHaveProperty(field);
+    }
+    const { provides } = protocolGolden<{ provides: [{ operations: ManagementOperationInput[] }] }>("management_surface_manifest_with_description");
+    const described = provides[0].operations;
+    expect(described[0]?.description).toBeString();
+    expect((await helloManifest(managementSurfaceManifest({ moduleId: "tools", operations: described }))).provides)
+      .toMatchObject([{ operations: described }]);
+  });
+});
+
+describe("SubcProvider bind stamps", () => {
+  test("onBind sees the scope of every scoped Rust golden, member for member", async () => {
+    for (const name of ["scope", "federated_scope", "federated_scope_agent_claim", "flow_id", "flow_identity", "run_id"]) {
+      const body = protocolGolden(`module_control_request_route_bind_with_${name}`);
+      expect(body.scope).toBeDefined();
+      expect((await acceptedBind(body)).scope as unknown).toEqual(body.scope);
+    }
+    const { scope } = await acceptedBind(protocolGolden("module_control_request_route_bind_with_scope"));
+    expect(scope).toMatchObject({ kind: "worker", owner_authorized: true, attributes: { agent_id: "agent-7", delegates: true } });
+  });
+
+  test("a stamp's optional members are handed over and a newer top-level member is ignored", async () => {
+    const body = protocolGolden<Record<string, unknown> & { scope: object }>("module_control_request_route_bind_with_scope");
+    const added = { workdir: "/work", project_id: "pj-1", root_key: { kind: "remote", key: "owner/repo" } };
+    const { scope } = await acceptedBind({ ...body, scope: { ...body.scope, ...added, later: 1 } });
+    expect(scope as unknown).toEqual({ ...body.scope, ...added });
+  });
+
+  test("a route without a stamp has no scope, whatever its identity says", async () => {
+    const body = protocolGolden<Record<string, unknown> & { identity: object }>("module_control_request_route_bind");
+    const identity = { ...body.identity, project_root: "/work", project_id: "pj-1", agent_id: "agent-7", kind: "head" };
+    for (const absent of [{}, { scope: null }]) {
+      const request = await acceptedBind({ ...body, ...absent, identity });
+      expect("scope" in request).toBe(false);
+      expect(request.call_mode).toBe("classic");
+    }
+  });
+
+  test("a malformed stamp refuses only that bind, by member, without calling onBind", async () => {
+    const body = protocolGolden<Record<string, unknown> & {
+      scope: { attributes: object; parent: object };
+    }>("module_control_request_route_bind_with_scope");
+    const { scope } = body;
+    for (const [bad, member] of [
+      ["head-1", "scope"],
+      [{ ...scope, kind: "future" }, "scope.kind"],
+      [{ ...scope, owner: undefined }, "scope.owner"],
+      [{ ...scope, owner: { kind: "future" } }, "scope.owner.kind"],
+      [{ ...scope, ref: 7 }, "scope.ref"],
+      // Rounded by JSON.parse, so it can no longer name one epoch.
+      [{ ...scope, scope_epoch: 2 ** 53 }, "scope.scope_epoch"],
+      [{ ...scope, owner_authorized: undefined }, "scope.owner_authorized"],
+      [{ ...scope, parent_state: "future" }, "scope.parent_state"],
+      [{ ...scope, parent: { ...scope.parent, limit: 1 } }, "scope.parent"],
+      [{ ...scope, attributes: null }, "scope.attributes"],
+      [{ ...scope, attributes: { ...scope.attributes, read_only: true } }, "scope.attributes"],
+      [{ ...scope, attributes: { ...scope.attributes, delegates: "yes" } }, "scope.attributes.delegates"],
+    ] as const) {
+      const { requests, reply, routes } = await bindOnce({ ...body, scope: bad });
+      expect(reply.header.ty).toBe(FrameType.Error);
+      expect(reply.header.corr).toBe(44n);
+      const error = parseJson(reply.body) as { code: string; message: string };
+      expect(error.code).toBe("invalid_request");
+      expect(error.message).toContain(`malformed ${member}:`);
+      expect(requests).toEqual([]);
+      expect(routes).toBe(0);
+    }
+  });
+
+  test("role_versions is handed over, stays absent when undeclared, and refuses the bind when malformed", async () => {
+    const body = protocolGolden("module_control_request_route_bind_with_role_versions");
+    expect((await acceptedBind(body)).role_versions).toEqual({ "tool-provider": "v1" });
+    expect("role_versions" in await acceptedBind(protocolGolden("module_control_request_route_bind_without_role_versions"))).toBe(false);
+    for (const role_versions of ["v1", { "tool-provider": 1 }]) {
+      const { requests, reply } = await bindOnce({ ...body, role_versions });
+      expect(parseJson(reply.body)).toMatchObject({ code: "invalid_request" });
+      expect(requests).toEqual([]);
+    }
+  });
+
+  test("call_mode is derived from the scope when the daemon sends none, and an unknown mode keeps its name", async () => {
+    for (const [name, mode] of [["run_id", "codemode"], ["flow_id", "flow"], ["scope", "classic"]] as const) {
+      const body = protocolGolden(`module_control_request_route_bind_with_${name}`);
+      expect(body.call_mode).toBeUndefined();
+      expect((await acceptedBind(body)).call_mode).toBe(mode);
+    }
+    const body = protocolGolden("module_control_request_route_bind_with_call_mode_flow");
+    expect((await acceptedBind({ ...body, call_mode: "future" })).call_mode).toBe("future");
+  });
+
+  test("admission facts and peer facts are handed over, and one malformed peer fact drops them all", async () => {
+    const body = protocolGolden("module_control_request_route_bind_with_observed_peer_and_operator_app");
+    const request = await acceptedBind({ ...body, peer_build: "production" });
+    expect(request.admission_facts).toEqual(body.admission_facts);
+    expect(request.observed_peer as unknown).toEqual(body.observed_peer);
+    expect(request.operator_app as unknown).toEqual(body.operator_app);
+    expect(request.peer_build).toBe("production");
+
+    const plain = await acceptedBind(protocolGolden("module_control_request_route_bind_with_scope"));
+    const partial = await acceptedBind({ ...body, operator_app: { app: "alfonso-desktop", pid: -1 } });
+    for (const field of ["observed_peer", "operator_app", "peer_build"]) {
+      expect(field in plain).toBe(false);
+      expect(field in partial).toBe(false);
+    }
+    expect("admission_facts" in plain).toBe(false);
+  });
+});
+
 // The POSIX descriptor launch path (SUBC_LAUNCH_NONCE_FD). On Windows the
 // accessor reads the named pipe in SUBC_LAUNCH_NONCE_PIPE instead, which
 // tests/launch-nonce-pipe.test.ts covers, so this suite runs off Windows only.
@@ -1999,6 +2212,36 @@ class SocketReader {
   }
 }
 
+
+function protocolGolden<T = Record<string, unknown>>(name: string): T {
+  return JSON.parse(readFileSync(
+    join(import.meta.dir, "../../../crates/subc-protocol/tests/golden", `${name}.json`), "utf8")) as T;
+}
+
+/** Delivers one `route.bind` body as the daemon would and reports what the module saw and answered. */
+async function bindOnce(body: Record<string, unknown>): Promise<{ requests: RouteBindRequest[]; reply: Frame; routes: number }> {
+  const writes: Frame[] = [];
+  const sock = fakeWritableSocket(writes);
+  const { provider } = providerControlHarness(sock);
+  const requests: RouteBindRequest[] = [];
+  const internals = provider as unknown as {
+    liveRoutes: Map<number, RouteHandle>;
+    opts: { onBind: (request: RouteBindRequest) => void };
+    handleControlRequest(frame: Frame, sock: unknown, generation: number): Promise<void>;
+  };
+  internals.liveRoutes.clear();
+  internals.opts = { onBind: (request) => { requests.push(request); } };
+  await internals.handleControlRequest(buildFrame(FrameType.Request, CONTROL_FLAGS, 0, 0, 44n, encodeJson(body)), sock, 1);
+  expect(writes).toHaveLength(1);
+  return { requests, reply: writes[0]!, routes: internals.liveRoutes.size };
+}
+
+async function acceptedBind(body: Record<string, unknown>): Promise<RouteBindRequest> {
+  const { requests, reply } = await bindOnce(body);
+  expect(reply.header.ty).toBe(FrameType.Response);
+  expect(requests).toHaveLength(1);
+  return requests[0]!;
+}
 
 type HelloResult = "ack" | "drop" | { code: string; message: string };
 

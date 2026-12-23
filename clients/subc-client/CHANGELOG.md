@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A module written with `SubcProvider` can be a full tool provider. Declare
+  `capabilities: { provides: ["tool-provider/v1"] }` in the manifest so that
+  other modules find it; `connect()` rejects an unknown member or a bad name with
+  code `invalid_manifest` before it connects. `onBind` now receives `scope` (which
+  agent calls, and whether its session is a head or a worker) and
+  `role_versions`. `scope` is absent when the daemon attests none, and a bind with
+  a malformed one is refused with `invalid_request`. The README has an example.
+- `onBind` also receives `call_mode`, `admission_facts`, `observed_peer`,
+  `operator_app` and `peer_build`. The manifest accepts `display_name`, `events`,
+  `self_signals`, `flow_operations`, `operation_deferral`, `confirm_operations`,
+  `routine_operations`, `provider_declarations` and a `description` on management
+  operations; until now they were dropped before HELLO.
 - `DaemonUnavailableError` says "The CortexKit service is not running" instead
   of "CortexKit's daemon". Its `code`, `recovery` and class are the same.
 

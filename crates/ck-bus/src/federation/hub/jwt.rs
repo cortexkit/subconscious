@@ -11,7 +11,7 @@
 //! their public halves are kept (in the hub record), because every JWT in an account is
 //! signed by the operator or by a signing key the account lists.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use data_encoding::BASE32_NOPAD;
@@ -176,11 +176,13 @@ pub struct UserJwt<'a> {
     pub expires_at: i64,
     pub publish: &'a [String],
     pub subscribe: &'a [String],
+    /// Lets the user answer requests: how long after a request, once each.
+    pub answers_within: Option<Duration>,
 }
 
 impl UserJwt<'_> {
     pub fn claims(&self, issuer: &str) -> Value {
-        json!({
+        let mut claims = json!({
             "iat": self.issued_at,
             "exp": self.expires_at,
             "iss": issuer,
@@ -196,7 +198,11 @@ impl UserJwt<'_> {
                 "payload": -1,
                 "issuer_account": self.issuer_account,
             },
-        })
+        });
+        if let Some(limit) = self.answers_within {
+            claims["nats"]["resp"] = json!({ "max": 1, "ttl": limit.as_nanos() as u64 });
+        }
+        claims
     }
 }
 

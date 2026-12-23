@@ -34,11 +34,13 @@
       "$JS.hub.API.$KV.fleet-records.setting.*",
       "$JS.hub.API.$KV.fleet-record-results.*.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.plexus-watches.>",
-      "$O.cuts.>",
       "ck.fleet.idlog",
       "ck.fleet.room.>",
       "ck.fleet.memory.*.*",
       "ck.fleet.plexus.events.>",
+      "$O.cuts.C.0123456789abcdef0123456789abcdef.>",
+      "$O.cuts.M.0123456789abcdef0123456789abcdef.>",
+      "hubcuts.release.0123456789abcdef0123456789abcdef.>",
       "$JS.hub.API.STREAM.INFO.HUB_IDLOG",
       "$JS.hub.API.STREAM.MSG.GET.HUB_IDLOG",
       "$JS.hub.API.DIRECT.GET.HUB_IDLOG",
@@ -142,8 +144,7 @@
       "$JS.hub.API.CONSUMER.CREATE.KV_plexus-watches",
       "$JS.hub.API.CONSUMER.CREATE.KV_plexus-watches.>",
       "$JS.hub.API.CONSUMER.INFO.KV_plexus-watches.>",
-      "$JS.hub.API.CONSUMER.DELETE.KV_plexus-watches.>",
-      "$JS.hub.API.STREAM.PURGE.OBJ_cuts"
+      "$JS.hub.API.CONSUMER.DELETE.KV_plexus-watches.>"
     ],
     "subscribe": [
       "ck.0123456789abcdef0123456789abcdef.>",
@@ -164,7 +165,7 @@
   "streams": {
     "cuts": {
       "allow_direct": true,
-      "allow_rollup_hdrs": true,
+      "allow_rollup_hdrs": false,
       "deny_delete": false,
       "discard": "new",
       "duplicate_window_seconds": null,
@@ -433,7 +434,7 @@
     "residence_hosted": {
       "backing_stream": {
         "allow_direct": true,
-        "allow_rollup_hdrs": true,
+        "allow_rollup_hdrs": false,
         "deny_delete": true,
         "discard": "new",
         "duplicate_window_seconds": null,
@@ -457,7 +458,7 @@
     "residence_self_hosted": {
       "backing_stream": {
         "allow_direct": true,
-        "allow_rollup_hdrs": true,
+        "allow_rollup_hdrs": false,
         "deny_delete": true,
         "discard": "new",
         "duplicate_window_seconds": null,

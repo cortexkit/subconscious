@@ -32,12 +32,13 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex, OnceCell};
 use super::{
     area::{HubArea, HubDeps, HubFiles, HubTiming},
     conf::admin_url,
+    file_release,
     jwt::{
         admin_user_permissions, sign_claims, system_user_permissions, UserJwt,
         ADMIN_JWT_LIFETIME_SECS,
     },
     record::HubRecord,
-    seams::{HubServer, HubStream, OwnMachine, PairedDevices},
+    seams::{HubServer, HubStream, OwnMachine, PairedDevices, ReleaseConnection},
     streams::config_for,
     HUB_SERVER_MODULE,
 };
@@ -109,6 +110,7 @@ pub struct NatsHubServer {
     credentials: Arc<Credentials>,
     system_user: OnceCell<String>,
     admin_user: OnceCell<String>,
+    release_user: OnceCell<String>,
     system_connection: Slot,
     admin_connection: Slot,
     /// Numbers each cached connection, so a release timer removes only the connection it
@@ -171,6 +173,7 @@ impl NatsHubServer {
             credentials,
             system_user: OnceCell::new(),
             admin_user: OnceCell::new(),
+            release_user: OnceCell::new(),
             system_connection: Arc::new(Mutex::new(None)),
             admin_connection: Arc::new(Mutex::new(None)),
             generations: AtomicU64::new(0),
@@ -185,6 +188,7 @@ impl NatsHubServer {
         account: &str,
         name: &str,
         (publish, subscribe): (Vec<String>, Vec<String>),
+        answers_within: Option<Duration>,
     ) -> Result<String, KeyFailure> {
         let credential_id = root.credential_id().map_err(|error| error.to_string())?;
         let issued_at = unix_secs();
@@ -196,6 +200,7 @@ impl NatsHubServer {
             expires_at: issued_at + ADMIN_JWT_LIFETIME_SECS,
             publish: &publish,
             subscribe: &subscribe,
+            answers_within,
         };
         Ok(sign_claims(
             self.credentials.vault.as_ref(),
@@ -229,6 +234,7 @@ impl NatsHubServer {
                 &record.system_account,
                 "ckbus-hub-system",
                 system_user_permissions(&user),
+                None,
             )
             .await?;
         let open = self.connect(&jwt, &user, "ckbus-hub-system").await?;
@@ -262,6 +268,7 @@ impl NatsHubServer {
                 &record.hub_account,
                 "ckbus-hub-admin",
                 admin_user_permissions(&user),
+                None,
             )
             .await?;
         let open = self.connect(&jwt, &user, "ckbus-hub-admin").await?;
@@ -491,6 +498,29 @@ impl HubServer for NatsHubServer {
                 .map_err(|error| format!("create {name}: {error}"))?;
         }
         Ok(draining)
+    }
+
+    async fn serve_releases(
+        &self,
+        record: &HubRecord,
+    ) -> Result<Box<dyn ReleaseConnection>, KeyFailure> {
+        let user = self
+            .release_user
+            .get_or_init(|| async { self.credentials.custody.generate_user() })
+            .await
+            .clone();
+        let jwt = self
+            .user_jwt(
+                RootCredential::BusHubAccount,
+                &user,
+                &record.hub_account,
+                "ckbus-hub-files",
+                file_release::user_permissions(&user),
+                Some(file_release::ANSWER_WITHIN),
+            )
+            .await?;
+        let open = self.connect(&jwt, &user, "ckbus-hub-files").await?;
+        Ok(Box::new(file_release::ReleaseService::start(open).await?))
     }
 
     async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure> {

@@ -1180,6 +1180,10 @@ mod leaf_link {
 
     use async_trait::async_trait;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use cortexkit_bus_naming::federation::{
+        hub_module_grant, leaf_user_grant, module_deliver_prefix, BoxId, HubFile, HubName,
+        CUTS_STREAM,
+    };
     use futures_util::StreamExt;
     use nkeys::KeyPair;
     use serde_json::{json, Value};
@@ -1206,7 +1210,7 @@ mod leaf_link {
 
     use super::{
         b64url, http_get, leafs_at, nats_server_bin, note, unix_now, url_port, wait_for, Account,
-        Operator, Proxy, Resolver, Server, RIG_LOCK,
+        Operator, Proxy, Resolver, Server, User, RIG_LOCK,
     };
     use crate::{
         bootstrap::{
@@ -1398,14 +1402,20 @@ mod leaf_link {
     /// A hub server holding one account with JetStream, and ck-bus's hub seam signing
     /// into it with that account's key as its hub-account root.
     struct AdminRig {
-        _server: Server,
+        server: Server,
         hub: NatsHubServer,
         credentials: Arc<Credentials>,
         vault: Arc<KeyVault>,
         record: HubRecord,
+        account: Account,
     }
 
     async fn admin_rig(root: &Path) -> AdminRig {
+        admin_rig_with(root, "").await
+    }
+
+    /// `extra` goes into the server's configuration.
+    async fn admin_rig_with(root: &Path, extra: &str) -> AdminRig {
         let operator = Operator::new("hub");
         let account = Account::new("hub-user", true);
         let mut server = Server::configure(
@@ -1416,7 +1426,7 @@ mod leaf_link {
             &operator,
             &[&account],
             Resolver::Memory,
-            "",
+            extra,
         );
         server.start().await;
         let vault = Arc::new(KeyVault::default());
@@ -1427,7 +1437,7 @@ mod leaf_link {
         let credentials = Arc::new(Credentials::new(vault.clone()));
         AdminRig {
             hub: NatsHubServer::new(server.url(), credentials.clone()),
-            _server: server,
+            server,
             credentials,
             vault,
             record: HubRecord {
@@ -1444,7 +1454,220 @@ mod leaf_link {
                 revocations: Default::default(),
                 revocations_pushed: true,
             },
+            account,
         }
+    }
+
+    /// A client whose replies come to an inbox that its grant allows.
+    async fn granted_client(url: &str, user: &User, inbox: String) -> async_nats::Client {
+        async_nats::ConnectOptions::with_credentials(&user.creds)
+            .unwrap()
+            .custom_inbox_prefix(inbox)
+            .connect(url)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs real nats-server"]
+    async fn hub_release_connection_is_replaced_before_its_credential_ends() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let rig = admin_rig(root.path()).await;
+        let service = rig.hub.serve_releases(&rig.record).await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(CONNECTION_REUSE - Duration::from_secs(1)).await;
+        assert!(service.usable());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!service.usable());
+    }
+
+    /// Backup and Restore on computer A reaches the hub over a leaf link, on computer B
+    /// directly. The link and both modules have exactly the grants that ck-bus issues.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs real nats-server"]
+    async fn hub_releases_only_the_named_file_and_only_for_its_computers() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let rig = admin_rig_with(
+            root.path(),
+            "leafnodes { listen: \"127.0.0.1:-1\", no_advertise: true }",
+        )
+        .await;
+        let [a, b, c] = ["a", "b", "c"].map(|id| BoxId::parse(&id.repeat(32)).unwrap());
+        let hub_name = HubName::from_key_pin(&"0f1e2d3c4b5a6978".repeat(4)).unwrap();
+        let owner = super::connect(&rig.server.url(), &rig.account.user("owner")).await;
+        let owner_js = async_nats::jetstream::new(owner);
+
+        // A hub that was set up before keeps its stream, with the new setting.
+        let mut before = config_for(&HubStream::Cuts).unwrap();
+        before.allow_rollup = true;
+        owner_js.create_stream(before).await.unwrap();
+        rig.hub
+            .ensure_streams(&rig.record, &[HubStream::Cuts])
+            .await
+            .unwrap();
+        let mut stream = owner_js.get_stream(CUTS_STREAM).await.unwrap();
+        assert!(!stream.info().await.unwrap().config.allow_rollup);
+        let service = rig.hub.serve_releases(&rig.record).await.unwrap();
+        assert!(service.usable());
+
+        let leaf_grant = leaf_user_grant(&a, &hub_name);
+        let leaf_user = rig.account.user_with_permissions(
+            "computer-a",
+            &leaf_grant.publish,
+            &leaf_grant.subscribe,
+        );
+        let hub_leaf_port = http_get(rig.server.http_port, "/varz")
+            .await
+            .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+            .and_then(|varz| varz["leaf"]["port"].as_u64())
+            .unwrap();
+        let creds = root.path().join("leaf-a.creds");
+        std::fs::write(&creds, &leaf_user.creds).unwrap();
+        let fed = Account::new("box-a-fed", true);
+        let mut box_a = Server::configure(
+            &nats_server_bin(),
+            root.path(),
+            "box-a",
+            "a",
+            &Operator::new("box-a-operator"),
+            &[&fed],
+            Resolver::Memory,
+            &format!(
+                "leafnodes {{ remotes: [ {{ url: \"nats-leaf://127.0.0.1:{hub_leaf_port}\", \
+                 credentials: {creds:?}, account: \"{}\" }} ] }}",
+                fed.public_key()
+            ),
+        );
+        box_a.start().await;
+        rig.server
+            .wait_leaf_names(&["box-a"], Duration::from_secs(20))
+            .await;
+        let module = |account: &Account, box_id: &BoxId, url: String| {
+            let grant = hub_module_grant(box_id, "engram").unwrap();
+            let user = account.user_with_permissions("engram", &grant.publish, &grant.subscribe);
+            let inbox = module_deliver_prefix(box_id, "engram").unwrap();
+            async move { granted_client(&url, &user, inbox).await }
+        };
+        let on_a = module(&fed, &a, box_a.url()).await;
+        let on_b = module(&rig.account, &b, rig.server.url()).await;
+
+        // True once the hub has stored the message.
+        let store = |client: async_nats::Client, subject: String, rollup: Option<&'static str>| async move {
+            let mut headers = async_nats::HeaderMap::new();
+            if let Some(rollup) = rollup {
+                headers.insert("Nats-Rollup", rollup);
+            }
+            let mut js = async_nats::jetstream::new(client);
+            js.set_timeout(Duration::from_secs(2));
+            js.publish_with_headers(subject, headers, "x".into())
+                .await
+                .unwrap()
+                .await
+                .is_ok()
+        };
+        let id = |n: u8| format!("{n:022}");
+        let sent = HubFile::new(a.clone(), b.clone(), &id(1)).unwrap();
+        let received = HubFile::new(b.clone(), a.clone(), &id(2)).unwrap();
+        let foreign = HubFile::new(b.clone(), c.clone(), &id(3)).unwrap();
+        // The hub's interest reaches a new leaf link a moment later.
+        wait_for("computer A stores its file", LIMIT, || {
+            store(on_a.clone(), sent.description_subject(), None)
+        })
+        .await;
+        assert!(store(on_a.clone(), sent.content_subject(), None).await);
+        assert!(store(on_a.clone(), sent.content_subject(), None).await);
+        for file in [&received, &foreign] {
+            assert!(store(on_b.clone(), file.content_subject(), None).await);
+            assert!(store(on_b.clone(), file.description_subject(), None).await);
+        }
+
+        // Nobody writes below another computer's id, and nobody deletes on their own.
+        for (client, file) in [(&on_a, &received), (&on_a, &foreign), (&on_b, &sent)] {
+            assert!(!store(client.clone(), file.content_subject(), None).await);
+            assert!(!store(client.clone(), file.description_subject(), None).await);
+        }
+        let left = |subject: String| {
+            let stream = &stream;
+            async move {
+                stream
+                    .info_with_subjects(subject)
+                    .await
+                    .unwrap()
+                    .map(|entry| entry.unwrap().1)
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .sum::<usize>()
+            }
+        };
+        let everything = left(">".into()).await;
+        assert!(everything >= 7);
+        for rollup in ["all", "sub"] {
+            assert!(!store(on_a.clone(), sent.content_subject(), Some(rollup)).await);
+        }
+        for client in [&on_a, &on_b] {
+            let purge = client.request("$JS.hub.API.STREAM.PURGE.OBJ_cuts", "".into());
+            assert!(!matches!(
+                timeout(Duration::from_secs(1), purge).await,
+                Ok(Ok(_))
+            ));
+        }
+        assert_eq!(left(">".into()).await, everything);
+
+        // The receiver releases a file, over the leaf link, and may repeat it.
+        let ask = |client: async_nats::Client, subject: String| async move {
+            let reply = timeout(LIMIT, client.request(subject, "".into()))
+                .await
+                .unwrap()
+                .unwrap();
+            serde_json::from_slice::<Value>(&reply.payload).unwrap()
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                ask(on_a.clone(), received.release_subject(&a).unwrap()).await,
+                json!({ "released": true })
+            );
+            assert_eq!(left(received.content_subject()).await, 0);
+            assert_eq!(left(received.description_subject()).await, 0);
+            assert_eq!(left(">".into()).await, everything - 2);
+        }
+
+        // A computer that is neither sender nor receiver gets a refusal, and none can
+        // ask in another's name.
+        let refusal = ask(
+            on_a.clone(),
+            format!("hubcuts.release.{a}.{b}.{c}.{}", id(3)),
+        )
+        .await;
+        assert_eq!(refusal["error"]["code"], "invalid_release", "{refusal}");
+        let forged = on_a.request(foreign.release_subject(&b).unwrap(), "".into());
+        assert!(!matches!(
+            timeout(Duration::from_secs(1), forged).await,
+            Ok(Ok(_))
+        ));
+        assert_eq!(left(foreign.content_subject()).await, 1);
+
+        // The sender releases, too. Every part of the content goes.
+        assert_eq!(
+            ask(on_a.clone(), sent.release_subject(&a).unwrap()).await,
+            json!({ "released": true })
+        );
+        assert_eq!(left(">".into()).await, 2);
+
+        // Without the stream, the computer learns that it has to ask again.
+        owner_js.delete_stream(CUTS_STREAM).await.unwrap();
+        let failed = ask(on_a.clone(), sent.release_subject(&a).unwrap()).await;
+        assert_eq!(failed["error"]["code"], "release_failed", "{failed}");
+
+        // Nobody answers any more once the service is gone.
+        drop(service);
+        let unanswered = on_b.request(foreign.release_subject(&b).unwrap(), "".into());
+        assert!(!matches!(
+            timeout(Duration::from_secs(2), unanswered).await,
+            Ok(Ok(_))
+        ));
     }
 
     /// Waits until the client behind `connections` has ended, which drops the sender.
@@ -1530,6 +1753,7 @@ mod leaf_link {
                     expires_at: issued_at + 60,
                     publish: &publish,
                     subscribe: &subscribe,
+                    answers_within: None,
                 }
                 .claims(issuer)
             },

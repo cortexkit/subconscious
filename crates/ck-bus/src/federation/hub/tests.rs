@@ -27,7 +27,7 @@ use super::{
     handler::{advertise, forwarded_computer, query, Caller},
     hub_share, issue_code,
     record::{self, HubRecord, RecordFile},
-    seams::{HubServer, HubStream, OwnMachine, PairedDevices},
+    seams::{HubServer, HubStream, OwnMachine, PairedDevices, ReleaseConnection},
     tls_code,
 };
 use crate::{
@@ -121,6 +121,25 @@ struct FakeServer {
     /// The vault refuses the key a connection to the instance is signed with.
     key_refused: AtomicBool,
     leaf_reads: AtomicUsize,
+    /// Every connection that was opened for release requests, and whether each is usable.
+    releases: Mutex<Vec<Arc<AtomicBool>>>,
+}
+
+struct FakeReleases(Arc<AtomicBool>);
+
+impl ReleaseConnection for FakeReleases {
+    fn usable(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl FakeServer {
+    /// How many release connections were opened, and how many of them still live.
+    fn release_connections(&self) -> (usize, usize) {
+        let opened = self.releases.lock().unwrap();
+        let live = opened.iter().filter(|open| Arc::strong_count(open) > 1);
+        (opened.len(), live.count())
+    }
 }
 
 #[async_trait]
@@ -156,6 +175,15 @@ impl HubServer for FakeServer {
             }
         }
         Ok(Default::default())
+    }
+
+    async fn serve_releases(
+        &self,
+        _record: &HubRecord,
+    ) -> Result<Box<dyn ReleaseConnection>, KeyFailure> {
+        let usable = Arc::new(AtomicBool::new(true));
+        self.releases.lock().unwrap().push(usable.clone());
+        Ok(Box::new(FakeReleases(usable)))
     }
 
     async fn leaf_count(&self, _record: &HubRecord) -> Result<usize, KeyFailure> {
@@ -310,6 +338,41 @@ async fn the_identity_read_is_not_ready_until_the_view_and_record_are_known() {
     // A real withdrawal still answers null.
     fixture.area.apply_hub(HubView::None);
     assert_eq!(fixture.area.identity_json(), Some(json!({ "hub": null })));
+}
+
+#[tokio::test]
+async fn only_a_hub_answers_file_releases_and_always_on_one_usable_connection() {
+    let fixture = Fixture::new();
+    fixture.area.apply_hub(HubView::None);
+    fixture.area.step(Instant::now()).await;
+    assert_eq!(fixture.server.release_connections(), (0, 0));
+
+    // Nobody can answer before the instance and its streams are there.
+    fixture.server.down.store(true, Ordering::SeqCst);
+    fixture.become_hub().await;
+    assert_eq!(fixture.server.release_connections(), (0, 0));
+
+    fixture.server.down.store(false, Ordering::SeqCst);
+    let later = Instant::now() + Duration::from_secs(600);
+    fixture.area.step(later).await;
+    fixture.area.step(later).await;
+    assert_eq!(fixture.server.release_connections(), (1, 1));
+
+    // A lost or expiring connection is replaced, and the old one goes.
+    fixture.server.releases.lock().unwrap()[0].store(false, Ordering::SeqCst);
+    fixture.area.step(later).await;
+    fixture.area.step(later).await;
+    assert_eq!(fixture.server.release_connections(), (2, 1));
+
+    // A computer that is no longer the hub stops when its last leaves have moved away.
+    fixture.area.apply_hub(HubView::None);
+    fixture.area.step(Instant::now()).await;
+    assert_eq!(fixture.server.release_connections(), (2, 1));
+    fixture
+        .area
+        .step(Instant::now() + Duration::from_secs(601))
+        .await;
+    assert_eq!(fixture.server.release_connections(), (2, 0));
 }
 
 #[tokio::test]

@@ -172,11 +172,11 @@ mod tests {
         assert_eq!(residence.name, "KV_residence");
         assert_eq!(residence.num_replicas, 1);
         assert_eq!(residence.max_messages_per_subject, 1);
-        assert!(residence.allow_rollup && residence.allow_direct && residence.deny_delete);
+        assert!(!residence.allow_rollup && residence.allow_direct && residence.deny_delete);
 
         let cuts = config_for(&HubStream::Cuts).unwrap();
         assert_eq!(cuts.name, "OBJ_cuts");
-        assert!(cuts.allow_rollup);
+        assert!(!cuts.allow_rollup);
         assert_eq!(cuts.discard, stream::DiscardPolicy::New);
 
         let rooms = config_for(&HubStream::Rooms).unwrap();

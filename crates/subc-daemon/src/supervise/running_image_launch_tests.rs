@@ -239,9 +239,13 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
     if !rustix::process::geteuid().is_root() {
         assert!(!running_image::runs_image(birth, own, None));
         assert!(!running_image::runs_image(birth, own, Some(other)));
-        let mut reused = birth;
-        reused.start_time += 1;
-        assert!(!running_image::runs_image(reused, own, Some(own)));
+        // Where /proc hides the process completely, only the child itself says
+        // that its pid wasn't reused.
+        if subc_os::start_time(birth.pid).is_some() {
+            let mut reused = birth;
+            reused.start_time += 1;
+            assert!(!running_image::runs_image(reused, own, Some(own)));
+        }
     }
 
     let evidence = authority.carried_unstamped_origin().unwrap();

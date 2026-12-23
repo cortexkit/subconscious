@@ -374,13 +374,36 @@ pub(super) fn hidden_image(
 /// Whether this very process runs and Linux hides its program file.
 #[cfg(target_os = "linux")]
 pub(super) fn hides_image(pid: u32, start_time: u64) -> bool {
-    subc_os::Process::open(pid)
+    let seen = subc_os::Process::open(pid)
         .ok()
         .flatten()
-        .and_then(|process| process.observe_with_executable_access())
-        .is_some_and(|(seen, access)| {
+        .and_then(|process| process.observe_with_executable_access());
+    match seen {
+        Some((seen, access)) => {
             seen.start_time == start_time && access == subc_os::ExecutableAccess::PermissionDenied
-        })
+        }
+        None => runs_as_own_child(pid),
+    }
+}
+
+/// The start time of the child that this daemon recorded with `recorded`.
+///
+/// Where /proc is mounted with `hidepid=invisible`, a program that hides its
+/// memory has no entry there at all. While such a child runs and hasn't been
+/// reaped, no other process can have its pid, so the record still holds.
+#[cfg(unix)]
+pub(super) fn child_start_time(pid: u32, recorded: u64) -> Option<u64> {
+    let seen = subc_os::start_time(pid);
+    #[cfg(target_os = "linux")]
+    let seen = seen.or_else(|| runs_as_own_child(pid).then_some(recorded));
+    #[cfg(not(target_os = "linux"))]
+    let _ = recorded;
+    seen
+}
+
+#[cfg(target_os = "linux")]
+fn runs_as_own_child(pid: u32) -> bool {
+    matches!(subc_os::child_exit::observe(pid), Ok(None))
 }
 
 impl SupervisorHandle {
@@ -784,13 +807,14 @@ impl SupervisorHandle {
         #[cfg(unix)]
         {
             let pid = status.pid.ok_or_else(refused)?;
-            let observed = observe_spawned_image(pid).ok_or_else(refused)?;
-            if Some(observed.start_time) != status.process_start_time {
-                return Err(refused());
-            }
-            let running = observed.executable;
+            let start_time = status.process_start_time.ok_or_else(refused)?;
+            let running = match observe_spawned_image(pid) {
+                Some(seen) if seen.start_time != start_time => return Err(refused()),
+                Some(seen) => seen.executable,
+                None => None,
+            };
             #[cfg(target_os = "linux")]
-            let running = running.or_else(|| hidden_image(&child, pid, observed.start_time));
+            let running = running.or_else(|| hidden_image(&child, pid, start_time));
             let expected = if let Some(expected) = expected_image {
                 expected
             } else if nonce_binding {

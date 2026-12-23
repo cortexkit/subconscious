@@ -248,7 +248,7 @@ async fn config_spawn_macos_unset_path_capture_matches_default_path_execution() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_start() {
-    use super::program_binding::hidden_image;
+    use super::program_binding::{hidden_image, hides_image};
 
     let root = Scratch::new("hidden-image");
     let (go, log) = (root.join("go"), root.join("log"));
@@ -282,15 +282,17 @@ async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_st
     })
     .await
     .expect("the program must hide its file");
-    let (_, access) = subc_os::Process::open(pid)
+    let seen = subc_os::Process::open(pid)
         .unwrap()
-        .unwrap()
-        .observe_with_executable_access()
-        .unwrap();
+        .and_then(|process| process.observe_with_executable_access());
     if !rustix::process::geteuid().is_root() {
-        assert_eq!(access, subc_os::ExecutableAccess::PermissionDenied);
+        // Nothing at all is seen where /proc hides such processes completely.
+        assert!(seen
+            .is_none_or(|(_, access)| { access == subc_os::ExecutableAccess::PermissionDenied }));
         assert_eq!(hidden_image(&module, pid, start_time + 1), None);
     }
+    assert!(hides_image(pid, start_time));
+    assert!(!hides_image(1, start_time), "it isn't this daemon's child");
     handle
         .check_review_running_image("binding-probe", None, false)
         .expect("the hidden program is the one the daemon started");

@@ -1,5 +1,7 @@
 //! A signed or placed file is only a candidate, not yet the child's image.
 
+#[cfg(unix)]
+use super::program_binding::child_start_time;
 use super::{config_delivery::ConfigDelivery, ProcessIdentity};
 use crate::{config_gate::runtime::DeliverySpawn, spawn_authority::CapturedProgram};
 use subc_protocol::peer::CallerOrigin;
@@ -136,13 +138,17 @@ pub(super) fn derive_resumed(
     };
     // macOS proves the image in the launch trampoline. A lookup by name
     // during resume would only identify whatever file is now at that path.
-    if !observe_birth(birth, crate::provenance::process_start_time, || {
-        // The previous daemon verified this image for this same process.
-        #[cfg(target_os = "linux")]
-        return runs_image(birth, identity, Some(identity));
-        #[cfg(target_os = "macos")]
-        true
-    }) {
+    if !observe_birth(
+        birth,
+        |pid| child_start_time(pid, birth.start_time),
+        || {
+            // The previous daemon verified this image for this same process.
+            #[cfg(target_os = "linux")]
+            return runs_image(birth, identity, Some(identity));
+            #[cfg(target_os = "macos")]
+            true
+        },
+    ) {
         return None;
     }
     let resolved = PathBuf::from(OsString::from_vec(evidence.resolved_program));
@@ -294,9 +300,11 @@ pub(super) fn linux_image_matches(
     stamp: FileStamp,
     seen_at_start: Option<subc_os::FileIdentity>,
 ) -> bool {
-    observe_birth(birth, subc_os::start_time, || {
-        runs_image(birth, stamp.identity, seen_at_start) && stamp.unchanged(exec.file())
-    })
+    observe_birth(
+        birth,
+        |pid| child_start_time(pid, birth.start_time),
+        || runs_image(birth, stamp.identity, seen_at_start) && stamp.unchanged(exec.file()),
+    )
 }
 
 /// Whether the process runs the file `expected`. When the process hides its

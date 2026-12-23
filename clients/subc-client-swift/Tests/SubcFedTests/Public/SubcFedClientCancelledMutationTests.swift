@@ -238,6 +238,48 @@ final class SubcFedClientCancelledMutationTests: XCTestCase {
         try await fixture.assertNothingLeftOpen(dials: 2)
     }
 
+    /// The write fails before the request is handed over, and its dispatch is
+    /// already settling the row when the caller is cancelled. The reads are
+    /// still open, so the client has not noticed a lost session and the call is
+    /// still registered. The cancellation must leave the row to the dispatch.
+    func testCancellationWhileAFailedDispatchSettlesTheRowDoesNotSettleItAgain() async throws {
+        let fixture = try await Fixture(status: .recorded(ok))
+        let first = try await fixture.peer.transport(at: 0)
+        let engine = try await fixture.engine()
+        let read = try await fixture.startStuckRead(on: first)
+        let call = fixture.startMutation()
+        try await waitUntil("the mutation must wait for the writer") { await engine.frameWriterWaiterCount == 1 }
+        await fixture.store.holdNextCommit()
+        await first.releaseWrite(failing: true)
+        _ = try await withTimeout { await read.result }
+        try await waitUntil("the dispatch must be settling the row") { await fixture.store.isHoldingCommit }
+        let registered = await fixture.client.pendingCallCount
+        XCTAssertEqual(registered, 1, "the client must still have the call when it is cancelled")
+        guard case .ready = await fixture.client.state else { return XCTFail("the session must still look alive") }
+
+        call.cancel()
+        let effect = try await cancelledEffect(of: call)
+        let stillHeld = await fixture.store.isHoldingCommit
+        XCTAssertTrue(stillHeld, "the caller must not wait for the store")
+        await fixture.store.releaseHeldCommit()
+        try await waitUntil("the dispatch must settle the row") {
+            await fixture.store.committedCodes(for: effect).contains("session_lost_before_write")
+        }
+
+        // Nothing more can be written on this session, so the next mutation
+        // needs a new one.
+        await first.loseConnection()
+        let second = try await fixture.waitForReplacement()
+        try await fixture.assertMutationSucceeds(on: second)
+        let codes = await fixture.store.committedCodes(for: effect)
+        XCTAssertEqual(codes, ["session_lost_before_write"], "the row is settled once")
+        let written = await first.mutations
+        XCTAssertEqual(written, [])
+        let asked = await second.statusQueries
+        XCTAssertEqual(asked, [], "a settled row is not asked about")
+        try await fixture.assertNothingLeftOpen(dials: 2)
+    }
+
     /// Either the write or the cancellation gets the request, never both.
     func testTheGateLetsOnlyOneOfWriteAndCancellationThrough() throws {
         let stamp = FedCatalogStamp(session: UUID(), generation: 1)
@@ -565,6 +607,7 @@ private actor CancelPeerTransport: FedSessionByteTransport {
     private var lost = false
     private var holdsNextCall = false
     private var heldWrite: CheckedContinuation<Void, Never>?
+    private var failsHeldWrite = false
     private var holdsClose = false
     private var heldCloses: [CheckedContinuation<Void, Never>] = []
     private var frames: [FedFrame] = []
@@ -578,8 +621,10 @@ private actor CancelPeerTransport: FedSessionByteTransport {
     var statusQueries: [FedEffectID] { effects { $0.knownType == .effectStatus } }
 
     /// The next call is received, but its write returns only on `releaseWrite`.
+    /// With `failing` that write throws, while reads stay open.
     func holdNextCallWrite() { holdsNextCall = true }
-    func releaseWrite() {
+    func releaseWrite(failing: Bool = false) {
+        failsHeldWrite = failing
         heldWrite?.resume()
         heldWrite = nil
     }
@@ -618,7 +663,7 @@ private actor CancelPeerTransport: FedSessionByteTransport {
             if frame.knownType == .call, holdsNextCall {
                 holdsNextCall = false
                 await withCheckedContinuation { heldWrite = $0 }
-                if lost { throw FedFailure.disconnected }
+                if lost || failsHeldWrite { throw FedFailure.disconnected }
             }
         }
     }

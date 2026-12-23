@@ -6,6 +6,7 @@
 - `updates.status` and `updates.watch` show the newest update run in `apply`: whether it runs, how it ended and why.
 - Connections over TCP and connections over the local endpoint (the Unix socket, or the named pipe on Windows) no longer share the 256 places for connections that haven't proven the connection key yet. Each kind has 256 of its own.
 - When all places of one kind are taken and a newer connection waits, the oldest connection that has had its place for at least 500 ms without finishing the handshake is closed to make room. Before, it kept the place for up to two seconds. While nobody waits, a slow client still has the full two seconds. The log names it with the reason `slot_given_to_newer_connection`, at most once a second. `ConnectionError` reports it as `UnauthenticatedCapacity`.
+- Built with subc-cgroup 0.1.12.
 
 ## 0.69.1
 

@@ -135,6 +135,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+subc-cgroup = { path = "../subc-cgroup", version = "0.1.12" }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

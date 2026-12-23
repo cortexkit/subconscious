@@ -4231,7 +4231,7 @@ dependencies = [
 
 [[package]]
 name = "subc-cgroup"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "cortexkit-test-support",
  "tokio",
@@ -4318,6 +4318,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subc-cgroup",
  "subc-client-rs",
  "subc-config",
  "subc-control",

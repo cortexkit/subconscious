@@ -257,14 +257,16 @@ fn container_empty(child: &LiveChild) -> bool {
     }
     #[cfg(target_os = "linux")]
     if let Some(path) = &container.cgroup_path {
-        // A missing file is not evidence that the cgroup was emptied. Trust
-        // only the kernel's population counter at the recorded cgroup.
-        return path.starts_with("/sys/fs/cgroup")
-            && !path
-                .components()
-                .any(|part| part == std::path::Component::ParentDir)
-            && fs::read_to_string(path.join("cgroup.events"))
-                .is_ok_and(|text| text.lines().any(|line| line == "populated 0"));
+        // systemd removes the service's whole cgroup when the service has
+        // ended, and the kernel refuses that while a process is inside: a
+        // missing folder proves an empty one. A folder that still exists is
+        // empty only when the kernel's own counter says so.
+        return match subc_cgroup::recorded_path_is_gone(path) {
+            Ok(true) => true,
+            Ok(false) => fs::read_to_string(path.join("cgroup.events"))
+                .is_ok_and(|text| text.lines().any(|line| line == "populated 0")),
+            Err(_) => false,
+        };
     }
     #[cfg(unix)]
     if let (Some(group), Some(session), Some(_)) = (
@@ -338,4 +340,43 @@ fn stopped_module_group_is_empty_even_when_system_pids_cannot_be_inspected() {
     assert!(container_empty(
         &child.expect("could not record the process group")
     ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_removed_cgroup_is_an_empty_container_and_a_living_one_is_not() {
+    let child = |path: &str| LiveChild {
+        module_id: "worker".into(),
+        pid: 0,
+        protocol: subc_control::ModuleProtocol::Subc,
+        start_time: Some(1),
+        executable: None,
+        cgroup_name: Some("m-worker".into()),
+        container: Some(subc_daemon::ContainerIdentity {
+            pgid: None,
+            created_start_time: None,
+            boot_id: Some(subc_os::boot_id::current().unwrap()),
+            session_id: None,
+            cgroup_path: Some(path.into()),
+        }),
+    };
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        eprintln!("SKIP: no cgroup v2 at /sys/fs/cgroup");
+        return;
+    }
+    // The service has ended, and systemd took its cgroup away.
+    assert!(container_empty(&child(
+        "/sys/fs/cgroup/subc-no-such.service/subc-modules/m-worker"
+    )));
+    // A missing folder that isn't a cgroup proves nothing.
+    assert!(!container_empty(&child("/tmp/subc-no-such.service")));
+    // This test's own cgroup exists and holds this test.
+    let own = fs::read_to_string("/proc/self/cgroup").unwrap();
+    let own = own
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))
+        .unwrap();
+    if !own.is_empty() {
+        assert!(!container_empty(&child(&format!("/sys/fs/cgroup/{own}"))));
+    }
 }

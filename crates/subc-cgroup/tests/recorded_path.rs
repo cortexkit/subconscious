@@ -248,3 +248,29 @@ fn outside_path_refuses_every_lookup_that_is_not_a_plain_missing_folder() {
         assert_ne!(error.kind(), io::ErrorKind::NotFound, "{}", path.display());
     }
 }
+
+#[test]
+fn a_program_without_a_placement_can_tell_that_a_cgroup_is_gone() {
+    let mount = Path::new("/sys/fs/cgroup");
+    if !mount.join("cgroup.controllers").is_file() {
+        eprintln!("SKIP: no cgroup v2 at /sys/fs/cgroup");
+        return;
+    }
+    let gone = mount.join("subc-no-such.service/subc-modules/m-one");
+    assert!(subc_cgroup::recorded_path_is_gone(&gone).unwrap());
+    assert!(!subc_cgroup::recorded_path_is_gone(mount).unwrap());
+    // A missing folder anywhere else proves nothing about processes, and
+    // neither does a file, a relative path or one with dots.
+    for path in [
+        "/tmp/subc-no-such.service",
+        "/sys/fs/cgroup/cgroup.controllers",
+        "/sys/fs/cgroup/../cgroup/subc-no-such.service",
+        "/sys/fs/cgroup/./subc-no-such.service",
+        "sys/fs/cgroup/subc-no-such.service",
+    ] {
+        assert!(
+            subc_cgroup::recorded_path_is_gone(Path::new(path)).is_err(),
+            "{path}"
+        );
+    }
+}

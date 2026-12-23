@@ -11,6 +11,7 @@
 - When a part doesn't work after its update and goes back to its old version, its databases go back too if this update's backup has them. Before, the old version could start on data that the new one had already changed. If there is no copy, an update that Alfonso started keeps the new version and says so.
 - If the new version of a part doesn't work and you keep it, the next `ck upgrade` no longer puts the old version back on databases that the new one has already changed. It tries the new version once more and keeps it, so a repaired release can replace it. If the backup has the databases, they go back together with the old version.
 - Setup and upgrades call the app "Alfonso" everywhere, no longer "Alfonso Desktop".
+- Linux: `ck upgrade --undo` works on a computer where systemd manages CortexKit's processes. It stopped with "could not stop the stack" and left CortexKit stopped, although everything had ended: systemd had already removed the folders in which `ck` looked for remaining processes. `ck stack stop` reported the same.
 
 ## 0.25.19
 

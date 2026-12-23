@@ -94,7 +94,7 @@ pub(super) enum Planning {
 /// Why nothing was planned: the error of the command, and the code of the check
 /// report for it.
 pub(super) struct Stopped {
-    pub error: CkError,
+    pub error: Box<CkError>,
     pub code: &'static str,
     pub detail: String,
 }
@@ -104,7 +104,7 @@ impl Stopped {
         Self {
             code,
             detail: error.to_string(),
-            error,
+            error: Box::new(error),
         }
     }
 
@@ -204,7 +204,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     if let Some(refusal) = setup::text::upgrade_ownership_refusal(&ownership) {
         out.line(&refusal);
         return Err(Stopped {
-            error: CkError::RenderedExit { exit_code: 1 },
+            error: Box::new(CkError::RenderedExit { exit_code: 1 }),
             code: "check_refused",
             detail: refusal,
         });
@@ -232,7 +232,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             }
             let (code, detail) = list_failure(&error, source);
             return Err(Stopped {
-                error: CkError::UpdateCheck(error),
+                error: Box::new(CkError::UpdateCheck(error)),
                 code,
                 detail,
             });

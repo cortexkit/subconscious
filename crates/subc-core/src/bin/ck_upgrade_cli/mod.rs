@@ -393,7 +393,7 @@ async fn look(
                 tracing::debug!(detail = %stopped.detail, "no plan");
                 summary.review = Some(Err(plan_error(stopped.code)));
             }
-            return Err(stopped.error);
+            return Err(*stopped.error);
         }
     };
     summary.backup_bytes = planned.backup.bytes;
@@ -743,7 +743,7 @@ async fn apply_command(
             if let Some(run) = run.filter(|_| !introduced && stopped.code != "discovery_failed") {
                 run.stop_unplanned(stopped.code, &stopped.detail);
             }
-            return Err(stopped.error);
+            return Err(*stopped.error);
         }
     };
     let person_stopped = authorization

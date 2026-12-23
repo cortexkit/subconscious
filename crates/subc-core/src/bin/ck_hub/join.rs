@@ -341,7 +341,7 @@ fn timed_out(err: &mut impl Write, text: &str) -> Result<(), CkError> {
 
 /// How the wait for a join report ended.
 enum Awaited {
-    Report(Report, Value),
+    Report(Box<Report>, Value),
     /// This computer had no projects or Fonsos of its own, so there was nothing
     /// to merge: Agents and Projects took over the fleet's records by itself and
     /// never writes a report.
@@ -369,7 +369,7 @@ async fn await_report(
                 if report.hub_id != hub_id {
                     return Err(message("The join report is for a different hub. Check `ck hub status` before retrying."));
                 }
-                return Ok(Awaited::Report(report, value));
+                return Ok(Awaited::Report(Box::new(report), value));
             }
             Err(CallFailure::Refused(refusal)) => match refusal.code.as_str() {
                 "join_keys_pending" => continue,
@@ -402,7 +402,7 @@ async fn join(
     let hub_id = snapshot.hub_id.as_deref().expect("linked hub");
     for refreshed in [false, true] {
         let (report, value) = match await_report(calls, hub_id, previous).await? {
-            Awaited::Report(report, value) => (report, value),
+            Awaited::Report(report, value) => (*report, value),
             Awaited::Arrived => {
                 snapshot.state = JoinState::Done;
                 if !output.json_output.enabled {

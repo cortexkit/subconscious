@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.23
+
+- `ck health`, `ck module list` and `ck module status` say that a module is stopped and why. A stopped module showed "ok Running normally" until now.
+- `ck config status` says in words whether settings approval is on, and what waits for an approval. `ck config status --json` prints everything, as before.
+- `ck upgrade` can take its backup with settings approval on, and `ck upgrade --undo` works there, one version back. An undo that the service wouldn't start afterwards refuses before it stops anything, and says why.
+- `ck doctor` has a finding for a module that the service refuses to start, in the same words as the other commands.
+
 ## 0.25.22
 
 - `ck setup share-keys` also lets Model Runner read a deployment key that this computer already has, for example because the vaults exchanged it by themselves. Before, a Fonso from the other computer couldn't be read here until you gave the permission by hand.

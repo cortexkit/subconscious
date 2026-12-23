@@ -77,8 +77,11 @@ impl RuntimeOwner {
                     .changed_keys(&view.approved)
                     .iter()
                     .any(|key| !key.is_program() && !key.is_project());
-                // A config-only read cannot disprove a recorded program change.
+                // A recorded change of a project's files isn't read here, so it
+                // stays counted.
                 status.pending_proposals = status.pending_proposals.max(u64::from(changed));
+                status.waiting_programs = snapshot.admission.waiting_programs();
+                status.pending_proposals += status.waiting_programs.len() as u64;
             } else {
                 status_inputs::report_snapshot(&candidate, &mut status);
             }
@@ -231,13 +234,12 @@ impl RuntimeOwner {
             if body.stamped {
                 snapshot = super::super::GateSnapshot::from_store(&body.approved).ok();
             }
-            for entry in body.generations.values().rev().take_while(|entry| {
-                matches!(
-                    entry.kind,
-                    crate::config_store::CommitKind::Development
-                        | crate::config_store::CommitKind::DeclarationApproval
-                )
-            }) {
+            for entry in body
+                .generations
+                .values()
+                .rev()
+                .take_while(|entry| entry.keeps_placements())
+            {
                 if entry.kind != crate::config_store::CommitKind::Development {
                     continue;
                 }
@@ -266,7 +268,7 @@ impl RuntimeOwner {
             status
                 .approval_channels
                 .sort_by_key(|record| record.generation);
-            status.pending_proposals = u64::from(body.proposal.is_some());
+            status.pending_proposals = u64::from(body.settings_wait_for_approval());
             for (tuple, versions) in &body.versions {
                 if let Some(generation) = versions.pending {
                     let entry = body.generations.get(&generation);

@@ -122,6 +122,7 @@ use server_describe::CAP_MANIFEST_REGISTRATION;
 use server_describe::CAP_PING_PONG;
 use server_describe::CAP_SESSION_ATTACH;
 
+mod stopped_reason;
 mod supervisor_logs;
 mod supervisor_operations;
 use supervisor_operations::launch_spec_agreement;

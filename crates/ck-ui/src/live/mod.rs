@@ -837,6 +837,13 @@ impl State {
     }
 
     fn status(&self, e: &SupervisorEntry) -> Status {
+        // The service reports a refused module as failed for older readers.
+        if e.stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.is_refusal())
+        {
+            return Status::Stopped;
+        }
         let health = self
             .health_of(&e.module_id)
             .map(|h| h.status)
@@ -1285,7 +1292,10 @@ fn module_view(state: &State, e: &SupervisorEntry) -> Module {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_default()
         .to_string();
-    let health_line = map::health_line(state.summary_of(id), health.map(|h| h.status));
+    let health_line = e.stopped.as_ref().map_or_else(
+        || map::health_line(state.summary_of(id), health.map(|h| h.status)),
+        |stopped| stopped.message.clone(),
+    );
     let all_metrics = map::every_metric(state.metrics_of(id), state.utc_offset);
     let route_module = state
         .routes

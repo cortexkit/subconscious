@@ -289,8 +289,9 @@ installation or changing its exit status. Bare `ck` still opens the app.
   without a check under `no_prompt` records `no_check_by_setting` and sets a
   minimum daemon version in the store. Once set, `ck upgrade --undo` refuses
   an older or unidentifiable target even if undo approval is off, and reports
-  “Settings were changed at the Open level; this computer can't go back to a
-  daemon older than X”, with the required version in place of X. It checks
+  “The settings on this computer need version X of the CortexKit service or a
+  later one, so this update can't be undone”, with the required version in
+  place of X. It checks
   before asking or stopping the stack and again after shutdown, before
   restoring anything. If it cannot read the store to check the minimum version,
   it refuses the undo. A manual reinstall with an older installer or package
@@ -392,6 +393,45 @@ restart an already-running module just to change its launch settings. A runtime
 stop or start override lasts until an approved generation changes that module's
 entry. An unrelated approval does not undo it. Module-layer delivery retains its
 own activation and failure state.
+
+#### Program updates while stamped
+
+A genuine CortexKit release needs no approval of its own. When a module's
+program differs from the approved one at a start, the daemon admits it and
+records it as an approved generation with the channel `release` if all of this
+is true:
+
+- Only the content of program files changed. A module always starts with its
+  approved arguments, environment, folder and settings, so an unapproved edit of
+  those stays unused and doesn't hold up the update.
+- Every changed file is in one of our signed release lists that `ck` keeps in
+  `release-index`, under the program's own name, for this kind of computer and
+  with the same SHA-256.
+- The version isn't older than the highest one approved for the module. The one
+  exception is the version that the last update replaced: it may come back once,
+  so that `ck upgrade --undo` works. If a list gives a component no version, only
+  the program that the newest list names passes.
+- The newest list that this daemon ever read still allows the version. The
+  approved store remembers how new that list was. With only an older list on
+  disk, or none, no changed program is admitted.
+  A list dated more than a day after the computer's clock can be used, but its
+  date doesn't count, so that one list signed with a wrong clock can't make every
+  later list look old. The log names such a list.
+
+Two files are the same program when their path, length, SHA-256 and, on macOS,
+signature are the same. A copy with the same bytes needs nothing.
+
+Any other program is refused. `supervisor.list` and `supervisor.health` carry
+the reason in `stopped`, with a code and a sentence, and `ck health`, `ck module
+list`, `ck module status`, `ck config status` and `ck doctor` show it. The
+daemon reads the file again at every start, and when the file or the release
+lists change. A module whose program is fine again starts by itself.
+
+A daemon built with `dev-placement` also admits a build whose placement record
+names the module and the file's SHA-256. It records a development generation,
+which a released daemon ignores.
+
+The first-party mark isn't given to modules of a stamped release daemon.
 
 Listeners and other daemon-restart settings remain approved but inactive until
 the next deliberate daemon start. The `config.apply` reply always includes

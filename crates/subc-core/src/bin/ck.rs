@@ -4695,9 +4695,8 @@ fn print_status_table(
         .filter(|value| value != "-")
         .unwrap_or_else(|| display_field(module, "health"));
     println!(
-        "{module_id} — {}, {}",
-        terminal_safe_string(&module_status_text(module)),
-        terminal_safe_string(&health_sentence_status(&health_status))
+        "{module_id} — {}",
+        module_status::headline(module, &health_status)
     );
 
     let pid = observed

@@ -43,11 +43,7 @@ impl<'a> SpawnDelivery<'a> {
     ) -> Result<bool, SuperviseError> {
         self.runtime
             .0
-            .record_program_refusal(
-                &spec.module_id,
-                base,
-                subc_config::raw_digest(detail.as_bytes()),
-            )
+            .record_start_refusal(&spec.module_id, base, detail)
             .map_err(|error| gate_hold_error(spec, error, Some(self.runtime)))
     }
     pub(super) fn runtime(&self) -> ConfigDelivery {

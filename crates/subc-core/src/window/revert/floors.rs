@@ -48,7 +48,7 @@ pub(super) fn check_daemon_version(
     let minimum = semver::Version::parse(floor).map_err(|_| UNREADABLE)?;
     let target = restored_daemon_version(dir, snapshot, metadata, platform, &home, &paths.daemon);
     if target.is_none_or(|target| target.cmp_precedence(&minimum).is_lt()) {
-        return Err(format!("Settings were changed at the Open level; this computer can't go back to a version of the service older than {floor}"));
+        return Err(format!("The settings on this computer need version {floor} of the CortexKit service or a later one, so this update can't be undone"));
     }
     Ok(())
 }
@@ -221,7 +221,7 @@ pub(super) fn check(
     Ok(())
 }
 
-fn applies(metadata: Option<&UpdateMetadata>, index: usize) -> bool {
+pub(super) fn applies(metadata: Option<&UpdateMetadata>, index: usize) -> bool {
     metadata.is_none_or(|meta| {
         meta.changes.iter().find(|change| {
             matches!(change.action, ChangeAction::Journal { index: n } | ChangeAction::Snapshot { index: n, .. } if n == index)

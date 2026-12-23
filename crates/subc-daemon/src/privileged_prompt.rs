@@ -161,12 +161,20 @@ pub(crate) fn service_review_document(
             "30 minutes or until the requesting connection closes".into(),
         ));
     }
+    // The program's own name would be a claim that anybody can choose, so only
+    // its whole path is shown.
     let requester = match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => {
             let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
-            format!("pid {pid} ({path})")
+            entry(
+                "A program on this computer",
+                format!("{path} (process {pid})"),
+            )
         }
-        None => caller.description(),
+        None => OperatorReviewEntry {
+            label: caller.description(),
+            detail: None,
+        },
     };
     OperatorReview::new(
         &title,
@@ -177,10 +185,7 @@ pub(crate) fn service_review_document(
             },
             OperatorReviewSection {
                 heading: "Who asked".into(),
-                entries: vec![OperatorReviewEntry {
-                    label: requester,
-                    detail: None,
-                }],
+                entries: vec![requester],
             },
         ],
     )

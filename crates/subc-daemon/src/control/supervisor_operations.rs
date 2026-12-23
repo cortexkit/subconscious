@@ -480,12 +480,19 @@ impl ControlHandler {
                 status.spawned_at_ms,
                 status.spawn_generation,
             );
-            let health = observed.as_mut().map_or(status.health.status, |entry| {
-                entry.effective_status(status.health.status)
-            });
+            let reported = stopped_reason::reported_health(&status).status;
+            let health = observed
+                .as_mut()
+                .map_or(reported, |entry| entry.effective_status(reported));
+            let update_hold_until_ms = module.update_hold_until_ms();
+            let stopped = stopped_reason::stopped_reason(
+                &status,
+                publication.as_deref(),
+                update_hold_until_ms.is_some(),
+            );
             let mut entry = SupervisorEntry::new(
-                status.module_id,
-                status.state.to_string(),
+                status.module_id.clone(),
+                stopped_reason::reported_state(&status, stopped.as_ref()),
                 status.enabled,
                 status.live,
                 health,
@@ -493,6 +500,7 @@ impl ControlHandler {
             .with_configured_enabled(configured_enabled)
             .with_script(script)
             .with_admission_refused(admission_refused)
+            .with_stopped(stopped)
             .with_next_retry_at_ms(next_retry_at_ms)
             .with_launch_nonce_env(Some(!cfg!(any(unix, windows))))
             .with_launch_nonce_source(status.launch_nonce_source)
@@ -514,7 +522,7 @@ impl ControlHandler {
             .with_restart_backoff_ms(Some(status.restart_backoff.as_millis() as u64))
             .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
             .with_resources(resources)
-            .with_update_hold_until_ms(module.update_hold_until_ms());
+            .with_update_hold_until_ms(update_hold_until_ms);
             entry.pending = pending;
             entry.observed = observed;
             entry.accepting_drain = accepting_drain.then_some(true);
@@ -1023,6 +1031,13 @@ impl ControlHandler {
                         format!("failed to read supervisor health: {err}"),
                     )
                 })?;
+                let update_hold_until_ms = module.update_hold_until_ms();
+                let stopped = stopped_reason::stopped_reason(
+                    &status,
+                    publication.as_deref(),
+                    update_hold_until_ms.is_some(),
+                );
+                let health = stopped_reason::reported_health(&status);
                 let module_id = status.module_id;
                 let capability_detail = self
                     .capability_evaluator
@@ -1034,24 +1049,25 @@ impl ControlHandler {
                     .map(|_| format!("{module_id}: HELLO registration_channel is false despite the approved channel declaration"));
                 let capability_detail = append_capability_problem_detail(capability_detail, declaration_warning);
                 let mut observed = self.supervisor.observed_health(&module_id, status.spawned_at_ms, status.spawn_generation);
-                let effective = observed.as_mut().map_or(status.health.status, |entry| entry.effective_status(status.health.status));
+                let effective = observed.as_mut().map_or(health.status, |entry| entry.effective_status(health.status));
                 Ok(SupervisorHealthReport::new(SupervisorHealthEntry {
                     module_id,
                     status: effective,
                     detail: append_capability_problem_detail(
-                        status.health.detail,
+                        health.detail,
                         capability_detail,
                     ),
-                    summary: status.health.summary,
-                    metrics: status.health.metrics,
-                    consecutive_failures: status.health.consecutive_failures,
-                    late_answer_count: status.health.late_answer_count,
-                    last_late_answer_latency_ms: status.health.last_late_answer_latency_ms,
-                    last_action: status.health.last_action,
-                    last_action_ms: status.health.last_action_ms,
-                    last_probe_ms: status.health.last_probe_ms,
+                    summary: health.summary,
+                    metrics: health.metrics,
+                    consecutive_failures: health.consecutive_failures,
+                    late_answer_count: health.late_answer_count,
+                    last_late_answer_latency_ms: health.last_late_answer_latency_ms,
+                    last_action: health.last_action,
+                    last_action_ms: health.last_action_ms,
+                    last_probe_ms: health.last_probe_ms,
                 }, observed)
-                .with_update_hold_until_ms(module.update_hold_until_ms()))
+                .with_stopped(stopped)
+                .with_update_hold_until_ms(update_hold_until_ms))
             })
             .collect::<Result<Vec<_>, RouterError>>()?;
         let response = SupervisorHealthReports::new(generation, modules);

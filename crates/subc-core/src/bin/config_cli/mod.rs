@@ -2,11 +2,12 @@ use super::*;
 use subc_control::config::ConfigControlRequest as Request;
 
 mod fleet;
+mod status;
 
 // The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
 const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the service's dev-placement feature.\n";
+pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nStatus says whether settings approval is on and what waits for an approval.\nWith --json it prints every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the service's dev-placement feature.\n";
 
 impl CkClient {
     pub(super) async fn connect_config_local(
@@ -136,6 +137,7 @@ pub(super) async fn run(
     }
     let applies = matches!(request, Request::Apply { .. });
     let places = matches!(request, Request::PlaceProgram { .. });
+    let reads_status = matches!(request, Request::Status {});
     let timeout = if applies {
         CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET)
     } else if matches!(request, Request::Plan { .. }) {
@@ -153,6 +155,12 @@ pub(super) async fn run(
         }
         result => result?,
     };
+    if reads_status && !json_output.enabled {
+        if let Some(text) = status::text(&reply) {
+            print!("{text}");
+            return Ok(());
+        }
+    }
     // Keep the complete daemon view visible, including new diagnostic fields.
     // A summary must not hide files included in the daemon's program-identity
     // check, or any protection gap, from the person reviewing the plan.

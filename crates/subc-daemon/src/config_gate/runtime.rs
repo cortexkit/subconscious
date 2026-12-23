@@ -139,6 +139,7 @@ pub struct RuntimeOwner {
     settings_changed: tokio::sync::watch::Sender<u64>,
     route_policy_authority: std::sync::OnceLock<std::sync::Arc<dyn RoutePolicyAuthority>>,
     mark_publisher: std::sync::OnceLock<std::sync::Arc<dyn mark::MarkPublisher>>,
+    refused_program_watch: Mutex<refused_programs::RefusedProgramWatch>,
     pub(crate) origin_rechecks: std::sync::Arc<crate::program_origin::recheck::OriginRechecks>,
     binding_retirements: Mutex<BTreeMap<usize, Box<dyn Fn() + Send + Sync>>>,
     canceled_approvals: Mutex<Vec<u64>>,
@@ -517,7 +518,9 @@ struct OwnerState {
         HashMap<ConnectionId, std::sync::Arc<super::project_layers::ProjectLayerSchema>>,
     active_declarations: BTreeMap<String, ConnectionId>,
     activity: Option<crate::activity::ActivityLedger>,
-    refused_generations: BTreeMap<String, Digest>,
+    /// Programs this daemon refused since it started. A restart of the daemon
+    /// forgets them, so every module's file is read again then.
+    refused_programs: BTreeMap<String, admission::RefusedProgram>,
     admission_holds: Vec<String>,
     admission_releases: Vec<String>,
     authority_exit: Option<u64>,
@@ -776,8 +779,8 @@ impl<'a> OwnerGuard<'a> {
             .map(|refusal| (refusal.module.clone(), refusal.approved_base.clone()))
             .collect();
         self.state
-            .refused_generations
-            .retain(|module, base| valid.contains(&(module.clone(), base.clone())));
+            .refused_programs
+            .retain(|module, refused| valid.contains(&(module.clone(), refused.base.clone())));
         // Once settings come from the approved store, or the store is in
         // recovery, a repaired user file no longer answers a refused get.
         if self.state.store.loaded_admission_state().0 != StoreState::Unstamped {
@@ -1008,6 +1011,11 @@ pub(crate) mod unstamped_projects;
 #[path = "widening.rs"]
 mod widening;
 pub(crate) use published::Published;
+#[path = "refused_programs.rs"]
+mod refused_programs;
+#[path = "release_rule.rs"]
+mod release_rule;
+pub use release_rule::refused_after_restore;
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_observation.rs"]
@@ -1213,7 +1221,7 @@ impl RuntimeOwner {
                 live_project_schemas: HashMap::new(),
                 active_declarations: BTreeMap::new(),
                 activity: None,
-                refused_generations: BTreeMap::new(),
+                refused_programs: BTreeMap::new(),
                 admission_holds: Vec::new(),
                 admission_releases: Vec::new(),
                 authority_exit: None,
@@ -1268,6 +1276,7 @@ impl RuntimeOwner {
             settings_changed: tokio::sync::watch::channel(0).0,
             route_policy_authority: std::sync::OnceLock::new(),
             mark_publisher: std::sync::OnceLock::new(),
+            refused_program_watch: Default::default(),
             origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
             canceled_approvals: Mutex::new(Vec::new()),
@@ -2007,7 +2016,11 @@ impl RuntimeOwner {
                     .inputs
                     .iter()
                     .filter(|(key, value)| {
-                        key.is_program() && target.inputs.get(*key) != Some(*value)
+                        key.is_program()
+                            && !target
+                                .inputs
+                                .get(*key)
+                                .is_some_and(|then| then.same_program(value))
                     })
                     .filter_map(|(key, _)| key.module().map(str::to_owned)),
             );
@@ -3216,13 +3229,12 @@ impl RuntimeOwner {
             if body.stamped {
                 current_snapshot = super::GateSnapshot::from_store(&body.approved).ok();
             }
-            for entry in body.generations.values().rev().take_while(|entry| {
-                matches!(
-                    entry.kind,
-                    crate::config_store::CommitKind::Development
-                        | crate::config_store::CommitKind::DeclarationApproval
-                )
-            }) {
+            for entry in body
+                .generations
+                .values()
+                .rev()
+                .take_while(|entry| entry.keeps_placements())
+            {
                 if entry.kind != crate::config_store::CommitKind::Development {
                     continue;
                 }
@@ -3251,7 +3263,7 @@ impl RuntimeOwner {
             status
                 .approval_channels
                 .sort_by_key(|record| record.generation);
-            status.pending_proposals = u64::from(body.proposal.is_some());
+            status.pending_proposals = u64::from(body.settings_wait_for_approval());
             for (tuple, versions) in &body.versions {
                 if let Some(generation) = versions.pending {
                     let entry = body.generations.get(&generation);
@@ -3283,7 +3295,10 @@ impl RuntimeOwner {
             }
             captured.report_errors(&mut status);
         }
-        status.gated_modules = admission::AdmissionCache::from_state(&state).held_modules();
+        let admission = admission::AdmissionCache::from_state(&state);
+        status.waiting_programs = admission.waiting_programs();
+        status.pending_proposals += status.waiting_programs.len() as u64;
+        status.gated_modules = admission.held_modules();
         if state.store.loaded_admission_state().0 == StoreState::Stamped {
             let declarations: Vec<_> = state
                 .declarations

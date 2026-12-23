@@ -3,6 +3,27 @@
 use super::*;
 use crate::config_gate::{program, CapturedInput, GateSnapshot, InputKey};
 use crate::supervise::ModuleSpec;
+use subc_control::{stopped_codes as codes, StoppedReason};
+
+/// A program this daemon refused, and what a person reads about it. The next
+/// start reads the file again; until then the module stays stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RefusedProgram {
+    /// The approved program the refused file was compared with.
+    pub(super) base: Digest,
+    pub(super) reason: StoppedReason,
+}
+
+/// Why [`RuntimeOwner::capture_spawn_program`] reads a module's program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    /// A start: a refusal is recorded, and an earlier one ends.
+    Spawn,
+    /// Reading a manifest from the program. Nothing is recorded.
+    Probe,
+    /// Asking whether a start would be refused. Nothing is recorded.
+    Check,
+}
 
 // Copy of the supervisor's configured-ID set, not a read of live config files.
 // A stamped supervisor derives that set from approved configuration. Readers
@@ -19,16 +40,25 @@ pub(crate) struct AdmissionCache {
     unstamp_exit_pending: bool,
     modules: BTreeMap<String, ModuleAdmission>,
     fenced: BTreeSet<String>,
+    /// Modules whose program had changed when the daemon last captured every
+    /// input.
+    proposed_programs: BTreeSet<String>,
+    /// What the store knows about releases of the approved programs.
+    releases: crate::config_store::ReleaseRecords,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ModuleAdmission {
+pub(crate) struct ModuleAdmission {
     evidence: Option<crate::program_origin::ProgramOriginEvidence>,
     approved_declarations: BTreeMap<String, String>,
     program_base: Digest,
     has_active: bool,
     generation: u64,
     held: bool,
+    /// Set while `held` only because this program was refused.
+    refused: Option<StoppedReason>,
+    /// The approved store still has a refusal of this module's program.
+    recorded_refusal: bool,
     snapshot: GateSnapshot,
     command: Option<ModuleSpec>,
 }
@@ -162,6 +192,8 @@ impl AdmissionCache {
             unstamp_exit_pending: false,
             modules: BTreeMap::new(),
             fenced: BTreeSet::new(),
+            proposed_programs: body.proposed_programs(),
+            releases: body.releases.clone(),
         };
         if cache.state != StoreState::Stamped {
             return cache;
@@ -196,12 +228,19 @@ impl AdmissionCache {
                     versions.pending.or(versions.active)
                 }
             });
-            let entry = body
-                .generations
-                .get(&generation.unwrap_or_else(|| placement::last_approved_generation(body)));
+            let selected = generation.unwrap_or_else(|| placement::last_approved_generation(body));
+            let entry = body.generations.get(&selected);
             let mut snapshot = entry
                 .and_then(|entry| GateSnapshot::from_store(&entry.configuration).ok())
                 .unwrap_or_else(|| approved.clone());
+            // A release changes only the program. The module's settings stay
+            // those of the generation selected above.
+            if let Some(programs) = body
+                .admitted_after(&module, selected)
+                .and_then(|programs| GateSnapshot::from_store(programs).ok())
+            {
+                snapshot = snapshot.with_programs(&module, &programs.inputs);
+            }
             if cfg!(feature = "dev-placement") {
                 placement::overlay_programs(body, &module, &mut snapshot);
             }
@@ -222,10 +261,12 @@ impl AdmissionCache {
                 })
                 .map(|configured| configured.module_spec());
             let program_base = program::approved_base(&snapshot, &module);
-            let refused = body
+            // A recorded refusal alone doesn't hold the module: this daemon
+            // reads the file again at its first start.
+            let recorded_refusal = body
                 .program_refusals
                 .iter()
-                .any(|refusal| refusal.module == module && refusal.approved_base == program_base);
+                .any(|refusal| refusal.module == module);
             let config_gated = snapshot
                 .inputs
                 .contains_key(&InputKey::Declaration(module.clone()));
@@ -244,8 +285,9 @@ impl AdmissionCache {
                     has_active: !config_gated
                         || versions.is_some_and(|versions| versions.active.is_some()),
                     generation: generation.unwrap_or(0),
-                    held: refused
-                        || channel_unsupported
+                    refused: None,
+                    recorded_refusal,
+                    held: channel_unsupported
                         || (deferred && generation.is_none())
                         || (config_gated
                             && versions.is_some_and(|versions| {
@@ -265,20 +307,103 @@ impl AdmissionCache {
         if state.recovery_exit_hold {
             cache.state = StoreState::StoreUnverified;
         }
-        for (module, program_base) in &state.refused_generations {
+        for (module, refused) in &state.refused_programs {
             if let Some(authority) = cache
                 .modules
                 .get_mut(module)
-                .filter(|authority| authority.program_base == *program_base)
+                .filter(|authority| authority.program_base == refused.base)
             {
-                authority.held = true;
+                if !authority.held {
+                    authority.held = true;
+                    authority.refused = Some(refused.reason.clone());
+                }
             }
         }
         cache.fenced.extend(state.delivery.fenced_modules());
         cache
     }
 
+    /// Why the approved store doesn't let `module` start, for a person.
+    pub(crate) fn stopped_reason(&self, module: &str) -> Option<StoppedReason> {
+        if self.is_recovering() {
+            return Some(StoppedReason::new(
+                codes::STORE_UNREADABLE,
+                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings approval off with ck config unstamp.",
+            ));
+        }
+        if self.state != StoreState::Stamped {
+            return None;
+        }
+        let Some(authority) = self.modules.get(module) else {
+            return Some(settings_not_approved());
+        };
+        if super::super::registration::require_channel_declaration(&authority.snapshot, module)
+            .is_err()
+        {
+            return Some(StoppedReason::new(
+                codes::REGISTRATION_CHANNEL_UNSUPPORTED,
+                "Settings approval is on, and this module's entry in the settings doesn't say that the module supports it.",
+            ));
+        }
+        authority
+            .refused
+            .clone()
+            .or_else(|| authority.held.then(settings_not_approved))
+    }
+
+    pub(super) fn gated_modules(&self) -> impl Iterator<Item = &String> {
+        self.modules.keys()
+    }
+
+    /// The program files a start of `module` is compared with.
+    pub(super) fn approved_programs(&self, module: &str) -> BTreeMap<InputKey, CapturedInput> {
+        self.modules
+            .get(module)
+            .map(|authority| authority.snapshot.programs(module))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn releases(&self) -> &crate::config_store::ReleaseRecords {
+        &self.releases
+    }
+
+    /// Whether `base` is still the program that a start of `module` is
+    /// compared with.
+    pub(super) fn is_base(&self, module: &str, base: &Digest) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|authority| &authority.program_base == base)
+    }
+
+    /// What admits a start of `module` now.
+    pub(super) fn admission(&self, module: &str) -> Result<ModuleAdmission> {
+        self.start_decision(module)?
+            .cloned()
+            .ok_or_else(|| GateError::new("config_gated", "module is not approved"))
+    }
+
+    pub(super) fn has_proposed_program(&self, module: &str) -> bool {
+        self.proposed_programs.contains(module)
+    }
+
+    /// The refused programs, by module.
+    pub(super) fn refused_programs(&self) -> impl Iterator<Item = (&String, &StoppedReason)> {
+        self.modules
+            .iter()
+            .filter_map(|(module, authority)| Some((module, authority.refused.as_ref()?)))
+    }
+
     fn decision(&self, module: &str) -> Result<Option<&ModuleAdmission>> {
+        let authority = self.start_decision(module)?;
+        if let Some(refused) = authority.and_then(|authority| authority.refused.as_ref()) {
+            return Err(GateError::new("config_gated", &refused.message));
+        }
+        Ok(authority)
+    }
+
+    /// [`Self::decision`] for a start. A refused program doesn't stop it here,
+    /// because the start reads the file again.
+    fn start_decision(&self, module: &str) -> Result<Option<&ModuleAdmission>> {
         if matches!(
             self.state,
             StoreState::StoreMissing | StoreState::StoreUnverified
@@ -296,7 +421,7 @@ impl AdmissionCache {
             .get(module)
             .ok_or_else(|| GateError::new("config_gated", "module is not approved"))?;
         super::super::registration::require_channel_declaration(&authority.snapshot, module)?;
-        if authority.held {
+        if authority.held && authority.refused.is_none() {
             return Err(GateError::new(
                 "config_gated",
                 "module has no active or pending approved generation",
@@ -310,6 +435,37 @@ impl AdmissionCache {
         }
         Ok(Some(authority))
     }
+}
+
+fn settings_not_approved() -> StoppedReason {
+    StoppedReason::new(
+        codes::SETTINGS_NOT_APPROVED,
+        "Settings approval is on, and nobody has approved this module's settings yet. Approve them in Alfonso on the module's Settings page.",
+    )
+}
+
+/// The file passed the check, but another one was there at the start.
+fn program_changed(module: &str) -> StoppedReason {
+    StoppedReason::new(
+        codes::PROGRAM_CHANGED,
+        format!(
+            "The program file changed while the module was starting. To check it again, run ck module start {module}."
+        ),
+    )
+}
+
+fn unusable_program(detail: &str) -> StoppedReason {
+    let why = match detail {
+        program::NOT_SIGNED => "macOS can't tell who made this program, because it isn't signed",
+        program::IS_SCRIPT => {
+            "this program is a script, and CortexKit can't make sure that it stays the approved one"
+        }
+        _ => "this program file can't be checked",
+    };
+    StoppedReason::new(
+        codes::PROGRAM_NOT_USABLE,
+        format!("Settings approval is on, and {why}."),
+    )
 }
 
 pub(crate) struct SpawnAdmission {
@@ -376,6 +532,8 @@ mod script_origin_tests {
                 has_active: true,
                 generation: 1,
                 held: false,
+                refused: None,
+                recorded_refusal: false,
                 snapshot: Default::default(),
                 command: Some(spec),
             }),
@@ -452,6 +610,13 @@ impl SpawnAdmission {
             .as_ref()
             .map(|authority| &authority.program_base)
     }
+}
+
+fn approved_command(authority: &ModuleAdmission) -> Result<&ModuleSpec> {
+    authority
+        .command
+        .as_ref()
+        .ok_or_else(|| GateError::new("config_gated", "approved launch command is unavailable"))
 }
 
 impl RuntimeOwner {
@@ -535,7 +700,7 @@ impl RuntimeOwner {
             Self::check_authority(&mut state, false)?;
         }
         match module {
-            Some(module) => self.check_module_hold(module),
+            Some(module) => self.check_start(module),
             None => {
                 if self
                     .published
@@ -583,23 +748,97 @@ impl RuntimeOwner {
             })
             .unwrap_or(true)
     }
+    /// The approval of `module` while its program is refused.
+    fn refused_authority(&self, module: &str) -> Result<Option<ModuleAdmission>> {
+        let state = self.lock()?;
+        let cache = AdmissionCache::from_state(&state);
+        Ok(cache
+            .start_decision(module)
+            .ok()
+            .flatten()
+            .filter(|authority| authority.refused.is_some())
+            .cloned())
+    }
+
+    /// Whether a start of `module` would be held now. The file of a refused
+    /// program is read again, because a refusal ends when its reason is gone.
+    /// Ask this before stopping anything: a module that still runs then keeps
+    /// running when its file is still refused.
+    pub(crate) fn check_start(&self, module: &str) -> Result<()> {
+        let Some(authority) = self.refused_authority(module)? else {
+            return self.check_module_hold(module);
+        };
+        let spec = approved_command(&authority)?.clone();
+        self.capture_spawn_program(&spec, Some(authority), Capture::Check, false)
+            .map(|_| ())
+            .map_err(|error| {
+                if error.code == "program_refused" {
+                    GateError::new("config_gated", error.detail)
+                } else {
+                    error
+                }
+            })
+    }
+
+    /// End the refusal of `module`'s program if its file is fine again. The
+    /// supervisor asks when a running child exits: an old refusal, for example
+    /// of a file that has been replaced since, must not keep the module down.
+    pub(crate) fn end_refusal_if_resolved(&self, module: &str) -> Result<()> {
+        if let Some(authority) = self.refused_authority(module)? {
+            let spec = approved_command(&authority)?.clone();
+            self.capture_spawn_program(&spec, Some(authority), Capture::Spawn, false)?;
+        }
+        Ok(())
+    }
+
     fn refuse_program(
         &self,
         module: &str,
         base: &Digest,
         inputs: &BTreeMap<InputKey, CapturedInput>,
+        reason: StoppedReason,
     ) -> Result<bool> {
         let identity = subc_config::raw_digest(
             &serde_json::to_vec(&inputs.iter().collect::<Vec<_>>()).map_err(GateError::invalid)?,
         );
-        self.record_program_refusal(module, base, identity)
+        self.record_refusal(module, base, identity, reason)
     }
 
+    /// Record a program that passed the check before the start and failed one
+    /// after it.
     pub(crate) fn record_program_refusal(
         &self,
         module: &str,
         checked_base: &Digest,
         identity: Digest,
+    ) -> Result<bool> {
+        self.record_refusal(module, checked_base, identity, program_changed(module))
+    }
+
+    /// Record a start that ended with the refusal `detail` after the program
+    /// had passed the check. Apart from a missing signature, which only the
+    /// start looks for, the file changed in between.
+    pub(crate) fn record_start_refusal(
+        &self,
+        module: &str,
+        checked_base: &Digest,
+        detail: &str,
+    ) -> Result<bool> {
+        let reason = if detail == program::NOT_SIGNED {
+            unusable_program(detail)
+        } else {
+            program_changed(module)
+        };
+        let identity = subc_config::raw_digest(detail.as_bytes());
+        self.record_refusal(module, checked_base, identity, reason)
+    }
+
+    fn record_refusal(
+        &self,
+        module: &str,
+        checked_base: &Digest,
+        identity: Digest,
+        reason: StoppedReason,
     ) -> Result<bool> {
         let mut state = self.lock()?;
         let base = AdmissionCache::from_state(&state)
@@ -607,9 +846,13 @@ impl RuntimeOwner {
             .get(module)
             .map(|authority| authority.program_base.clone());
         if let Some(base) = base.filter(|current| current == checked_base) {
-            state
-                .refused_generations
-                .insert(module.to_owned(), base.clone());
+            state.refused_programs.insert(
+                module.to_owned(),
+                RefusedProgram {
+                    base: base.clone(),
+                    reason,
+                },
+            );
             let held_modules = AdmissionCache::from_state(&state)
                 .held_modules()
                 .into_iter()
@@ -621,6 +864,13 @@ impl RuntimeOwner {
         }
         Ok(false)
     }
+    /// The module's program is the approved one: earlier refusals are over.
+    fn forget_refusals(&self, module: &str) -> Result<()> {
+        let mut state = self.lock()?;
+        state.refused_programs.remove(module);
+        Ok(state.store.clear_program_refusals(module)?)
+    }
+
     /// Run before taking a module gate; hashing and integrity checks may block.
     pub(crate) fn prepare_spawn(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
         let (authority, unstamped_at_prepare) = {
@@ -649,11 +899,11 @@ impl RuntimeOwner {
             }
             let cache = AdmissionCache::from_state(&state);
             (
-                cache.decision(&spec.module_id)?.cloned(),
+                cache.start_decision(&spec.module_id)?.cloned(),
                 cache.state == StoreState::Unstamped,
             )
         };
-        self.capture_spawn_program(spec, authority, true, unstamped_at_prepare)
+        self.capture_spawn_program(spec, authority, Capture::Spawn, unstamped_at_prepare)
     }
 
     pub(crate) fn prepare_manifest_probe(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
@@ -669,16 +919,17 @@ impl RuntimeOwner {
                 .decision(&spec.module_id)?
                 .cloned()
         };
-        self.capture_spawn_program(spec, authority, false, false)
+        self.capture_spawn_program(spec, authority, Capture::Probe, false)
     }
 
     fn capture_spawn_program(
         &self,
         spec: &ModuleSpec,
         authority: Option<ModuleAdmission>,
-        record_refusals: bool,
+        capture: Capture,
         unstamped_at_prepare: bool,
     ) -> Result<SpawnAdmission> {
+        let mut admitted = None;
         let launch = if let Some(authority) = &authority {
             let entry = authority
                 .snapshot
@@ -692,21 +943,19 @@ impl RuntimeOwner {
                     GateError::new("config_gated", "approved module entry is missing")
                 })?;
             let covered = program::program_files(entry)?;
-            let command = authority.command.as_ref().ok_or_else(|| {
-                GateError::new("config_gated", "approved launch command is unavailable")
-            })?;
-            let approved: BTreeMap<_, _> = authority.snapshot.inputs.iter()
-                .filter(|(key, _)| matches!(key, InputKey::Program { module, .. } if module == &spec.module_id))
-                .map(|(key, input)| (key.clone(), input.clone())).collect();
+            let command = approved_command(authority)?;
+            let approved = authority.snapshot.programs(&spec.module_id);
             let launch = match program::capture(command, &covered) {
                 Ok(launch) => launch,
                 Err(error) => {
                     if program::definite_program_change(&approved) {
-                        if record_refusals
-                            && !self.record_program_refusal(
+                        let reason = unusable_program(&error.detail);
+                        if capture == Capture::Spawn
+                            && !self.record_refusal(
                                 &spec.module_id,
                                 &authority.program_base,
                                 subc_config::raw_digest(error.detail.as_bytes()),
+                                reason.clone(),
                             )?
                         {
                             return Err(GateError::new(
@@ -714,38 +963,54 @@ impl RuntimeOwner {
                                 "program approval changed during capture",
                             ));
                         }
-                        return Err(GateError::new("program_refused", error.detail));
+                        tracing::warn!(module_id = %spec.module_id, detail = %error.detail, "program refused");
+                        return Err(GateError::new("program_refused", reason.message));
                     }
                     return Err(GateError::new("config_delivery_deferred", error.detail));
                 }
             };
-            if launch.inputs != approved {
-                if record_refusals
-                    && !self.refuse_program(
-                        &spec.module_id,
-                        &authority.program_base,
-                        &launch.inputs,
-                    )?
-                {
-                    return Err(GateError::new(
-                        "config_delivery_deferred",
-                        "program approval changed during capture",
-                    ));
+            if !release_rule::unchanged(&approved, &launch.inputs) {
+                let module = &spec.module_id;
+                let base = &authority.program_base;
+                let refused = match capture {
+                    Capture::Probe => Some(release_rule::needs_approval()),
+                    Capture::Check => self.check_release(module, &approved, &launch.inputs)?,
+                    // The files checked here are open in `launch`, which is
+                    // compared once more with what starts.
+                    Capture::Spawn => {
+                        match self.admit_release(module, base, &approved, &launch.inputs)? {
+                            Ok(admission) => {
+                                admitted = Some(admission);
+                                None
+                            }
+                            Err(refused) => Some(refused),
+                        }
+                    }
+                };
+                if let Some(reason) = refused {
+                    let message = reason.message.clone();
+                    if capture == Capture::Spawn
+                        && !self.refuse_program(module, base, &launch.inputs, reason)?
+                    {
+                        return Err(GateError::new(
+                            "config_delivery_deferred",
+                            "program approval changed during capture",
+                        ));
+                    }
+                    return Err(GateError::new("program_refused", message));
                 }
-                return Err(GateError::new(
-                    "program_refused",
-                    format!(
-                        "{}: covered program identity is not approved",
-                        spec.module_id
-                    ),
-                ));
+            }
+            if capture == Capture::Spawn
+                && (authority.refused.is_some() || authority.recorded_refusal)
+            {
+                self.forget_refusals(&spec.module_id)?;
             }
             Some(launch)
         } else {
             None
         };
         Ok(SpawnAdmission {
-            authority,
+            authority: admitted.or(authority),
             launch,
             unstamped_at_prepare,
         })

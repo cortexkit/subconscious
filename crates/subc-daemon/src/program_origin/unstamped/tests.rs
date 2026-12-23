@@ -48,7 +48,7 @@ fn release_test_sandbox_with_env(test: &str, env: &[(&str, &str)]) -> Option<Pat
     }
     let test = test.strip_prefix("subc_daemon::").unwrap();
     let output = child
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", test, "--include-ignored", "--nocapture"])
         .env(TEST_CHILD, &*root)
         .env("CK_TEST_RELEASE_INDEX_PUBKEY", key)
         .env("XDG_DATA_HOME", root.join("data"))
@@ -64,6 +64,7 @@ fn release_test_sandbox_with_env(test: &str, env: &[(&str, &str)]) -> Option<Pat
         "child did not pass {test}: {stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    print!("{stdout}");
     None
 }
 
@@ -75,7 +76,7 @@ pub(crate) fn watch_evidence_reads(hook: impl Fn(&Path) + Send + Sync + 'static)
         .is_none());
 }
 
-fn signing_key() -> SigningKey {
+pub(crate) fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[17; 32])
 }
 

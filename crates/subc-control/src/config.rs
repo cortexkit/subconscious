@@ -501,7 +501,12 @@ pub struct ConfigStatus {
     pub integrity: String,
     pub revision: u64,
     pub base_revision: u64,
+    /// How many changes wait for an approval: one for changed settings files,
+    /// and one for each module in `waiting_programs`.
     pub pending_proposals: u64,
+    /// Modules whose program file the daemon won't start as it is now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_programs: Vec<ConfigWaitingProgram>,
     /// Present only while the daemon is asking for approval of changed settings files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_settings_card: Option<Digest>,
@@ -529,6 +534,25 @@ pub struct ConfigStatus {
     pub file_errors_incomplete: Option<ConfigFileErrorsIncomplete>,
     #[serde(default, skip_serializing_if = "ConfigRootIo::absent_or_idle")]
     pub root_io: Option<ConfigRootIo>,
+}
+
+/// A module whose program file isn't the approved one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigWaitingProgram {
+    pub module_id: String,
+    /// The same code and sentence as `stopped` in `supervisor.list`.
+    #[serde(flatten)]
+    pub reason: crate::StoppedReason,
+}
+
+impl ConfigWaitingProgram {
+    pub fn new(module_id: impl Into<String>, reason: crate::StoppedReason) -> Self {
+        Self {
+            module_id: module_id.into(),
+            reason,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

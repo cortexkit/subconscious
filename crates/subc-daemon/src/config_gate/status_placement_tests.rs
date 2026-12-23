@@ -439,6 +439,12 @@ fn config_placement_verifies_module_path_digest_and_is_superseded_by_approval() 
     // The next approval is the program authority; an older placement must not
     // override it after a subsequent replacement.
     rig.stamp(&owner);
+    let changed = [
+        std::fs::read(rig.path.join("program")).unwrap(),
+        b"unapproved build".to_vec(),
+    ]
+    .concat();
+    std::fs::write(rig.path.join("program"), changed).unwrap();
     replace_program(&rig);
     assert_eq!(
         owner.prepare_spawn(&module_spec(&rig)).err().unwrap().code,
@@ -487,6 +493,12 @@ fn config_placement_release_refuses_op_and_persisted_development_identity() {
     let rig = program_rig();
     let owner = rig.owner("release-placement");
     rig.stamp(&owner);
+    let changed = [
+        std::fs::read(rig.path.join("program")).unwrap(),
+        b"placed build".to_vec(),
+    ]
+    .concat();
+    std::fs::write(rig.path.join("program"), changed).unwrap();
     let digest = replace_program(&rig);
     assert_eq!(
         owner
@@ -528,33 +540,20 @@ fn config_placement_release_refuses_op_and_persisted_development_identity() {
     }
     drop(owner);
     let restarted = rig.owner("release-restart");
-    assert_eq!(
-        restarted
-            .prepare_spawn(&module_spec(&rig))
-            .err()
-            .unwrap()
-            .code,
-        "program_refused"
-    );
-    assert_eq!(
-        restarted
-            .prepare_spawn(&module_spec(&rig))
-            .err()
-            .unwrap()
-            .code,
-        "config_gated"
-    );
-    assert_eq!(
-        restarted
-            .take_activities()
-            .iter()
-            .filter(|a| a.event == "config.refused")
-            .count(),
-        1
-    );
-    assert_eq!(restarted.status().unwrap().pending_proposals, 1);
-    rig.stamp(&restarted);
-    assert!(restarted.prepare_spawn(&module_spec(&rig)).is_ok());
+    for _ in 0..2 {
+        assert_eq!(
+            restarted
+                .prepare_spawn(&module_spec(&rig))
+                .err()
+                .unwrap()
+                .code,
+            "program_refused"
+        );
+        assert_eq!(
+            restarted.check_module_hold("a").unwrap_err().code,
+            "config_gated"
+        );
+    }
 }
 
 #[test]

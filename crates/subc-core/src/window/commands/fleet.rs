@@ -1,5 +1,5 @@
 use super::{
-    check_stamped, host::Host, id, interrupted, journal, read_metadata, refuse_unfinished,
+    check_service, host::Host, id, interrupted, journal, read_metadata, refuse_unfinished,
     Liveness, Locked, RecordRequest, State, SystemHost, UpdateMetadata, WindowError, Windows,
 };
 
@@ -10,7 +10,7 @@ impl Windows {
         let _lock = self.update_lock()?;
         self.installer_absent()?;
         self.refuse_begin(&host)?;
-        check_stamped(&mut host, true)?;
+        check_service(&mut host, true)?;
         let mut metadata = UpdateMetadata::new(title.to_owned(), Some(host.owner(owner_pid)?));
         metadata.fleet = true;
         self.publish_begin(
@@ -68,7 +68,7 @@ impl Windows {
         }
         require_recording(locked.snapshot(), &meta, &host)?;
         super::require_idle(locked.snapshot(), &host)?;
-        check_stamped(&mut host, false)?;
+        check_service(&mut host, false)?;
         meta.modules = super::super::sweep::journal_modules(locked.snapshot());
         meta.finished_ms = Some(super::super::sweep::sweep_time());
         meta.write(locked.directory()).map_err(WindowError::failed)

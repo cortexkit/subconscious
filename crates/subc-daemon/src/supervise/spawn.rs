@@ -1880,10 +1880,10 @@ pub(super) async fn spawn_child_in_slot_async(
     {
         if let Some(base) = checked_base.filter(|_| code == "program_refused") {
             let module = spec.module_id.clone();
-            let identity = subc_config::raw_digest(detail.as_bytes());
+            let detail = detail.clone();
             let recorded = delivery
                 .0
-                .on_blocking(move |owner| owner.record_program_refusal(&module, &base, identity))
+                .on_blocking(move |owner| owner.record_start_refusal(&module, &base, &detail))
                 .await;
             match recorded {
                 Ok(true) => {}

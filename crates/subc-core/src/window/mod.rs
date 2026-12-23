@@ -85,8 +85,8 @@ impl Windows {
         self.check_stack(except)
     }
 
-    /// Recheck protection when the daemon answers. An offline command can rely
-    /// on the verified unprotected observation persisted in the begin record.
+    /// Check the service's settings again when it answers. Without an answer
+    /// the check made when the update was saved counts.
     pub fn recheck_protection(&self) -> Result<(), WindowError> {
         self.check_protection(false)
     }

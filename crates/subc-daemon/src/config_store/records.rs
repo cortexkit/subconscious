@@ -100,6 +100,23 @@ pub struct HistoryEntry {
 }
 
 impl HistoryEntry {
+    /// The daemon recorded a CortexKit release itself. Nobody approved
+    /// anything, and no setting changed.
+    pub(crate) fn is_release(&self) -> bool {
+        self.generation.approval_channel == subc_config::ApprovalChannel::Release
+    }
+
+    /// Whether earlier development placements stay in force after this
+    /// generation. Only an approval by a person ends them; a release replaces
+    /// the placement of its own module alone.
+    pub(crate) fn keeps_placements(&self) -> bool {
+        self.is_release()
+            || matches!(
+                self.kind,
+                CommitKind::Development | CommitKind::DeclarationApproval
+            )
+    }
+
     pub(crate) fn project_basis(&self, tuple: &Tuple) -> Option<u64> {
         let project = tuple.project.as_ref()?;
         let generation = self
@@ -318,6 +335,8 @@ pub struct StoreBody {
     /// this member; a fleet generation raises the store's version floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_settings: Option<FleetSettings>,
+    #[serde(default, skip_serializing_if = "super::ReleaseRecords::is_empty")]
+    pub releases: super::ReleaseRecords,
 }
 
 /// Some field of this generation only takes effect when the daemon restarts:
@@ -381,6 +400,29 @@ fn bootable(entry: &HistoryEntry) -> bool {
 }
 
 impl StoreBody {
+    /// Whether changed settings wait for an approval. Changed program files
+    /// don't count here: `ConfigStatus::waiting_programs` names them.
+    pub(crate) fn settings_wait_for_approval(&self) -> bool {
+        self.proposal.as_ref().is_some_and(|proposal| {
+            proposal.diff.keys().any(|key| {
+                !serde_json::from_str::<crate::config_gate::InputKey>(key)
+                    .is_ok_and(|key| matches!(key, crate::config_gate::InputKey::Program { .. }))
+            })
+        })
+    }
+
+    /// The modules whose program files differ in the recorded proposal.
+    pub(crate) fn proposed_programs(&self) -> BTreeSet<String> {
+        self.proposal
+            .iter()
+            .flat_map(|proposal| proposal.diff.keys())
+            .filter_map(|key| match serde_json::from_str(key).ok()? {
+                crate::config_gate::InputKey::Program { module, .. } => Some(module),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn user_versions(&self, module: &str) -> Option<&Versions> {
         self.versions.iter().find_map(|(key, versions)| {
             (key.module == module && key.project.is_none()).then_some(versions)
@@ -496,17 +538,14 @@ impl StoreBody {
         // each module's newest placement until a person-approved generation
         // supersedes the development overlay.
         let mut placed_modules = BTreeSet::new();
-        for (&id, entry) in self.generations.iter().rev().take_while(|(_, entry)| {
-            matches!(
-                entry.kind,
-                CommitKind::Development | CommitKind::DeclarationApproval
-            )
-        }) {
-            if entry.kind != CommitKind::Development {
-                continue;
-            }
+        for (&id, entry) in self
+            .generations
+            .iter()
+            .rev()
+            .take_while(|(_, entry)| entry.keeps_placements())
+        {
             for module in entry.generation.changeset.launch_manifests.keys() {
-                if placed_modules.insert(module) {
+                if placed_modules.insert(module) && entry.kind == CommitKind::Development {
                     keep.insert(id);
                 }
             }
@@ -652,7 +691,13 @@ impl StoreBody {
         let keys: BTreeSet<_> = self.approved.keys().chain(snapshot.keys()).collect();
         let diff: BTreeMap<_, _> = keys
             .into_iter()
-            .filter(|key| self.approved.get(*key) != snapshot.get(*key))
+            .filter(|key| {
+                !crate::config_gate::same_stored_input(
+                    key,
+                    self.approved.get(*key),
+                    snapshot.get(*key),
+                )
+            })
             .map(|key| (key.clone(), snapshot.get(key).cloned()))
             .collect();
         let changed = old_diff != diff;

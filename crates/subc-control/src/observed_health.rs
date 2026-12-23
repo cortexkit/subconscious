@@ -1,4 +1,4 @@
-use super::{Deserialize, Serialize, SupervisorHealthEntry, SupervisorHealthStatus};
+use super::{Deserialize, Serialize, StoppedReason, SupervisorHealthEntry, SupervisorHealthStatus};
 
 open_string_enum! {
     /// What the daemon has observed, independently of the module's health probe.
@@ -95,6 +95,9 @@ pub struct SupervisorHealthReport {
     /// milliseconds at which the update window ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_hold_until_ms: Option<u64>,
+    /// Why the module isn't running. Absent while it runs or is about to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<StoppedReason>,
 }
 
 impl SupervisorHealthReport {
@@ -103,7 +106,20 @@ impl SupervisorHealthReport {
             entry,
             observed,
             update_hold_until_ms: None,
+            stopped: None,
         }
+    }
+
+    /// Set or clear why the module isn't running.
+    #[must_use]
+    pub fn with_stopped(mut self, stopped: Option<StoppedReason>) -> Self {
+        self.stopped = stopped;
+        self
+    }
+
+    /// Why the module isn't running, or `None` while it runs or is about to.
+    pub fn stopped(&self) -> Option<&StoppedReason> {
+        self.stopped.as_ref()
     }
 
     /// Set or clear the end of the module's update window.
@@ -131,8 +147,12 @@ impl SupervisorHealthReport {
         self.observed.as_ref()
     }
 
-    /// The module's own summary or a fixed line for its original status.
+    /// Why the module isn't running, or else its own summary or a fixed line
+    /// for its original status.
     pub fn readable_line(&self) -> &str {
+        if let Some(stopped) = &self.stopped {
+            return &stopped.message;
+        }
         self.entry.summary.as_deref().unwrap_or_else(|| {
             self.observed
                 .as_ref()
@@ -270,6 +290,45 @@ mod tests {
             new_reply.modules()[0].entry().readable_line(),
             "Not working"
         );
+    }
+
+    #[test]
+    fn a_stopped_module_says_why_in_new_readers_and_stays_readable_in_old_ones() {
+        let entry: SupervisorHealthEntry = serde_json::from_value(json!({
+            "module_id":"example", "status":"unknown", "consecutive_failures":0
+        }))
+        .unwrap();
+        let running = SupervisorHealthReport::new(entry.clone(), None);
+        assert!(serde_json::to_value(&running)
+            .unwrap()
+            .get("stopped")
+            .is_none());
+        let stopped = running.with_stopped(Some(StoppedReason::new(
+            crate::stopped_codes::SWITCHED_OFF,
+            "It's switched off.",
+        )));
+        assert_eq!(stopped.readable_line(), "It's switched off.");
+        let encoded =
+            serde_json::to_value(SupervisorHealthReports::new(7, vec![stopped.clone()])).unwrap();
+        assert_eq!(
+            encoded["modules"][0]["stopped"],
+            json!({"code":"switched_off", "message":"It's switched off."})
+        );
+        let read: SupervisorHealthReports = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(read.modules(), [stopped]);
+        assert_eq!(
+            serde_json::from_value::<ClientControlResponse>(encoded).unwrap(),
+            ClientControlResponse::SupervisorHealth {
+                generation: 7,
+                modules: vec![entry]
+            }
+        );
+        let list = json!({"module_id":"example","state":"failed","enabled":true,"live":false,
+            "health":"unknown","stopped":{"code":"a_later_code","message":"Later."}});
+        let read: SupervisorEntry = serde_json::from_value(list).unwrap();
+        let reason = read.stopped.unwrap();
+        assert_eq!(reason.message, "Later.");
+        assert!(reason.is_refusal(), "an unknown code is not a plain stop");
     }
 
     #[test]

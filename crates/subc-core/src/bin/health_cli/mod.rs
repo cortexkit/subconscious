@@ -5,8 +5,8 @@ use subc_control::{ObservedHealthState, SupervisorHealthReport};
 
 use super::{
     display_field, format_duration, health_operator_detail, health_record_age_secs,
-    human_health_status, humanize_identifier, inline_views, next_step, print_help_footer,
-    terminal_safe_string,
+    human_health_status, humanize_identifier, inline_views, module_status, next_step,
+    print_help_footer, terminal_safe_string,
 };
 
 pub(super) fn observed_detail(entry: &Value) -> Option<String> {
@@ -35,11 +35,22 @@ pub(super) fn cached_observed_detail(entry: &Value) -> Option<String> {
 }
 
 pub(super) fn list_health(module: &Value) -> String {
+    if let Some(why) = module_status::stopped_text(module) {
+        return why;
+    }
     let label = terminal_safe_string(&human_health_status(&display_field(module, "health")));
     match observed_detail(module) {
         Some(detail) => format!("{label}: {detail}"),
         None => label,
     }
+}
+
+/// The one-word status of a health row. A stopped module has none of its own.
+pub(super) fn status_word(module: &Value) -> String {
+    if module_status::stopped_reason(module).is_some() {
+        return "stopped".into();
+    }
+    human_health_status(&display_field(module, "status"))
 }
 
 pub(super) fn print_health_table(modules: &[Value], verbose: bool, subc: Option<&Path>) {
@@ -61,17 +72,13 @@ pub(super) fn print_health_table(modules: &[Value], verbose: bool, subc: Option<
         .unwrap_or(0);
     let status_width = modules
         .iter()
-        .map(|module| {
-            human_health_status(&display_field(module, "status"))
-                .chars()
-                .count()
-        })
+        .map(|module| status_word(module).chars().count())
         .max()
         .unwrap_or(0);
 
     for module in modules {
         let id = display_field(module, "module_id");
-        let status = human_health_status(&display_field(module, "status"));
+        let status = status_word(module);
         let mut details = vec![inline_views::health_readable_line(module)];
         // The module's operator text and the supervisor's counters are shown
         // only on request.

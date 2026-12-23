@@ -23,6 +23,8 @@ use stack::host::{self, ProcessReading};
 const QUERY: Duration = Duration::from_secs(2);
 
 pub(super) trait Host {
+    /// Whether settings approval is on. `None` when no service answers; an
+    /// error when the service can't read its approved settings.
     fn stamped(&mut self) -> Result<Option<bool>, String>;
     fn owner(&self, pid: u32) -> Result<Owner, String>;
     fn liveness(&self, owner: &Owner) -> Liveness;
@@ -95,7 +97,7 @@ impl Host for SystemHost<'_> {
                 Ok(client) => client,
                 Err(error) => {
                     // A live daemon without an owner connection is not offline.
-                    // TCP can prove reachability, but cannot query protection.
+                    // TCP can prove reachability, but cannot query the settings.
                     if matches!(
                         tokio::time::timeout(
                             QUERY,
@@ -110,7 +112,7 @@ impl Host for SystemHost<'_> {
                 }
             };
             // The owner connection opened, so the daemon is live: a late answer
-            // can't be read as "offline", which would skip the protection check.
+            // can't be read as "offline", which would skip this check.
             let Ok(status) = tokio::time::timeout(QUERY, client.config_status()).await else {
                 return Err(PROTECTION_TIMEOUT.to_owned());
             };
@@ -119,7 +121,7 @@ impl Host for SystemHost<'_> {
                 "stamped" => Ok(Some(true)),
                 "unstamped" if !status.anchor_pending => Ok(Some(false)),
                 state => Err(format!(
-                    "configuration protection could not be confirmed: {state:?}"
+                    "the CortexKit service can't read its approved settings: {state:?}"
                 )),
             }
         })

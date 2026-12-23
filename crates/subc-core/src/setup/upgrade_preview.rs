@@ -383,8 +383,7 @@ impl UpgradeBackupPlan {
             ))
         } else if let Err(error) = self.protection(connection) {
             Some((
-                "The settings on this computer are protected in a way that a backup can't put back."
-                    .into(),
+                "The CortexKit service couldn't say whether its settings are in order.".into(),
                 error,
             ))
         } else {

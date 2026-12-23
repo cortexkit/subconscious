@@ -94,7 +94,7 @@ fn upgrade_undo_version_floor_uses_the_saved_daemon_and_needs_no_store_key() {
                 "{}",
                 result.human()
             );
-            assert_eq!(result.report.message.as_deref(), Some("Settings were changed at the Open level; this computer can't go back to a version of the service older than 0.59.0"));
+            assert_eq!(result.report.message.as_deref(), Some("The settings on this computer need version 0.59.0 of the CortexKit service or a later one, so this update can't be undone"));
             assert_eq!(fs::read(daemon).unwrap(), installed);
             assert!(!rig.env.happened("prompt"));
             assert!(!rig.env.happened("lock"));
@@ -126,7 +126,7 @@ fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {
     );
     assert!(result
         .human()
-        .contains("can't go back to a version of the service older than 0.59.0"));
+        .contains("need version 0.59.0 of the CortexKit service"));
     assert!(!rig.env.happened("prompt"));
     assert!(rig.env.happened("stop/restart"));
     assert!(!rig.env.happened("start"));
@@ -580,4 +580,79 @@ fn upgrade_undo_restores_a_symlink_removed_before_a_binary_placement() {
     let result = run(&rig);
     assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
     assert_eq!(fs::read_link(target).unwrap(), prior);
+}
+
+/// The service starts only approved programs while settings approval is on.
+/// An undo that ends with another one must not stop anything first.
+#[test]
+fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
+    use sha2::Digest as _;
+    use subc_config::{InputState, RecordedValue};
+    use subc_daemon::{
+        config_gate::{CapturedInput, GateSnapshot, InputKey},
+        config_store::StoreBody,
+    };
+    let (old, new) = (&b"old program"[..], &b"new program"[..]);
+    for (case, stamped, approved, allowed) in [
+        ("approval is off", false, new, true),
+        ("the earlier version is the approved one", true, old, true),
+        ("the earlier version isn't approved", true, new, false),
+    ] {
+        let rig = Rig::new();
+        let program = rig.windows.root().join("bin/ck-aft");
+        fs::create_dir(program.parent().unwrap()).unwrap();
+        let step = rig.file(
+            &program,
+            Some(old),
+            Some(new),
+            Some("aft"),
+            Some(Role::Binary),
+        );
+        update(&rig, vec![journaled(step, ChangeState::Done)]);
+        let path = fs::canonicalize(&program).unwrap();
+        let input = CapturedInput {
+            state: InputState::Absent,
+            value: RecordedValue::new(json!({
+                "path": path, "length": approved.len(),
+                "raw": format!("sha256:{:x}", sha2::Sha256::digest(approved)),
+            })),
+        };
+        let key = InputKey::Program {
+            module: "aft".into(),
+            path: path.to_string_lossy().into_owned(),
+        };
+        let body = StoreBody {
+            stamped,
+            approved: GateSnapshot {
+                inputs: [(key, input)].into(),
+            }
+            .to_store()
+            .unwrap(),
+            ..StoreBody::default()
+        };
+        let store = rig.windows.root().join("config-store/approved.json");
+        fs::create_dir(store.parent().unwrap()).unwrap();
+        fs::write(&store, json!({"body": body}).to_string()).unwrap();
+        rig.env.skip_undo_prompt.set(!allowed);
+        let result = run(&rig);
+        if allowed {
+            assert_eq!(
+                result.outcome,
+                Outcome::Reverted,
+                "{case}: {}",
+                result.human()
+            );
+            assert_eq!(fs::read(&program).unwrap(), old);
+            continue;
+        }
+        assert_eq!(result.outcome, Outcome::RefusedBeforeChange, "{case}");
+        // No release list here names either version.
+        assert_eq!(
+            result.report.message.as_deref(),
+            Some("Nothing was changed. Agent Foundational Toolkit wouldn't start with the earlier version. Settings approval is on, and this computer has no current list of CortexKit releases to check that version with.")
+        );
+        assert_eq!(fs::read(&program).unwrap(), new);
+        assert!(!rig.env.happened("prompt"));
+        assert!(!rig.env.happened("stop/restart"));
+    }
 }

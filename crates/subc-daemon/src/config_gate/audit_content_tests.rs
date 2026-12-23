@@ -44,9 +44,8 @@ async fn superseded_program_exit_cannot_park_under_a_different_current_program_h
     let fixture = gated_claim_fixture().await;
     let before = fixture.module.status().unwrap();
     let kill = fixture.spawn.defer_content_kill_for_test();
-    let replacement = fixture.rig.path.join("replacement");
-    std::fs::copy(fixture.rig.path.join("program"), &replacement).unwrap();
-    std::fs::rename(replacement, fixture.rig.path.join("program")).unwrap();
+    let changed = changed_program(&fixture.rig);
+    replace_program(&fixture.rig, &changed);
     let generation = approve(&fixture.rig, &fixture.owner, PlanKind::Change);
     fixture
         .owner
@@ -64,6 +63,9 @@ async fn superseded_program_exit_cannot_park_under_a_different_current_program_h
         }
     };
     let new_base = admission.approved_base().unwrap().clone();
+    // The new approval's own program was replaced too, so its hold stays.
+    let changed = changed_program(&fixture.rig);
+    replace_program(&fixture.rig, &changed);
     assert!(fixture
         .owner
         .record_program_refusal(

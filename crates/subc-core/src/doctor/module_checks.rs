@@ -383,6 +383,18 @@ pub(super) fn classify(
         }
     }
 
+    let refused = module.stopped.as_ref().filter(|stopped| {
+        stopped.is_refusal()
+            && stopped.code != subc_control::stopped_codes::REGISTRATION_CHANNEL_UNSUPPORTED
+    });
+    if let Some(stopped) = refused {
+        findings.push(finding(
+            "module.refused",
+            Severity::Error,
+            format!("Module {id} is stopped. {}", stopped.message),
+            json!({"code": stopped.code, "message": stopped.message}),
+        ));
+    }
     if let Some(reason) = &module.admission_refused {
         let explanation = if reason == "registration_channel_unsupported" {
             " (the module lacks its support declaration)"
@@ -400,7 +412,7 @@ pub(super) fn classify(
     let state = module.state.as_str();
     let state_finding = match state {
         "running" | "stopped" | "disabled" => None,
-        "failed" if module.admission_refused.is_some() => None,
+        "failed" if module.admission_refused.is_some() || refused.is_some() => None,
         "failed" => Some(("module.failed", Severity::Error)),
         "unresponsive" => Some(("module.unresponsive", Severity::Error)),
         "starting" => Some(("module.starting", Severity::Info)),

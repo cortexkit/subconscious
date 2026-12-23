@@ -1,3 +1,4 @@
+mod approved_programs;
 mod files;
 mod floors;
 mod placement;
@@ -114,6 +115,7 @@ impl Windows {
                 update.metadata.as_ref(),
                 platform,
             )?;
+            approved_programs::check(&self.root, &dir, plan, update.metadata.as_ref(), platform)?;
         } else {
             env.confirm(&prompt(plan, platform))?;
         }
@@ -158,11 +160,11 @@ impl Windows {
             result.report.roster_error = Some(error);
             message
         })?;
-        // Every decoded window began on an unprotected install. If the bound
-        // daemon now reports protection, stop before appending anything.
+        // A service that can't read its approved settings would start nothing
+        // afterwards. Stop before appending anything.
         if let Err(error) = env.recheck_protection() {
             // Only a timeout on the bound owner connection can use the recorded
-            // protection state. Nothing is restored until stack stop succeeds.
+            // state. Nothing is restored until stack stop succeeds.
             if update.is_none() || error != super::commands::PROTECTION_TIMEOUT {
                 return Err(error);
             }

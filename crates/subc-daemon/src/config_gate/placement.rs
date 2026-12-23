@@ -2,6 +2,26 @@ use super::*;
 use crate::config_gate::{GateSnapshot, InputKey};
 use crate::config_store::{CommitKind, StoreBody};
 
+/// The development placement in force for `module`, if any.
+fn newest_placement<'a>(
+    body: &'a StoreBody,
+    module: &str,
+) -> Option<&'a crate::config_store::HistoryEntry> {
+    body.generations
+        .values()
+        .rev()
+        .take_while(|entry| entry.keeps_placements())
+        .filter(|entry| entry.kind != CommitKind::DeclarationApproval)
+        .find(|entry| {
+            entry
+                .generation
+                .changeset
+                .launch_manifests
+                .contains_key(module)
+        })
+        .filter(|entry| entry.kind == CommitKind::Development)
+}
+
 pub(super) fn origin_evidence(
     body: &StoreBody,
     module: &str,
@@ -9,17 +29,8 @@ pub(super) fn origin_evidence(
     if !cfg!(feature = "dev-placement") {
         return None;
     }
-    body.generations
-        .values()
-        .rev()
-        .take_while(|entry| {
-            matches!(
-                entry.kind,
-                CommitKind::Development | CommitKind::DeclarationApproval
-            )
-        })
-        .filter(|entry| entry.kind == CommitKind::Development)
-        .find_map(|entry| entry.generation.changeset.launch_manifests.get(module))
+    newest_placement(body, module)
+        .and_then(|entry| entry.generation.changeset.launch_manifests.get(module))
         .and_then(|manifest| manifest.get("origin_evidence"))
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
@@ -41,35 +52,10 @@ pub(in crate::config_gate) fn last_approved_generation(body: &StoreBody) -> u64 
 /// Development admission overlays only programs. Configuration delivery keeps
 /// using its existing active and pending pointers, even across a daemon restart.
 pub(super) fn overlay_programs(body: &StoreBody, module: &str, snapshot: &mut GateSnapshot) {
-    for entry in body.generations.values().rev().take_while(|entry| {
-        matches!(
-            entry.kind,
-            CommitKind::Development | CommitKind::DeclarationApproval
-        )
-    }) {
-        if entry.kind != CommitKind::Development {
-            continue;
-        }
-        if !entry
-            .generation
-            .changeset
-            .launch_manifests
-            .contains_key(module)
-        {
-            continue;
-        }
+    if let Some(entry) = newest_placement(body, module) {
         if let Ok(placed) = GateSnapshot::from_store(&entry.configuration) {
-            snapshot
-                .inputs
-                .retain(|key, _| !(key.is_program() && key.module() == Some(module)));
-            snapshot.inputs.extend(
-                placed
-                    .inputs
-                    .into_iter()
-                    .filter(|(key, _)| key.is_program() && key.module() == Some(module)),
-            );
+            *snapshot = snapshot.with_programs(module, &placed.programs(module));
         }
-        break;
     }
 }
 

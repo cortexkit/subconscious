@@ -23,9 +23,7 @@ use crate::{
 };
 use host::{Host, SystemHost};
 
-const PROTECTED: &str = "protected installs are not covered by saved updates";
-const UNCONFIRMED: &str =
-    "the service is not answering, so the install can't be confirmed unprotected";
+const NO_ANSWER: &str = "the CortexKit service isn't answering";
 const MANUAL: &str = "recover this update by hand";
 
 impl Windows {
@@ -50,7 +48,7 @@ impl Windows {
         id::validate_note(note)?;
         self.installer_absent()?;
         self.refuse_begin(host)?;
-        check_stamped(host, true)?;
+        check_service(host, true)?;
         let windows = self.root.join("windows");
         durable::ensure_dir(&self.root, &windows)?;
         let _lock = journal::lock_file(&windows.join(".lock"))?;
@@ -125,7 +123,7 @@ impl Windows {
             }
         }
         if active.is_none() {
-            check_stamped(host, false)?;
+            check_service(host, false)?;
         }
         Ok(active)
     }
@@ -137,7 +135,7 @@ impl Windows {
     fn list_with(&self, host: &mut impl Host) -> Result<List, WindowError> {
         let rows = self.scan()?;
         if rows.is_empty() {
-            check_stamped(host, false)?;
+            check_service(host, false)?;
         }
         let windows = rows
             .into_iter()
@@ -177,7 +175,7 @@ impl Windows {
         let snapshot = locked.snapshot();
         require_idle(snapshot, host)?;
         let owner = host.owner(owner_pid)?;
-        check_stamped(host, false)?;
+        check_service(host, false)?;
         let index = snapshot.steps.len() + 1;
         let id = snapshot.id.clone();
         let prepare = placement::prepare(&self.root, snapshot, request)?;
@@ -245,7 +243,7 @@ impl Windows {
         if entry.done {
             return Ok(());
         }
-        check_stamped(host, false)?;
+        check_service(host, false)?;
         placement::verify_done(&self.root, &entry.step, host)?;
         emit_warning(
             locked
@@ -279,7 +277,7 @@ impl Windows {
             journal::dir(&self.root, id)?;
         }
         let rows = self.ensure_readable()?;
-        check_stamped(host, false)?;
+        check_service(host, false)?;
         let mut rows = rows.into_iter().flatten();
         let plan = if let Some(id) = id {
             rows.find(|snapshot| snapshot.id == id)
@@ -317,7 +315,7 @@ impl Windows {
         if state != current {
             return Err(format!("window {} changed while confirming the plan", plan.id).into());
         }
-        check_stamped(host, false)?;
+        check_service(host, false)?;
         let mut result = Close {
             id: plan.id,
             outstanding: Vec::new(),
@@ -372,7 +370,7 @@ impl Windows {
         let path = journal::dir(&self.root, id)?;
         self.ensure_readable()?;
         if !paths::plain_dir(&path)? {
-            check_stamped(host, false)?;
+            check_service(host, false)?;
         }
         Locked::open(&self.root, id).map_err(Into::into)
     }
@@ -496,7 +494,7 @@ impl Windows {
     }
 
     pub(super) fn check_protection(&self, required: bool) -> Result<(), WindowError> {
-        check_stamped(&mut SystemHost(self), required)
+        check_service(&mut SystemHost(self), required)
     }
 }
 
@@ -526,10 +524,13 @@ fn read_sequence(path: &Path) -> Result<Option<u64>, String> {
         .map_err(|error| paths::error_at(path, error))
 }
 
-fn check_stamped(host: &mut impl Host, required: bool) -> Result<(), WindowError> {
+/// A service that can't read its approved settings refuses every module, so
+/// saving or restoring an update waits until that is repaired. Settings
+/// approval itself is no obstacle: the service admits the version that the
+/// last update replaced. `required` says whether the service must answer.
+fn check_service(host: &mut impl Host, required: bool) -> Result<(), WindowError> {
     match host.stamped()? {
-        Some(true) => Err(PROTECTED.into()),
-        None if required => Err(UNCONFIRMED.into()),
+        None if required => Err(NO_ANSWER.into()),
         _ => Ok(()),
     }
 }

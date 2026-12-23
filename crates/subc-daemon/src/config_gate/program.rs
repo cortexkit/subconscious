@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The identity of a module's approved program files. A copy with the same
+/// bytes keeps it.
 pub(crate) fn approved_base(snapshot: &super::GateSnapshot, module: &str) -> subc_config::Digest {
     subc_config::raw_digest(
         &serde_json::to_vec(
@@ -21,11 +23,17 @@ pub(crate) fn approved_base(snapshot: &super::GateSnapshot, module: &str) -> sub
                 .inputs
                 .iter()
                 .filter(|(key, _)| key.is_program() && key.module() == Some(module))
+                .map(|(key, input)| (key, input.program_content()))
                 .collect::<Vec<_>>(),
         )
         .expect("program inputs are serializable"),
     )
 }
+
+/// Details that a person reads in other words; see `unusable_program` in
+/// `admission.rs`.
+pub(crate) const NOT_SIGNED: &str = "approved executable has no validated code directory";
+pub(crate) const IS_SCRIPT: &str = "script modules are refused while the config gate is on because the interpreter re-reads the script by path after the check; ship the module as a compiled program";
 
 pub(crate) struct ProgramLaunch {
     pub(crate) spec: ModuleSpec,
@@ -50,10 +58,7 @@ impl ProgramLaunch {
             .and_then(|value| value.as_array())
             .is_none_or(|hashes| hashes.is_empty())
         {
-            return Err(GateError::new(
-                "program_refused",
-                "approved executable has no validated code directory",
-            ));
+            return Err(GateError::new("program_refused", NOT_SIGNED));
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         return Err(GateError::new(
@@ -171,7 +176,7 @@ pub(crate) fn definite_program_change(approved: &BTreeMap<InputKey, CapturedInpu
             return true;
         }
         match capture_program(Path::new(path)) {
-            Ok((_, actual)) => actual.state != expected.state,
+            Ok((_, actual)) => !actual.same_program(expected),
             Err(error) => definite_capture_error(&error),
         }
     })
@@ -372,10 +377,7 @@ fn capture_with(
         };
         let (file, captured, script) = capture_file(&path)?;
         if path == launch.program && (script || known_interpreter(&path)) {
-            return Err(GateError::new(
-                "program_refused",
-                "script modules are refused while the config gate is on because the interpreter re-reads the script by path after the check; ship the module as a compiled program",
-            ));
+            return Err(GateError::new("program_refused", IS_SCRIPT));
         }
         let retained = subc_os::retained_file_identity(&file)
             .map_err(|error| GateError::new("program_refused", error))?;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.47
+
+- Built with subc-client-rs 0.52.21 and subc-protocol 0.40.10.
+
 ## 0.9.46
 
 - The full-screen app now calls the background program "CortexKit service" or "Service" instead of "Daemon": in Activity (who did something), on Home and Devices, in Settings tabs and details, and on safety pages.

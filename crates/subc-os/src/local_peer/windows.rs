@@ -155,9 +155,15 @@ pub(super) fn open_diagnostic_process(pid: u32) -> Option<OwnedHandle> {
 }
 
 pub(super) fn process_name(process: &OwnedHandle) -> Option<String> {
+    let image = program_path(process)?;
+    Some(image.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The path of the program that `process` runs, while it runs.
+pub(super) fn program_path(process: &OwnedHandle) -> Option<PathBuf> {
     let image = executable(process)?;
     // SAFETY: the borrowed process handle has synchronize rights. A zero
     // timeout probes liveness without waiting; an exited handle is signaled.
     let alive = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT;
-    alive.then_some(image.file_name()?.to_string_lossy().into_owned())
+    alive.then_some(image)
 }

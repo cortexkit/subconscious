@@ -1039,6 +1039,15 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .get(&connection)
             .copied();
+        let opener = match self
+            .route_openers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+        {
+            Some(RouteOpenerConnection::Local(opener)) => opener.clone(),
+            _ => None,
+        };
         #[cfg(test)]
         let lookup = self.caller_lookup.clone();
         tokio::task::spawn_blocking(move || {
@@ -1048,6 +1057,7 @@ impl ControlHandler {
             }
             endpoints
                 .map(|(local, peer)| CallerIdentity::lookup_endpoints(local, peer))
+                .or_else(|| opener.map(|opener| CallerIdentity::lookup_opener(&opener)))
                 .unwrap_or_default()
         })
         .await

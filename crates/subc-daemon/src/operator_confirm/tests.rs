@@ -2188,6 +2188,33 @@ async fn privileged_caller_endpoint_records_are_removed_and_never_reused_stale()
 }
 
 #[tokio::test]
+async fn privileged_log_names_the_caller_on_the_local_endpoint() {
+    use crate::control::RouteOpenerConnection;
+
+    let f = Fixture::new(
+        Arc::new(Immediate(ProviderResult::Declined)),
+        OperatorLimits::default(),
+    );
+    let (client, _rx) = ctx_fn(843);
+    f.handler
+        .record_caller_endpoints(client.connection_id, None);
+    f.handler.record_route_opener(
+        client.connection_id,
+        RouteOpenerConnection::Local(Some(subc_os::local_peer::DiagnosticProcess::capture(
+            std::process::id(),
+        ))),
+    );
+    let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
+    f.handler
+        .handle_control_frame(&client, restart(162))
+        .await
+        .unwrap();
+    let logs = crate::router::test_log::captured_logs(&logs);
+    let caller = format!("requested by pid {} (", std::process::id());
+    assert!(logs.contains(&caller), "{logs}");
+}
+
+#[tokio::test]
 async fn privileged_log_names_the_caller_resolved_from_accepted_socket_endpoints() {
     let caller = child_caller().await;
     let f = Fixture::new(

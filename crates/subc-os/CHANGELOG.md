@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.81
+
+- Add `DiagnosticProcess::executable()`: the program file of the process that opened a local connection, while that process runs. It is for display and must not decide what a caller may do.
+
 ## 0.1.80
 
 - Add `running_programs()`: every process with the file it runs, or with the names it goes by when the system hides that file. Ended processes that nobody collected don't count.

@@ -124,7 +124,7 @@ subc-config = { path = "../subc-config", version = "0.2.14" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.19" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
-subc-os = { path = "../subc-os", version = "0.1.80" }
+subc-os = { path = "../subc-os", version = "0.1.81" }
 subc-presence = { path = "../subc-presence", version = "0.2.6" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
 subc-transport = { path = "../subc-transport", version = "0.20.1" }

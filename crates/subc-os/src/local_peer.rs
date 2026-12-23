@@ -503,6 +503,22 @@ impl DiagnosticProcess {
         self.pid
     }
 
+    /// Read the path of the program it runs, if the opener is still alive and
+    /// its program is readable.
+    pub fn executable(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        let path = std::fs::read_link(format!("/proc/{}/exe", self.pid)).ok()?;
+        #[cfg(target_os = "macos")]
+        let path = crate::socket_peer::program_path(i32::try_from(self.pid).ok()?)?;
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return (self.start? == crate::start_time(self.pid)?).then_some(path);
+        #[cfg(windows)]
+        return windows::program_path(self.process.as_deref()?);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        None
+    }
+
     /// Read the current short name, if the opener is still alive and readable.
     pub fn short_name(&self) -> Option<String> {
         #[cfg(target_os = "linux")]

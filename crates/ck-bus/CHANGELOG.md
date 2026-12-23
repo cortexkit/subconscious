@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.86
+
+- Built with subc-core 0.25.21 and subc-daemon 0.69.3 for its tests. The module is unchanged.
+
 ## 0.13.85
 
 - Built with subc-os 0.1.83 and subc-control 0.52.12.

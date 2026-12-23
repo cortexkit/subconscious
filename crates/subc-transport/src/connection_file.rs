@@ -1715,13 +1715,13 @@ mod tests {
             "/run/user/{}/{CONNECTION_FILE_NAME}",
             rustix::process::geteuid().as_raw()
         ));
-        if env::var_os(CHILD).is_some() {
-            let own = env::var_os("XDG_RUNTIME_DIR").is_some();
+        if let Some(expected) = env::var_os(CHILD) {
+            let asked = expected == "asked";
             let found = discovery_candidates(None, None);
-            assert_eq!(found.last() == Some(&usual), !own, "{found:?}");
+            assert_eq!(found.last() == Some(&usual), asked, "{found:?}");
             assert_eq!(
                 found.iter().filter(|path| **path == usual).count(),
-                usize::from(!own)
+                usize::from(asked)
             );
             for (explicit, named) in [
                 (Some(Path::new("/chosen.json")), None),

@@ -26,9 +26,9 @@ use super::{
     report::{LogTailRecord, TailEntry, TailSource, TailStatus},
 };
 
-/// Same line count as the offline log fallback and the daemon stderr tail.
+/// Newest lines kept for each module.
 const MAX_LINES: usize = 20;
-/// Same byte budget as the offline tail window (400 bytes per line * 20 lines).
+/// Bytes kept for each module: 400 for each of its lines on average.
 const MAX_TAIL_BYTES: usize = 8_000;
 /// End-of-file window read per log file.
 const TAIL_WINDOW_BYTES: u64 = MAX_TAIL_BYTES as u64;

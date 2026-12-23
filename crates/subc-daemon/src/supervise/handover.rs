@@ -1314,6 +1314,9 @@ mod tests {
 
         let mut handover = fixture.handover(&config);
         let _client = std::net::TcpStream::connect(fixture.listener.local_addr().unwrap()).unwrap();
+        // The client can be connected before the listener has it to accept, so
+        // wait for it instead of asking once.
+        fixture.listener.set_nonblocking(false).unwrap();
         let (accepted, _) = fixture.listener.accept().unwrap();
         accepted.set_nonblocking(true).unwrap();
         let fd = accepted.as_raw_fd();

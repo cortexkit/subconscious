@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- The hub's port for other computers (7422) listens at `127.0.0.1` only. Before, it listened on every network the computer was in, although your computers have reached the hub through Connected Devices for a while. Computers with CortexKit 0.24.99 or newer aren't affected; an older one has to be updated before it reaches a hub again.
+
 ## 0.1.3
 
 - Start leaf connections with TLS, before sending any NATS metadata. The hub

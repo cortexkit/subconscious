@@ -65,7 +65,7 @@ To connect a new computer, follow [Add a second computer](https://docs.cortexkit
 
 **What it listens on.** The Message Bus Server listens only on your own computer, at `127.0.0.1`: port 14222 for the modules and port 18222 for its status. Other computers can't reach these ports. The status port has no password, so any program on this computer can read counters and connection details there. It shows no message contents.
 
-The hub computer opens one more port for the other computers: 7422, on all its network connections. Someone else on the same network can see that this port is open. To use it, a computer needs a login that the hub gives only to computers you have paired. Your computers reach the hub through Connected Devices, so you don't have to open port 7422 in your router. When you remove a computer in Connected Devices, the hub takes its login away. A computer that isn't the hub doesn't open the port, and an old hub closes it about 10 minutes after you move the hub away.
+The hub computer opens one more port for the connection between computers, 7422, also only at `127.0.0.1`. Nobody else on your network can see it. Your other computers reach it through Connected Devices, so you never open a port in your router. The hub also asks for a login, which it gives only to computers you have paired. When you remove a computer in Connected Devices, the hub takes its login away. A computer that isn't the hub doesn't open the port, and an old hub closes it about 10 minutes after you move the hub away.
 
 **What is encrypted, and by whom.**
 

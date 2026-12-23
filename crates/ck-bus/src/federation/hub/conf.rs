@@ -14,7 +14,8 @@
 
 use std::path::Path;
 
-/// The hub's leaf port, which faces the network.
+/// The hub's leaf port. The engine opens it at 127.0.0.1 only; other computers
+/// reach it through Callosum.
 pub const HUB_LEAF_PORT: u16 = 7422;
 
 /// The hub instance's client listener, which only ck-bus uses. It cannot meet the local

@@ -60,6 +60,9 @@ func hubTLS(listener *hubListener, sign *signer) (*tls.Config, error) {
 }
 
 func configureHub(opts *server.Options, listener *hubListener, config *tls.Config) {
+	// Other computers come in through Connected Devices, which connects from this
+	// computer. Without a host the server would listen on every network.
+	opts.LeafNode.Host = "127.0.0.1"
 	opts.LeafNode.Port = int(listener.Port)
 	opts.LeafNode.TLSConfig = config
 	// Relays wait for the leaf's first bytes; never send plaintext INFO first.

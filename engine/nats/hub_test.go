@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -107,6 +108,7 @@ func TestHubStartsAfterListenerAndRefusesChanges(t *testing.T) {
 		t.Fatalf("listener status: %+v", status)
 	}
 	handshakeHub(t, c, leafPort, cert.Raw, key)
+	refusesOtherAddresses(t, leafPort)
 	oldTLS := dialHubTLS(t, leafPort, tls.VersionTLS12)
 	if err := oldTLS.Handshake(); err == nil {
 		t.Fatal("hub accepted TLS 1.2")
@@ -129,6 +131,27 @@ func TestHubStartsAfterListenerAndRefusesChanges(t *testing.T) {
 	handshakeHub(t, c, leafPort, cert.Raw, key)
 	_ = c.input.Close()
 	c.wait(t, 0)
+}
+
+// The hub may answer at the loopback address only, never at an address that other
+// computers can reach. A computer without a network has no address to try.
+func refusesOtherAddresses(t *testing.T, port int) {
+	t.Helper()
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		network, ok := address.(*net.IPNet)
+		if !ok || network.IP.IsLoopback() || network.IP.To4() == nil {
+			continue
+		}
+		target := net.JoinHostPort(network.IP.String(), strconv.Itoa(port))
+		if conn, err := net.DialTimeout("tcp", target, time.Second); err == nil {
+			_ = conn.Close()
+			t.Fatalf("the hub answers at %s", target)
+		}
+	}
 }
 
 func TestEngineHubClosesPlaintextLeafConnections(t *testing.T) {

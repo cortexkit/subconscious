@@ -2,7 +2,8 @@
 
 ## 0.13.86
 
-- Built with subc-core 0.25.21 and subc-daemon 0.69.3 for its tests. The module is unchanged.
+- Agent Coordination may read Service Connections' notice that a plugin's skills changed (cortexkit-bus-naming 0.5.31), so a Fonso learns about a new or changed skill without waiting for its next start.
+- Built with subc-core 0.25.21 and subc-daemon 0.69.3 for its tests.
 
 ## 0.13.85
 

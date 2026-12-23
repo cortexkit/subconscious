@@ -1177,7 +1177,13 @@ async fn bootstrap_adds_saved_plugin_changes_without_rewinding_coordination() {
         .as_array_mut()
         .unwrap();
     assert!(!filters.iter().any(|subject| subject == &topic));
-    filters.push(serde_json::Value::String(topic));
+    let place = expected_config["filter_subjects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|subject| subject == &topic)
+        .unwrap();
+    filters.insert(place, serde_json::Value::String(topic));
     assert_eq!(expected["config"], expected_config);
     drop(plane.bootstrap().await);
     assert_eq!(plane.cursor(durable).await, expected);

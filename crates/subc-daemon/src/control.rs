@@ -336,7 +336,6 @@ pub struct ControlHandler {
     federated_scope_owner: String,
     /// Fixed at startup so rescan cannot change the policy that guards rescan itself.
     privileged_operator_prompt: PrivilegedOperatorPrompt,
-    operator_prompt: Arc<crate::operator_prompt::Reader>,
     /// The local and peer address of each accepted TCP client connection, read
     /// from the daemon's own socket, so a privileged request can name its caller.
     caller_endpoints: Arc<Mutex<HashMap<ConnectionId, (SocketAddr, SocketAddr)>>>,
@@ -610,7 +609,6 @@ impl ControlHandler {
             ),
             federated_scope_owner: crate::daemon_config::default_federated_scope_owner(),
             privileged_operator_prompt: PrivilegedOperatorPrompt::default(),
-            operator_prompt: Default::default(),
             caller_endpoints: Arc::new(Mutex::new(HashMap::new())),
             route_openers: Arc::new(Mutex::new(HashMap::new())),
             build_class_warned: Arc::new(Mutex::new(HashSet::new())),
@@ -2367,7 +2365,8 @@ impl ControlHandler {
             // Clients probe capabilities here before opening routes. A cold
             // boot hash is optional metadata, not a prerequisite to serving.
             ClientControlRequest::ServerDescribe {} => {
-                self.operator_prompt.refresh().await;
+                let readiness = self.forwarding.operator_confirms().readiness();
+                readiness.refresh().await;
                 self.handle_server_describe(frame)
             }
             ClientControlRequest::PolicyRoot(_)

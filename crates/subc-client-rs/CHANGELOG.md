@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.21
+
+- Add `OperatorConfirmError::PresenceAccountWithoutPassword` for `operator_presence_unavailable` with `detail.reason` `account_without_password`: the account has no password, so nobody can confirm. Its text says how to set one. Before, such a refusal looked like `Declined`.
+
 ## 0.52.20
 
 - Linux: new `terminal_confirm`. A command calls `terminal_confirm::enable()` before a request that "Verify it's you" may guard. On a computer without a screen, or over SSH, the question for the account's password then appears in that command's own terminal. It does nothing on other systems and without a terminal. Its documentation says what a command has to respect.

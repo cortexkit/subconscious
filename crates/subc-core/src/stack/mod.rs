@@ -373,6 +373,9 @@ fn presence_message(outcome: Outcome) -> String {
         Outcome::AuthorizedWithoutPrompt => Some(
             "this computer approved without asking anybody, so CortexKit can't tell whether it's you",
         ),
+        Outcome::ProviderErrorWithReason {
+            reason: subc_presence::ACCOUNT_WITHOUT_PASSWORD,
+        } => shared(subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD),
         // The shared sentence is about a service that runs as root; here it is
         // the command.
         Outcome::ProviderErrorWithReason {

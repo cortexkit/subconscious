@@ -1840,7 +1840,8 @@ Except for `approve_review` (below), presence refusals include daemon-origin err
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
-`provider_stuck`, `unsupported_platform`, or `timeout`. Treat errors and unknown
+`provider_stuck`, `unsupported_platform`,
+[`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown
 outcomes as not confirmed.
 
 See [`app-confirm-v1`](../vectors/app-confirm-v1/README.md) for wire samples.
@@ -1877,6 +1878,7 @@ code `operator_presence_unavailable` and `detail.reason`:
 | `busy` | Another prompt holds the slot. |
 | `check_failed` | The OS check was cancelled, dismissed, or failed to verify. |
 | `no_presence`, `provider_stuck`, `provider_error`, `unsupported_platform` | The local provider is unavailable. |
+| `account_without_password` | The account has no password, so the check [can't succeed](#account-without-password). |
 
 None of these is a decline or starts backoff. `approve_review` is for approvals
 only; the presence check does not replace the press on the review screen.
@@ -2773,7 +2775,7 @@ Summary-only refusals:
 | Code | Meaning |
 | --- | --- |
 | `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
-| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
+| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `account_without_password` (the account has no password; [see below](#account-without-password)), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
@@ -2790,6 +2792,20 @@ never a terminal. If the program's own session can't ask, the daemon's window is
 tried once as well. So the same request can be answered on a desktop and refused with
 `no_presence` on a server. A command that wants to be asked in its terminal follows
 [module-surface.md](module-surface.md#verify-its-you-in-a-commands-terminal).
+
+<a id="account-without-password"></a>
+**An account without a password.** `account_without_password` means that nobody could
+confirm it with a password, because this account has none. It isn't a decline and
+starts no cooldown. The person has to set a password first; show that, and don't ask
+again by yourself. On Linux the daemon looks before it asks and shows no prompt. It
+goes with the state `password_missing` of
+[`server.describe.operator_prompt`](#can-the-person-confirm-here). It reads that state
+again before every such refusal, so the next question works as soon as there is a
+password. If the state can't be read, it asks. On Windows without Windows Hello the
+reason comes after the prompt: the person typed nothing, and Windows answered that an
+account without a password can't sign in this way. macOS never sends it. While a
+paired device can still answer an any-device question, the daemon waits for that answer.
+For a settings approval, `approval_surface_unavailable` stands for this reason, too.
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.

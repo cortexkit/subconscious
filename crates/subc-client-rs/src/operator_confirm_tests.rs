@@ -277,6 +277,11 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
             Some("operator_prompt_setup_required"),
             PresenceSetupRequired,
         ),
+        (
+            presence,
+            Some("account_without_password"),
+            PresenceAccountWithoutPassword,
+        ),
         (presence, Some("module_limit"), PresenceBusy),
         (presence, Some("queue_full"), PresenceBusy),
         (presence, Some("provider_stuck"), PresenceBusy),
@@ -327,6 +332,14 @@ fn operator_confirm_error_displays_distinct_next_steps() {
     assert_eq!(
         OperatorConfirmError::PresenceSetupRequired.to_string(),
         "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
+    );
+    assert_eq!(
+        Some(
+            OperatorConfirmError::PresenceAccountWithoutPassword
+                .to_string()
+                .as_str()
+        ),
+        subc_control::operator_prompt::refusal_sentence("account_without_password")
     );
     assert_eq!(
         OperatorConfirmError::PresenceBusy.to_string(),

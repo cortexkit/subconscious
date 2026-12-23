@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.69.3"
+version = "0.69.4"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -72,12 +72,12 @@ semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.2.14" }
-subc-control = { path = "../subc-control", version = "0.52.13" }
-subc-jsonc = { path = "../subc-jsonc", version = "0.1.4" }
+subc-control = { path = "../subc-control", version = "0.52.14" }
+subc-jsonc = { path = "../subc-jsonc", version = "0.1.5" }
 subc-os = { path = "../subc-os", version = "0.1.84", features = ["tokio"] }
 subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
 subc-transport = { path = "../subc-transport", version = "0.20.1" }
-subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
+subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
 
@@ -92,7 +92,7 @@ subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 # Platform bindings stay out of the module SDKs. The CLI shares the Linux
 # policy renderer, but authorization decisions belong only to the daemon.
-subc-presence = { path = "../subc-presence", version = "0.2.7" }
+subc-presence = { path = "../subc-presence", version = "0.2.8" }
 
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
 # The daemon reads whole programs to know what it starts, over two gigabytes at the start of a full installation. On Arm,

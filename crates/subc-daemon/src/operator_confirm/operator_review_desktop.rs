@@ -1132,6 +1132,12 @@ async fn paired_desktop_approval() {
             ProviderResult::UnsupportedPlatform,
             Some("unsupported_platform"),
         ),
+        (
+            ProviderResult::ProviderError {
+                reason: subc_presence::ACCOUNT_WITHOUT_PASSWORD,
+            },
+            Some("account_without_password"),
+        ),
         (ProviderResult::Approved, None),
     ] {
         desktop.request(203, approve_review()).await;

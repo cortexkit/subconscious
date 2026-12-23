@@ -6806,6 +6806,11 @@ mod tests {
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+                    Some("account_without_password"),
+                    subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD_REFUSAL,
+                ),
+                (
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("unsupported_platform"),
                     "this computer can't show the Verify it's you prompt",
                 ),

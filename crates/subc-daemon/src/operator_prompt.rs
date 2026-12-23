@@ -2,9 +2,9 @@
 //! system, in the words of `server.describe`. `ck` reads the same without a
 //! running service. Nobody is asked for it.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use subc_control::operator_prompt::OperatorPrompt;
+use subc_control::operator_prompt::{OperatorPrompt, OperatorPromptState};
 use subc_presence::Readiness;
 use tokio::time::Instant;
 
@@ -32,18 +32,34 @@ fn describe(readiness: Readiness) -> OperatorPrompt {
 /// Clients read `server.describe` often. A person who just followed the message
 /// looks again at once. So an answer is kept only for a moment.
 const KEEP: Duration = Duration::from_secs(2);
-/// `server.describe` must not wait for a computer that doesn't answer.
+/// Neither `server.describe` nor a question must wait for a computer that doesn't
+/// answer.
 const LIMIT: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub(crate) struct Reader {
+    /// [`read`], or what a test says instead.
+    source: Arc<dyn Fn() -> OperatorPrompt + Send + Sync>,
     /// When it was last read. Held while reading, so clients that ask meanwhile
     /// wait for that answer and don't start another program.
     read_at: tokio::sync::Mutex<Option<Instant>>,
     last: std::sync::Mutex<Option<OperatorPrompt>>,
 }
 
+impl Default for Reader {
+    fn default() -> Self {
+        Self::reading(read)
+    }
+}
+
 impl Reader {
+    pub(crate) fn reading(source: impl Fn() -> OperatorPrompt + Send + Sync + 'static) -> Self {
+        Self {
+            source: Arc::new(source),
+            read_at: Default::default(),
+            last: Default::default(),
+        }
+    }
+
     /// The last answer. `None` if it was never read, or not in time.
     pub(crate) fn last(&self) -> Option<OperatorPrompt> {
         self.last
@@ -53,15 +69,28 @@ impl Reader {
     }
 
     pub(crate) async fn refresh(&self) {
-        self.refresh_with(read).await;
+        self.read_unless(|_| true).await;
     }
 
-    async fn refresh_with(&self, read: impl FnOnce() -> OperatorPrompt + Send + 'static) {
+    /// Whether this account certainly has no password. `false` also when that
+    /// isn't known. Usually a recent answer is there already. But a person who was
+    /// refused sets a password and tries again at once, so a kept "no password" is
+    /// never enough to refuse once more: it is read again.
+    pub(crate) async fn password_missing(&self) -> bool {
+        let missing =
+            |prompt: &OperatorPrompt| prompt.state == OperatorPromptState::PasswordMissing;
+        self.read_unless(|kept| !kept.is_some_and(missing)).await;
+        self.last().as_ref().is_some_and(missing)
+    }
+
+    /// Read again, unless the last answer is recent and `enough`.
+    async fn read_unless(&self, enough: impl Fn(Option<&OperatorPrompt>) -> bool) {
         let mut read_at = self.read_at.lock().await;
-        if read_at.is_some_and(|at| at.elapsed() < KEEP) {
+        if read_at.is_some_and(|at| at.elapsed() < KEEP) && enough(self.last().as_ref()) {
             return;
         }
-        let read = tokio::time::timeout(LIMIT, tokio::task::spawn_blocking(read)).await;
+        let source = Arc::clone(&self.source);
+        let read = tokio::time::timeout(LIMIT, tokio::task::spawn_blocking(move || source())).await;
         let prompt = read.ok().and_then(Result::ok);
         *self
             .last
@@ -78,7 +107,7 @@ mod tests {
         path::Path,
         sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc,
+            mpsc, Mutex,
         },
     };
     use subc_control::{operator_prompt::ServerDescribeReply, ops, ClientControlResponse};
@@ -170,23 +199,59 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn describing_again_reads_again_only_after_a_moment() {
-        let reader = Reader::default();
-        assert_eq!(reader.last(), None);
         let reads = Arc::new(AtomicUsize::new(0));
-        let read = || {
-            let reads = Arc::clone(&reads);
-            move || {
-                reads.fetch_add(1, Ordering::Relaxed);
-                OperatorPrompt::rule_missing()
-            }
-        };
+        let counted = Arc::clone(&reads);
+        let reader = Reader::reading(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            OperatorPrompt::rule_missing()
+        });
+        assert_eq!(reader.last(), None);
         for _ in 0..3 {
-            reader.refresh_with(read()).await;
+            reader.refresh().await;
             assert_eq!(reader.last(), Some(OperatorPrompt::rule_missing()));
         }
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         tokio::time::advance(KEEP).await;
-        reader.refresh_with(read()).await;
+        reader.refresh().await;
         assert_eq!(reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_missing_password_is_read_again_for_each_question() {
+        let answers = Arc::new(Mutex::new((0, OperatorPrompt::ready())));
+        let source = Arc::clone(&answers);
+        let reader = Reader::reading(move || {
+            let mut answers = source.lock().unwrap();
+            answers.0 += 1;
+            answers.1.clone()
+        });
+        for _ in 0..3 {
+            assert!(!reader.password_missing().await);
+        }
+        assert_eq!(answers.lock().unwrap().0, 1);
+
+        answers.lock().unwrap().1 = OperatorPrompt::password_missing("ada");
+        tokio::time::advance(KEEP).await;
+        for _ in 0..2 {
+            assert!(reader.password_missing().await);
+        }
+        assert_eq!(answers.lock().unwrap().0, 3);
+
+        // No time passes between the refusal and the next question.
+        answers.lock().unwrap().1 = OperatorPrompt::ready();
+        assert!(!reader.password_missing().await);
+        assert_eq!(reader.last(), Some(OperatorPrompt::ready()));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_comes_too_late_says_nothing_about_the_password() {
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let reader = Reader::reading(move || {
+            let _ = wait.lock().unwrap().recv();
+            OperatorPrompt::password_missing("ada")
+        });
+        assert!(!reader.password_missing().await);
+        drop(release);
     }
 }

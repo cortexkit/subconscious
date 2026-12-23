@@ -505,3 +505,40 @@ async fn any_device_remote_deadline_keeps_existing_local_failure() {
         "local",
     );
 }
+
+#[tokio::test]
+async fn a_phone_can_still_answer_when_the_account_has_no_password() {
+    use no_password_tests::{computer, no_password, OwnPassword};
+    for (remote, refused) in [
+        (PresenceOutcome::Verified, false),
+        (PresenceOutcome::Unavailable, true),
+    ] {
+        let provider = Arc::new(OwnPassword::default());
+        let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        computer(&f, no_password);
+        let mut relay = register(&f).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        let outbound = relay.request().await;
+        let confirms = f.forwarding.operator_confirms();
+        wait_for(&confirms, || {
+            confirms
+                .lock()
+                .prompt
+                .as_ref()
+                .is_none_or(Active::local_finished)
+        })
+        .await;
+        assert!(asker.rx.try_recv().is_err(), "the phone is still asked");
+        relay
+            .reply(&f, remote_reply(outbound.header.corr, remote))
+            .await;
+        let decision = receive(&mut asker.rx).await;
+        if refused {
+            assert_unavailable(&decision, "account_without_password");
+        } else {
+            assert_confirmed(&decision);
+        }
+        assert_eq!(provider.asked(), 0);
+    }
+}

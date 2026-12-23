@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD;
 use subc_protocol::{
     error_codes,
     manifest::{is_display_safe_char, validate_display_name},
@@ -94,6 +95,12 @@ pub trait OperatorProvider: Send + Sync + 'static {
     /// Whether this provider can attempt strict interactive configuration
     /// presence. Readiness is not approval; the prompt result is authoritative.
     fn config_gate_ready(&self) -> bool {
+        false
+    }
+    /// Whether the person answers with the password of the account that runs this
+    /// service, and with nothing else. Then the service first looks whether the
+    /// account has one, and doesn't ask a question that nobody can answer.
+    fn needs_account_password(&self) -> bool {
         false
     }
     fn prompt(
@@ -204,6 +211,11 @@ impl OperatorWithdraw for OsWithdraw {
 impl OperatorProvider for OsProvider {
     fn config_gate_ready(&self) -> bool {
         cfg!(any(target_os = "macos", windows, target_os = "linux"))
+    }
+    fn needs_account_password(&self) -> bool {
+        // Windows Hello works without a password, and Windows tells only after an
+        // attempt that there is none.
+        cfg!(target_os = "linux")
     }
     fn prompt(
         &self,
@@ -382,6 +394,12 @@ mod os_outcome_tests {
         assert_eq!(refusal.reason.as_deref(), Some("root_user"));
         assert_eq!(os_outcome(Os::NoPresence), ProviderResult::NoPresence);
         assert_eq!(os_outcome(Os::SetupRequired), ProviderResult::SetupRequired);
+        // The presence crate and the texts for the person each name this reason.
+        let refusal = Outcome::from_provider(os_outcome(Os::ProviderErrorWithReason {
+            reason: subc_presence::ACCOUNT_WITHOUT_PASSWORD,
+        }));
+        assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
+        assert_eq!(refusal.reason.as_deref(), Some(ACCOUNT_WITHOUT_PASSWORD));
         let refusal = Outcome::from_provider(ProviderResult::SetupRequired);
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
         assert_eq!(
@@ -847,6 +865,8 @@ impl Active {
 }
 struct State {
     provider: Arc<dyn OperatorProvider>,
+    /// Whether this computer could ask, as `server.describe` tells it.
+    readiness: Arc<crate::operator_prompt::Reader>,
     limits: OperatorLimits,
     queue: VecDeque<Arc<Request>>,
     modules: HashMap<String, u64>,
@@ -913,6 +933,7 @@ impl Default for OperatorConfirms {
                 provider: Arc::new(OsProvider {
                     prompt_timeout: OperatorLimits::default().prompt_timeout,
                 }),
+                readiness: Arc::default(),
                 limits: OperatorLimits::default(),
                 queue: VecDeque::new(),
                 modules: HashMap::new(),
@@ -947,6 +968,24 @@ impl OperatorConfirms {
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    pub(crate) fn readiness(&self) -> Arc<crate::operator_prompt::Reader> {
+        Arc::clone(&self.lock().readiness)
+    }
+    /// The result of a question that `provider` can't get an answer to, because
+    /// the account has no password. `None` means to ask, also if that isn't known.
+    async fn refused_before_asking(
+        &self,
+        provider: &dyn OperatorProvider,
+    ) -> Option<ProviderResult> {
+        if !provider.needs_account_password() {
+            return None;
+        }
+        let readiness = self.readiness();
+        let missing = readiness.password_missing().await;
+        missing.then_some(ProviderResult::ProviderError {
+            reason: ACCOUNT_WITHOUT_PASSWORD,
+        })
     }
     pub(crate) fn configure(&self, provider: Arc<dyn OperatorProvider>, limits: OperatorLimits) {
         let mut state = self.lock();
@@ -1881,8 +1920,14 @@ impl OperatorConfirms {
                     let this = Arc::clone(&self);
                     tokio::spawn(async move {
                         this.start_any_device(&request);
-                        let publish_to = Arc::clone(&this);
                         let id = request.id;
+                        // Paired devices are asked already, and this result is
+                        // final only if none of them can answer.
+                        if let Some(refused) = this.refused_before_asking(&*provider).await {
+                            this.returned(id, refused);
+                            return;
+                        }
+                        let publish_to = Arc::clone(&this);
                         let result = tokio::task::spawn_blocking(move || {
                             if (request.any_device.is_some()
                                 && publish_to.any_device_prompt_already_ended(id))

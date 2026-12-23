@@ -31,6 +31,7 @@ and `screen_reader`. Vector revision `app-confirm-v1-v1.3` adds the
 | `app-confirm-operator-declined.json` | `operator_declined`, with reason `person`. |
 | `app-confirm-backoff.json` | `operator_declined`, with reason `backoff` and a full ten-minute cooldown remaining. |
 | `app-confirm-no-presence.json` | `operator_presence_unavailable`, with reason `no_presence`. |
+| `app-confirm-account-without-password.json` | `operator_presence_unavailable`, with reason `account_without_password`. The account has no password, so the person must set one first. |
 | `app-confirm-operator-carrier-required.json` | The caller is not a trusted Alfonso Desktop connection. No prompt was shown. |
 
 All refusals are daemon-origin error frames. Wait up to 290 seconds; cancelling

@@ -438,6 +438,14 @@ in this question, it reads
 [`server.describe.operator_prompt`](control-plane.md#can-the-person-confirm-here)
 and shows its `message` if the state isn't `ready`.
 
+### Verify it's you on an account without a password
+
+Nobody can confirm an `operator.confirm` with a password that doesn't exist. The
+daemon then refuses with `operator_presence_unavailable` and `detail.reason`
+[`account_without_password`](control-plane.md#account-without-password); in Rust it is
+`OperatorConfirmError::PresenceAccountWithoutPassword`. This is not a "no": tell the
+person to set a password first. The error's text says how.
+
 Nothing but the daemon's own `confirmed` confirms. Never ask for a typed "yes" when
 the daemon answers that it couldn't ask.
 

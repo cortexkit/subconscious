@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.14
+
+- Add `operator_prompt::ACCOUNT_WITHOUT_PASSWORD` (`account_without_password`), the reason of a refused "Verify it's you" question when the account has no password, and its sentence `ACCOUNT_WITHOUT_PASSWORD_REFUSAL`. `refusal_sentence` knows it.
+
 ## 0.52.13
 
 - `ROOT_USER_REFUSAL` now calls the daemon the CortexKit service when it explains why confirmation can't run as root.

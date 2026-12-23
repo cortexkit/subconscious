@@ -2129,6 +2129,12 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                     },
                     "can't work as root",
                 ),
+                (
+                    Outcome::ProviderErrorWithReason {
+                        reason: subc_presence::ACCOUNT_WITHOUT_PASSWORD,
+                    },
+                    "this account has no password",
+                ),
                 (Outcome::ProviderError, "didn't complete"),
                 (Outcome::Approved, "ck window revert"),
             ] {

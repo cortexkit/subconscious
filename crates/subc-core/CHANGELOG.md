@@ -3,6 +3,7 @@
 ## 0.25.22
 
 - Linux: `ck harness` can ask for your password in the terminal, too, when it installs a chat program on a computer without a screen.
+- When something can't be confirmed because this account has no password, `ck`, Setup and `ck doctor` say so and how to set one. Before, it looked as if somebody had said no.
 
 ## 0.25.21
 

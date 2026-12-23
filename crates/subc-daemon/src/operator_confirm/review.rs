@@ -1546,6 +1546,10 @@ impl ReviewPrompt {
                     return ProviderResult::Unavailable;
                 }
             }
+            let confirms = Arc::clone(&self.confirms);
+            if let Some(refused) = confirms.refused_before_asking(&*self.provider).await {
+                return refused;
+            }
             tokio::task::spawn_blocking(move || {
                 let prompt = self;
                 let control = prompt.control.clone();

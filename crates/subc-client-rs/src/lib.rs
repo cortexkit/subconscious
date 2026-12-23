@@ -1931,6 +1931,9 @@ fn classify_operator_confirm_error(body: &ErrorBody) -> Option<OperatorConfirmEr
             Some("unsupported_platform") => OperatorConfirmError::PresenceUnsupportedPlatform,
             Some("timeout") => OperatorConfirmError::PresenceTimedOut,
             Some("operator_prompt_setup_required") => OperatorConfirmError::PresenceSetupRequired,
+            Some(subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD) => {
+                OperatorConfirmError::PresenceAccountWithoutPassword
+            }
             Some("module_limit" | "queue_full" | "provider_stuck") => {
                 OperatorConfirmError::PresenceBusy
             }
@@ -2078,6 +2081,11 @@ pub enum OperatorConfirmError {
     /// `operator_presence_unavailable` with `detail.reason` `withdrawn`. A
     /// person's refusal arrives as [`OperatorConfirmError::Declined`] instead.
     PresenceWithdrawn,
+    /// The account of this computer has no password, and Verify it's you needs one:
+    /// `operator_presence_unavailable` with `detail.reason`
+    /// `account_without_password`. Tell the person to set a password first;
+    /// asking again before that can't succeed.
+    PresenceAccountWithoutPassword,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -2096,6 +2104,9 @@ impl fmt::Display for OperatorConfirmError {
             }
             Self::PresenceSetupRequired => {
                 subc_control::operator_prompt::SETUP_REQUIRED_REFUSAL
+            }
+            Self::PresenceAccountWithoutPassword => {
+                subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD_REFUSAL
             }
             Self::PresenceBusy => {
                 "another Verify it's you request is waiting; try again after it is answered"

@@ -108,7 +108,11 @@ impl CommandRunner for FakeVault {
                         "--kind",
                         "opaque",
                         "--generate-hex",
-                        "32"
+                        "32",
+                        "--category",
+                        "module-runtime",
+                        "--category",
+                        "broca-deployment"
                     ]
                 );
                 let key = &args[2];

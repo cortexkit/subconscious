@@ -9,6 +9,7 @@
 - `ck doctor` says when this Linux computer can't ask "Verify it's you", and names the command that helps. A request that was refused for that reason says it, too.
 - Linux without a screen: the full-screen `ck` app leaves its screen while you type your password to pair a phone or a computer, or to turn on sharing, and then comes back.
 - When `ck upgrade`, `ck setup`, `ck hub join` or `ck doctor --fix` can't ask whether it's you, they say why and name the command that helps, for example `ck setup operator-prompt`. Before, they only said to try again.
+- A new installation's key for encrypted chats has the category `broca-deployment`, so that Third-Party Harnesses can read it with a declared permission once it can take over such a chat. The vault's key itself doesn't change.
 
 ## 0.25.18
 

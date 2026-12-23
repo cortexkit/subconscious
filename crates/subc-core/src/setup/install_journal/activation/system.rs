@@ -364,6 +364,14 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         })
     }
 
+    fn draining(&mut self, module: &str) -> Option<crate::setup::restart_wait::Draining> {
+        self.module_row(module)
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(crate::setup::restart_wait::Draining::from_row)
+    }
+
     fn stop_instruction(&self, module: Option<&str>) -> String {
         if let Some(module) = module {
             return format!("ck module stop {module}");

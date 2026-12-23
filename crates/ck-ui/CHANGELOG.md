@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.43
+
+- The restart view follows a module through a long drain. Before, it gave up two minutes after the restart began.
+- While an update waits for a module to finish its work, the Updates page says so and how long it can take.
+
 ## 0.9.42
 
 - Setup's safety page shows the current or closest level and how many settings each level changes, so the app and the numbered prompt can share the same plain explanations.

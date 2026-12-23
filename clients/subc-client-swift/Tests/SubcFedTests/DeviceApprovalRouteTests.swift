@@ -125,6 +125,44 @@ final class DeviceApprovalRouteTests: XCTestCase {
     func testRefreshRoute() async throws { try await assertRoute("refresh") }
     func testWithdrawRoute() async throws { try await assertRoute("withdraw") }
 
+    /// A token that was replaced or that expired says nothing about the device, so the
+    /// app must be able to read the refusal and renew the token.
+    func testDeviceTokenRefusalsAreReadOnEveryRouteThatSendsOne() async throws {
+        let withoutDeviceToken: Set<DeviceApprovalRoute> = [.collect, .refresh, .withdraw, .selfRevoke]
+        for item in try routes() {
+            let request = try await signed(item), issue = try issuance(item)
+            for code in ["revoked", "device_token_expired"] {
+                let body = try json(["error": code, "message": "Sign in again."])
+                let replies = [{ try request.decodeReply(body, statusCode: 401) },
+                               { try issue.decodeReply(body, statusCode: 401).decisionRefusalForTesting }]
+                for reply in replies {
+                    if withoutDeviceToken.contains(request.route) {
+                        XCTAssertThrowsError(try reply(), "\(request.route) \(code)")
+                        continue
+                    }
+                    guard case .refused(let refusal) = try reply() else { return XCTFail("Expected typed refusal") }
+                    XCTAssertEqual(refusal.code.rawValue, code)
+                    XCTAssertEqual(refusal.statusCode, 401)
+                }
+            }
+        }
+        for (body, status, code) in [(["error": "revoked"], 401, "revoked"), (["error": "device_token_expired"], 401, "device_token_expired")] {
+            XCTAssertEqual(try DeviceApprovalServerRefusal.decodeMergeList(json(body), statusCode: status).code.rawValue, code)
+            XCTAssertEqual(try DeviceApprovalServerRefusal.decodeRead(json(body), statusCode: status, route: .mergeStatus).code.rawValue, code)
+            XCTAssertThrowsError(try DeviceApprovalServerRefusal.decodeRead(json(body), statusCode: status, route: .enrollmentStatus))
+        }
+    }
+
+    func testRefusalTextIsIgnoredAndOtherMembersAreRefused() throws {
+        let read = { (body: [String: Any]) in
+            try DeviceApprovalServerRefusal.decode(self.json(body), statusCode: 401, route: .approve)
+        }
+        XCTAssertEqual(try read(["error": "auth_failed", "message": "text"]).code.rawValue, "auth_failed")
+        XCTAssertThrowsError(try read(["error": "auth_failed", "message": 7]))
+        XCTAssertThrowsError(try read(["error": "auth_failed", "detail": "text"]))
+        XCTAssertThrowsError(try read(["error": "device_removed"]))
+    }
+
     func testDecisionBodyMemberOrder() async throws {
         let all = try routes()
         XCTAssertEqual(Set(try all.map { try string($0, "route") }), Set(DeviceApprovalRoute.allCases.map(\.rawValue)))

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Add `ReleaseIndex::admits(component, version)`: whether this list still allows a version of a component, by its listed version and its lowest allowed one.
+- Add `kept::prune_generations_keeping`, which also keeps the generations with the given pair digests, for example the list that a downloaded but not yet installed program came from.
+
 ## 0.3.0
 
 - Decode each component's named data formats (`formats`, kept raw so a malformed map refuses only its component) and its `repository` from the signed index.

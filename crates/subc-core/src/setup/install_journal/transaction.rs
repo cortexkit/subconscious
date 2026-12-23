@@ -3,7 +3,7 @@
 //! cannot start an install transaction as a side effect.
 
 use super::{files, Journal, JournalKind, Outcome, Recovery};
-use crate::setup::inventory::Inventory;
+use crate::setup::{app_lock::AppLock, inventory::Inventory};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -11,6 +11,7 @@ pub(in crate::setup) struct Transaction {
     manifest: PathBuf,
     journal: Journal,
     desktop: bool,
+    app_lock: Option<AppLock>,
 }
 
 impl Transaction {
@@ -26,6 +27,7 @@ impl Transaction {
             manifest: manifest.to_owned(),
             journal: Journal::create_with_kind(manifest, kind)?,
             desktop: false,
+            app_lock: None,
         })
     }
 
@@ -36,11 +38,18 @@ impl Transaction {
             manifest: manifest.to_owned(),
             journal,
             desktop: false,
+            app_lock: None,
         })
     }
 
     pub fn journal(&mut self) -> &mut Journal {
         &mut self.journal
+    }
+
+    /// Keep the desktop app from starting until this transaction is committed
+    /// or undone.
+    pub fn hold_app(&mut self, lock: AppLock) {
+        self.app_lock = Some(lock);
     }
 
     pub fn finish_desktop(&mut self) {

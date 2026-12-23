@@ -73,6 +73,8 @@ impl UpgradeCheck {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageStatus {
     Started,
+    /// It is still running, and this sentence says why it takes long.
+    Waiting(String),
     /// It finished; the engine's account of what it did.
     Ok(String),
     /// It failed; the engine's reason, shown as it is.
@@ -230,6 +232,8 @@ pub fn stage_label(target: &str, stage: &str) -> String {
 pub enum StageState {
     Pending,
     Running,
+    /// Running, with the sentence that says why it takes long.
+    Waiting(String),
     Done(String),
     Failed(String),
 }
@@ -283,6 +287,7 @@ impl Run {
             UpgradeEvent::Stage(event) => {
                 let state = match event.status {
                     StageStatus::Started => StageState::Running,
+                    StageStatus::Waiting(line) => StageState::Waiting(line),
                     StageStatus::Ok(detail) => StageState::Done(detail),
                     StageStatus::Failed(reason) => StageState::Failed(reason),
                 };
@@ -291,7 +296,10 @@ impl Run {
                 let slot = self.stages.iter_mut().find(|s| {
                     s.target == event.target
                         && s.stage == event.stage
-                        && matches!(s.state, StageState::Pending | StageState::Running)
+                        && matches!(
+                            s.state,
+                            StageState::Pending | StageState::Running | StageState::Waiting(_)
+                        )
                 });
                 match slot {
                     Some(slot) => slot.state = state,

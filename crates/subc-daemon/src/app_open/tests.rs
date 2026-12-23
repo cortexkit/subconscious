@@ -74,6 +74,7 @@ async fn app_open_vectors_match_real_handler_bytes() {
         "app_open_disabled",
         "app_open_not_used",
         "app_unknown",
+        "app_updating",
         "app_verification_failed",
         "launched",
         "linux_asset_missing",
@@ -121,6 +122,13 @@ async fn app_open_vectors_match_real_handler_bytes() {
             "linux_memfd_exec_denied" => || Err(MemfdExecDenied.refusal()),
             _ => || Ok(PID),
         });
+        if case == "app_updating" {
+            handler.app_open_test_place = Some(|| {
+                let sample = "../../vectors/ck-app-place-v1/waiting-placing.json";
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(sample);
+                std::fs::read_to_string(path).unwrap()
+            });
+        }
         if case == "already_running" {
             handler
                 .launch_table
@@ -242,6 +250,41 @@ fn response_body(frame: &Frame) -> Value {
         String::from_utf8_lossy(&frame.body)
     );
     serde_json::from_slice(&frame.body).unwrap()
+}
+
+/// Every answer of `ck` except a placement that runs right now opens what is
+/// installed. A running app is never touched.
+#[tokio::test]
+async fn app_open_lets_ck_place_a_waiting_version_first() {
+    for (answer, expected) in [
+        ("placed", "launched"),
+        ("waiting-app_running", "launched"),
+        ("waiting-busy", "launched"),
+        ("failed-place_failed", "launched"),
+        ("waiting-placing", subc_control::APP_UPDATING),
+        ("already_running", "already_running"),
+    ] {
+        static ANSWER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let running = answer == "already_running";
+        let directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-app-place-v1");
+        let sample = if running { "waiting-placing" } else { answer };
+        *ANSWER.lock().unwrap() =
+            std::fs::read_to_string(directory.join(format!("{sample}.json"))).unwrap();
+        let mut policy = test_policy();
+        policy.linux_path = Some(std::env::current_exe().unwrap());
+        let mut handler = ControlHandler::default().with_test_operator_app_policy(policy);
+        handler.app_open_test_platform = Some(AppOpenPlatform::Linux);
+        handler.app_open_test_launch = Some(|| Ok(4242));
+        handler.app_open_test_place = Some(|| ANSWER.lock().unwrap().clone());
+        if running {
+            publish_self(&handler.launch_table, TEST_APP);
+        }
+        let replies = call_app_open(&handler, TEST_APP).await;
+        let body: Value = serde_json::from_slice(&replies[0].body).unwrap();
+        let outcome = body.get("status").or(body.get("code")).unwrap();
+        assert_eq!(outcome, expected, "{answer}: {body}");
+    }
 }
 
 /// A live handle on this test process: alive on every platform, so decisions
@@ -982,9 +1025,9 @@ mod linux_tests {
         let dir = ScratchDir::new("app-open-busctl");
         let fake = dir.join("busctl");
         fs::copy("/bin/true", &fake).unwrap();
-        assert!(linux::trusted_busctl(&[&fake]).is_none());
+        assert!(subc_os::user_scope::trusted_busctl(&[&fake]).is_none());
         let trusted = Path::new("/usr/bin/busctl");
-        let command = linux::scope_command(trusted, "app-test.scope", 1234);
+        let command = subc_os::user_scope::scope_command(trusted, "app-test.scope", 1234);
         assert_eq!(command.get_program(), trusted);
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),

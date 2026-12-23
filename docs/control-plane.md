@@ -86,7 +86,7 @@ so over a second, client connection. Test:
 | `supervisor.terminals` | Retained process exits for one module. | Read off the supervisor command channel, so it answers even when supervision of that module has failed. |
 | `supervisor.spawn_snapshot` | The live supervised processes and the spawn-event cursor, read atomically. | |
 | `supervisor.spawn_subscribe` | Replay spawn events after `since`, then stream new ones. | Refusals: `spawn_cursor_incarnation_mismatch`, `spawn_cursor_too_old`, `spawn_subscriber_lagged`. Tests: `spawn_snapshot_then_subscribe_has_no_overlap_or_gap` (`crates/subc-core/tests/supervision.rs`), `spawn_subscribe_refuses_stale_and_foreign_cursors_with_typed_details` (`crates/subc-core/tests/supervision.rs`), `lagged_spawn_subscriber_receives_a_terminal_lagged_error_after_its_queued_frames` (`crates/subc-daemon/src/supervise/spawn_subscriber_lag_tests.rs`). |
-| `supervisor.restart` | Drain and restart a module. Optional `drain_timeout_ms` overrides the configured drain budget for this restart; `0` tears down without waiting. A rescan updates the configured budget for the next drain. | Privileged. |
+| `supervisor.restart` | Drain and restart a module. Optional `drain_timeout_ms` overrides the configured drain limit for this restart; `0` tears down without waiting. With no limit set anywhere, the restart waits up to 30 seconds, or up to 10 minutes for a module that declares `accepting-drain/v1` and has registered. `supervisor.list` reports the limit in force as `drain_timeout_ms`. A rescan updates the configured limit for the next drain. | Privileged. |
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
@@ -192,7 +192,8 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | --- | --- |
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
-| `apply`, `app_placement`, `undo` | Reserved, always explicit null. |
+| `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
+| `apply`, `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. |
 
 Report fields and the reasons returned by `ck` are defined in the linked
@@ -959,7 +960,10 @@ to report the result.
 
 The daemon puts the preset name in `plan.changeset.apply_plan.level_plan`,
 which enters the plan digest and is retained in history for a committed plan.
-It is not the current level. Clients cannot supply `level_plan` in a request.
+It is not the current level: `apply_plan.level_before` says which one was in
+force when the plan was made (`{"matches": "careful", "nearest": null}`, or
+`matches: null` and the closest one when settings were changed by hand).
+Clients cannot supply `level_plan` in a request.
 A new `config.plan` with the same edits is an ordinary plan and gets no
 level-plan approval exemption. An unknown digest fails with `plan_unknown`
 without a prompt.
@@ -1053,7 +1057,37 @@ and `project-plan-edit-project-remove.json`).
   `vectors/config-settings-v1/`. That view is never stored, so nothing can be
   applied from it.
 
-Other `apply_plan` members are the daemon's own records and can change.
+`subc_config::plan_member` classifies every top-level member of `apply_plan`
+into one of three groups (`PlanMember`). A client that reviews a plan must
+treat its top-level members according to this table:
+
+| `apply_plan` member | Group | What a client must do |
+| --- | --- | --- |
+| `previous` | `Bookkeeping` | Nothing a person needs to see: the daemon's snapshot of the previous approved inputs. A card need not show it. |
+| `snapshot` | `Bookkeeping` | Nothing a person needs to see: the daemon's snapshot of the candidate inputs. A card need not show it. |
+| `reviewed_programs` | `Bookkeeping` | Daemon record of which program build's review this plan records. A card need not show it. |
+| `edit_plan` | `Bookkeeping` | Daemon write-back intents (expected file state and candidate digest) bound to the digest; the changes a person reviews are in `fields`. A card need not show it. |
+| `tuple_targets` | `Bookkeeping` | Daemon binding of the approved `(module, project)` tuples, also named in `affected_projects`. A card need not show it. |
+| `project_approval_digests` | `Bookkeeping` | Daemon binding of each reviewed project tuple's digest. A card need not show it. |
+| `fleet_records` | `Bookkeeping` | Daemon binding of held fleet records that apply rechecks. A card need not show it. |
+| `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
+| `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
+| `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches settings approval on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
+| `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
+| `module_transitions` | `Shown` | Show how each module activates (restart, next start or live), or offer only declining. |
+| `review` | `Shown` | `Shown` as a whole: show it, or offer only declining. Its own members belong to the reviewer and are not classified separately here. |
+| `rollback_programs` | `Shown` | Show programs on disk that differ from the rollback target, or offer only declining. |
+| `project_file_approvals` | `Shown` | Show the workspace or project files the plan approves, or offer only declining. When every project overrides a workspace setting, `fields` has no row, so this member is the only thing that says what is approved. |
+| `level_plan` | `Shown` | Show the safety level the plan applies, or offer only declining. |
+| `replaces_invalid_layer` | `Shown` | Show that the plan replaces an unreadable settings layer of `module_id`, or offer only declining. `file_error` is always a plain sentence for a person, never a piece of the broken settings file. |
+| `edit_refusals` | `Refusal` | Never offer approval: the plan has refused edits and `config.apply` refuses it. |
+| `project_refusals` | `Refusal` | Never offer approval: the edits were refused before review, the view is never stored, and `config.apply` cannot apply it. |
+| `stamp_refusals` | `Refusal` | Never offer approval: daemon settings failed capture for a stamp and `config.apply` refuses it. |
+| `rollback_refusals` | `Refusal` | Never offer approval: the rollback target holds unreadable daemon settings and `config.apply` refuses it. |
+
+The rule for unknown names is strict: if a plan has any other top-level
+`apply_plan` member (`plan_member` returns `None`), a card must offer only
+declining, never approval.
 
 **Root I/O and refusals.** Registry-root work uses four dedicated workers and
 a FIFO queue of 16 jobs. Each root has at most one outstanding job. A single
@@ -1353,7 +1387,8 @@ daemon section is refused.
 `{"op":"app.open","status":"launched","pid":4242}` or
 `{"op":"app.open","status":"already_running","pid":4242}`.
 The refusal checks are, in order: `app_open_not_used` (macOS),
-`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`, and
+`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
+`app_updating` (a new version is being put in place; the same call works a moment later), and
 `app_verification_failed`. The already-running success check precedes the
 installation check. The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
@@ -1443,6 +1478,12 @@ yet. Explicit test approval does not depend on either release switch or floor.
 Starting an app grants nothing to the caller. A signed release never asks for
 approval when it opens. A test build needs the launch approval described below.
 
+When a new version of the installed app waits, `app.open` first runs the
+installed `ck app place-waiting --json`, for at most 60 seconds. If another `ck`
+is placing that version right now, or there is no answer in that time, the call
+is refused with `app_updating`. The placement itself goes on. After every other
+answer the installed app is opened, whether it is the new or the old version.
+
 Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
 image with the held file, and only then resumes it. Local named-pipe clients
@@ -1455,8 +1496,9 @@ or the kept index pair.
 `ck setup alfonso-desktop` is opt-in; a first install started by the small
 downloaded Alfonso includes it. On Linux it installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
-`ck upgrade` updates the app. The install path is
-`<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and upgrade place
+`ck upgrade` downloads a new version and keeps it until the app is closed; see
+the [setup contract](setup-and-upgrade-contract.md). The install path is
+`<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and `ck app place-waiting` place
 the required `alfonso-desktop-page-view` and, when included in the release
 archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a
@@ -2092,6 +2134,20 @@ without asking you to verify it's you. Other or missing intents are refused with
 clock that keeps counting while the computer sleeps, and each accepted
 announcement replaces the previous one. It does not
 stop the daemon itself.
+
+While an announcement counts, the daemon refuses an upgrade with
+`upgrade_busy` and `detail.reason: "shutdown"`. Repeated announcements do so
+for at most 10 minutes, counted from the first one of an unbroken series. A
+series ends when its 120 seconds run out without a new announcement, or when an
+upgrade or a shutdown starts. An announcement past this limit still marks a stop
+within its 120 seconds as a restart.
+
+If approved settings wait for a restart, an announcement also records that the
+next start may use them. An upgrade that starts after the announcement stopped
+counting withdraws this record before it stops anything. The new image then
+starts with the active settings, and the approved ones keep waiting for a
+restart. If the record changed or can't be removed, the upgrade is refused with
+the same `upgrade_busy` reason.
 
 ### Paired device presence
 
@@ -3009,7 +3065,7 @@ only in `server.describe`.
 | `scope-workdir/v1` | Scope records accept optional `workdir` and `project_id`, fixed per epoch and not authority-gated. Binds carry them only to targets whose manifest `capabilities.provides` declares this capability; older targets' bind bytes stay unchanged. Scoped activity entries include them, and bound scoped workdirs contribute to live roots alongside bind roots. See [`scopes.md`](scopes.md) for validation and epoch refusal codes. |
 | `route-role-versions/v1` | `route.open` accepts `role_versions` and copies it to the bind. |
 | `catalog-events/v1` | `catalog.list` carries each module's declared `events`, so an entry without them means the module declares none. |
-| `accepting-drain/v1` | Modules declaring it in `manifest.capabilities.provides` can keep accepting work while preparing for restart or reload. During that phase `supervisor.list` keeps `state: "draining"` and includes `accepting_drain: true`; the field is omitted otherwise. |
+| `accepting-drain/v1` | Modules declaring it in `manifest.capabilities.provides` can keep accepting work while preparing for restart or reload. During that phase `supervisor.list` keeps `state: "draining"` and includes `accepting_drain: true`; the field is omitted otherwise. Without a configured limit such a drain may take 10 minutes instead of 30 seconds. `drain_timeout_ms` in `supervisor.list` says so once the module has registered; before that it reports 30000. |
 | `scope-bind-proof/v1` | Scope records may carry `bind_proof_sha256`, and scoped opens must present the proof. |
 | `scope-bind-proof/v2` | Bind proofs are required only from non-attested openers; reserved modules are exempt. Advertised alongside v1. |
 | `scope-replace-if-idle/v1` | Scope records may request atomic idle-only epoch/proof replacement; scoped opens may hold connection presence across route closures. |

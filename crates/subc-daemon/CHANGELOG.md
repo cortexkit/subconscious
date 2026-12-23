@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.68.35
+
+- `app.open` lets the installed `ck` put a waiting new version of Alfonso in place before it opens the app. While another `ck` does that, or when it takes longer than a minute, the call refuses with `app_updating`.
+- `updates.status` and `updates.watch` show the last result of that in `app_placement`.
+- A refresh request that comes less than a minute after the last check still answers `throttled`, but it isn't lost: what `ck` recorded about a waiting app version shows at once, and the check itself runs as soon as the minute is over.
+
+## 0.68.34
+
+- A program that announces a restart (`daemon.shutdown_intent`) but never stops the service can no longer hold back an update for good. Repeated announcements refuse an update for at most 10 minutes in total. What an announcement means for modules and for the next stop stays the same. When an announcement no longer counts, the update also withdraws the restart that it recorded for approved settings: the new version starts with the settings that are active now, and the approved ones keep waiting for a real restart. Until now, one such announcement could refuse every update until the next restart. Suggested in issue #177.
+
+## 0.68.33
+
+- Before settings approval is switched on, a module whose settings were refused because its settings file had a mistake now hears when the file can be read again, within about 2 seconds. Before, a module that had never received its settings stayed without them until it restarted (issue #175).
+- A module that finishes its running work before a restart (one that declares `accepting-drain/v1`) now gets up to 10 minutes for that when no limit is set. Before, it got 30 seconds, so a restart or update could cut a model's answer in the middle. An idle module still restarts at once. A limit you set yourself always wins, also a shorter one. Stopping a module, `ck module restart --now`, and a restart after failed health checks keep the 30 seconds, and so do all other modules. `ck module list` shows the limit that applies.
+- A plan that sets a safety level also says which level was in force before, in `apply_plan.level_before`, so that an approval card can say "from Careful to Balanced". The new table in `docs/control-plane.md` says for each member of `apply_plan` whether a card must show it, may leave it out, or must never offer approval.
+
 ## 0.68.32
 
 - Automations can act on every computer. `flow_scope_authority_owners` now has the default `["basal"]`, the automations module. Before, the default was empty and `ck setup` didn't set it, so on a newly installed computer the service refused every automation's rights. An explicit list still replaces the default.

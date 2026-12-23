@@ -57,14 +57,26 @@ fn retention_ranks_signed_times_and_breaks_cutoff_ties_by_name() {
         signed_generation(&root, name, time, None);
     }
     swap_current(&root, Path::new("gen-current")).unwrap();
-    prune_with(&root, Some(&HashSet::new()), verify_fixture).unwrap();
+    prune_with(
+        &root,
+        Some(&HashSet::new()),
+        &HashSet::new(),
+        verify_fixture,
+    )
+    .unwrap();
     assert_names(
         &root,
         &["gen-a", "gen-d", "gen-e", "gen-f", "gen-g", "gen-current"],
     );
 
     swap_current(&root, Path::new("gen-g")).unwrap();
-    prune_with(&root, Some(&HashSet::new()), verify_fixture).unwrap();
+    prune_with(
+        &root,
+        Some(&HashSet::new()),
+        &HashSet::new(),
+        verify_fixture,
+    )
+    .unwrap();
     assert_names(&root, &["gen-a", "gen-d", "gen-e", "gen-f", "gen-g"]);
 }
 
@@ -86,7 +98,7 @@ fn retention_pins_only_executable_digest_matches_and_removes_settled_failures() 
     swap_current(&root, Path::new("gen-current")).unwrap();
 
     let installed = HashSet::from(["installed".into(), "archive-digest".into()]);
-    prune_with(&root, Some(&installed), verify_fixture).unwrap();
+    prune_with(&root, Some(&installed), &HashSet::new(), verify_fixture).unwrap();
     assert_names(
         &root,
         &[
@@ -100,6 +112,29 @@ fn retention_pins_only_executable_digest_matches_and_removes_settled_failures() 
         ],
     );
     assert!(root.join("unrelated").is_dir());
+}
+
+#[test]
+fn retention_keeps_the_pair_that_a_waiting_download_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("release-index");
+    for time in 10..15 {
+        signed_generation(&root, &format!("gen-{time}"), time, None);
+    }
+    signed_generation(&root, "gen-waiting", 2, None);
+    signed_generation(&root, "gen-other", 1, None);
+    swap_current(&root, Path::new("gen-14")).unwrap();
+    let read = |member| fs::read(root.join("gen-waiting").join(member)).unwrap();
+    let pair = pair_digest(&read("index.json"), &read("index.json.sig"));
+
+    let installed = HashSet::new();
+    let keep = HashSet::from([pair]);
+    prune_with(&root, Some(&installed), &keep, verify_fixture).unwrap();
+    let newest = ["gen-10", "gen-11", "gen-12", "gen-13", "gen-14"];
+    assert_names(&root, &[&newest[..], &["gen-waiting"]].concat());
+
+    prune_with(&root, Some(&installed), &HashSet::new(), verify_fixture).unwrap();
+    assert_names(&root, &newest);
 }
 
 #[test]
@@ -121,14 +156,20 @@ fn retention_defers_when_a_generation_or_inventory_cannot_be_read() {
         if name == Path::new("gen-unreadable") {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        read_generation_at(dir, name, verify_fixture).map(|pair| pair.index)
+        read_generation_at(dir, name, verify_fixture).map(|pair| (pair.index, false))
     })
     .unwrap();
     // One transient read stops the whole pass, even for a settled failure.
     assert!(root.join("gen-incomplete").is_dir());
     assert!(root.join("gen-unreadable").is_dir());
 
-    prune_with(&root, Some(&HashSet::new()), verify_fixture).unwrap();
+    prune_with(
+        &root,
+        Some(&HashSet::new()),
+        &HashSet::new(),
+        verify_fixture,
+    )
+    .unwrap();
     assert_names(&root, &["gen-10", "gen-11", "gen-12", "gen-13", "gen-14"]);
 }
 

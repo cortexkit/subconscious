@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use super::{current_at, is_generation_name, open_root, platform, read_generation_at, ReadError};
+use super::{
+    current_at, is_generation_name, open_root, pair_digest, platform, read_generation_at, ReadError,
+};
 use crate::{verify_and_parse, ReleaseIndex, VerifyError};
 
 const KEEP_NEWEST: usize = 5;
@@ -17,23 +19,38 @@ pub fn prune_generations(
     root: &Path,
     installed_sha256: Option<&HashSet<String>>,
 ) -> Result<(), ReadError> {
-    prune_with(root, installed_sha256, verify_and_parse)
+    prune_generations_keeping(root, installed_sha256, &HashSet::new())
+}
+
+/// [`prune_generations`], but also keep every generation whose
+/// [`pair_digest`](super::pair_digest) is in `keep_pairs`. A download that is
+/// not installed yet has no installed digest that would keep its list.
+pub fn prune_generations_keeping(
+    root: &Path,
+    installed_sha256: Option<&HashSet<String>>,
+    keep_pairs: &HashSet<[u8; 32]>,
+) -> Result<(), ReadError> {
+    prune_with(root, installed_sha256, keep_pairs, verify_and_parse)
 }
 
 fn prune_with(
     root: &Path,
     installed_sha256: Option<&HashSet<String>>,
+    keep_pairs: &HashSet<[u8; 32]>,
     mut verify: impl FnMut(&[u8], &str) -> Result<ReleaseIndex, VerifyError>,
 ) -> Result<(), ReadError> {
     prune_with_reader(root, installed_sha256, |dir, name| {
-        read_generation_at(dir, name, &mut verify).map(|pair| pair.index)
+        let pair = read_generation_at(dir, name, &mut verify)?;
+        let kept = !keep_pairs.is_empty()
+            && keep_pairs.contains(&pair_digest(&pair.bytes, pair.signature.as_bytes()));
+        Ok((pair.index, kept))
     })
 }
 
 fn prune_with_reader(
     root: &Path,
     installed_sha256: Option<&HashSet<String>>,
-    mut read: impl FnMut(&platform::Directory, &Path) -> Result<ReleaseIndex, ReadError>,
+    mut read: impl FnMut(&platform::Directory, &Path) -> Result<(ReleaseIndex, bool), ReadError>,
 ) -> Result<(), ReadError> {
     let Some(installed_sha256) = installed_sha256 else {
         return Ok(());
@@ -51,15 +68,15 @@ fn prune_with_reader(
     let mut remove = Vec::new();
     for name in platform::directory_names(&dir, is_generation_name)? {
         match read(&dir, &name) {
-            Ok(index) => {
-                let pinned = index
+            Ok((index, kept)) => {
+                let installed = index
                     .components
                     .values()
                     .flat_map(|component| component.assets.values())
                     .flat_map(|assets| assets.values())
                     .filter_map(|asset| asset.executable_sha256.as_ref())
                     .any(|digest| installed_sha256.contains(digest));
-                verified.push((Reverse(index.generated_at_ms), name, pinned));
+                verified.push((Reverse(index.generated_at_ms), name, kept || installed));
             }
             Err(ReadError::Settled(_)) => remove.push(name),
             // Without every generation's time and digests the ranking and pins

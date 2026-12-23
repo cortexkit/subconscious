@@ -150,10 +150,8 @@ mod tests {
         let mut found = BTreeMap::new();
         inventory(&root, &root, &mut found);
         let expected = BTreeMap::from([
-            // Linux places the launched app in a systemd scope through the session bus
-            // (DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR); the other two are
             // `test-support` fixtures that pause or rewrite a launch.
-            ("app_open.rs", 4),
+            ("app_open.rs", 2),
             // Resource-accounting helper inputs, never daemon startup overrides.
             ("bin/ckdev-resource-helper.rs", 2),
             // The named operator-app harness is read only by a ckdev test daemon.

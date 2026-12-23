@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "first_app.rs"]
 mod first_app;
+#[path = "waiting_app.rs"]
+mod waiting_app;
 
 pub(super) const APP: &str = "alfonso-desktop";
 pub(super) const APP_VERSION: &str = "1.2.3";
@@ -42,7 +44,7 @@ fn app_folder(fixture: &SetupFixture) -> PathBuf {
     }
 }
 
-fn programs() -> &'static [&'static str] {
+pub(super) fn programs() -> &'static [&'static str] {
     if cfg!(windows) {
         &[
             "Alfonso.exe",
@@ -69,15 +71,21 @@ pub(super) fn app_archive() -> Vec<u8> {
     app_archive_with(None)
 }
 
+fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
+    app_archive_of(APP_VERSION, main)
+}
+
 /// [`app_archive`] with `main` as the main program, for tests that run it.
 #[cfg(not(target_os = "macos"))]
-fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
     let mut files = programs()
         .iter()
-        .map(|name| (*name, format!("{name} {APP_VERSION}").into_bytes()))
+        .map(|name| (*name, format!("{name} {version}").into_bytes()))
         .collect::<Vec<_>>();
     if let Some(main) = main {
+        // The PDF helper is a program that can run as well.
         files[0].1 = main.to_vec();
+        files[2].1 = main.to_vec();
     }
     files.push((
         if cfg!(windows) {
@@ -95,7 +103,7 @@ fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
     let root = TempDir::new("alfonso-app-archive");
     let bundle = root.path().join("Alfonso.app");
     for (name, source) in programs().iter().zip(["/usr/bin/true", "/usr/bin/false"]) {
@@ -111,7 +119,7 @@ fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
         }
     }
     fs::create_dir(bundle.join("Contents/Resources")).unwrap();
-    fs::write(bundle.join("Contents/Resources/notes.txt"), APP_VERSION).unwrap();
+    fs::write(bundle.join("Contents/Resources/notes.txt"), version).unwrap();
     std::os::unix::fs::symlink("notes.txt", bundle.join("Contents/Resources/latest.txt")).unwrap();
     fs::write(
         bundle.join("Contents/Info.plist"),
@@ -120,7 +128,7 @@ fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>io.cortexkit.alfonso.desktop</string>
 <key>CFBundleExecutable</key><string>alfonso-desktop</string>
-<key>CFBundleShortVersionString</key><string>{APP_VERSION}</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>"#
         ),
@@ -152,6 +160,16 @@ pub(super) fn add_app(
     base: &str,
     archive: &[u8],
 ) {
+    add_app_version(document, assets, base, archive, APP_VERSION);
+}
+
+pub(super) fn add_app_version(
+    document: &mut Value,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    base: &str,
+    archive: &[u8],
+    version: &str,
+) {
     let mut asset = fixture_asset(
         format!("{base}/alfonso.zip"),
         sha256_hex(archive),
@@ -159,12 +177,12 @@ pub(super) fn add_app(
         None,
     );
     if cfg!(target_os = "linux") {
-        let main = format!("{APP} {APP_VERSION}");
+        let main = format!("{APP} {version}");
         asset["executable_sha256"] = json!(sha256_hex(main.as_bytes()));
     }
     document["components"][APP] = index_component(
-        &format!("v{APP_VERSION}"),
-        Some(APP_VERSION),
+        &format!("v{version}"),
+        Some(version),
         &host_target(),
         [(APP, asset)],
     );
@@ -176,6 +194,77 @@ fn app_index() -> SignedIndex {
     serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, None);
         add_app(&mut document, &mut assets, base, &archive);
+        (document, assets)
+    })
+}
+
+const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CK_ARCHIVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A finished install that owns its `ck`, with that program's checksum. `spell`
+/// gives the form of the program's path that is recorded.
+fn install_with_ck(
+    name: &str,
+    spell: impl FnOnce(PathBuf) -> PathBuf,
+) -> (SetupFixture, PathBuf, String) {
+    let fixture = SetupFixture::installed(name);
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let root = fixture.data_home.join("cortexkit");
+    let ck = root.join("cmd").join(platform_binary("ck"));
+    fs::create_dir_all(ck.parent().unwrap()).unwrap();
+    common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
+    let ck = spell(ck);
+    let digest = sha256_hex(&fs::read(&ck).unwrap());
+    let manifest_path = root.join("installer-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["mutations"].as_array_mut().unwrap().push(json!({
+        "kind": "managed-binary", "path": ck, "component": "core",
+        "sha256": digest, "archive_sha256": CK_ARCHIVE, "version": CORE_VERSION,
+    }));
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    (fixture, ck, digest)
+}
+
+/// Record every program as the one in `index`, so that an upgrade to a list with
+/// the same programs only concerns the app.
+fn record_as_current(fixture: &SetupFixture, index: &SignedIndex) {
+    let list: Value = serde_json::from_slice(&index.body).unwrap();
+    let path = fixture.data_home.join("cortexkit/installer-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for row in manifest["mutations"].as_array_mut().unwrap() {
+        let Some(program) = row["path"]
+            .as_str()
+            .and_then(|path| Path::new(path).file_stem()?.to_str())
+        else {
+            continue;
+        };
+        let component = &list["components"][row["component"].as_str().unwrap_or_default()];
+        let asset = &component["assets"][host_target()][program];
+        if row["kind"] == "managed-binary" && asset.is_object() {
+            row["archive_sha256"] = asset["sha256"].clone();
+            row["version"] = component["version"].clone();
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// A release list with that `ck` and an app whose main program is `main`.
+fn index_with_ck(version: &str, archive: &[u8], main: &[u8], ck_digest: &str) -> SignedIndex {
+    serve_signed_index(|base| {
+        let (mut document, mut assets) = setup_index(base, None);
+        add_app_version(&mut document, &mut assets, base, archive, version);
+        if !cfg!(target_os = "macos") {
+            document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
+                json!(sha256_hex(main));
+        }
+        let core = &mut document["components"]["core"];
+        core["version"] = json!(CORE_VERSION);
+        core["release"] = json!(format!("subc-core-v{CORE_VERSION}"));
+        core["assets"][host_target()]["ck"] = json!({
+            "url": format!("{base}/ck.zip"), "sha256": CK_ARCHIVE,
+            "executable_sha256": ck_digest, "bytes": 1,
+        });
         (document, assets)
     })
 }
@@ -292,21 +381,14 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     #[cfg(not(target_os = "macos"))]
     assert_eq!(fs::read(icon_path(&fixture)).unwrap(), b"person's icon");
 
-    if !cfg!(target_os = "linux") {
-        let output = run(&fixture, &index, &["upgrade", "--check"]);
-        let note = "Alfonso Desktop: this version of ck can't update it yet. Left as it is.";
-        assert_eq!(
-            text(&output.stdout)
-                .lines()
-                .filter(|line| *line == note)
-                .count(),
-            1,
-            "{}\n{}",
-            text(&output.stdout),
-            text(&output.stderr)
-        );
-        assert_eq!(snapshot(&app_folder(&fixture)), placed);
-    }
+    // A check never touches the app, and the installed version is the listed one.
+    let output = run(&fixture, &index, &["upgrade", "--check"]);
+    assert!(
+        !text(&output.stdout).contains("Alfonso"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(snapshot(&app_folder(&fixture)), placed);
 
     let removed = fixture
         .command(&index, &["setup", "--uninstall", "--yes"])

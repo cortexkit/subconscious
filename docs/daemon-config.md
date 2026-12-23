@@ -25,8 +25,19 @@ An explicit `0` is a value, not an absent setting.
 
 | Key | What it bounds | Built-in default | `0` |
 | --- | --- | --- | --- |
-| `drain_timeout_ms` | Time for already-dispatched requests to finish while a module tears down. `ck module rescan` applies the module override or inherited daemon default to the next drain. A drain or swap already in progress keeps its original budget. | 30,000 ms | Accepted: tear the module down now. |
+| `drain_timeout_ms` | Time for already-dispatched requests to finish while a module tears down. `ck module rescan` applies the module override or inherited daemon default to the next drain. A drain or swap already in progress keeps its original budget. | 30,000 ms, or 600,000 ms (10 minutes) for an accepting drain (see below) | Accepted: tear the module down now. |
 | `route_bind_relay_timeout_ms` | Time for a target module to acknowledge a relayed `route.bind` before the daemon reports `module_timeout`. | 12,000 ms | Refused at both the daemon and module layers. A zero budget makes every bind to that module fail instantly and forever; use `enabled: false` to make a module unreachable. |
+
+An **accepting drain** is the restart or reload of a registered module that
+declares `accepting-drain/v1` (see [`module-surface.md`](module-surface.md),
+"Accepting drain"). Such a module keeps serving while it finishes long work, so
+with no limit set it gets 10 minutes. The most specific value that is set wins,
+also a shorter one: the restart's own `--drain-ms`, then the module's
+`drain_timeout_ms`, then the daemon-wide `drain_timeout_ms`. Setting `30000` is
+therefore not the same as leaving the key out. An idle module still restarts at
+once. The 30 seconds also stay for `ck module stop`, for a module that has not
+registered, and for a restart that the daemon starts itself because the
+module's health checks failed or it rejected its configuration.
 
 The `0` asymmetry is intentional. `drain_timeout_ms: 0` remains a valid
 operator action, including as a per-module override; it must not be
@@ -168,7 +179,7 @@ it by hand. Exits the daemon itself asked for — `ck module stop`, disable,
 restart, reload, swap, a health restart, a drain that ran out of budget, and
 daemon shutdown — keep their ordinary handling for both protocols.
 
-The teardown wait is `drain_timeout_ms` — the same key, the same default, and
+The teardown wait is `drain_timeout_ms` — the same key, the same 30-second default, and
 the same per-restart `--now`/`--drain-ms` overrides. A module with a store to
 flush should set it to what that flush actually costs.
 

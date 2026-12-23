@@ -10,7 +10,84 @@ use super::*;
 /// `drain_timeout_ms` in subc.jsonc; per-restart override: the operator's
 /// `supervisor.restart{drain_timeout_ms}` (0 = cut now, for wedge bounces
 /// where a stuck request will never settle).
+///
+/// An accepting drain uses [`DEFAULT_ACCEPTING_DRAIN_TIMEOUT`] instead.
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long an accepting drain may take when nothing sets a limit.
+///
+/// Much longer than [`DEFAULT_DRAIN_TIMEOUT`] because the two waits cost
+/// different things. An ordinary drain refuses new work while it waits, so a
+/// long limit is an outage. A module that declared `accepting-drain/v1` keeps
+/// serving and uses the time to finish long work, such as a model step of
+/// several minutes; cutting that work means paying for it twice, and a tool
+/// call it made may already have run. An idle module answers
+/// `module.drain_ready` at once, so only running work spends this time.
+pub const DEFAULT_ACCEPTING_DRAIN_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The drain limit that settings or a request chose, or that none did.
+///
+/// "Not set" is kept apart from every explicit value, including one equal to
+/// a default: only a drain with no limit set may use the longer accepting
+/// default. [`Self::resolve`] is the one place that turns this into a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DrainLimit {
+    #[default]
+    NotSet,
+    Set(Duration),
+}
+
+impl DrainLimit {
+    pub(crate) fn from_ms(ms: Option<u64>) -> Self {
+        ms.map_or(Self::NotSet, |ms| Self::Set(Duration::from_millis(ms)))
+    }
+
+    pub(crate) fn as_ms(self) -> Option<u64> {
+        match self {
+            Self::NotSet => None,
+            Self::Set(limit) => Some(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)),
+        }
+    }
+
+    /// This limit when it is set, else the less specific `fallback`.
+    pub(crate) fn or(self, fallback: Self) -> Self {
+        match self {
+            Self::NotSet => fallback,
+            Self::Set(_) => self,
+        }
+    }
+
+    /// The time a drain gets. `accepting` is whether the module keeps taking
+    /// work while it drains.
+    pub(crate) fn resolve(self, accepting: bool) -> Duration {
+        match self {
+            Self::Set(limit) => limit,
+            Self::NotSet if accepting => DEFAULT_ACCEPTING_DRAIN_TIMEOUT,
+            Self::NotSet => DEFAULT_DRAIN_TIMEOUT,
+        }
+    }
+
+    /// The same limit, but never the longer accepting default. For restarts
+    /// the daemon starts because the module is unwell: a module that stopped
+    /// answering never sends `module.drain_ready`, so the longer default would
+    /// leave it down for all of that time.
+    pub(crate) fn without_accepting_default(self) -> Self {
+        Self::Set(self.resolve(false))
+    }
+}
+
+/// Whether this registration's manifest declares `accepting-drain/v1`.
+pub(crate) fn declares_accepting_drain(registration: &crate::registry::ModuleRegistration) -> bool {
+    registration
+        .manifest
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| {
+            caps.provides
+                .iter()
+                .any(|cap| cap == subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY)
+        })
+}
 
 // Long enough for running tool calls to finish or be handed back, without
 // letting a stuck call hold daemon shutdown indefinitely.
@@ -1263,7 +1340,7 @@ pub(super) async fn begin_forwarding_drain(
         snapshot,
         enabled,
         reason,
-        runtime.drain_timeout,
+        runtime.drain_limit,
     )
     .await
 }
@@ -1276,14 +1353,14 @@ pub(super) async fn begin_forwarding_drain_if_configured(
     enabled: Option<bool>,
     reason: RouteCloseReason,
 ) -> Result<StopNotice, SuperviseError> {
-    begin_forwarding_drain_with_timeout(
+    begin_forwarding_drain_with_limit(
         spec,
         runtime,
         registry,
         snapshot,
         enabled,
         reason,
-        runtime.drain_timeout,
+        runtime.drain_limit,
     )
     .await
 }
@@ -1291,14 +1368,14 @@ pub(super) async fn begin_forwarding_drain_if_configured(
 /// Like [`begin_forwarding_drain_if_configured`] but with an explicit drain
 /// budget, for paths where the operator overrides the module's configured one
 /// (`supervisor.restart{drain_timeout_ms}`).
-pub(super) async fn begin_forwarding_drain_with_timeout(
+pub(super) async fn begin_forwarding_drain_with_limit(
     spec: &ModuleSpec,
     runtime: &SupervisorRuntimeConfig,
     registry: &Registry,
     snapshot: &SharedSnapshot,
     enabled: Option<bool>,
     reason: RouteCloseReason,
-    drain_timeout: Duration,
+    drain_limit: DrainLimit,
 ) -> Result<StopNotice, SuperviseError> {
     let Some(forwarding) = runtime.forwarding.as_ref() else {
         return Ok(StopNotice::NotSent);
@@ -1315,7 +1392,7 @@ pub(super) async fn begin_forwarding_drain_with_timeout(
         snapshot,
         enabled,
         reason,
-        drain_timeout,
+        drain_limit,
     )
     .await
 }
@@ -1326,7 +1403,7 @@ pub(super) async fn begin_forwarding_drain_with(
     snapshot: &SharedSnapshot,
     enabled: Option<bool>,
     reason: RouteCloseReason,
-    drain_timeout: Duration,
+    drain_limit: DrainLimit,
 ) -> Result<StopNotice, SuperviseError> {
     let ForwardingDrainContext {
         spec,
@@ -1344,10 +1421,6 @@ pub(super) async fn begin_forwarding_drain_with(
     };
     debug_assert_ne!(reason, RouteCloseReason::Crash);
     let terminal = matches!(reason, RouteCloseReason::Disable);
-    let drain_started_at = Instant::now();
-    let mut drain_deadline = drain_started_at + drain_timeout;
-    let deadline_ms =
-        unix_ms_now().saturating_add(u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX));
     let set_draining = || {
         update_snapshot(snapshot, Some(&spec.module_id), |state| {
             state.state = ModuleState::Draining;
@@ -1361,25 +1434,26 @@ pub(super) async fn begin_forwarding_drain_with(
 
     let mut accepting_drain = None;
     if scope == DrainScope::Active
-        && !drain_timeout.is_zero()
+        && !drain_limit.resolve(true).is_zero()
         && matches!(reason, RouteCloseReason::Restart | RouteCloseReason::Reload)
     {
         let registration = registry
             .get_module(&spec.module_id)
             .map_err(SuperviseError::Registry)?;
-        if let Some(registration) = registration.filter(|entry| {
-            entry.manifest.capabilities.as_ref().is_some_and(|caps| {
-                caps.provides
-                    .iter()
-                    .any(|cap| cap == subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY)
-            })
-        }) {
+        if let Some(registration) = registration.filter(declares_accepting_drain) {
             accepting_drain = forwarding
                 .begin_accepting_drain(&spec.module_id, registration.connection_id, reason)
                 .map_err(SuperviseError::Forwarding)?;
         }
     }
     let accepting = accepting_drain.is_some();
+    // Known only now: a module that declared the capability may still get an
+    // ordinary drain, for example while the daemon is already shutting down.
+    let drain_timeout = drain_limit.resolve(accepting);
+    let drain_started_at = Instant::now();
+    let mut drain_deadline = drain_started_at + drain_timeout;
+    let deadline_ms =
+        unix_ms_now().saturating_add(u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX));
     let busy_gauges = if accepting {
         Vec::new()
     } else {
@@ -1730,7 +1804,7 @@ pub(super) async fn drain_for_upgrade(
             &runtime.terminal_ring,
             &runtime.spawn_events,
             child,
-            runtime.drain_timeout,
+            runtime.plain_drain_timeout(),
             ModuleState::Stopped,
             None,
             &failure,
@@ -1747,7 +1821,7 @@ pub(super) async fn drain_for_upgrade(
         &runtime.terminal_ring,
         &runtime.spawn_events,
         active,
-        runtime.drain_timeout,
+        runtime.plain_drain_timeout(),
         ModuleState::Stopped,
         None,
         &failure,

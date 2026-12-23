@@ -167,6 +167,36 @@ pub(super) fn probe_privacy_trampoline(path: &std::path::Path) -> Result<(), Str
     ))
 }
 
+/// Whether `path` is on a disk other than the Mac's own. A program that answers
+/// for itself has no permission to read there until the person gives it.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+fn on_other_volume(path: &std::path::Path) -> bool {
+    path.canonicalize()
+        .unwrap_or_else(|_| path.to_owned())
+        .starts_with("/Volumes")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_programs_on_another_disk_are_refused_in_tests() {
+    use std::path::Path;
+    assert!(on_other_volume(Path::new(
+        "/Volumes/Another disk/target/module"
+    )));
+    assert!(!on_other_volume(&std::env::current_exe().unwrap()));
+    assert!(!on_other_volume(Path::new("/bin/sh")));
+    // macOS links its own disk here as well.
+    let own = std::fs::read_dir("/Volumes")
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            std::fs::read_link(entry.path()).is_ok_and(|target| target == Path::new("/"))
+        });
+    if let Some(own) = own {
+        assert!(!on_other_volume(&own.path().join("bin/sh")));
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn privacy_command(
     spec: &ModuleSpec,
@@ -191,6 +221,16 @@ pub(super) fn privacy_command(
         }
     };
     let trampoline = roster.privacy_trampoline().map_err(failure)?;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(path) = [&binding.path, &trampoline]
+        .into_iter()
+        .find(|path| on_other_volume(path))
+    {
+        return Err(failure(format!(
+            "tests must not start {} from another disk: macOS would ask the person about it, and every program that CortexKit starts on this Mac waits for the answer; build in a folder on the Mac's own disk",
+            path.display()
+        )));
+    }
     let expected = Some(binding.identity);
     let trampoline_image = subc_os::file_identity(&trampoline);
     let signature = if gated || origin.is_some() {

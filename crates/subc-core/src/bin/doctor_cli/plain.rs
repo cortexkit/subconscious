@@ -329,18 +329,6 @@ fn setup_command(component: Option<&str>) -> String {
     )
 }
 
-/// The `ck setup` name of the component that installs `module`, when setup installs it.
-fn setup_name(module: &str) -> Option<&'static str> {
-    // Service Connections installs the module that runs local MCP servers.
-    if module == "mcp-stdio-adapter" {
-        return Some("plexus");
-    }
-    super::setup::Component::ALL
-        .into_iter()
-        .find(|component| component.module_id() == Some(module))
-        .map(super::setup::Component::label)
-}
-
 fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
@@ -462,6 +450,10 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             }
         }
         (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),
+        (Layer::Module, "module.not_recognized") => match text("remedy") {
+            Some(command) => P::say(format!("{owner} isn't running the version that CortexKit installed. Some of its functions may be refused")).run(command),
+            None => P::say(&finding.summary),
+        },
         (Layer::Module, "module.observed_unhealthy") => P::say(&finding.summary).run(module_status()),
         (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the daemon didn't answer"),
         (Layer::ModuleProgram, "module_program.connection_override") => P::say("Local module checks were skipped because you selected a different connection"),
@@ -470,7 +462,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::ModuleProgram, "module_program.crashed") => P::say(format!("{owner}'s check exited without a report")).run("ck upgrade"),
         // A check that can't launch usually means the module's program file is missing or
         // changed; `ck setup <module>` puts back the installed release's files.
-        (Layer::ModuleProgram, "module_program.spawn_failed") => match setup_name(id) {
+        (Layer::ModuleProgram, "module_program.spawn_failed") => match super::setup::Component::setup_name(id) {
             Some(name) => P::say(format!("Couldn't start the check for {owner}; its program may be missing or changed")).run(format!("ck setup {name}")),
             None => P::say(format!("Couldn't start the check for {owner}")).run("ck upgrade"),
         },

@@ -384,3 +384,80 @@ async fn unhealthy_results_and_watch_deadlines_are_failures() {
         assert!(result.plain.contains("running"));
     }
 }
+
+/// Reads as draining until `drained_after`, then as restarted and healthy, or
+/// as still draining when there is no such moment.
+struct LongDrain {
+    started: tokio::time::Instant,
+    drained_after: Option<std::time::Duration>,
+    limit_ms: u64,
+}
+
+impl ActionSource for LongDrain {
+    type Error = ();
+    fn read(&self) -> BoxFuture<'_, Result<Reading, ()>> {
+        Box::pin(async {
+            let now = Timestamp::system_now();
+            let drained = self
+                .drained_after
+                .is_some_and(|after| self.started.elapsed() >= after);
+            let mut reading = if drained {
+                reading(now.add_millis(60_000), Some(222), Some("ok"), None)
+            } else {
+                let mut old = reading(
+                    Timestamp::from_unix_millis(1_000_000),
+                    Some(100),
+                    None,
+                    None,
+                );
+                old.state.roster.value.as_mut().unwrap()[0].state = "draining".into();
+                old
+            };
+            reading.budget_ms = self.limit_ms;
+            Ok(reading)
+        })
+    }
+    fn send(&self, _: ActionKind, _: &str, _: Option<u64>) -> BoxFuture<'_, Result<bool, ()>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_is_followed_through_a_drain_that_takes_the_whole_ten_minutes() {
+    use std::time::Duration;
+    let source = |drained_after| LongDrain {
+        started: tokio::time::Instant::now(),
+        drained_after,
+        limit_ms: 600_000,
+    };
+    // Ten minutes for the work, then the old process's exit.
+    let slow = source(Some(Duration::from_secs(635)));
+    let result = run_action(&slow, ActionKind::Restart, "broca", None, true, |_, _| {})
+        .await
+        .unwrap();
+    assert!(result.ok, "{}", result.inline);
+    assert!(slow.started.elapsed() >= Duration::from_secs(635));
+
+    // A daemon that never ends the drain doesn't hold the watch for ever.
+    let stuck = source(None);
+    let result = run_action(&stuck, ActionKind::Restart, "broca", None, true, |_, _| {})
+        .await
+        .unwrap();
+    assert!(!result.ok);
+    assert!(result.inline.contains("watch deadline passed"));
+    assert_eq!(stuck.started.elapsed(), Duration::from_secs(1_355));
+
+    // The restart's own limit decides, not the module's.
+    let brief = source(None);
+    run_action(
+        &brief,
+        ActionKind::Restart,
+        "broca",
+        Some(0),
+        true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(brief.started.elapsed(), Duration::from_secs(155));
+}

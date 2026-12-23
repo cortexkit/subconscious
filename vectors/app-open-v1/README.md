@@ -6,8 +6,10 @@ error body, exactly as framed by the daemon. Frame headers are not included.
 
 The samples cover `launched`, `already_running`, and every refusal in check
 order: `app_open_not_used` (macOS), `app_open_disabled`, `app_unknown`,
-`app_not_installed`, and `app_verification_failed`. The already-running check
-comes between the unknown-app and installation checks.
+`app_updating`, `app_not_installed`, and `app_verification_failed`. The
+already-running check comes between the unknown-app and updating checks. For
+`app_updating` the installed `ck` answers with the sample
+[`waiting-placing.json`](../ck-app-place-v1/README.md).
 
 The Linux `app_verification_failed` samples cover each message prefix:
 `index_missing`, `index_signature_invalid`, `asset_missing`, `digest_missing`,
@@ -27,7 +29,7 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact app_open::tests::app_open_
 ```
 
 Without `UPDATE_GOLDEN`, the same test byte-compares every file and
-`SHA256SUMS`. The checksum file covers the fifteen JSON samples, in filename
+`SHA256SUMS`. The checksum file covers the sixteen JSON samples, in filename
 order. To check it independently, run `sha256sum --check SHA256SUMS` in this
 directory. Git preserves the bytes on every platform with `-text` attributes.
 

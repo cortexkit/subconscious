@@ -5,12 +5,14 @@
 
 mod canonical;
 mod layer_parse;
+mod plan_member;
 mod records;
 mod schema;
 mod settings_coverage;
 
 pub use canonical::*;
 pub use layer_parse::{parse_layer, LayerParseError};
+pub use plan_member::{plan_member, PlanMember};
 pub use records::*;
 pub use schema::*;
 pub use settings_coverage::{settings_coverage, SettingsCoverage, SettingsCoverageError};

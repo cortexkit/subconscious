@@ -659,6 +659,14 @@ impl Journal {
             .expect("only a started journal can write ahead")
     }
 
+    /// Whether a step changes something in `folder`.
+    pub(super) fn touches(&self, folder: &Path) -> bool {
+        self.state
+            .steps
+            .iter()
+            .any(|step| step.target.starts_with(folder))
+    }
+
     pub fn next_index(&self) -> usize {
         self.state.steps.len()
     }

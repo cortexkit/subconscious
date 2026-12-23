@@ -586,13 +586,7 @@ impl Supervisor {
         runtime.health = health;
         runtime.restart_policy = restart_policy;
         runtime.register_timeout = register_timeout;
-        if let Some(ms) = drain_timeout_ms {
-            runtime.drain_timeout = Duration::from_millis(ms);
-            *runtime
-                .effective_drain_timeout
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.drain_timeout;
-        }
+        runtime.set_drain_limit(DrainLimit::from_ms(drain_timeout_ms));
         let snapshot = if enabled {
             SupervisorSnapshot::starting()
         } else {
@@ -843,7 +837,7 @@ impl Supervisor {
     }
 
     pub(super) fn runtime_config(&self) -> SupervisorRuntimeConfig {
-        let effective_drain_timeout = Arc::new(Mutex::new(self.drain_timeout));
+        let shared_drain_limit = Arc::new(Mutex::new(self.drain_limit));
         SupervisorRuntimeConfig {
             registry: self.registry.clone(),
             config_delivery: self.config_delivery.clone(),
@@ -855,14 +849,14 @@ impl Supervisor {
             deferred_reload_reply: Arc::default(),
             restart_policy: self.restart_policy,
             register_timeout: DEFAULT_REGISTER_TIMEOUT,
-            drain_timeout: self.drain_timeout,
+            drain_limit: self.drain_limit,
             // Shared with this module's roster copy: daemon shutdown waits on
             // each child for the module's own drain budget, as resolved now.
             child_roster: self
                 .child_roster
-                .for_module(Arc::clone(&effective_drain_timeout)),
-            effective_drain_timeout,
-            default_drain_timeout: self.drain_timeout,
+                .for_module(Arc::clone(&shared_drain_limit)),
+            shared_drain_limit,
+            default_drain_limit: self.drain_limit,
             health: self.health.clone(),
             host_health: self.host_health.clone(),
             connection_file_path: self.connection_file_path.clone(),
@@ -919,7 +913,7 @@ impl Supervisor {
         }));
         let stderr_ring = Arc::clone(&runtime.stderr_ring);
         let terminal_ring = Arc::clone(&runtime.terminal_ring);
-        let effective_drain_timeout = Arc::clone(&runtime.effective_drain_timeout);
+        let shared_drain_limit = Arc::clone(&runtime.shared_drain_limit);
         let (tx, rx) = mpsc::channel(4);
         let module_id = spec.module_id.clone();
         let module = SupervisedModule {
@@ -934,7 +928,7 @@ impl Supervisor {
                 terminal_ring,
                 commands: tx,
                 monitor: Mutex::new(None),
-                effective_drain_timeout,
+                shared_drain_limit,
                 provenance_probe: self.provenance_probe.clone(),
                 retained: runtime.child_roster.retained_view(),
                 update_hold: Default::default(),

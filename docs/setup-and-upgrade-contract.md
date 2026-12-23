@@ -340,7 +340,13 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
 
-The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. `ck upgrade` replaces the app on Linux only.
+The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. `ck upgrade` never changes the app's files itself.
+
+A new version of the app is a normal upgrade target on every system, but the upgrade only downloads and verifies it, as its last step, and keeps the archive in `setup/app-next/<archive sha256>/` in the data folder: `app.zip` with a record `app.json` that names the version, the system and the signed release list it came from. Pruning keeps that release list. One version waits at most, and a newer one replaces it. Its size counts when the upgrade checks for free disk space. If this step fails, the rest of the upgrade is still a success, and the next one tries again. An app that setup didn't install, or whose main program isn't the recorded one any more, is left out of the plan, and nothing is kept for it.
+
+[`ck app place-waiting`](ck-json.md#ckappplacev1) puts that version in place under the install lock. In this order it checks the archive against the release list in its record, asks the current release list whether it still admits the version, and takes the lock that Alfonso holds from its start to its end. If Alfonso has it, the version waits. The lock's file is `Alfonso/<bundle id>.lock` in `~/Library/Application Support` on macOS, `Alfonso\running.lock` in the roaming profile folder on Windows and `~/.config/Alfonso/running.lock` on Linux. If that folder is missing, Alfonso never ran here. If the file can't be used, for example because it is a link, the version waits as well (`app_state_unknown`). Alfonso's helper programs don't hold the lock, so the version also waits while a program runs from the app's folder; a copy in another folder doesn't count. Then it replaces the app in one install transaction and keeps the lock until that is finished or undone, so nobody can open an app that is half replaced. After an interruption at any point, the next `ck` leaves either the old app with its new version still waiting, or the new app, each complete. With `--wait` a process of its own does this for up to two minutes. It survives the end of the program that started it.
+
+`ck setup` and `ck upgrade` try to place a waiting version before they do anything else with the app, and `ck upgrade` tries again at its end. On Windows and Linux [`app.open`](control-plane.md#windows-and-linux-operator-apps) does the same before it starts the app. `setup/app-placement.json` holds the last result. `ck upgrade --undo` deletes a version that the undone update kept and that still waits. If an update brought nothing but the app, undo only deletes that version, and the next undo concerns the update before it. It doesn't put back an app that was already replaced. Removing the app deletes the waiting version and the last result.
 
 The Windows and Linux menu entries are named **Alfonso**. When the release ZIP includes `Alfonso.ico` (Windows) or `alfonso.png` (Linux), setup seeds the app's icon at `%LOCALAPPDATA%\Alfonso\app-icon.ico` or `$XDG_DATA_HOME/Alfonso/app-icon.png` (by default `~/.local/share/Alfonso/app-icon.png`). The app can replace that file without changing the entry. Setup and upgrade never overwrite an existing icon; if none is available, the entry works without a custom icon. Removing the entry also removes the icon file, but leaves logs and other app data in place.
 
@@ -839,16 +845,21 @@ Restart semantics are target-specific:
 - Supervised modules, including CortexKit setup's `subc-mcp`, restart through
   `supervisor.restart`, with initiation
   acknowledgement and completion polling; their clients absorb the transition
-  through retry patience. A module absent from the supervisor roster keeps its
+  through retry patience. The restart names no drain limit, so the module's own
+  applies: 30 seconds by default, or 10 minutes for a module that declares
+  `accepting-drain/v1` and finishes its running work first. When such a module
+  takes longer than 5 seconds, setup and upgrade say so once, for example "Model
+  Runner finishes the work it's doing before it restarts. This can take up to 10
+  minutes." Setup's stream carries that sentence as an ordinary `notice`. A module absent from the supervisor roster keeps its
   binary upgrade and post-verification, but reports that its restart was omitted.
   Upgrade does not add a separate process-start path for unsupervised modules.
   The `ck-bus` target upgrades after the daemon and restarts as `ckbus` when
   supervised.
 - Completion polling waits up to 180 seconds for a restarted target to be live
-  and healthy: the drain may spend its full 30 seconds whenever a consumer holds
-  a route open, and a module's own startup follows it (`aft` reports healthy
-  only after warming its roots, which has taken over a minute on a loaded
-  host). A budget equal to the drain alone refused restarts that succeeded
+  and healthy. For a module, the 180 seconds start again for as long as the
+  daemon reports its old process as `draining`, so the drain doesn't use up the
+  time for the module's own startup (`aft` reports healthy only after warming
+  its roots, which has taken over a minute on a loaded host). A budget equal to the drain alone refused restarts that succeeded
   seconds later.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure

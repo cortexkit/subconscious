@@ -1,21 +1,28 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use super::{
-    model::{Component, UpgradeOperation, UpgradeTarget},
+    model::{UpgradeOperation, UpgradeTarget},
     planner::UpgradePlan,
 };
 
+/// The drain limit setup asks for when it restarts the message bus, and the
+/// one the daemon's own stop is described with. Restarts of other modules name
+/// no limit: each module's own limit decides, so one that finishes long work
+/// before it restarts is not cut short by an upgrade.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a restart is given to come back live and healthy. A restart is
-/// the drain (up to `DRAIN_TIMEOUT`, spent in full whenever a consumer holds
-/// a route open) followed by the module's own startup; aft answers `ok` only
+/// the drain followed by the module's own startup; aft answers `ok` only
 /// after warming its roots, which took 75 s on a loaded host and longer on
-/// a cold VM. Polling for only the drain budget refused a restart that
-/// succeeded thirty seconds later and stopped the ladder before the daemon.
+/// a cold VM. Waiting for only the drain refused a restart that succeeded
+/// thirty seconds later and stopped the ladder before the daemon. For a
+/// module, the time restarts for as long as the daemon reports its old process
+/// as draining (see `restart_wait`), so it also covers a drain of minutes.
 pub const RESTART_COMPLETION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MESSAGE_BUS_STAGE: &str = "message bus";
 pub(super) const LOCAL_MCP_STAGE: &str = "local MCP servers";
+pub(super) const KEEP_APP_STAGE: &str = "app-download";
+const FAILED: &str = "failed: ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpgradeEvidence {
@@ -48,6 +55,15 @@ struct LeftStopped(BTreeSet<&'static str>);
 impl UpgradeExecutionReport {
     pub fn nothing_changed(&self) -> bool {
         !self.changed
+    }
+
+    /// Why a new version of the desktop app could not be downloaded. It
+    /// doesn't make the upgrade of the other parts a failure.
+    pub fn app_failure(&self) -> Option<&str> {
+        self.evidence
+            .iter()
+            .filter(|step| step.stage == KEEP_APP_STAGE)
+            .find_map(|step| step.detail.strip_prefix(FAILED))
     }
 
     pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -83,6 +99,10 @@ pub trait UpgradeExecutionBackend {
     }
     fn repair_desktop(&mut self, _target: UpgradeTarget) -> Result<String, String> {
         Err("Alfonso Desktop repair is not implemented by this backend".into())
+    }
+    /// Download and verify a new version of the desktop app and keep it.
+    fn keep_app(&mut self, _target: UpgradeTarget) -> Result<String, String> {
+        Err("keeping a new app version is not implemented by this backend".into())
     }
     fn configure_message_hub(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
         Err("message hub configuration is not implemented by this backend".into())
@@ -123,15 +143,13 @@ pub trait UpgradeExecutionBackend {
     fn refresh_plexus_catalog(&mut self, _target: UpgradeTarget) -> Result<String, String> {
         Err("Plexus catalog placement is not implemented by this backend".into())
     }
-    fn initiate_module_restart(
-        &mut self,
-        target: UpgradeTarget,
-        drain_timeout: Duration,
-    ) -> Result<String, String>;
+    fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String>;
+    /// `say` takes a sentence for the person while the wait goes on.
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
+        say: &mut dyn FnMut(String),
     ) -> Result<String, String>;
     fn restart_daemon_via_service_manager(
         &mut self,
@@ -286,6 +304,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::RepairDesktop { target } => {
                 (*target, "desktop-repair", backend.repair_desktop(*target))
             }
+            UpgradeOperation::KeepApp { target } => {
+                (*target, KEEP_APP_STAGE, backend.keep_app(*target))
+            }
             UpgradeOperation::CreateRollbackCopy { target } => (
                 *target,
                 "rollback-copy",
@@ -312,7 +333,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::InitiateModuleRestart { target } => (
                 *target,
                 "restart-initiation",
-                backend.initiate_module_restart(*target, DRAIN_TIMEOUT),
+                backend.initiate_module_restart(*target),
             ),
             UpgradeOperation::StartModule { target } => {
                 (*target, "module-start", backend.start_module(*target))
@@ -320,7 +341,11 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             UpgradeOperation::PollModuleRestartCompletion { target } => (
                 *target,
                 "restart-completion",
-                backend.poll_module_restart_completion(*target, RESTART_COMPLETION_TIMEOUT),
+                backend.poll_module_restart_completion(
+                    *target,
+                    RESTART_COMPLETION_TIMEOUT,
+                    &mut |_| {},
+                ),
             ),
             UpgradeOperation::RestartDaemonViaServiceManager { target } => (
                 *target,
@@ -342,11 +367,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                         stage: "post-verification",
                         detail: format!("failed: {reason}"),
                     });
-                    let (reason, aborted) = if target.is_plexus_admin()
-                        || target.component == Component::AlfonsoDesktop
-                    {
-                        // Plexus has not restarted and setup never starts the
-                        // desktop app. Undo the whole unverified release.
+                    let (reason, aborted) = if target.is_plexus_admin() {
+                        // Plexus has not restarted. Undo the whole unverified
+                        // release.
                         abort_before_activation(backend, reason)
                     } else {
                         (reason, false)
@@ -382,6 +405,8 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 if stage == "destination-replacement" {
                     report.changed = true;
                     replaced.insert(target);
+                } else if stage == KEEP_APP_STAGE {
+                    report.changed = true;
                 }
                 report.evidence.push(UpgradeEvidence {
                     target,
@@ -395,6 +420,15 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     stage,
                     reason: include_deferred_failures(reason, &deferred),
                     report,
+                });
+            }
+            Err(reason) if stage == KEEP_APP_STAGE => {
+                // Everything else is finished by now and stays. The next
+                // upgrade tries the download again.
+                report.evidence.push(UpgradeEvidence {
+                    target,
+                    stage,
+                    detail: format!("{FAILED}{reason}"),
                 });
             }
             Err(reason) if matches!(stage, MESSAGE_BUS_STAGE | LOCAL_MCP_STAGE) => {
@@ -677,6 +711,32 @@ mod tests {
         assert!(backend.rollback_offers.is_empty());
     }
 
+    /// The recording backend can't keep an app, so that step fails. The upgrade
+    /// of the other part still counts as done.
+    #[test]
+    fn upgrade_of_the_other_parts_succeeds_when_the_app_download_fails() {
+        let app = upgrade_target("alfonso-desktop");
+        let ck = upgrade_target("ck");
+        let mut operations = vec![
+            UpgradeOperation::ReplaceDestination { target: ck },
+            UpgradeOperation::PostVerify { target: ck },
+            UpgradeOperation::KeepApp { target: app },
+        ];
+        let run = |operations: Vec<UpgradeOperation>| {
+            let mut backend = RecordingBackend::default();
+            let plan = UpgradePlan {
+                operations,
+                outcomes: vec![],
+            };
+            let report = execute_upgrade(&plan, &mut backend).unwrap();
+            assert!(backend.rollback_offers.is_empty() && backend.aborts == 0);
+            assert!(report.app_failure().unwrap().contains("not implemented"));
+            report
+        };
+        assert!(!run(operations.clone()).nothing_changed());
+        assert!(run(operations.split_off(2)).nothing_changed());
+    }
+
     #[test]
     fn upgrade_defers_message_bus_failure_without_rollback_and_reports_later_failure_too() {
         let bus = upgrade_target("ck-bus");
@@ -808,12 +868,7 @@ mod tests {
                 Ok("destination inode executed".to_string())
             }
         }
-        fn initiate_module_restart(
-            &mut self,
-            _target: UpgradeTarget,
-            drain_timeout: Duration,
-        ) -> Result<String, String> {
-            assert_eq!(drain_timeout, DRAIN_TIMEOUT);
+        fn initiate_module_restart(&mut self, _target: UpgradeTarget) -> Result<String, String> {
             self.calls.push("initiate");
             if self.fail_activation {
                 Err("restart acknowledgement was not received".to_string())
@@ -825,6 +880,7 @@ mod tests {
             &mut self,
             _target: UpgradeTarget,
             completion_timeout: Duration,
+            _say: &mut dyn FnMut(String),
         ) -> Result<String, String> {
             // The completion budget must exceed the drain: a restart is the
             // drain plus the module's own startup.

@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use nkeys::KeyPair;
 use rand_core::{OsRng, TryRngCore as _};
 use serde_json::{json, Value};
-use subc_core::setup::bus::sign_ceremony_input;
+use subc_core::setup::bus::{ceremony_inputs_match, sign_ceremony_input, CeremonyKeys};
 use tokio::{process::Child, time::Instant};
 
 struct Install {
@@ -91,6 +91,37 @@ impl Install {
             let bytes = fs::read(path).unwrap();
             (path, sign_ceremony_input(&root, &bytes))
         };
+        // Setup signs only inputs that pass this check, so every plan of the
+        // real ck-bus must pass it, and with the keys it was given only.
+        let read = |name: &str| {
+            fs::read(self.nats.join("ceremony").join(format!("{name}.input"))).unwrap()
+        };
+        let public_hex = |key: &KeyPair| hex(&nkeys::from_public_key(&key.public_key()).unwrap().1);
+        let matches = |signer: &KeyPair, sysaccount: &KeyPair, account: &str| {
+            ceremony_inputs_match(
+                &CeremonyKeys {
+                    root_pub: &hex(public.as_bytes()),
+                    signer_pub: &public_hex(signer),
+                    sysaccount_pub: &public_hex(sysaccount),
+                    system_account: account,
+                },
+                &read("operator"),
+                &read("system_account"),
+            )
+        };
+        assert!(matches(&self.signer, &self.sysaccount, &system_account));
+        assert!(!matches(
+            &KeyPair::new_operator(),
+            &self.sysaccount,
+            &system_account
+        ));
+        assert!(!matches(
+            &self.signer,
+            &KeyPair::new_account(),
+            &system_account
+        ));
+        let other = KeyPair::new_account().public_key();
+        assert!(!matches(&self.signer, &self.sysaccount, &other));
         let (operator, operator_sig) = sign("operator");
         let (account, account_sig) = sign("system_account");
         drop(root);

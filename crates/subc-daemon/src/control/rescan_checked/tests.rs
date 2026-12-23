@@ -492,6 +492,85 @@ async fn rescan_drain_only_change_sets_the_next_restart_accepting_budget() {
     assert_eq!(rescan.unchanged, 0);
 }
 
+/// An enabled module that is only registered: its program is missing, so no
+/// process runs, and the manifest is put in the registry directly.
+#[tokio::test]
+async fn reported_drain_limit_of_an_accepting_module_follows_registration_and_settings() {
+    const CONNECTION: ConnectionId = ConnectionId::new(77);
+    let dir = ScratchDir::new("rescan-accepting-drain-limit");
+    let rig = Rig::new(&dir.join("subc.jsonc"), "accepting-drain-limit");
+    let worker = |fields: Value| {
+        let mut worker = json!({"program": "subc-rescan-checked-test-missing-program"});
+        for (key, value) in fields.as_object().unwrap() {
+            worker[key] = value.clone();
+        }
+        doc(json!({"worker": worker}))
+    };
+    let listed = || async {
+        let list = rig.send(ClientControlRequest::SupervisorList {}).await;
+        let list: Value = serde_json::from_slice(&list.body).unwrap();
+        assert!(list["modules"][0].get("pending").is_none(), "{list}");
+        list["modules"][0]["drain_timeout_ms"].as_u64().unwrap()
+    };
+    rig.write(&worker(json!({})));
+    rig.apply_file().await;
+    assert_eq!(listed().await, 30_000, "not registered yet");
+
+    let mut manifest = ModuleManifest::builder("worker", "1.0.0").build();
+    manifest.capabilities = Some(CapabilityDeclarations {
+        provides: vec![subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY.into()],
+        requires: Vec::new(),
+        must_never_reach: Vec::new(),
+    });
+    rig.handler
+        .registry
+        .register_with_control_ops(manifest, PROTOCOL_VERSION, CONNECTION, Vec::new())
+        .unwrap();
+    assert_eq!(listed().await, 600_000, "registered, nothing set");
+
+    // What a preview reports for a change that needs a restart, and for one
+    // that stops the module.
+    let preview = rig
+        .preview(&worker(json!({"args": ["--new"]})))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.module_actions[0].action,
+        RescanModuleActionKind::Restart
+    );
+    assert_eq!(preview.module_actions[0].drain_timeout_ms, Some(600_000));
+    let preview = rig
+        .preview(&worker(json!({"enabled": false})))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.module_actions[0].action,
+        RescanModuleActionKind::Stop
+    );
+    assert_eq!(preview.module_actions[0].drain_timeout_ms, Some(30_000));
+
+    // Setting the ordinary default is a change, and it wins.
+    for limit in [30_000, 0, 1_000] {
+        let changed = worker(json!({"drain_timeout_ms": limit, "args": ["--new"]}));
+        let preview = rig.preview(&changed).await.unwrap();
+        assert_eq!(preview.module_actions[0].drain_timeout_ms, Some(limit));
+        rig.write(&worker(json!({"drain_timeout_ms": limit})));
+        let result = rig.apply_file().await;
+        assert_eq!(result.changed_live.len(), 1, "{limit}");
+        assert_eq!(result.changed_live[0].fields, ["drain_timeout_ms"]);
+        assert_eq!(listed().await, limit);
+    }
+
+    rig.write(&worker(json!({})));
+    rig.apply_file().await;
+    assert_eq!(listed().await, 600_000, "the setting was removed");
+    rig.handler
+        .registry
+        .deregister_connection(CONNECTION)
+        .unwrap();
+    assert_eq!(listed().await, 30_000, "no longer registered");
+}
+
 #[tokio::test]
 async fn rescan_updates_the_inherited_drain_budget_without_changing_an_override() {
     let dir = ScratchDir::new("rescan-default-drain-budget");

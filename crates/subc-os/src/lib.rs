@@ -89,6 +89,10 @@ pub mod child_spawn;
 #[cfg(target_os = "macos")]
 pub mod code_signature;
 pub mod config_keychain;
+#[cfg(any(unix, windows))]
+mod detached;
+#[cfg(any(unix, windows))]
+pub use detached::spawn_detached;
 mod durable_replace;
 #[cfg(target_os = "linux")]
 pub mod linux_app_child;
@@ -122,10 +126,18 @@ pub use retained_replace::{
 #[cfg(all(unix, feature = "test-support"))]
 pub mod fork_exec_test;
 pub mod host;
+mod running_programs;
+pub use running_programs::{running_programs, RunningProgram};
+#[cfg(windows)]
+mod known_folder;
+#[cfg(windows)]
+pub use known_folder::roaming_app_data;
 pub mod launch_nonce;
 pub mod local_peer;
 #[cfg(windows)]
 mod loopback_connect;
+#[cfg(target_os = "linux")]
+pub mod user_scope;
 #[cfg(windows)]
 pub use loopback_connect::connect_loopback;
 pub mod named_pipe;

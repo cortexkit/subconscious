@@ -2,10 +2,31 @@
 
 //! Stands in for the main program of an installed app: it stays running for a
 //! while and, where a test asked for it, counts its starts in the home folder.
+//! With `CK_TEST_HOLD_APP_LOCK` it holds the lock file that this names, as the
+//! app does, and ends when its input ends.
 
-use std::{env, fs, io::Write as _, path::PathBuf, thread, time::Duration};
+use std::{
+    env, fs,
+    io::{Read as _, Write as _},
+    path::PathBuf,
+    thread,
+    time::Duration,
+};
 
 fn main() {
+    if let Some(path) = env::var_os("CK_TEST_HOLD_APP_LOCK") {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .unwrap();
+        lock.try_lock().unwrap();
+        println!("locked");
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        return;
+    }
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from);

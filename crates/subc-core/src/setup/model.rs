@@ -140,6 +140,18 @@ impl Component {
         subc_daemon::cortexkit_modules::display_name(id)
     }
 
+    /// The `ck setup` name of the component that installs `module`, when setup installs it.
+    pub fn setup_name(module: &str) -> Option<&'static str> {
+        // Service Connections installs the module that runs local MCP servers.
+        if module == "mcp-stdio-adapter" {
+            return Some(Self::Plexus.label());
+        }
+        Self::ALL
+            .into_iter()
+            .find(|component| component.module_id() == Some(module))
+            .map(Self::label)
+    }
+
     /// The name to show people for module `id`: the `display_name` it
     /// declares in the module catalog, else ck's built-in name, else the id.
     pub fn module_name<'a>(declared: Option<&'a str>, id: &'a str) -> &'a str {
@@ -1218,6 +1230,11 @@ pub enum UpgradeOperation {
     InstallLocalMcp {
         target: UpgradeTarget,
     },
+    /// Download and verify a new version of the desktop app and keep it until
+    /// the app is closed. The app's own files don't change.
+    KeepApp {
+        target: UpgradeTarget,
+    },
 }
 
 impl UpgradeOperation {
@@ -1284,6 +1301,8 @@ impl fmt::Display for UpgradeOperation {
             }
             Self::PostVerify { target } => write!(formatter, "post-verify {target}"),
             Self::InstallLocalMcp { .. } => formatter.write_str(super::local_mcp::STEP),
+            Self::KeepApp { .. } => formatter
+                .write_str("download and verify Alfonso and install it as soon as it is closed"),
         }
     }
 }

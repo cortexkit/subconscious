@@ -26,6 +26,8 @@ pub fn convention_asset_names(target: UpgradeTarget, platform: AlphaTarget) -> U
     let binary = if super::synapse::cuda_bundle::applies(target.component, platform, target.binary)
     {
         super::synapse::cuda_bundle::EXE.into()
+    } else if target.component == super::model::Component::AlfonsoDesktop {
+        super::desktop::PROGRAM.into()
     } else {
         platform_binary(target.label())
     };
@@ -113,6 +115,11 @@ impl PreparedUpgradeAsset {
             cuda_bundle: None,
             notices: None,
         }
+    }
+
+    /// The verified download itself.
+    pub(super) fn archive(&self) -> PathBuf {
+        self.workspace.join(&self.names.archive)
     }
 
     pub fn cleanup(self) {
@@ -304,7 +311,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             reason,
         }
     })?;
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     if target.component == super::model::Component::AlfonsoDesktop {
         super::desktop::validate_helpers(&candidate).map_err(|reason| {
             UpgradeAssetError::Extraction {

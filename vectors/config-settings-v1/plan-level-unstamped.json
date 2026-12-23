@@ -4,7 +4,7 @@
     "plans": [
       {
         "base_revision": 0,
-        "digest": "sha256:69262dd6489b2b481b308a75a457c88ff39893c4ecb81921a2b3126caf6f23b7",
+        "digest": "sha256:6d615f50a8ff2949bf13344db82d81fd960571a192b854467d632e691ee9c2d1",
         "plan": {
           "active_generations": {},
           "base_generation": 0,
@@ -25,6 +25,10 @@
                     "plan_time_digest": null
                   }
                 ]
+              },
+              "level_before": {
+                "matches": "balanced",
+                "nearest": null
               },
               "level_plan": "locked",
               "module_transitions": {},
@@ -214,7 +218,7 @@
       },
       {
         "base_revision": 0,
-        "digest": "sha256:4ffca95c8c38620261a053211e9fcbf24e048512f6e3ec4c0cdb369f56df7ac7",
+        "digest": "sha256:0639f4c7ed49d7ddfb4da82024698c2d4204df01aff9f52dc8836982e5e75888",
         "plan": {
           "active_generations": {},
           "base_generation": 0,
@@ -235,6 +239,10 @@
                     "plan_time_digest": null
                   }
                 ]
+              },
+              "level_before": {
+                "matches": "balanced",
+                "nearest": null
               },
               "level_plan": "locked",
               "module_transitions": {
@@ -445,7 +453,7 @@
       },
       {
         "base_revision": 0,
-        "digest": "sha256:3f5189412bb34d6ba9670f1860c7498d0d89549414b7c233766bbce551a0d053",
+        "digest": "sha256:3c8f43a2b3650d1efa9c6fd9c017b5a8c5e4308f50737fae6b37f609c117cf8c",
         "plan": {
           "active_generations": {},
           "base_generation": 0,
@@ -466,6 +474,10 @@
                     "plan_time_digest": null
                   }
                 ]
+              },
+              "level_before": {
+                "matches": "balanced",
+                "nearest": null
               },
               "level_plan": "locked",
               "module_transitions": {

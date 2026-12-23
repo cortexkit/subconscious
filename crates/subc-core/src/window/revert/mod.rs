@@ -257,6 +257,10 @@ impl Windows {
         };
 
         check_restored(native.as_ref(), &current, &restored)?;
+        if update.is_some() {
+            // The app itself never changed while its new version waited.
+            crate::setup::waiting_app::discard_since(&self.root, current.began_ms);
+        }
         if person_stopped {
             result.report.message = Some(crate::setup::protected::NEXT_START.into());
         } else {

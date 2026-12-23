@@ -1731,4 +1731,25 @@ impl ConfigStore {
         }
         Ok(Some(generation))
     }
+
+    /// Durably remove the announced restart `seen`, if it is still the recorded
+    /// one and no start has attempted it. The generation it names keeps waiting,
+    /// and the next announcement names it again.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn withdraw_daemon_restart(
+        &mut self,
+        seen: Option<RestartIntent>,
+    ) -> Result<bool, StoreError> {
+        self.delivery_ready()?;
+        let recorded = self.envelope.body.daemon.restart;
+        if recorded != seen || recorded.is_some_and(|restart| restart.attempted) {
+            return Ok(false);
+        }
+        if recorded.is_some() {
+            let mut body = self.envelope.body.clone();
+            body.daemon.restart = None;
+            self.publish(body, false, wall_time_ms())?;
+        }
+        Ok(true)
+    }
 }

@@ -1,4 +1,5 @@
 mod app_bundle;
+mod app_lock;
 mod apply;
 #[doc(hidden)]
 pub mod bootstrap_archive;
@@ -28,6 +29,7 @@ mod local_mcp;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
+mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) use inventory::{undo_rows, UndoRow};
@@ -52,6 +54,7 @@ mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;
+mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
@@ -82,6 +85,8 @@ pub(crate) mod upgrade_assets;
 mod upgrade_executor;
 mod upgrade_verification;
 mod validation;
+#[doc(hidden)]
+pub mod waiting_app;
 pub mod wizard;
 
 pub use apply::data_directory;
@@ -99,6 +104,7 @@ pub use apply::{
 pub use bootstrap_error::{BootstrapError, BootstrapErrorClass};
 #[doc(hidden)]
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
+pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};

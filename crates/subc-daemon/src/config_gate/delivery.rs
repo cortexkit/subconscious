@@ -236,6 +236,9 @@ pub(super) struct DeliveryState {
     projects: HashMap<ConnectionId, BTreeMap<String, projects::ProjectSlot>>,
     served: HashMap<ConnectionId, (Option<u64>, Option<u64>)>,
     pub(super) unstamped_views: HashMap<ConnectionId, std::sync::Arc<ConfigView>>,
+    /// Connections whose latest `config.get` was refused before any view was
+    /// delivered. Only an unstamped store has such records.
+    pub(super) refused_gets: HashMap<ConnectionId, super::unstamped::RefusedGet>,
     pub(super) live_projects: super::unstamped_projects::LiveProjects,
     stamp_running: HashSet<ConnectionId>,
     initial_generation: u64,
@@ -455,6 +458,7 @@ impl DeliveryState {
         held |= self.fallback_applied.remove(&connection).is_some();
         held |= self.served.remove(&connection).is_some();
         held |= self.unstamped_views.remove(&connection).is_some();
+        held |= self.refused_gets.remove(&connection).is_some();
         held |= self.live_projects.disconnected(connection);
         held |= self.stamp_running.remove(&connection);
         held |= self.children.remove(&connection).is_some();

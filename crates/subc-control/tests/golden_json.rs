@@ -17,7 +17,7 @@ use subc_control::{
     SupervisorRouteConsumer, SupervisorRouteModule, SupervisorRouteOpener,
     SupervisorRouteTransport, SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest,
     APP_NOT_INSTALLED, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES, APP_OPEN_NOT_USED, APP_UNKNOWN,
-    APP_VERIFICATION_FAILED,
+    APP_UPDATING, APP_VERIFICATION_FAILED,
 };
 use subc_protocol::{
     manifest::{
@@ -366,6 +366,7 @@ fn app_open_shapes_match_golden_json_and_round_trip() {
         (APP_OPEN_NOT_USED, "app_open_not_used"),
         (APP_OPEN_DISABLED, "app_open_disabled"),
         (APP_UNKNOWN, "app_unknown"),
+        (APP_UPDATING, "app_updating"),
         (APP_NOT_INSTALLED, "app_not_installed"),
         (APP_VERIFICATION_FAILED, "app_verification_failed"),
     ] {
@@ -376,7 +377,7 @@ fn app_open_shapes_match_golden_json_and_round_trip() {
             &ErrorBody::new(code, format!("app.open refused: {code}")),
         );
     }
-    assert_eq!(APP_OPEN_ERROR_CODES.len(), 5);
+    assert_eq!(APP_OPEN_ERROR_CODES.len(), 6);
 }
 
 #[test]

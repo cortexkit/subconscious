@@ -750,6 +750,19 @@ pub(crate) fn record(f: impl FnOnce(&mut Recording) -> Result<(), String>) -> Re
     RECORDING.with(|slot| slot.borrow_mut().as_mut().map_or(Ok(()), f))
 }
 
+/// Run `f` without adding its changes to the update being recorded, for work
+/// that undoing the update handles on its own.
+pub(crate) fn unrecorded<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Recording>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RECORDING.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(RECORDING.with(|slot| slot.borrow_mut().take()));
+    f()
+}
+
 pub(crate) fn backup_file_bytes(path: &Path) -> Result<u64, String> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => content::tree_size(path),

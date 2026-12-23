@@ -13,6 +13,16 @@ use subc_control::config::{
 };
 use subc_protocol::config::{ConfigLayerSnapshot, ConfigStatus, ConfigView};
 
+/// The safety level a plan applies, and the one that was in force when it was made.
+#[derive(Clone, Copy)]
+pub(crate) struct LevelPlan {
+    pub level: SafetyLevel,
+    /// The level that every setting matched, if one did.
+    pub matched: Option<SafetyLevel>,
+    /// Otherwise the level that the settings came closest to.
+    pub nearest: Option<SafetyLevel>,
+}
+
 #[derive(Clone)]
 pub(crate) struct EditPlan {
     pub baseline: GateSnapshot,
@@ -21,7 +31,7 @@ pub(crate) struct EditPlan {
     pub files: Vec<WriteBack>,
     pub user_modules: BTreeSet<String>,
     pub policy_root: Option<crate::policy_root::Change>,
-    pub level_plan: Option<SafetyLevel>,
+    pub level_plan: Option<LevelPlan>,
     pub replaces_invalid_daemon_layer: Option<String>,
     /// The fleet records held for the settings marked `x-ck-fleet` that the
     /// edits touch.
@@ -375,7 +385,7 @@ impl RuntimeOwner {
         mut edits: Vec<ConfigEdit>,
         touched: BTreeSet<String>,
         movement: Option<crate::policy_root::Move>,
-        level_plan: Option<SafetyLevel>,
+        level_plan: Option<LevelPlan>,
         mut refusals: Vec<ConfigPlanRefusal>,
     ) -> Result<PreparedPlan> {
         let mut state = self.lock()?;

@@ -4,8 +4,9 @@
 //! on macOS (which never launches through the daemon) and on platforms without
 //! a launcher, `app_open_disabled` when release launch is off and no test build is approved,
 //! `app_unknown` for an app the compiled table does not name,
-//! `already_running` while a launch entry is live, `app_not_installed` when
-//! the installed file is missing, and only then verification and launch.
+//! `already_running` while a launch entry is live, `app_updating` while a new
+//! version is being put in place, `app_not_installed` when the installed file
+//! is missing, and only then verification and launch.
 //!
 //! Launch entries live in one table behind one lock. The lock is a leaf: take
 //! no other lock while holding it. An entry holds the daemon-generated incarnation id, the launched
@@ -631,6 +632,13 @@ impl AppOpenRefusal {
         }
     }
 
+    fn updating() -> Self {
+        Self {
+            code: subc_control::APP_UPDATING,
+            message: "Alfonso is being updated. Try again in a moment.".into(),
+        }
+    }
+
     pub fn not_installed(message: impl Into<String>) -> Self {
         Self {
             code: subc_control::APP_NOT_INSTALLED,
@@ -660,6 +668,22 @@ pub(crate) enum AppOpenDecision {
     },
     #[cfg(any(windows, target_os = "linux"))]
     LaunchTest,
+}
+
+impl AppOpenDecision {
+    /// Whether the checks got as far as the installed app: it is not running
+    /// and is either there or missing.
+    fn reaches_the_installed_app(&self) -> bool {
+        match self {
+            Self::Launch { .. } => true,
+            Self::Refuse(refusal) => refusal.code == subc_control::APP_NOT_INSTALLED,
+            #[cfg(any(windows, target_os = "linux", test))]
+            Self::AlreadyRunning { .. } => false,
+            // A test build runs from its own folder.
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::LaunchTest => false,
+        }
+    }
 }
 
 /// The fixed order: `app_open_not_used` (macOS, or a platform without a
@@ -814,12 +838,25 @@ impl ControlHandler {
         let platform = AppOpenPlatform::current();
         #[cfg(test)]
         let platform = self.app_open_test_platform.unwrap_or(platform);
-        let (reply, launched) = match decide_app_open(
-            &self.operator_app_policy,
-            &self.launch_table,
-            platform,
-            &app,
-        ) {
+        let decide = || {
+            decide_app_open(
+                &self.operator_app_policy,
+                &self.launch_table,
+                platform,
+                &app,
+            )
+        };
+        let mut decision = decide();
+        if decision.reaches_the_installed_app() {
+            // The app is closed, so this is the moment for a version that
+            // waits. The answer can change what is installed.
+            decision = if self.place_waiting_app().await {
+                AppOpenDecision::Refuse(AppOpenRefusal::updating())
+            } else {
+                decide()
+            };
+        }
+        let (reply, launched) = match decision {
             AppOpenDecision::Refuse(refusal) => {
                 return Ok(vec![crate::control::control_error_frame(
                     &frame,
@@ -1042,6 +1079,7 @@ impl ImageRefusal {
 
 #[cfg(any(windows, target_os = "linux"))]
 mod release;
+mod waiting;
 
 #[cfg(any(windows, target_os = "linux"))]
 struct VerifiedImage<T> {
@@ -1152,12 +1190,9 @@ mod linux {
         io::{self, Read, Seek, Write},
         os::{
             fd::AsFd,
-            unix::{
-                ffi::{OsStrExt, OsStringExt},
-                fs::{FileTypeExt, MetadataExt},
-            },
+            unix::ffi::{OsStrExt, OsStringExt},
         },
-        process::{Child, Stdio},
+        process::Child,
         time::{Duration, Instant},
     };
 
@@ -1350,85 +1385,12 @@ mod linux {
             .collect()
     }
 
-    pub(super) fn trusted_busctl(paths: &[&Path]) -> Option<std::path::PathBuf> {
-        paths.iter().find_map(|path| {
-            let resolved = path.canonicalize().ok()?;
-            // Validate from the root down: a writable parent could otherwise
-            // replace a child after that child's ownership was checked.
-            let chain = resolved.ancestors().collect::<Vec<_>>();
-            for entry in chain.into_iter().rev() {
-                let metadata = entry.symlink_metadata().ok()?;
-                if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-                    return None;
-                }
-                if entry == resolved {
-                    if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
-                        return None;
-                    }
-                } else if !metadata.is_dir() {
-                    return None;
-                }
-            }
-            Some(resolved)
-        })
-    }
-
-    pub(super) fn scope_command(busctl: &Path, unit: &str, pid: u32) -> std::process::Command {
-        let mut command = std::process::Command::new(busctl);
-        command
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .args([
-                "--user",
-                "--timeout=2s",
-                "call",
-                "org.freedesktop.systemd1",
-                "/org/freedesktop/systemd1",
-                "org.freedesktop.systemd1.Manager",
-                "StartTransientUnit",
-                "ssa(sv)a(sa(sv))",
-                unit,
-                "fail",
-                "1",
-                "PIDs",
-                "au",
-                "1",
-                &pid.to_string(),
-                "0",
-            ]);
-        command
-    }
-
     async fn place_in_scope(pid: u32) -> io::Result<()> {
-        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-        // An explicitly isolated runtime directory must not fall through to
-        // a real bus under /run/user when the test or session has no bus.
-        if bus.is_none()
-            && runtime.as_ref().is_some_and(|path| {
-                !Path::new(path)
-                    .join("bus")
-                    .metadata()
-                    .is_ok_and(|info| info.file_type().is_socket())
-            })
-        {
-            return Ok(());
-        }
-        let Some(busctl) =
-            trusted_busctl(&[Path::new("/usr/bin/busctl"), Path::new("/bin/busctl")])
-        else {
+        use subc_os::user_scope::{is_in_scope, session_scope_command};
+        let unit = format!("cortexkit-alfonso-desktop-{pid}.scope");
+        let Some(mut command) = session_scope_command(&unit, pid) else {
             return Ok(());
         };
-        let unit = format!("cortexkit-alfonso-desktop-{pid}.scope");
-        let mut command = scope_command(&busctl, &unit, pid);
-        if let Some(address) = bus {
-            command.env("DBUS_SESSION_BUS_ADDRESS", address);
-        }
-        if let Some(path) = runtime {
-            command.env("XDG_RUNTIME_DIR", path);
-        }
         let mut starter = ScopeStarter(subc_os::child_spawn::spawn(&mut command)?);
         loop {
             if let Some(status) = starter.0.try_wait()? {
@@ -1441,16 +1403,10 @@ mod linux {
         }
         // StartTransientUnit returns a job, not proof that the child's cgroup
         // has changed. Check placement before releasing it when possible.
-        let cgroup = format!("/proc/{pid}/cgroup");
-        loop {
-            if std::fs::read_to_string(&cgroup)?
-                .lines()
-                .any(|line| line.rsplit('/').next() == Some(&unit))
-            {
-                return Ok(());
-            }
+        while !is_in_scope(pid, &unit)? {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        Ok(())
     }
 
     struct ScopeStarter(Child);

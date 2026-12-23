@@ -170,21 +170,33 @@ pub struct RuntimeOwner {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl RuntimeOwner {
-    pub(crate) fn upgrade_blocker(&self) -> Option<&'static str> {
+    /// Why the settings refuse an upgrade now. Without a reason, the result is
+    /// the announced restart that an upgrade must withdraw before it starts.
+    /// The caller has already refused while an announcement holds back
+    /// upgrades, so such a record was left by one that no longer does.
+    pub(crate) fn upgrade_blocker(
+        &self,
+    ) -> std::result::Result<Option<crate::config_store::RestartIntent>, &'static str> {
         let Ok(state) = self.inner.try_lock() else {
-            return Some("settings");
+            return Err("settings");
         };
-        if state
-            .store
-            .loaded_admission_state()
-            .1
-            .daemon
-            .restart
-            .is_some()
-        {
-            return Some("shutdown");
+        let (store_state, body) = state.store.loaded_admission_state();
+        let announced = body.daemon.restart;
+        // An attempted restart is this daemon's own start, not finished yet. A
+        // record that can't be withdrawn would refuse the upgrade later anyway,
+        // after somebody was asked to approve it.
+        if announced.is_some_and(|restart| {
+            restart.attempted
+                || store_state != StoreState::Stamped
+                || state.store.loaded_anchor_pending()
+                || state.store.ensure_history_writable().is_err()
+        }) {
+            return Err("shutdown");
         }
-        (!state.gate.attempts.is_empty()).then_some("settings")
+        if !state.gate.attempts.is_empty() {
+            return Err("settings");
+        }
+        Ok(announced)
     }
 }
 
@@ -766,6 +778,11 @@ impl<'a> OwnerGuard<'a> {
         self.state
             .refused_generations
             .retain(|module, base| valid.contains(&(module.clone(), base.clone())));
+        // Once settings come from the approved store, or the store is in
+        // recovery, a repaired user file no longer answers a refused get.
+        if self.state.store.loaded_admission_state().0 != StoreState::Unstamped {
+            self.state.delivery.refused_gets.clear();
+        }
         let next = admission::AdmissionCache::from_state(&self.state);
         // Lower the marks this state rules out (an unstamp, an ungated
         // module, an active generation the spawn never acknowledged) before

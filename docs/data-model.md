@@ -42,6 +42,8 @@ data home is refused instead of being resolved against the working directory
 | `<data home>/cortexkit/<module>/store.db` | A module's store, when central storage is configured. | The module. | Yes. The daemon only names the path. |
 | `<install home>/installer-manifest.json` | What setup installed (section 7). | The installer, `ck setup`, `ck upgrade`. | Yes. |
 | `<install home>/setup/first-app/` | The app download that a first install keeps until the person opens the app; see the [setup contract](setup-and-upgrade-contract.md). | `ck setup`, `ck app open --after-setup`. | Yes. |
+| `<install home>/setup/app-next/` | A downloaded and verified new version of the app that waits until the app is closed; see the [setup contract](setup-and-upgrade-contract.md). | `ck upgrade`; every `ck` that places it. | Yes. |
+| `<install home>/setup/app-placement.json` | The last result of keeping or placing such a version. The daemon shows it in `updates.status`. | The same commands. | Yes. |
 | `<install home>/release-index/` | Signed release index generations shared by modules and desktop app verification (section 7). | `ck setup`, `ck upgrade`. | Yes. |
 
 Module logs (`<module data dir>/logs/<module>.<YYYY-MM-DD>.log`) are written by

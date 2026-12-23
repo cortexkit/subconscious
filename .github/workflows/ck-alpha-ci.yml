@@ -119,6 +119,13 @@ jobs:
   alpha-contract:
     name: Setup, runtime, MC, and upgrade (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    # It takes about ten minutes. A test that waits forever must not hold a runner for six hours.
+    timeout-minutes: 45
+    env:
+      # With debug information each of these programs takes hundreds of MB on Linux, and the
+      # tests copy and hash them side by side. That ran a runner out of memory.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:

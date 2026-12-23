@@ -1504,6 +1504,9 @@ async fn serve_bound_daemon(
             .map(Path::to_path_buf),
         crate::clock::wall_now_ms,
     );
+    if let Some(install) = crate::waiting_app::install_root() {
+        updates.read_app_records_in(install);
+    }
     let mut publication_lock = bound.publication_lock.take();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let adoption = resume

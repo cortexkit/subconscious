@@ -17,7 +17,7 @@ use subc_protocol::{Frame, FrameType};
 use subc_transport::{
     authenticate_server,
     connection_file::{write_atomic, ConnectionInfo, Endpoint, SCHEMA_VERSION},
-    read_frame, write_frame,
+    read_frame, write_frame, FrameIoError,
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -725,8 +725,14 @@ async fn staged_scripted_post_dispatch_receipt_loss_failures_and_unrelated_evide
                     reply(&mut poll, &roster, FrameType::Response, json!({"op":"supervisor.list", "modules":[{"module_id":"child", "state":"running", "live":true}]})).await;
                 }
                 // Polling is read-only. Another commit (or unrelated call)
-                // on any reconciliation connection fails the fixture.
-                assert!(read_frame(&mut poll).await.unwrap().is_none());
+                // on any reconciliation connection fails the fixture. Linux
+                // resets a connection that ck closes with an answer unread.
+                match read_frame(&mut poll).await {
+                    Ok(None) => {}
+                    Err(FrameIoError::Io(error))
+                        if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("ck sent more on a polling connection: {other:?}"),
+                }
             }
         };
         let terminal = timeout(WAIT, async {

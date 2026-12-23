@@ -4,7 +4,7 @@
     "plans": [
       {
         "base_revision": 1,
-        "digest": "sha256:65326d7e3e7fd5abf82cf3dd311c5abe4b2367a4fc9f41392cfbad9288e30516",
+        "digest": "sha256:33e00fb4620d0d382631c6219ba205f55d6307424b431e0634f1152c496daedc",
         "plan": {
           "active_generations": {},
           "base_generation": 1,
@@ -43,6 +43,10 @@
                     "plan_time_digest": null
                   }
                 ]
+              },
+              "level_before": {
+                "matches": "balanced",
+                "nearest": null
               },
               "level_plan": "locked",
               "module_transitions": {

@@ -213,6 +213,14 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
                         .position(|s| !matches!(s.state, StageState::Done(_)))
                         .unwrap_or(run.stages.len().saturating_sub(1));
                     lists.push((start..lines.len(), current, 3));
+                    for stage in &run.stages {
+                        if let StageState::Waiting(said) = &stage.state {
+                            lines.push(Line::Gap);
+                            for l in wrap_verbatim(said, dw as usize) {
+                                lines.push(Line::Text(l, St::D));
+                            }
+                        }
+                    }
                     outcome_lines(&mut lines, v, run, dw as usize);
                 }
                 None => {
@@ -501,7 +509,9 @@ fn draw_line(c: &mut Canvas, v: &View, x: i32, y: i32, dw: i32, line: &Line) {
             const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             let (glyph, gst, lst) = match &s.state {
                 StageState::Pending => ("○", St::F, St::F),
-                StageState::Running => (SPIN[(v.tick % 10) as usize], St::A, St::B),
+                StageState::Running | StageState::Waiting(_) => {
+                    (SPIN[(v.tick % 10) as usize], St::A, St::B)
+                }
                 StageState::Done(_) => ("✓", St::O, St::D),
                 StageState::Failed(_) => ("✗", St::E, St::B),
             };

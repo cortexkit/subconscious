@@ -123,13 +123,7 @@ impl UpdateCache {
         };
         file_modes::ensure_owned_directory(parent, 0o700)?;
         let bytes = serde_json::to_vec(metadata).map_err(|error| error.to_string())?;
-        file_modes::write_atomic(
-            path,
-            &bytes,
-            0o644,
-            0o644,
-            &format!("tmp-{}", std::process::id()),
-        )
+        file_modes::write_atomic(path, &bytes, 0o644, 0o644)
     }
 }
 

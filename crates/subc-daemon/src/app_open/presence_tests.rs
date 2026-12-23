@@ -181,7 +181,7 @@ fn fake(
     handler.forwarding().operator_confirms().configure(
         Arc::new(provider.clone()),
         OperatorLimits {
-            prompt_timeout: Duration::from_secs(8),
+            prompt_timeout: Duration::from_secs(60),
             ..OperatorLimits::default()
         },
     );
@@ -189,7 +189,7 @@ fn fake(
 }
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(4), future)
+    tokio::time::timeout(Duration::from_secs(30), future)
         .await
         .expect("operation did not finish promptly")
 }

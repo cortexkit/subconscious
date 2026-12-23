@@ -9,7 +9,11 @@ use super::{
     update::{ChangeAction, ChangeState, UpdateMetadata},
     RevertResult, Windows,
 };
-use crate::setup::{self, install_journal::Journal};
+use crate::setup::{
+    self,
+    install_journal::Journal,
+    waiting_app::{self, Removal},
+};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,6 +30,12 @@ pub struct UndoReport {
     updates: Vec<Update>,
     pub(super) restored: Vec<PathBuf>,
     error: Option<UndoError>,
+    /// The version of the desktop app that waits until the app is closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_app: Option<String>,
+    /// That version, after an undo that only deleted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_app_removed: Option<String>,
     #[serde(skip)]
     message: Option<String>,
     #[serde(skip)]
@@ -278,6 +288,8 @@ impl UndoReport {
             updates: Vec::new(),
             restored: Vec::new(),
             error: None,
+            waiting_app: None,
+            waiting_app_removed: None,
             message: None,
             abandoned: false,
             exit: 0,
@@ -308,7 +320,13 @@ impl UndoReport {
         };
         if matches!(self.action, UndoAction::List) {
             self.updates = candidates.iter().map(UndoCandidate::summary).collect();
+            self.waiting_app = waiting_app::waiting_version(&root);
             return Ok(());
+        }
+        if matches!(self.action, UndoAction::Undo) {
+            if let Some(version) = kept_by_itself(&root, candidates.first()) {
+                return self.keep_app_as_it_is(&root, &version, !candidates.is_empty());
+            }
         }
         let (Some(windows), Some(newest)) = (windows, candidates.first()) else {
             self.refuse("none_open", "No open update.".into());
@@ -334,6 +352,31 @@ impl UndoReport {
             }
             UndoAction::Forget => self.forget(&windows, newest, confirm_forget)?,
             UndoAction::List => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Undo an update that only downloaded a new version of the app. Nothing is
+    /// restored or restarted, so nobody has to confirm it.
+    fn keep_app_as_it_is(&mut self, root: &Path, version: &str, older: bool) -> Result<(), String> {
+        match waiting_app::remove_alone(root, version, setup::install_lock::WAIT)? {
+            Removal::Removed => {
+                let mut message = format!(
+                    "Alfonso {version} won't be installed. Nothing else changed. The next update offers it again."
+                );
+                if older {
+                    message
+                        .push_str("\nTo undo the update before it, run ck upgrade --undo again.");
+                }
+                self.message = Some(message);
+                self.waiting_app_removed = Some(version.to_owned());
+            }
+            Removal::AlreadyInstalled => {
+                self.message = Some(format!("Alfonso {version} is already installed."));
+            }
+            Removal::Changed => {
+                return Err("The newest update changed; run `ck upgrade --undo` again.".into());
+            }
         }
         Ok(())
     }
@@ -428,8 +471,15 @@ impl UndoReport {
             return error.message.clone();
         }
         let mut text = String::new();
+        if let Some(version) = &self.waiting_app {
+            text.push_str(&format!(
+                "Alfonso {version} is downloaded and is installed when Alfonso closes."
+            ));
+        }
         match self.action {
-            UndoAction::List if self.updates.is_empty() => text.push_str("No open updates."),
+            UndoAction::List if self.updates.is_empty() && text.is_empty() => {
+                text.push_str("No open updates.")
+            }
             UndoAction::List => {
                 for item in &self.updates {
                     if !text.is_empty() {
@@ -438,6 +488,9 @@ impl UndoReport {
                     text.push_str(&format!("{} ({})", item.title.escape_debug(), item.state));
                     append_stores(&mut text, &item.stores);
                 }
+            }
+            UndoAction::Undo if self.updates.is_empty() => {
+                text.push_str(self.message.as_deref().unwrap_or_default());
             }
             UndoAction::Undo => {
                 let item = &self.updates[0];
@@ -468,6 +521,19 @@ impl UndoReport {
         }
         text
     }
+}
+
+/// The waiting version of the app, if an update later than `newest` brought it.
+/// An update that didn't finish is undone first, with everything it brought.
+fn kept_by_itself(root: &Path, newest: Option<&UndoCandidate>) -> Option<String> {
+    let ended = match newest {
+        None => None,
+        Some(update) => Some(match &update.metadata {
+            Some(metadata) => metadata.finished_ms?,
+            None => update.snapshot.began_ms,
+        }),
+    };
+    waiting_app::kept_after(root, ended)
 }
 
 pub(super) fn require_installer_idle(root: &Path) -> Result<(), String> {

@@ -270,7 +270,7 @@ pub struct ControlHandler {
     log_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
-    updates: Arc<crate::updates::Updates>,
+    pub(crate) updates: Arc<crate::updates::Updates>,
     #[cfg(feature = "key-list")]
     pub(crate) key_list_source: Option<Arc<dyn crate::bootstrap::KeyListSource>>,
     updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
@@ -370,6 +370,10 @@ pub struct ControlHandler {
     pub(crate) app_open_test_platform: Option<crate::operator_apps::AppOpenPlatform>,
     #[cfg(test)]
     pub(crate) app_open_test_launch: Option<fn() -> Result<u32, crate::app_open::AppOpenRefusal>>,
+    /// What the installed `ck` answers when `app.open` lets it place a waiting
+    /// version.
+    #[cfg(test)]
+    pub(crate) app_open_test_place: Option<fn() -> String>,
     #[cfg(test)]
     pub(crate) config_review_test_reply: Option<subc_protocol::config::ConfigReviewReply>,
     #[cfg(test)]
@@ -625,6 +629,8 @@ impl ControlHandler {
             app_open_test_platform: None,
             #[cfg(test)]
             app_open_test_launch: None,
+            #[cfg(test)]
+            app_open_test_place: None,
             #[cfg(test)]
             config_review_test_reply: None,
             #[cfg(test)]

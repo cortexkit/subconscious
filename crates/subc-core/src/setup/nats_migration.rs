@@ -116,9 +116,7 @@ impl Migration {
     }
 
     pub(super) fn apply(&mut self) -> Result<(), String> {
-        self.apply_with(|path, bytes| {
-            file_modes::write_atomic(path, bytes, 0o600, 0o600, "nats.tmp")
-        })
+        self.apply_with(|path, bytes| file_modes::write_atomic(path, bytes, 0o600, 0o600))
     }
 
     pub(super) fn apply_recorded(&mut self, inventory: &mut Inventory) -> Result<(), String> {

@@ -335,6 +335,24 @@ kept.
   finish it with that build, which understands its recovery records, before
   retrying. Do not delete recovery files.
 
+### Alfonso
+
+An upgrade never changes Alfonso's files while Alfonso may be open. It downloads
+and checks a new version with everything else and keeps it. If Alfonso is closed,
+the same `ck upgrade` installs it at the end. Otherwise it says "Alfonso 0.2.0 is
+ready. It is installed as soon as you close Alfonso." After you closed it, any of
+these installs it: the next `ck setup` or `ck upgrade`, opening Alfonso again on
+Windows and Linux, or
+
+```sh
+ck app place-waiting                   # now, if Alfonso is closed
+ck app place-waiting --wait --reopen   # as soon as it is closed, then open it
+```
+
+If Alfonso can't be downloaded, the rest of the upgrade still counts and the next
+one tries again. An Alfonso that setup didn't install, or one that was changed
+since, is left as it is.
+
 When the vault is installed, upgrade checks the local bus right after it
 reapplies the message-key grants. If the `message bus` stage fails, upgrade
 does not roll back completed binary upgrades or offer rollback for that stage.

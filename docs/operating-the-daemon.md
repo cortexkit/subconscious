@@ -333,6 +333,8 @@ While unstamped, an opted-in module that has sent `config.declare` is told of
 edits to its declared user file within about 2 s through `config.changed`.
 Its next `config.get` returns the current file bytes. Creating or deleting the
 file also triggers a notification; touching it or rewriting the same bytes does not.
+If the file had a mistake and `config.get` was refused, the module is told the
+same way, within about 2 s, when the file can be read again.
 
 An approved stamp switches authority from live files to the approved store.
 After stamping, edits are proposals, not authority. The whole `subc.jsonc`
@@ -447,6 +449,17 @@ The daemon rechecks the proof every ten minutes and when the kept index's
 qualifies or the store stops being unstamped. A lowered spawn shows
 `origin: other` and `first_party: false`, and only that spawn's routes are
 closed. Failure to establish the mark does not stop an unstamped launch.
+
+`ck doctor` warns (`module.not_recognized`) about a running module of this
+computer that says `hosts_third_party_code: false`, has passed a health check
+and still shows `origin: other`. On most computers it names
+`ck setup <module>`, which compares the program file with the installed release
+and puts that release back. `ck upgrade` doesn't: it compares the recorded
+release, so it skips a file that was swapped by hand while its release is
+current. If `<data home>/cortexkit/run/dev-origin/` exists, the warning says
+instead that the build has no matching placement record. The doctor says
+nothing if the store is stamped, if a connection override is used, or, on a
+computer without that folder, about a module that setup doesn't install.
 
 **Launch and publication limits:**
 

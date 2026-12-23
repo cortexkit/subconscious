@@ -19,8 +19,16 @@ impl RuntimeOwner {
                 store_witness(&state.store),
             )
         };
+        // Reads that name a generation or an attempt are refused on an unstamped
+        // store whatever the file says, and project reads have their own watch.
+        let reads_user_file = request.project_id.is_none()
+            && request.generation.is_none()
+            && request.attempt.is_none();
         let before = witness(&state);
         let reply = self.module_get_locked(&mut state, connection, module, request, true);
+        if reply.is_err() && reads_user_file {
+            self.record_refused_get(&mut state, connection, module);
+        }
         if witness(&state) != before {
             self.notify_delivery_changed();
         }
@@ -46,6 +54,7 @@ pub(super) fn record_served_view(
     connection: ConnectionId,
     reply: &ConfigGetReply,
 ) -> bool {
+    state.delivery.refused_gets.remove(&connection);
     let vector = (
         reply.active.as_ref().map(|view| view.generation),
         reply.pending.as_ref().map(|view| view.generation),

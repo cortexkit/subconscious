@@ -107,7 +107,8 @@ waiting for impossible room.
 
 | Limit | Value | Source |
 |---|---|---|
-| Drain wait for in-flight requests (restart, reload, stop) | 30 s default, per module config | `DEFAULT_DRAIN_TIMEOUT`, supervise.rs:79 |
+| Drain wait for in-flight requests (restart, reload, stop) | 30 s default, per module config | `DEFAULT_DRAIN_TIMEOUT`, supervise/drain.rs |
+| Accepting drain (restart or reload of a registered module that declares `accepting-drain/v1`) | 10 min default, per module config; ends as soon as the module says it is ready | `DEFAULT_ACCEPTING_DRAIN_TIMEOUT`, supervise/drain.rs |
 | Graceful Unix daemon shutdown, tool-call wait for opted-in primaries | 20 s shared cap; other modules keep serving | `DAEMON_SHUTDOWN_TOOL_CALL_BUDGET`, supervise/drain.rs |
 | Graceful Unix daemon shutdown, from start of drain to signalling stragglers | 29 s total budget | `DAEMON_SHUTDOWN_SIGNAL_BUDGET`, supervise/drain.rs |
 | Daemon shutdown, child exit after forwarding drain | 25 s per module cap, shortened to fit the total budget | `CHILD_SHUTDOWN_CAP`, child_roster.rs |
@@ -194,7 +195,7 @@ at an outer layer repeats work an inner layer is still doing:
   - SDK route-open retry deadline (capped by the caller's timeout)
     - daemon bind relay timeout (12 s)
       - module `on_bind` work
-- module drain window (30 s)
+- module drain window (30 s; an accepting drain keeps admitting requests and has its own 10 min limit)
   - the longest request a module admits
 - daemon shutdown, 29 s to signal stragglers, including the per-module exit wait (up to 25 s)
   - each module's own shutdown budget (Cerebellum 20 s shared, Broca 20 s ceiling)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.10
+
+- Add `AppPlaceReport` (`ck.app.place/v1`), the answer of `ck app place-waiting --json`, and `AppPlacement`, the last result of putting a new version of the app in place. Its `reason` says why a version still waits, also `app_state_unknown` when nobody can tell whether the app runs.
+- The upgrade check report carries that result as the optional member `app_placement` (`UpgradeCheckReport::app_placement`), and `UpdatesStatus::new` repeats it in its own `app_placement`, which was always null before.
+- Add the `app.open` refusal code `app_updating` (`APP_UPDATING`): a new version of the app is being put in place, and the same call works a moment later.
+
 ## 0.52.9
 
 - Add `CatalogListReply`, the whole `catalog.list` reply with the new `catalog_complete` member. For a module that isn't listed, `Some(true)` means that it isn't set up on this computer, `Some(false)` that the service is still adding or removing modules, so ask again, and `None` that the service is older and doesn't say. The type stands beside `ClientControlResponse::CatalogList`, which keeps its fields and ignores the member, so existing code compiles unchanged.

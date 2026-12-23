@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.19
+
+- `SubcConsumer::app_open` documents the new refusal `app_updating`.
+
 ## 0.52.18
 
 - Add `SubcConsumer::catalog_snapshot(module_id)`, which returns the module list together with `catalog_complete`. With it you can tell a module that isn't set up on this computer (`Some(true)`) from one that the service hasn't listed yet (`Some(false)`: ask again after the next `catalog_watch` event). `None` comes from an older service and means unknown. `catalog_list()` and `CatalogList` are unchanged.

@@ -1,6 +1,9 @@
 use super::*;
 
 mod after_setup;
+mod place_waiting;
+
+pub(super) use place_waiting::tell_service;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 use subc_control::AppUntrustRequest;
@@ -11,12 +14,13 @@ use subc_control::{
     AppTrustedReply, AppTrustedRequest, AppUntrustReply, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app place-waiting [--wait] [--reopen]\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.\n\n`ck upgrade` never changes Alfonso while it may be open: it downloads a new version and keeps it. place-waiting installs that version once Alfonso is closed. With --wait it goes on in the background for up to two minutes, and with --reopen Alfonso is opened afterwards.";
 
 const ALFONSO: &str = "alfonso-desktop";
 const AFTER_SETUP: &str = "--after-setup";
 const BOOTSTRAP_DESKTOP: &str = "--bootstrap-desktop";
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// The service first puts a waiting version in place, for up to a minute.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug)]
 pub(super) enum Action {
@@ -28,6 +32,8 @@ pub(super) enum Action {
         /// installed one.
         bundled: bool,
     },
+    /// Put a new version in place that waits until the app is closed.
+    PlaceWaiting(place_waiting::Options),
     Trust(PathBuf),
     Trusted,
     Untrust(String),
@@ -65,6 +71,9 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
                 _ => return Err(CkError::Usage(HELP.into())),
             }
         }
+        [verb, flags @ ..] if verb == "place-waiting" => place_waiting::parse(flags)
+            .map(Action::PlaceWaiting)
+            .ok_or_else(|| CkError::Usage(HELP.into()))?,
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
         [verb] if verb == "trusted" || verb == "list" => Action::Trusted,
         [verb, selector] if verb == "untrust" => Action::Untrust(untrust_selector(selector)?),
@@ -114,10 +123,13 @@ pub(super) async fn run(
     if let Action::OpenAfterSetup { pair, bundled } = action {
         return after_setup::run(pair, bundled, connection, output).await;
     }
+    if let Action::PlaceWaiting(options) = action {
+        return place_waiting::run(options, connection, output).await;
+    }
     if let Action::Open(app) = action {
         let reply = async {
             let mut client = connected.await?;
-            request_open(&mut client, &app).await
+            request_open(&mut client, &app, OPEN_TIMEOUT).await
         }
         .await
         .map_err(|error| match error {
@@ -148,7 +160,7 @@ async fn run_on_client(
     output: JsonOutput,
 ) -> Result<(), CkError> {
     match action {
-        Action::Open(_) | Action::OpenAfterSetup { .. } => {
+        Action::Open(_) | Action::OpenAfterSetup { .. } | Action::PlaceWaiting(_) => {
             unreachable!("handled before dispatch")
         }
         Action::Trust(path) => {
@@ -219,9 +231,9 @@ async fn run_on_client(
     Ok(())
 }
 
-async fn request_open(client: &mut CkClient, app: &str) -> Result<Frame, CkError> {
+async fn request_open(client: &mut CkClient, app: &str, limit: Duration) -> Result<Frame, CkError> {
     match client
-        .rpc_frame_with_timeout(AppOpenRequest::new(app), OPEN_TIMEOUT)
+        .rpc_frame_with_timeout(AppOpenRequest::new(app), limit)
         .await
     {
         Err(CkError::ResponseTimeout { timeout }) => Err(CkError::Message(format!(
@@ -378,7 +390,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn app_cli_open_sends_only_the_app_id_and_times_out_after_thirty_seconds() {
+    async fn app_cli_open_sends_only_the_app_id_and_times_out_after_ninety_seconds() {
         let (stream, mut server) = tokio::io::duplex(4096);
         let mut client = CkClient {
             path: PathBuf::new(),
@@ -397,10 +409,10 @@ mod tests {
         let ((), ()) = tokio::join!(
             async {
                 let start = time::Instant::now();
-                let error = request_open(&mut client, "alfonso-desktop")
+                let error = request_open(&mut client, "alfonso-desktop", OPEN_TIMEOUT)
                     .await
                     .unwrap_err();
-                assert_eq!(time::Instant::now() - start, Duration::from_secs(30));
+                assert_eq!(time::Instant::now() - start, Duration::from_secs(90));
                 assert_eq!(error.exit_code(), 1);
                 assert!(error.to_string().contains("outcome unknown"));
             },
@@ -413,7 +425,7 @@ mod tests {
                         "op": "app.open", "app": "alfonso-desktop"
                     })
                 );
-                time::sleep(Duration::from_secs(31)).await;
+                time::sleep(Duration::from_secs(91)).await;
             }
         );
     }

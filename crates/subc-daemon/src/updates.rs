@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use subc_control::{
@@ -20,8 +20,10 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tracing::warn;
 
-pub(crate) use child::resolve_ck_path;
+pub(crate) use child::{resolve_ck_path, run_ck};
 use child::{run_check, CheckFailure};
+
+use crate::waiting_app;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -34,12 +36,19 @@ pub(crate) struct Updates {
     wall_now_ms: fn() -> u64,
     state: Mutex<State>,
     wake: Notify,
+    /// Where `ck` keeps its records about a waiting version of the app.
+    install: OnceLock<PathBuf>,
 }
 
 struct State {
     phase: Phase,
     status: Arc<UpdatesStatus>,
     subscribers: Vec<mpsc::Sender<Arc<UpdatesStatus>>>,
+    /// Someone asked for news about this computer: read the app's records.
+    read_app: bool,
+    /// A request came too soon after the last check: check once more when the
+    /// minimum time between two checks is over.
+    check_again: bool,
 }
 
 enum Phase {
@@ -61,6 +70,8 @@ impl State {
 
     fn begin(&mut self) {
         self.phase = Phase::Running;
+        self.check_again = false;
+        self.read_app = false;
         if !self.status.refreshing {
             self.publish(UpdatesStatus::new(self.status.report.clone(), true));
         }
@@ -81,9 +92,22 @@ impl Updates {
                 phase: Phase::Pending,
                 status: Arc::new(UpdatesStatus::new(None, true)),
                 subscribers: Vec::new(),
+                read_app: false,
+                check_again: false,
             }),
             wake: Notify::new(),
+            install: OnceLock::new(),
         })
+    }
+
+    /// Set where `ck` keeps its records. Only the first call counts.
+    pub(crate) fn read_app_records_in(&self, install: PathBuf) {
+        let _ = self.install.set(install);
+    }
+
+    /// The installed `ck`, if the daemon knows where it is.
+    pub(crate) fn ck(&self) -> Option<&Path> {
+        self.ck.as_deref()
     }
 
     #[cfg(test)]
@@ -105,8 +129,15 @@ impl Updates {
     fn request_refresh(&self, state: &mut State) -> UpdatesRefresh {
         match state.phase {
             Phase::Pending | Phase::Disabled => UpdatesRefresh::Pending,
-            Phase::Running => UpdatesRefresh::Running,
+            Phase::Running => {
+                // The running check may have looked at this computer already.
+                state.read_app = true;
+                UpdatesRefresh::Running
+            }
             Phase::Idle { ended } if ended.elapsed() < REFRESH_INTERVAL => {
+                state.read_app = true;
+                state.check_again = true;
+                self.wake.notify_one();
                 UpdatesRefresh::Throttled
             }
             Phase::Idle { .. } => {
@@ -156,18 +187,27 @@ impl Updates {
             if stopped.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
                 return;
             }
-            let next_check = {
+            let (next_check, read_app) = {
                 let mut state = self.state.lock().unwrap();
+                let interval = if state.check_again {
+                    REFRESH_INTERVAL
+                } else {
+                    CHECK_INTERVAL
+                };
                 match state.phase {
-                    Phase::Idle { ended } if ended.elapsed() < CHECK_INTERVAL => {
-                        Some(ended + CHECK_INTERVAL)
+                    Phase::Idle { ended } if ended.elapsed() < interval => {
+                        (Some(ended + interval), std::mem::take(&mut state.read_app))
                     }
                     _ => {
                         state.begin();
-                        None
+                        (None, false)
                     }
                 }
             };
+            if read_app {
+                self.refresh_app(&mut observations, &report_file).await;
+                continue;
+            }
             if let Some(deadline) = next_check {
                 tokio::select! {
                     _ = &mut stopped => return,
@@ -185,6 +225,7 @@ impl Updates {
             let report = match result {
                 Ok(report) => {
                     observations.app.clone_from(&report.app);
+                    observations.app_placement = report.app_placement_value().cloned();
                     observations.unmanaged.clone_from(&report.unmanaged);
                     report
                 }
@@ -195,23 +236,72 @@ impl Updates {
                 state.phase = Phase::Idle { ended };
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
-            let path = report_file.clone();
-            match tokio::task::spawn_blocking(move || {
-                write_report(
-                    &path,
-                    status.report.as_ref().expect("finished check has a report"),
-                )
-            })
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    warn!(path = %report_file.display(), %error, "could not write update check report")
-                }
-                Err(error) => {
-                    warn!(path = %report_file.display(), %error, "update check report writer failed")
-                }
+            save_report(status, &report_file).await;
+        }
+    }
+
+    /// Bring what the held report says about the app up to date from `ck`'s
+    /// records. They are facts on this computer, so this needs no network and
+    /// has no minimum time between two reads. It is shown, never acted on.
+    async fn refresh_app(&self, observations: &mut Observations, report_file: &Path) {
+        let Some(install) = self.install.get().cloned() else {
+            return;
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            Ok::<_, String>((
+                waiting_app::find(&install)?,
+                waiting_app::last_result(&install)?,
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|read| read);
+        let (waiting, placement) = match read {
+            Ok(facts) => facts,
+            Err(error) => {
+                warn!(%error, "could not read the records of the waiting app version");
+                return;
             }
+        };
+        let status = {
+            let mut state = self.state.lock().unwrap();
+            let Some(mut report) = state.status.report.clone() else {
+                return;
+            };
+            let Some(app) = &mut report.app else {
+                return;
+            };
+            app.staged = waiting.map(|waiting| waiting.staged());
+            app.restart_needed = app.staged.is_some();
+            report.set_app_placement(placement);
+            observations.app.clone_from(&report.app);
+            observations.app_placement = report.app_placement_value().cloned();
+            if state.status.report.as_ref() == Some(&report) {
+                return;
+            }
+            let refreshing = state.status.refreshing;
+            state.publish(UpdatesStatus::new(Some(report), refreshing))
+        };
+        save_report(status, report_file).await;
+    }
+}
+
+async fn save_report(status: Arc<UpdatesStatus>, report_file: &Path) {
+    let path = report_file.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        write_report(
+            &path,
+            status.report.as_ref().expect("a saved status has a report"),
+        )
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            warn!(path = %report_file.display(), %error, "could not write update check report")
+        }
+        Err(error) => {
+            warn!(path = %report_file.display(), %error, "update check report writer failed")
         }
     }
 }
@@ -233,12 +323,13 @@ impl RunningChecks {
 #[derive(Default)]
 struct Observations {
     app: Option<UpgradeCheckApp>,
+    app_placement: Option<serde_json::Value>,
     unmanaged: Vec<UpgradeCheckUnmanaged>,
 }
 
 impl Observations {
     fn failure_report(&self, failure: CheckFailure, checked_at_ms: u64) -> UpgradeCheckReport {
-        UpgradeCheckReport {
+        let mut report = UpgradeCheckReport {
             schema: UpgradeCheckSchema::V1,
             checked_at_ms,
             index: UpgradeCheckIndex {
@@ -253,7 +344,9 @@ impl Observations {
             app: self.app.clone(),
             unmanaged: self.unmanaged.clone(),
             extra: Default::default(),
-        }
+        };
+        report.set_app_placement(self.app_placement.clone());
+        report
     }
 }
 

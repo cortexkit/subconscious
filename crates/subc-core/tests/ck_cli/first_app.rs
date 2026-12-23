@@ -7,8 +7,7 @@ use std::{
     process::{Child, Stdio},
 };
 
-const ARCHIVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+const ARCHIVE: &str = CK_ARCHIVE;
 const STARTS: &str = "count-app-starts";
 
 /// A finished install whose `ck` is the one the release list names, so it
@@ -32,42 +31,11 @@ impl Drop for Running {
 
 impl FirstInstall {
     fn new(name: &str) -> Self {
-        let fixture = SetupFixture::installed(name);
-        #[cfg(unix)]
-        set_setup_managed_modes(&fixture);
-        let root = fixture.data_home.join("cortexkit");
-        let ck = root.join("cmd").join(platform_binary("ck"));
-        fs::create_dir_all(ck.parent().unwrap()).unwrap();
-        common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
-        let digest = sha256_hex(&fs::read(&ck).unwrap());
-        let manifest_path = root.join("installer-manifest.json");
-        let mut manifest: Value =
-            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-        manifest["mutations"].as_array_mut().unwrap().push(json!({
-            "kind": "managed-binary", "path": ck, "component": "core",
-            "sha256": digest, "archive_sha256": ARCHIVE, "version": CORE_VERSION,
-        }));
-        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (fixture, ck, digest) = install_with_ck(name, |ck| ck);
         fs::write(fixture.home.join(STARTS), b"").unwrap();
-
         let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
         let archive = app_archive_with(Some(&main));
-        let index = serve_signed_index(|base| {
-            let (mut document, mut assets) = setup_index(base, None);
-            add_app(&mut document, &mut assets, base, &archive);
-            if !cfg!(target_os = "macos") {
-                document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
-                    json!(sha256_hex(&main));
-            }
-            let core = &mut document["components"]["core"];
-            core["version"] = json!(CORE_VERSION);
-            core["release"] = json!(format!("subc-core-v{CORE_VERSION}"));
-            core["assets"][host_target()]["ck"] = json!({
-                "url": format!("{base}/ck.zip"), "sha256": ARCHIVE,
-                "executable_sha256": digest, "bytes": 1,
-            });
-            (document, assets)
-        });
+        let index = index_with_ck(APP_VERSION, &archive, &main, &digest);
         let install = Self {
             fixture,
             index,

@@ -11,6 +11,7 @@ use std::{
 
 use cortexkit_doctor::Mode;
 use serde_json::json;
+use subc_control::CatalogEntry;
 
 use crate::{stack::MarkerState, window::sweep::SweepReport};
 
@@ -18,6 +19,7 @@ use super::{
     classify_service_and_daemon, fix,
     host::{DoctorDaemon, RpcError, RpcResult, SystemHost},
     module_checks::{self, ModuleFindings, OfflineLogs, HEALTH, LIST},
+    placement_checks::{self, ProgramFacts},
     program_checks::{self, CheckedProgram, CompletedCheck, ProgramChecks, ProgramConfig},
     program_fixes::Programs,
     report::{DoctorReport, DoctorRun, Finding, Layer, LogTailRecord, Offer, Severity},
@@ -692,7 +694,8 @@ fn pass(
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
         // in flight while the local checks below run.
-        online(host.clone(), daemon, start + limits.modules, limits)
+        let local = describe.override_path.is_none();
+        online(host.clone(), daemon, start + limits.modules, limits, local)
     } else {
         let logs = describe
             .override_path
@@ -788,6 +791,7 @@ fn online(
     daemon: Arc<dyn DoctorDaemon>,
     cutoff: Instant,
     limits: &Limits,
+    local: bool,
 ) -> (
     Vec<Finding>,
     ModuleFindings,
@@ -798,9 +802,9 @@ fn online(
         let daemon = daemon.clone();
         move |deadline| daemon.list(deadline)
     });
-    let names = launch_rpc(limits.rpc, {
+    let catalog = launch_rpc(limits.rpc, {
         let daemon = daemon.clone();
-        move |deadline| daemon.display_names(deadline)
+        move |deadline| daemon.catalog(deadline)
     });
     let health = launch_rpc(limits.rpc, {
         let daemon = daemon.clone();
@@ -825,6 +829,7 @@ fn online(
                     .count(),
             );
             if let Some(row) = list.daemon {
+                let host = host.clone();
                 cpu = Some(launch(
                     Instant::now() + limits.budget(Budget::Cpu),
                     move || stack_checks::sample_cpu(host.as_ref(), row.pid, row.start_time_ms),
@@ -879,15 +884,65 @@ fn online(
     let mut module = reads.findings(&modules, &health, now_ms());
     module.lost_at = first_loss.or(module.lost_at);
     module.findings.extend(module_findings);
-    if let Ok(rows) = check_rpc(settings.receive()) {
+    let settings = check_rpc(settings.receive()).ok();
+    let stamped = settings.as_ref().map(|settings| settings.stamped);
+    if let Some(settings) = settings {
         module
             .findings
-            .extend(module_checks::settings_view_problems(rows));
+            .extend(module_checks::settings_view_problems(settings.modules));
     }
-    // Names only change how findings read, so a failed catalog read leaves
-    // the built-in names in place rather than adding a finding of its own.
-    let names = check_rpc(names.receive()).unwrap_or_default();
+    // A failed catalog read adds no finding of its own: names fall back to the
+    // built-in ones, and nothing is known about the running programs.
+    let catalog = check_rpc(catalog.receive()).unwrap_or_default();
+    // A daemon chosen with an override can belong to another installation, so
+    // the files here don't say which program it should run.
+    if local {
+        module.findings.extend(unrecognized_modules(
+            host,
+            &placement_checks::unrecognized(&catalog, &modules, stamped),
+            limits,
+        ));
+    }
+    let names = catalog
+        .into_iter()
+        .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
+        .collect();
     (cpu_findings(cpu, unmeasured), module, running, names)
+}
+
+fn unrecognized_modules(
+    host: Arc<dyn DoctorHost>,
+    entries: &[&CatalogEntry],
+    limits: &Limits,
+) -> Vec<Finding> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let ids = entries
+        .iter()
+        .map(|entry| entry.module_id.clone())
+        .collect::<Vec<_>>();
+    let developer = placement_checks::developer_computer(host.as_ref());
+    // Hashing large programs can be slow. The findings don't depend on the
+    // hashes, so a late or failed read leaves them out of the evidence.
+    let facts = match launch(Instant::now() + limits.local, move || {
+        ids.iter()
+            .map(|id| ProgramFacts::read(host.as_ref(), id))
+            .collect::<Vec<_>>()
+    })
+    .receive()
+    {
+        Check::Finished(facts) => facts,
+        _ => Vec::new(),
+    };
+    let facts = facts
+        .into_iter()
+        .chain(std::iter::repeat_with(ProgramFacts::default));
+    entries
+        .iter()
+        .zip(facts)
+        .filter_map(|(entry, facts)| placement_checks::finding(entry, developer, facts))
+        .collect()
 }
 
 fn cpu_findings(

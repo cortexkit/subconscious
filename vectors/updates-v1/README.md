@@ -12,8 +12,15 @@ control operations.
 | `ck-ownership-refused.json` | An unowned companion blocks the check before it fetches the index. |
 | `ck-held.json` | Basal is wholly held. Claustrum has both an update row and a held entry. |
 | `ck-current.json` | The installation, including Desktop, is current. No rows, but a digest is present. |
+| `ck-app-update.json` | A new version of the desktop app is listed. Its row finishes with `app_restart`. |
+| `ck-app-waiting.json` | That version was downloaded and waits until the app is closed: `app.staged`, `app.restart_needed` and `app_placement`. The app has no row any more. |
+| `ck-app-waiting-app_running.json` | The same while the app is open: `app_placement.reason` is `app_running`. |
+| `ck-app-waiting-app_state_unknown.json` | The same while nobody can tell whether the app is open, here because a link is in the place of its lock. |
+| `ck-app-place-failed.json` | The same after putting it in place failed. It still waits. |
+| `ck-app-placed.json` | The new version is installed, and `app_placement` says so. |
 | `ck-plan-digest.json`, `ck-plan-preimage.json` | A Plexus program update also refreshes the current catalog. `to` is `2.0.0`, not the index release tag `plexus-v2.0.0`. The preimage is RFC 8785 JSON without a trailing newline; its SHA-256 is the report's `plan_digest`. |
 | `daemon-pending.json` | The `updates.status` response to `refresh: true` before the first check starts. |
+| `daemon-app-waiting.json` | The `updates.status` response after a check with `ck-app-waiting.json`. It repeats the report's `app_placement`. |
 | `daemon-watch.jsonl` | Opening snapshot, four queued changes, terminal `updates_watch_lagged`, and a fresh opening on a new correlation id. |
 
 The CLI recorder runs the real test-support `ck` with a fixed clock
@@ -25,7 +32,7 @@ directory with `<DATA_ROOT>` and the requested loopback URL with `<INDEX_URL>`
 where they appear in the report. It otherwise keeps stdout unchanged.
 
 The daemon recorder sends real control frames to the daemon's dispatcher. It
-replays the recorded mixed and stale-index CLI stdout through the daemon's check
+replays the recorded mixed, stale-index and waiting-app CLI stdout through the daemon's check
 runner, then removes the replay executable to exercise `ck_missing`. It uses
 a fixed daemon wall clock and advances paused time between refreshes. The
 watch fixture holds the opening frame before acknowledging its write so the

@@ -877,6 +877,70 @@ async fn doctor_unstamped_daemon_answers_without_daemon_or_module_errors() {
     );
 }
 
+/// A test program is neither a signed release nor a recorded placement, so a
+/// real daemon doesn't recognise it.
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_warns_about_a_running_module_the_daemon_does_not_recognize() {
+    let state = unique_temp_dir("ck-doctor-unrecognized");
+    // Only a daemon with a settings store ever recognises a program.
+    let daemon = common::kit::Kit::boot_with_config_gate(
+        "ck-doctor-unrecognized",
+        &[(
+            "insula",
+            json!({
+                "program": env!("CARGO_BIN_EXE_channel-module-rs"),
+                "enabled": true,
+                "registration_channel": true,
+                "health": {"cadence_ms": 100},
+                "env": {
+                    "CHANNEL_MODULE_ROOT": state.path(),
+                    "CHANNEL_MODULE_UPGRADE_FIXTURE": "own-code",
+                },
+            }),
+        )],
+    );
+    let rig = DoctorRig::new();
+    let connection = daemon.connection();
+    let warning = || async {
+        let mut command = rig.command();
+        command
+            .env("XDG_RUNTIME_DIR", connection.parent().unwrap())
+            .args(["doctor", "--json"]);
+        let output = doctor_output(command, Duration::from_secs(20)).await;
+        let document = doctor_document(&output, 1);
+        let row = doctor_findings(&document)
+            .iter()
+            .find(|row| row["id"] == "module.not_recognized")
+            .cloned();
+        row.ok_or(document)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let ordinary = loop {
+        // The daemon reports the module only after its first health check.
+        match warning().await {
+            Ok(row) => break row,
+            Err(document) => {
+                assert!(std::time::Instant::now() < deadline, "{document:#}");
+            }
+        }
+    };
+    assert_eq!(ordinary["severity"], "warning");
+    assert_eq!(ordinary["owner"], "insula");
+    assert_eq!(ordinary["evidence"]["remedy"], "ck setup insula");
+
+    fs::create_dir_all(rig.root.join("data/cortexkit/run/dev-origin")).unwrap();
+    let developer = warning().await.expect("the module still runs");
+    assert!(
+        developer["summary"]
+            .as_str()
+            .unwrap()
+            .contains("without a matching placement record"),
+        "{developer}"
+    );
+    assert!(developer["evidence"]["remedy"].is_null());
+}
+
 #[tokio::test]
 async fn doctor_report_has_the_stdout_document_and_full_log_tails() {
     let rig = DoctorRig::new();
@@ -1743,7 +1807,8 @@ fn bare_ck_hanging_release_source_uses_stale_cache_within_the_refresh_budget() {
     .unwrap();
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let source_base = format!("http://{}", listener.local_addr().unwrap());
+    let source_address = listener.local_addr().unwrap();
+    let source_base = format!("http://{source_address}");
     let (release_done_tx, release_done_rx) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -1762,7 +1827,10 @@ fn bare_ck_hanging_release_source_uses_stale_cache_within_the_refresh_budget() {
         .output()
         .unwrap();
     let elapsed = started.elapsed();
-    release_done_tx.send(()).unwrap();
+    let _ = release_done_tx.send(());
+    // A ck that ends before its downloader has started takes that downloader with
+    // it, and then nobody ever connects. Connect here, so the server can't wait forever.
+    let _ = std::net::TcpStream::connect(source_address);
     server.join().unwrap();
 
     assert_exit(&output, 0);
@@ -2356,6 +2424,23 @@ struct SignedIndex {
     body: Vec<u8>,
     signature: String,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    // Ends the server with its test. Otherwise every test's archives stay in memory
+    // until the last test of this program is done.
+    _server: ServerStop,
+}
+
+struct ServerStop {
+    address: std::net::SocketAddr,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ServerStop {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        // Wakes the server, which looks at the flag before it answers.
+        let _ = std::net::TcpStream::connect(self.address);
+    }
 }
 
 fn serve_signed_index(
@@ -2387,7 +2472,8 @@ fn serve_signed_index_observed(
     mut observe: impl FnMut(&str) + Send + 'static,
 ) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://{address}");
     let ((document, assets), second) = build(&base);
     let body = serde_json::to_vec(&document).unwrap();
     let signing = SigningKey::from_bytes(&[0x42; 32]);
@@ -2404,9 +2490,17 @@ fn serve_signed_index_observed(
     let served_requests = requests.clone();
     let served_body = body.clone();
     let served_signature = signature.clone();
+    let server = ServerStop {
+        address,
+        stopped: Default::default(),
+    };
+    let stopped = server.stopped.clone();
     std::thread::spawn(move || {
         let mut served_index = false;
         for stream in listener.incoming() {
+            if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
             let Ok(mut stream) = stream else {
                 continue;
             };
@@ -2461,6 +2555,7 @@ fn serve_signed_index_observed(
         body,
         signature,
         requests,
+        _server: server,
     }
 }
 

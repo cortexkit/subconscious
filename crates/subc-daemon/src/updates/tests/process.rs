@@ -477,12 +477,8 @@ async fn published_checks_keep_both_future_reports_intact_and_reuse_only_the_las
     assert!(next(&mut watch).await.refreshing);
     assert_failure(next(&mut watch).await.as_ref(), "ck_missing", Some(&second));
 
-    time::advance(REFRESH_INTERVAL - Duration::from_secs(1)).await;
-    let throttled = wire_refresh(&handler, &ctx).await;
-    assert_eq!(throttled.refresh, Some(UpdatesRefresh::Throttled));
-    assert!(!throttled.status.refreshing);
     fixture.ck(r#"printf '%s\n' "$$" > "$home/pid"; exec /bin/sleep 600"#);
-    time::advance(Duration::from_secs(1)).await;
+    time::advance(REFRESH_INTERVAL).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(4));
     let mut refreshes = tokio::task::JoinSet::new();
     for id in 2..6 {
@@ -526,6 +522,102 @@ async fn published_checks_keep_both_future_reports_intact_and_reuse_only_the_las
         Some(&second),
     );
     assert_eq!(fixture.starts(), 4);
+    checks.shutdown().await;
+}
+
+fn keep_app(root: &Path, version: &str) {
+    let folder = waiting_app::folder(root).join("ab");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(waiting_app::ARCHIVE), "archive").unwrap();
+    let record = json!({"version": version, "target": "any", "archive_sha256": "ab",
+        "index_pair_sha256": "cd", "verified_at_ms": 7});
+    fs::write(folder.join(waiting_app::RECORD), record.to_string()).unwrap();
+}
+
+fn place_result(root: &Path, contents: &str) {
+    let path = waiting_app::result_file(root);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+/// What `ck` changed on this computer shows at once. Only the look at the
+/// network waits until a minute after the last one, and runs once for all the
+/// requests in between.
+#[tokio::test(start_paused = true)]
+async fn a_placement_right_after_a_check_is_visible_at_once_without_another_check() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let install = fixture.root.join("install");
+    fixture.updates.read_app_records_in(install.clone());
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    let (ctx, _rx) = control_connection(1);
+    let mut first = future_report(false);
+    first["app"] = json!({"installed": "0.1.0", "staged": null, "restart_needed": false});
+    fixture.source(&first);
+    fixture.ck(r#"/bin/cat "$home/source""#);
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    let checked = next(&mut watch).await;
+    assert_eq!(fixture.starts(), 1);
+    // The next real check would show something else, so nothing below can come
+    // from one.
+    let mut later = first.clone();
+    later["checked_at_ms"] = json!(99);
+    fixture.source(&later);
+
+    keep_app(&install, "0.2.0");
+    let result = json!({"version": "0.2.0", "sha256": "ab", "state": "waiting",
+        "reason": "app_running", "at_ms": 8, "error": null});
+    place_result(&install, &result.to_string());
+    let reply = wire_refresh(&handler, &ctx).await;
+    assert_eq!(reply.refresh, Some(UpdatesRefresh::Throttled));
+    let waiting = next(&mut watch).await;
+    assert!(!waiting.refreshing);
+    let report = waiting.report.as_ref().unwrap();
+    let app = report.app.as_ref().unwrap();
+    assert_eq!(app.staged.as_ref().unwrap().version, "0.2.0");
+    assert!(app.restart_needed);
+    assert_eq!(waiting.app_placement.as_ref(), Some(&result));
+    assert_eq!(
+        report.checked_at_ms,
+        checked.report.as_ref().unwrap().checked_at_ms
+    );
+    assert_eq!(fixture.updates.snapshot(), *waiting);
+
+    // Placed: nothing waits any more.
+    fs::remove_dir_all(waiting_app::folder(&install)).unwrap();
+    place_result(&install, &result.to_string().replace("waiting", "placed"));
+    for _ in 0..3 {
+        let reply = wire_refresh(&handler, &ctx).await;
+        assert_eq!(reply.refresh, Some(UpdatesRefresh::Throttled));
+    }
+    let placed = next(&mut watch).await;
+    let app = placed.report.as_ref().unwrap().app.as_ref().unwrap();
+    assert!(app.staged.is_none() && !app.restart_needed);
+    assert_eq!(placed.app_placement.as_ref().unwrap()["state"], "placed");
+
+    // A damaged record changes nothing.
+    place_result(&install, "{");
+    wire_refresh(&handler, &ctx).await;
+    ready(|| (!fixture.updates.state.lock().unwrap().read_app).then_some(())).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(fixture.updates.snapshot(), *placed);
+    assert_eq!(fixture.starts(), 1);
+
+    time::advance(REFRESH_INTERVAL - Duration::from_secs(1)).await;
+    assert_eq!(fixture.starts(), 1);
+    time::advance(Duration::from_secs(1)).await;
+    assert!(next(&mut watch).await.refreshing);
+    let end = next(&mut watch).await;
+    assert_eq!(end.report.as_ref().unwrap().checked_at_ms, 99);
+    assert_eq!(fixture.starts(), 2);
+    time::advance(CHECK_INTERVAL - Duration::from_secs(1)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(fixture.starts(), 2);
     checks.shutdown().await;
 }
 

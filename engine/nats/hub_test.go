@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,15 +21,20 @@ import (
 	"time"
 )
 
+// freeHubPort returns a port below the range from which systems hand out
+// random ports. Otherwise the server's own random client port, or another
+// process, could take it before the hub listens.
 func freeHubPort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 200 {
+		port := 20000 + mathrand.IntN(12000)
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			_ = l.Close()
+			return port
+		}
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	return port
+	t.Fatal("no free port for the hub")
+	return 0
 }
 
 func hubState(t *testing.T, c engineChild, generation int, port int, der []byte) {

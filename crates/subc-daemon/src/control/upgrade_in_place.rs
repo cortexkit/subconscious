@@ -684,6 +684,8 @@ mod unix {
         hooks: Hooks,
         #[cfg(test)]
         before_candidate_refusal: std::sync::Mutex<Option<AsyncTestPause>>,
+        #[cfg(test)]
+        before_restart_withdrawal: std::sync::Mutex<Option<AsyncTestPause>>,
     }
 
     /// The exclusive access one attempt keeps from admission until exec or
@@ -695,6 +697,52 @@ mod unix {
         shutdown: tokio::sync::watch::Ref<'a, bool>,
         settings: OwnedRwLockWriteGuard<()>,
         attempt: UpgradeAttempt,
+        spent: SpentAnnouncements,
+    }
+
+    /// Restart announcements that no longer hold back an upgrade, and the
+    /// record they left in the settings store.
+    struct SpentAnnouncements {
+        supervisor: crate::supervise::SupervisorHandle,
+        seen: u64,
+        store: Option<Arc<crate::config_gate::runtime::RuntimeOwner>>,
+        record: Option<crate::config_store::RestartIntent>,
+    }
+
+    impl SpentAnnouncements {
+        /// Remove what the announcements left, so the upgrade behaves as if
+        /// nobody had announced a restart. The new image would otherwise boot
+        /// the generation that waits for a real restart. An error means that
+        /// the upgrade must not start.
+        async fn withdraw(self) -> Result<(), &'static str> {
+            if self.supervisor.restart_announcements().count != self.seen {
+                return Err("shutdown");
+            }
+            if let Some(store) = self.store {
+                let record = self.record;
+                match store
+                    .on_blocking(move |store| store.withdraw_daemon_restart(record))
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => return Err("shutdown"),
+                    Err(error) => {
+                        warn!(%error, "announced daemon restart not withdrawn; the upgrade doesn't start");
+                        return Err("shutdown");
+                    }
+                }
+                if let Some(record) = record {
+                    info!(
+                        generation = record.generation,
+                        "upgrade withdrew an announced daemon restart; the approved generation keeps waiting for one"
+                    );
+                }
+            }
+            if !self.supervisor.end_restart_announcements(self.seen) {
+                return Err("shutdown");
+            }
+            Ok(())
+        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -752,6 +800,8 @@ mod unix {
                 hooks,
                 #[cfg(test)]
                 before_candidate_refusal: Default::default(),
+                #[cfg(test)]
+                before_restart_withdrawal: Default::default(),
             }
         }
 
@@ -779,6 +829,11 @@ mod unix {
         #[cfg(test)]
         pub(in crate::control) fn pause_candidate_refusal_for_test(&self, pause: AsyncTestPause) {
             *self.before_candidate_refusal.lock().unwrap() = Some(pause);
+        }
+
+        #[cfg(test)]
+        pub(in crate::control) fn pause_restart_withdrawal_for_test(&self, pause: AsyncTestPause) {
+            *self.before_restart_withdrawal.lock().unwrap() = Some(pause);
         }
 
         #[cfg(all(
@@ -898,16 +953,14 @@ mod unix {
                     "settings"
                 }));
             }
-            if handler.supervisor.restart_intent_active() {
+            let announcements = handler.supervisor.restart_announcements();
+            if announcements.hold_upgrade {
                 return Err(busy("shutdown"));
             }
-            if let Some(reason) = handler
-                .config_runtime
-                .as_ref()
-                .and_then(|owner| owner.upgrade_blocker())
-            {
-                return Err(busy(reason));
-            }
+            let record = match &handler.config_runtime {
+                Some(owner) => owner.upgrade_blocker().map_err(busy)?,
+                None => None,
+            };
             let attempt = match purpose {
                 Admit::Start => handler.supervisor.begin_upgrade().map(Some),
                 Admit::Check => handler.supervisor.check_upgrade().map(|()| None),
@@ -926,6 +979,12 @@ mod unix {
                 shutdown,
                 settings,
                 attempt,
+                spent: SpentAnnouncements {
+                    supervisor: handler.supervisor.clone(),
+                    seen: announcements.count,
+                    store: handler.config_runtime.clone(),
+                    record,
+                },
             }))
         }
 
@@ -949,6 +1008,7 @@ mod unix {
                 shutdown,
                 settings,
                 attempt,
+                spent,
             } = match self.admit(handler, Admit::Start) {
                 Ok(admitted) => admitted.expect("starting an upgrade takes exclusive access"),
                 Err(refusal) => return refuse(refusal),
@@ -987,6 +1047,7 @@ mod unix {
                     .run(
                         attempt,
                         settings,
+                        spent,
                         forwarding,
                         egress,
                         frame,
@@ -1068,6 +1129,7 @@ mod unix {
             &self,
             attempt: UpgradeAttempt,
             _settings: OwnedRwLockWriteGuard<()>,
+            spent: SpentAnnouncements,
             forwarding: Arc<ForwardingTable>,
             egress: crate::FrameSink,
             request: Frame,
@@ -1122,6 +1184,23 @@ mod unix {
                     return;
                 }
             };
+            // The candidate is approved and checked, and nothing has stopped yet.
+            #[cfg(test)]
+            {
+                let pause = self.before_restart_withdrawal.lock().unwrap().take();
+                if let Some((entered, release)) = pause {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                }
+            }
+            if let Err(reason) = spent.withdraw().await {
+                drop(attempt);
+                drop(_settings);
+                if let Ok(reply) = upgrade_rejection(&request, busy(reason), prepared_id) {
+                    let _ = tokio::time::timeout(REPLY_TIMEOUT, egress.send(reply)).await;
+                }
+                return;
+            }
             let started_at_ms = now_ms();
             let phases = PhaseLog {
                 attempt_id: id,

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.25.17
+
+- Upgrades on Linux, macOS and Windows no longer change the desktop app's files while it may be running. `ck upgrade` downloads and checks a new version with everything else and keeps it.
+- Add `ck app place-waiting`, which installs the version that waits once Alfonso is closed. `--wait` does that in the background for up to two minutes and goes on when Alfonso quits, and `--reopen` opens Alfonso afterwards. `ck setup`, `ck upgrade` and, on Windows and Linux, opening Alfonso do it too.
+- An Alfonso that setup didn't install, or that was changed or removed since, is left alone and no longer stops `ck upgrade`. If only the download of Alfonso fails, the upgrade of everything else counts.
+- `ck upgrade --undo` deletes a version that still waits. If the last update brought only Alfonso, it does nothing else: it restarts nothing and asks nothing. `--undo --list` names a version that waits. Removing Alfonso deletes everything about it.
+- `ck --json upgrade --check --report` shows a version that waits (`app.staged`, `app.restart_needed`) and the last result of putting one in place (`app_placement`), with the reason why it waits right now.
+- While Alfonso's files are replaced, also by `ck setup alfonso-desktop`, setup holds the lock that Alfonso holds while it runs, so nobody can open an Alfonso that is half replaced.
+
+## 0.25.16
+
+- When setup prepares the message bus, it signs only if the prepared files authorize exactly the keys it read from the vault itself, and the same system account as before. It used to check only that the files matched the plan, so a replaced plan with replaced files would have been signed. Suggested in issue #177.
+- On Windows, setup writes settings and its own records through a new temporary file with a random name. A file or link that someone left at the old, fixed name is no longer used.
+- `ck doctor` warns when a running module isn't the version that CortexKit installed, for example because its program file was swapped by hand. Other modules may refuse some of its functions. The warning names the command that installs the module again, `ck setup <module>`; `ck upgrade` leaves such a file alone while its release is current. On a computer with development builds, the warning says that the build has no matching placement record.
+
+## 0.25.15
+
+- `ck upgrade` and `ck setup` let a module finish the work it's doing before they restart it. Before, `ck upgrade` cut that work after 30 seconds, even when you had set a longer limit. When a module needs more than a few seconds, they say so once, for example "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes." The time for the new version to start is counted only after that.
+- `ck module restart` in a terminal follows a restart to its end, also when the module works for several minutes first. Before, it gave up after two minutes.
+
 ## 0.25.14
 
 - When Alfonso Setup can't download or place CortexKit, it says in plain words what happened and whether trying again can help. Each case has its own code in the setup stream, and the technical explanation stands apart in `detail`, without URL query strings or user names.

@@ -47,13 +47,18 @@ fn check_update(
 }
 
 fn assert_pending_updates(output: &Output, updates: &[Value]) {
+    let report = pending_updates(output, updates);
+    assert!(report["backup_bytes"].as_u64().is_some_and(|size| size > 0));
+}
+
+fn pending_updates(output: &Output, updates: &[Value]) -> Value {
     assert_exit(output, 0);
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {output:?}"));
     assert_eq!(report["schema"], "ck.upgrade/v1");
     assert_eq!(report["backup"], false);
-    assert!(report["backup_bytes"].as_u64().is_some_and(|size| size > 0));
     assert_eq!(report["updates"], json!(updates));
+    report
 }
 
 #[test]
@@ -400,7 +405,8 @@ fn upgrade_check_json_lists_only_alfonso_desktop_when_it_has_an_update() {
         .command(&index, &["upgrade", "--check", "--json"])
         .output()
         .unwrap();
-    assert_pending_updates(
+    // The upgrade only downloads the new version, so there is nothing to back up.
+    let report = pending_updates(
         &output,
         &[check_update(
             "alfonso-desktop",
@@ -411,6 +417,7 @@ fn upgrade_check_json_lists_only_alfonso_desktop_when_it_has_an_update() {
             None,
         )],
     );
+    assert_eq!(report["backup_bytes"], 0);
 }
 
 #[cfg(target_os = "linux")]

@@ -882,7 +882,7 @@ async fn detached_phone_decline_restore_blocks_in_place_upgrade() {
     // so only the detached job can retain the settings permit.
     apply.abort();
     assert!(apply.await.unwrap_err().is_cancelled());
-    assert_eq!(fixture.owner.upgrade_blocker(), None);
+    assert_eq!(fixture.owner.upgrade_blocker(), Ok(None));
 
     let (sender, mut replies) = mpsc::channel(1);
     let ctx = RouteCtx {

@@ -13,6 +13,10 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, [
         value("--after-setup", "<id>", "check and open the app that a first install just placed; <id> comes from its setup stream"),
         flag("--bootstrap-desktop", "used by the downloaded Alfonso: hand over to the installed ck")]),
+    command!("app place-waiting", "", "install the new version of Alfonso that waits until Alfonso is closed", true, [
+        flag("--wait", "go on in the background for up to two minutes, until Alfonso is closed"),
+        flag("--reopen", "open Alfonso afterwards"),
+        value("--helper", "id", "used by ck itself: the background process that --wait starts")]),
     command!("app trust", "<app-path>", "trust a development build after you verify it's you", true, []),
     command!("app trusted", "", "list trusted development builds", true, []),
     command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),

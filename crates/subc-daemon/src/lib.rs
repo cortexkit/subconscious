@@ -76,6 +76,8 @@ pub mod terminal_ring;
 #[cfg(test)]
 pub(crate) mod test_logs;
 mod updates;
+#[doc(hidden)]
+pub mod waiting_app;
 pub mod watchdog;
 
 #[cfg(feature = "bench-harness")]
@@ -112,8 +114,9 @@ pub use supervise::{
     ExitKind, ExitReport, HealthAction, HealthConfig, ModuleHealthStatus, ModuleOverlap,
     ModuleProcessLiveness, ModuleSpec, ModuleState, ModuleStatus, RestartPolicy, ScriptEntry,
     ScriptRuntime, SuperviseError, SupervisedModule, Supervisor, SupervisorHandle,
-    SupervisorProcessLiveness, SwapFailureArm, SwapRefusal, DEFAULT_DRAIN_TIMEOUT,
-    DEFAULT_SWAP_READY_TIMEOUT, SPAWN_ROLE_SWAP_CANDIDATE, SUBC_ARG, SUBC_SPAWN_ROLE_ENV,
+    SupervisorProcessLiveness, SwapFailureArm, SwapRefusal, DEFAULT_ACCEPTING_DRAIN_TIMEOUT,
+    DEFAULT_DRAIN_TIMEOUT, DEFAULT_SWAP_READY_TIMEOUT, SPAWN_ROLE_SWAP_CANDIDATE, SUBC_ARG,
+    SUBC_SPAWN_ROLE_ENV,
 };
 pub use watchdog::{
     DaemonSelfWatchdog, DaemonSelfWatchdogConfig, WatchdogStage, WatchdogTickError,

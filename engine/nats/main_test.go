@@ -121,7 +121,13 @@ func (c engineChild) next(t *testing.T, kind string) map[string]any {
 		select {
 		case m, ok := <-c.frames:
 			if !ok {
-				t.Fatalf("engine stdout ended before %s", kind)
+				// Its error output is complete only after it exited.
+				select {
+				case <-c.exit:
+					t.Fatalf("engine stdout ended before %s; stderr: %s", kind, c.stderr.String())
+				case <-time.After(5 * time.Second):
+					t.Fatalf("engine stdout ended before %s, and it still runs", kind)
+				}
 			}
 			if m["v"] != float64(1) {
 				t.Fatalf("stdout is not a protocol frame: %+v", m)

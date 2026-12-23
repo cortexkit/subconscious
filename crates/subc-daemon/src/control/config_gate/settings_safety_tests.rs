@@ -255,6 +255,11 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         }
     }
     assert_eq!(plan.plan.changeset.apply_plan["level_plan"], "locked");
+    // The settings matched Balanced before this plan.
+    assert_eq!(
+        plan.plan.changeset.apply_plan["level_before"],
+        json!({"matches": "balanced", "nearest": null})
+    );
     let get = json!({"op":"config.plan_get","digest":plan.digest});
     assert_eq!(
         call(&stamped, ctx, get, FrameType::Response).await["view"],
@@ -279,6 +284,10 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         assert!(plan.unstamped);
         assert!(plan.refusals.is_empty());
         assert_eq!(plan.plan.changeset.apply_plan["level_plan"], "locked");
+        assert_eq!(
+            plan.plan.changeset.apply_plan["level_before"],
+            json!({"matches": "balanced", "nearest": null})
+        );
         assert_eq!(plan.plan.changeset.fields.len(), count);
         for field in &plan.plan.changeset.fields {
             assert_eq!(field.module_id, module);

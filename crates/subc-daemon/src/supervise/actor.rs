@@ -1237,7 +1237,7 @@ pub(super) async fn handle_supervisor_command(
                     // Stopping that process spends no crash restart budget.
                     if child.is_some() {
                         restart_child_with_budget_policy(spec, runtime, registry,
-                            process_liveness, snapshot, child, runtime.drain_timeout, false).await?;
+                            process_liveness, snapshot, child, runtime.drain_limit, false).await?;
                     }
                     // The stamp is already committed. A deferred or held launch
                     // belongs to the normal retry/hold loop, not a failed apply.
@@ -1353,7 +1353,7 @@ pub(super) async fn handle_supervisor_command(
                 process_liveness,
                 snapshot,
                 child,
-                runtime.drain_timeout,
+                runtime.drain_limit,
                 false,
             )
             .await
@@ -1406,7 +1406,7 @@ pub(super) async fn handle_supervisor_command(
                 process_liveness,
                 snapshot,
                 child,
-                runtime.drain_timeout,
+                runtime.drain_limit,
                 false,
             )
             .await
@@ -1488,7 +1488,7 @@ pub(super) async fn handle_supervisor_command(
                         &runtime.terminal_ring,
                         &runtime.spawn_events,
                         child,
-                        runtime.drain_timeout,
+                        runtime.plain_drain_timeout(),
                         ModuleState::Failed,
                         Some(true),
                         &runtime.failure_context(true),
@@ -1562,7 +1562,7 @@ pub(super) async fn handle_supervisor_command(
                 &runtime.terminal_ring,
                 &runtime.spawn_events,
                 child,
-                runtime.drain_timeout,
+                runtime.plain_drain_timeout(),
                 ModuleState::Stopped,
                 None,
                 &FailureContext::operator(),
@@ -1612,7 +1612,7 @@ pub(super) async fn handle_supervisor_command(
                     &runtime.terminal_ring,
                     &runtime.spawn_events,
                     child,
-                    runtime.drain_timeout,
+                    runtime.plain_drain_timeout(),
                     ModuleState::Stopped,
                     None,
                     &FailureContext::operator(),
@@ -1718,10 +1718,9 @@ pub(super) async fn handle_supervisor_command(
                 );
             } else if initiated {
                 // Precedence: this restart's operator override, else the module's
-                // configured budget (already resolved into the runtime).
-                let drain_timeout = drain_timeout_ms
-                    .map(Duration::from_millis)
-                    .unwrap_or(runtime.drain_timeout);
+                // configured limit (already in the runtime with the daemon-wide
+                // fallback), else the default for the kind of drain.
+                let drain_limit = DrainLimit::from_ms(drain_timeout_ms).or(runtime.drain_limit);
                 if let Err(err) = restart_child(
                     spec,
                     runtime,
@@ -1729,7 +1728,7 @@ pub(super) async fn handle_supervisor_command(
                     process_liveness,
                     snapshot,
                     child,
-                    drain_timeout,
+                    drain_limit,
                 )
                 .await
                 {
@@ -1840,7 +1839,7 @@ pub(super) async fn handle_supervisor_command(
                 return true;
             }
             if *spec == next_spec && runtime.health == health {
-                stage_drain_timeout(runtime, drain_timeout_ms);
+                runtime.set_drain_limit(DrainLimit::from_ms(drain_timeout_ms));
             } else {
                 stage_supervisor_configuration(
                     spec,
@@ -1935,17 +1934,24 @@ fn stage_supervisor_configuration(
             state.last_probe_evidence = None;
         });
     }
-    stage_drain_timeout(runtime, drain_timeout_ms);
+    runtime.set_drain_limit(DrainLimit::from_ms(drain_timeout_ms));
 }
 
-fn stage_drain_timeout(runtime: &mut SupervisorRuntimeConfig, drain_timeout_ms: Option<u64>) {
-    // Drains take a copy of the budget when they begin, so this update only
-    // affects future drains and never moves an in-progress deadline.
-    runtime.drain_timeout = drain_timeout_ms
-        .map(Duration::from_millis)
-        .unwrap_or(runtime.default_drain_timeout);
-    *runtime
-        .effective_drain_timeout
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = runtime.drain_timeout;
+impl SupervisorRuntimeConfig {
+    /// Store the module's own drain limit, or the daemon-wide one when it has
+    /// none. Drains copy the limit when they begin, so this only affects
+    /// future drains and never moves an in-progress deadline.
+    pub(super) fn set_drain_limit(&mut self, module: DrainLimit) {
+        self.drain_limit = module.or(self.default_drain_limit);
+        *self
+            .shared_drain_limit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = self.drain_limit;
+    }
+
+    /// The limit for every wait that is not an accepting drain: stopping,
+    /// disabling, and waiting for a child to exit.
+    pub(super) fn plain_drain_timeout(&self) -> Duration {
+        self.drain_limit.resolve(false)
+    }
 }

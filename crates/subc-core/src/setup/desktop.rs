@@ -40,9 +40,6 @@ pub(super) use bundle::{remove_bundle, verify_bundle};
 pub(super) const LAUNCHER_KIND: &str = "desktop-launcher";
 const APP_ID: &str = Component::AlfonsoDesktop.label();
 
-/// `ck upgrade` replaces the app on Linux only. Elsewhere it leaves the app alone.
-pub(super) const UPGRADES_APP: bool = cfg!(target_os = "linux");
-
 struct Helper {
     name: &'static str,
     /// Not used on macOS, where the bundle's signature covers the helpers.
@@ -413,6 +410,34 @@ pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the app at setup's place is the one that setup put there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Managed {
+    Yes,
+    /// Setup has no record of an app there.
+    NotInstalled,
+    /// The person removed it.
+    Missing,
+    /// Another program is where setup's app was.
+    Changed,
+}
+
+pub(super) fn managed(place: &Place, inventory: &Inventory) -> Result<Managed, String> {
+    let app = &place.app;
+    if !owns_binary(inventory, app) {
+        return Ok(Managed::NotInstalled);
+    }
+    if !app.is_file() {
+        return Ok(Managed::Missing);
+    }
+    let recorded = super::upgrade::inventory_string(inventory, app, "sha256");
+    Ok(match recorded {
+        // Records from older versions of setup don't name the program's checksum.
+        Some(recorded) if files::digest(app)?.as_ref() != Some(&recorded) => Managed::Changed,
+        _ => Managed::Yes,
+    })
+}
+
 fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
     OWNED_BINARY_KINDS
         .iter()
@@ -426,7 +451,6 @@ pub(super) fn install(
     inventory: &mut Inventory,
 ) -> Result<Option<FetchedCandidate>, String> {
     let place = Place::from_env()?;
-    let app = &place.app;
     let component = Component::AlfonsoDesktop;
     let kept = place.is_intact(inventory)?;
     let platform = source.target();
@@ -439,55 +463,17 @@ pub(super) fn install(
             }
         }
         let fetched = source.fetch_candidate(component, APP_ID)?;
-        place.put(source, inventory, &fetched)?;
-        let notices_path = super::release_notices::path(
-            inventory
-                .manifest()
-                .parent()
-                .ok_or("installer manifest has no parent")?,
-            component,
-            APP_ID,
-        )?;
-        super::release_notices::place(
-            transaction(inventory)?,
-            &notices_path,
-            fetched.notices.as_deref(),
-        )?;
-        fault("placement")?;
-        let acceptance = source.acceptance(component, APP_ID)?;
-        source.verify(app, &acceptance)?;
-        let version = version(source.loaded_index()?)?;
-        // A missing file can leave an ownership row behind. Replace that
-        // receipt with the digests of the image that was actually restored.
-        for kind in OWNED_BINARY_KINDS {
-            inventory.remove_owned_path(kind, app);
+        // The person asked for a repair, which also replaces an app that runs.
+        if let Some(lock) = super::app_lock::AppLock::take_if_free() {
+            transaction(inventory)?.hold_app(lock);
         }
-        components::record_placement(
-            component,
-            APP_ID,
-            app,
-            PlacementDigests {
-                binary_sha256: files::digest(app)?
-                    .ok_or("the installed Alfonso Desktop app is missing")?,
-                archive_sha256: fetched.archive_sha256.clone(),
-            },
-            &Default::default(),
-            Some(version),
-            inventory,
-        )?;
-        #[cfg(target_os = "macos")]
-        inventory.update_owned_string(
-            "managed-binary",
-            app,
-            bundle::TREE_DIGEST,
-            super::install_journal::bundle::tree_digest(place.bundle())?
-                .ok_or("the installed Alfonso Desktop app is missing")?,
-        )?;
+        place.put(source, inventory, &fetched)?;
+        record(&place, source, inventory, &fetched)?;
         placed = Some(fetched);
     }
     let index = source.loaded_index()?;
     if !kept {
-        verify_digest(app, index, platform)?;
+        verify_digest(&place.app, index, platform)?;
     }
     #[cfg(not(target_os = "macos"))]
     place_menu(
@@ -499,12 +485,88 @@ pub(super) fn install(
     Ok(placed)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(super) fn place_helpers(
+/// Record the app that was just put in place, with its notices.
+fn record(
+    place: &Place,
+    source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
-    app: &Path,
-    candidate: &Path,
+    fetched: &FetchedCandidate,
 ) -> Result<(), String> {
+    let app = &place.app;
+    let component = Component::AlfonsoDesktop;
+    let notices_path = super::release_notices::path(
+        inventory
+            .manifest()
+            .parent()
+            .ok_or("installer manifest has no parent")?,
+        component,
+        APP_ID,
+    )?;
+    super::release_notices::place(
+        transaction(inventory)?,
+        &notices_path,
+        fetched.notices.as_deref(),
+    )?;
+    fault("placement")?;
+    let acceptance = source.acceptance(component, APP_ID)?;
+    source.verify(&place.app, &acceptance)?;
+    let version = version(source.loaded_index()?)?;
+    // A missing file can leave an ownership row behind. Replace that
+    // receipt with the digests of the image that was actually restored.
+    for kind in OWNED_BINARY_KINDS {
+        inventory.remove_owned_path(kind, app);
+    }
+    components::record_placement(
+        component,
+        APP_ID,
+        app,
+        PlacementDigests {
+            binary_sha256: files::digest(app)?
+                .ok_or("the installed Alfonso Desktop app is missing")?,
+            archive_sha256: fetched.archive_sha256.clone(),
+        },
+        &Default::default(),
+        Some(version),
+        inventory,
+    )?;
+    #[cfg(target_os = "macos")]
+    inventory.update_owned_string(
+        "managed-binary",
+        app,
+        bundle::TREE_DIGEST,
+        super::install_journal::bundle::tree_digest(place.bundle())?
+            .ok_or("the installed Alfonso Desktop app is missing")?,
+    )?;
+    Ok(())
+}
+
+/// Put a new version in the place of setup's own app, in the inventory's open
+/// transaction. The caller has made sure that nothing uses the app's files.
+pub(super) fn replace(
+    place: &Place,
+    source: &mut ReleaseArtifactSource,
+    inventory: &mut Inventory,
+    fetched: &FetchedCandidate,
+) -> Result<(), String> {
+    place.put(source, inventory, fetched)?;
+    #[cfg(feature = "test-support")]
+    super::install_journal::crash_hook("app-swapped");
+    record(place, source, inventory, fetched)?;
+    let platform = source.target();
+    verify_digest(&place.app, source.loaded_index()?, platform)?;
+    #[cfg(not(target_os = "macos"))]
+    place_menu(place, inventory, Some(&fetched.candidate))?;
+    transaction(inventory)?.finish_desktop();
+    Ok(())
+}
+
+/// The names of the app's helper programs, for a process whose path is hidden.
+pub(super) fn helper_names() -> impl Iterator<Item = &'static str> {
+    HELPERS.iter().map(|helper| helper.name)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn place_helpers(inventory: &mut Inventory, app: &Path, candidate: &Path) -> Result<(), String> {
     for helper in HELPERS {
         let source = candidate.with_file_name(helper.name);
         let digest = match (files::digest(&source)?, helper.missing_error) {
@@ -579,19 +641,10 @@ fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Resu
     Ok(())
 }
 
+/// Put back the menu entry of an app that is installed as it should be.
 #[cfg(target_os = "linux")]
-pub(super) fn finish_upgrade(
-    place: &Place,
-    index: &SignedIndex,
-    platform: AlphaTarget,
-    placed: bool,
-    inventory: &mut Inventory,
-) -> Result<(), String> {
-    if placed {
-        verify_digest(&place.app, index, platform)?;
-    } else {
-        place_menu(place, inventory, None)?;
-    }
+pub(super) fn repair_menu(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
+    place_menu(place, inventory, None)?;
     transaction(inventory)?.finish_desktop();
     Ok(())
 }

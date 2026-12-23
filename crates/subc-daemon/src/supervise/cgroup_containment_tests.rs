@@ -138,7 +138,9 @@ async fn teardown_tree(test_name: &str, shutdown: bool) {
     let mut runtime = supervisor.runtime_config();
     runtime.child_roster = runtime
         .child_roster
-        .for_module(Arc::new(Mutex::new(Duration::from_millis(100))));
+        .for_module(Arc::new(Mutex::new(DrainLimit::Set(
+            Duration::from_millis(100),
+        ))));
     let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
     let pid_file = dir.join("grandchild.pid");
     let spec = ModuleSpec {

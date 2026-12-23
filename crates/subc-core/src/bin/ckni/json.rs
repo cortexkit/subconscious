@@ -616,7 +616,8 @@ mod tests {
         // `ck doctor --json --stream` and its modes, so no command case above
         // names them. The upgrade schemas apply to `ck --json upgrade`, not ckni.
         // The setup stream is read the same way, from `ck setup --stream`.
-        // `ck app open --after-setup` is a command of `ck app`, not of ckni.
+        // `ck app open --after-setup` and `ck app place-waiting` are commands of
+        // `ck app`, not of ckni.
         for schema in [
             "ck.doctor.event/v1",
             "ck.doctor.from/v1",
@@ -626,6 +627,7 @@ mod tests {
             "ck.upgrade.undo/v1",
             "ck.setup.event/v1",
             "ck.app.open_after_setup/v1",
+            "ck.app.place/v1",
         ] {
             assert_eq!(
                 docs.matches(&format!("### `{schema}`")).count(),

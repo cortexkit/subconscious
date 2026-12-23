@@ -19,10 +19,25 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         capture_error: None,
         names: BTreeSet::from(["Fixture".into()]),
         bytes: 0,
+        kept_app_bytes: 0,
     };
     plan.file(root.join("module"), false, true);
     plan.file(root.join("companion"), false, true);
     plan
+}
+
+/// The kept app isn't in the backup, but the disk has to hold it as well.
+#[test]
+fn space_for_the_kept_app_counts_beside_the_backup() {
+    let root = ScratchDir::new("upgrade-kept-app-space");
+    let mut plan = record_fixture(root.path());
+    plan.bytes = 10;
+    assert_eq!(plan.needed_bytes(), 10);
+    plan.kept_app_bytes = 32;
+    assert_eq!(plan.needed_bytes(), 42);
+    plan.kept_app_bytes = u64::MAX;
+    assert_eq!(plan.needed_bytes(), u64::MAX);
+    assert!(!plan.fits());
 }
 
 fn inventory(root: &Path) -> Inventory {
@@ -214,6 +229,7 @@ fn upgrade_undo_checks_named_formats_and_store_floors_against_the_prior_release(
             installed_version: "1.0.0".into(),
             installed_archive_sha256: None,
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         };
         let primary = target("ck-synapse", Some(module));
         let companion = target("ck-synapse-worker-llama", None);
@@ -413,6 +429,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         installed_version: "1.0.0".into(),
         installed_archive_sha256: None,
         registration_channel_missing: false,
+        waiting_archive_sha256: None,
     };
     let mut plan = UpgradeBackupPlan {
         root: root.path().to_owned(),
@@ -422,6 +439,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         capture_error: None,
         names: BTreeSet::from(["Magic Context".into()]),
         bytes: 0,
+        kept_app_bytes: 0,
     };
     plan.file(destination.clone(), false, true);
     plan.files.get_mut(&destination).unwrap().module = Some(module.into());
@@ -852,6 +870,7 @@ fn macos_menu_upgrade_undo_restores_the_entire_bundle_and_inventory() {
             installed_version: "1.0.0".into(),
             installed_archive_sha256: None,
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         },
         AlphaTarget::DarwinArm64,
     )

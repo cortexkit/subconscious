@@ -596,3 +596,79 @@ fn hidden_running_image_counts_only_for_a_process_spawned_from_the_placed_file_a
         );
     }
 }
+
+/// The wait itself takes a little over five seconds: a shorter drain isn't
+/// explained, and the wait reads the real clock.
+#[test]
+fn waiting_for_a_module_that_finishes_its_work_puts_one_notice_in_the_stream() {
+    use crate::setup::presentation::SetupStream;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Out(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Out {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Restarts at once, but its old process keeps draining until the
+    /// seventh look at the module list.
+    struct Working {
+        looks: usize,
+    }
+    impl Control for Working {
+        fn live(&mut self, _: Option<&str>) -> Result<Option<Live>, String> {
+            Ok(Some(if self.looks < 7 {
+                live("old process", &build("old"))
+            } else {
+                live("new process", &build("new"))
+            }))
+        }
+        fn draining(&mut self, module: &str) -> Option<Draining> {
+            assert_eq!(module, "broca");
+            self.looks += 1;
+            Draining::from_row(&serde_json::json!({
+                "state": "draining", "accepting_drain": true, "drain_timeout_ms": 600_000,
+            }))
+        }
+        fn stop(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn start(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn restart(&mut self, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let step = Step {
+        target: PathBuf::from("fixture-module"),
+        action: Action::Activation {
+            module: Some("broca".into()),
+            before: Some(live("old process", &build("old"))),
+            after: Some(build("new")),
+            before_intent: None,
+        },
+    };
+    let out = Out::default();
+    let stream = SetupStream::new(out.clone(), None, false, false);
+    stream.start(None);
+    stream.with_test_events(|| replay(&step, &mut Working { looks: 0 }).unwrap());
+    let written = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    let notices: Vec<serde_json::Value> = written
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["type"] == "notice")
+        .collect();
+    assert_eq!(notices.len(), 1, "{written}");
+    assert_eq!(
+        notices[0]["text"],
+        "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes."
+    );
+}

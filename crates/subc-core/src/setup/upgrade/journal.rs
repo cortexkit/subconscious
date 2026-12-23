@@ -352,21 +352,6 @@ impl SystemUpgradeBackend {
                 .destination = new_destination.clone();
         }
         let destination = new_destination.as_path();
-        #[cfg(target_os = "linux")]
-        if target.component == Component::AlfonsoDesktop {
-            super::super::desktop::place_helpers(
-                &mut self.inventory,
-                destination,
-                &prepared.candidate,
-            )?;
-            let place = super::super::desktop::Place::from_env()?;
-            super::super::desktop::place_menu(
-                &place,
-                &mut self.inventory,
-                Some(&prepared.candidate),
-            )?;
-            super::super::desktop::fault("placement")?;
-        }
         self.activated_inodes
             .insert(target.label().into(), destination_inode(destination)?);
         self.record_replacement_digest(target, destination, Some(&prepared.archive_sha256))?;
@@ -723,6 +708,7 @@ mod retirement_tests {
                     installed_version: "version not reported".into(),
                     installed_archive_sha256: Some("old-archive".into()),
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             );
         }

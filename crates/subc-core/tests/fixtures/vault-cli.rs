@@ -10,6 +10,7 @@ use message_bus::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use subc_core::setup::bus::{ceremony_testing, CeremonyKeys};
 use subc_protocol::policy_root::{decode_public_key, key_id};
 
 fn main() {
@@ -77,10 +78,19 @@ fn main() {
             }
             let ceremony = nats.join("ceremony");
             fs::create_dir_all(&ceremony).unwrap();
-            let payloads = ["operator", "system_account"].map(|kind| {
+            let account = ceremony_testing::account_id(&ceremony_testing::SYSTEM_ACCOUNT_KEY);
+            fs::write(nats.join("system_account"), &account).unwrap();
+            let [operator, system] = ceremony_testing::claims(&CeremonyKeys {
+                root_pub: flag("--root-pub").expect("root public key"),
+                signer_pub: flag("--signer-pub").expect("signer public key"),
+                sysaccount_pub: flag("--sysaccount-pub").expect("system account signing key"),
+                system_account: &account,
+            })
+            .map(|claims| ceremony_testing::signing_input(&claims.to_string()));
+            let payloads = [("operator", operator), ("system_account", system)].map(|(kind, input)| {
                 let path = ceremony.join(format!("{kind}.input"));
-                fs::write(&path, kind).unwrap();
-                json!({"payload":kind, "path":path, "sha256":format!("{:x}", Sha256::digest(kind))})
+                fs::write(&path, &input).unwrap();
+                json!({"payload":kind, "path":path, "sha256":format!("{:x}", Sha256::digest(&input))})
             });
             println!(
                 "{}",

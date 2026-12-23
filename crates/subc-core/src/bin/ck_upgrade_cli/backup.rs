@@ -44,8 +44,13 @@ pub(super) fn choose(
 ) -> Result<bool, CkError> {
     let fits = plan.fits();
     let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
-    decide(plan.bytes, fits, flag, terminal, |fits| {
-        eprint!("{} ", question(plan.bytes, fits, open));
+    let bytes = if fits {
+        plan.bytes
+    } else {
+        plan.needed_bytes()
+    };
+    decide(bytes, fits, flag, terminal, |fits| {
+        eprint!("{} ", question(bytes, fits, open));
         io::stderr()
             .flush()
             .map_err(|error| CkError::Message(error.to_string()))?;

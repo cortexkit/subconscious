@@ -201,6 +201,18 @@ fn assert_pair(paths: &LinuxPaths, expected: &SignedIndex) {
     );
 }
 
+/// Run an upgrade to `index`, which only keeps the new version, and place that
+/// version.
+fn update_app(paths: &LinuxPaths, index: SignedIndex) -> Result<(), String> {
+    use crate::setup::waiting_app::Outcome;
+    staged_upgrade(paths, index, false)?;
+    match crate::setup::waiting_app::place_now() {
+        Outcome::Placed(_) => Ok(()),
+        Outcome::Failed(_, _, cause) => Err(cause),
+        other => panic!("{other:?}"),
+    }
+}
+
 fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Result<(), String> {
     let targets = discover_current_upgrade_targets(&paths.ck_path(), None)?;
     assert_eq!(targets.len(), 1);
@@ -231,7 +243,7 @@ fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Resul
     ));
     assert!(
         plan.operations
-            .contains(&UpgradeOperation::ReplaceDestination { target }),
+            .contains(&UpgradeOperation::KeepApp { target }),
         "{plan:?}"
     );
     let apply = || -> Result<(), String> {
@@ -242,14 +254,18 @@ fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Resul
             index.clone(),
             UpgradeOutput::Kept,
         )?;
-        execute_upgrade(&plan, &mut backend).map_err(|error| error.to_string())?;
+        let report = execute_upgrade(&plan, &mut backend).map_err(|error| error.to_string())?;
+        if let Some(failure) = report.app_failure() {
+            return Err(failure.to_owned());
+        }
         backend.finish_index_publication()
     };
     if backup {
         let plan = crate::setup::upgrade_backup::plan_backup(&plan, &targets, &index, None, false)?;
         let execution = plan.apply(None, true, apply)?;
         execution.result?;
-        assert!(execution.recorded);
+        // None of the installed files changed, so there is nothing to put back.
+        assert!(!execution.recorded);
         Ok(())
     } else {
         apply()
@@ -571,7 +587,6 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     setup(&paths, v1.clone()).unwrap();
     assert_pair(&paths, &v1);
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
-    let generation = fs::read_link(current_path(&root)).unwrap();
 
     let config = data.join("subc.jsonc");
     fs::write(&config, b"{}\n").unwrap();
@@ -579,7 +594,10 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     inventory.record("configuration", &config, Map::new());
     inventory.save().unwrap();
 
-    let old_inventory = fs::read(&manifest).unwrap();
+    let old_row = inventory
+        .entry_for_path("managed-binary", &app)
+        .unwrap()
+        .clone();
     let old_launcher = b"old launcher bytes";
     fs::write(paths.launcher_path(), old_launcher).unwrap();
     fs::remove_file(&icon).unwrap();
@@ -589,21 +607,27 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read(paths.launcher_path()).unwrap(), old_launcher);
         assert!(!icon.exists());
-        assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
-        assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
-        assert_pair(&paths, &v1);
+        let inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+        assert_eq!(
+            inventory.entry_for_path("managed-binary", &app).unwrap(),
+            &old_row
+        );
     };
     for digest in [None, Some("23")] {
         let invalid = release(guard.path(), &marker, "1.5.0", digest, true);
-        assert!(staged_upgrade(&paths, invalid, false)
-            .unwrap_err()
-            .contains("executable_sha256"));
+        let error = update_app(&paths, invalid).unwrap_err();
+        assert!(error.contains("executable_sha256"), "{error}");
         assert_restored();
+        crate::setup::waiting_app::discard(&data);
     }
     for stage in ["placement", "swap", "commit"] {
+        // The old list is the current one again, so that this step publishes too.
+        setup(&paths, v1.clone()).unwrap();
+        fs::write(paths.launcher_path(), old_launcher).unwrap();
         FAULT.set(Some(stage));
-        let error = staged_upgrade(&paths, v2.clone(), false).unwrap_err();
+        let error = update_app(&paths, v2.clone()).unwrap_err();
         FAULT.set(None);
+        crate::setup::waiting_app::discard(&data);
         assert!(
             error.contains(&format!("injected desktop failure at {stage}")),
             "{error}"
@@ -611,50 +635,30 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert_restored();
     }
 
+    // The upgrade itself changes nothing about the app, and undoing it deletes
+    // the version that waits.
+    setup(&paths, v1.clone()).unwrap();
+    fs::write(paths.launcher_path(), old_launcher).unwrap();
     staged_upgrade(&paths, v2.clone(), true).unwrap();
+    assert_restored();
+    let waiting = data.join("setup/app-next");
+    assert_eq!(fs::read_dir(&waiting).unwrap().count(), 1);
+    assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
+    let undo = crate::window::UndoReport::run(None, crate::window::UndoAction::Undo);
+    assert_eq!(undo.exit(), 0, "{}", undo.human());
+    assert_eq!(
+        undo.human(),
+        "Alfonso 2.0.0 won't be installed. Nothing else changed. The next update offers it again."
+    );
+    assert_restored();
+    assert!(!waiting.exists());
+    update_app(&paths, v2.clone()).unwrap();
     assert_pair(&paths, &v2);
     assert_helper(&manifest, &page_view, b"helper for 2.0.0");
     assert_helper(&manifest, &pdf, b"PDF helper for 2.0.0");
     assert_eq!(fs::read(&icon).unwrap(), b"icon for 2.0.0");
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
-    fs::write(&icon, b"my own icon").unwrap();
-    #[cfg(feature = "test-support")]
-    let hold = {
-        for _ in 0..5 {
-            cortexkit_release_index::kept::stage_generation(&root, &v2.bytes, &v2.signature)
-                .unwrap();
-        }
-        super::super::index_publication::prune(&manifest);
-        assert!(
-            !root.join(&generation).exists(),
-            "the previous pair must come from the update window"
-        );
-        drop(hold);
-        let runtime = runtime::session_runtime_paths(
-            RuntimePlatform::Linux,
-            &data.join("bin"),
-            &crate::setup::user_home().unwrap(),
-        )
-        .unwrap();
-        fs::create_dir_all(runtime.definition.parent().unwrap()).unwrap();
-        fs::write(
-            &runtime.definition,
-            runtime::desired_definition_checked(RuntimePlatform::Linux, &runtime).unwrap(),
-        )
-        .unwrap();
-        let undo = crate::window::UndoReport::run(None, crate::window::UndoAction::Undo);
-        assert_eq!(undo.exit(), 0, "{}", undo.human());
-        assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
-        assert_helper(&manifest, &page_view, b"helper for 1.0.0");
-        assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
-        assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
-        assert_pair(&paths, &v1);
-        assert_eq!(fs::read(&icon).unwrap(), b"my own icon");
-        let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
-        staged_upgrade(&paths, v2.clone(), false).unwrap();
-        assert_pair(&paths, &v2);
-        hold
-    };
+    assert!(!waiting.exists());
 
     let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
     assert_eq!(
@@ -735,20 +739,19 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         .contains("Icon="));
     assert_pair(&paths, &legacy);
     assert_helper(&manifest, &page_view, b"helper for 0.9.0");
-    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+    let inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
     assert!(!pdf.exists());
     assert!(!inventory.owns_path("managed-binary", &pdf));
 
     fs::write(&pdf, b"unowned PDF helper").unwrap();
     let refusal = super::super::text::unowned_binary_refusal(&pdf);
-    let legacy_inventory = fs::read(&manifest).unwrap();
-    assert!(staged_upgrade(&paths, v2.clone(), false)
-        .unwrap_err()
-        .contains(&refusal));
-    assert_pair(&paths, &legacy);
+    let error = update_app(&paths, v2.clone()).unwrap_err();
+    assert!(error.contains(&refusal), "{error}");
+    assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "0.9.0"));
     assert_helper(&manifest, &page_view, b"helper for 0.9.0");
-    assert_eq!(fs::read(&manifest).unwrap(), legacy_inventory);
     assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
+    crate::setup::waiting_app::discard(&data);
+    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
 
     inventory.start_transaction().unwrap();
     super::super::uninstall::remove_desktop(

@@ -192,6 +192,13 @@ public enum DeviceApprovalRequests {
                 "target_approval_fingerprint": view.target.fingerprint.hex, "enrollment_version": view.stateVersion.rawValue])
     }
 
+    /// Sign `decision`. The library doesn't send the request.
+    ///
+    /// When no answer arrives, send the returned request once more, unchanged: the
+    /// service then gives the answer it stored, even after the challenge expired. Don't
+    /// sign again and don't guess from a list. The exception is a device's removal of
+    /// itself: after the challenge expired, the repeat says `challenge_expired` although
+    /// the removal may have counted.
     public static func sign(_ decision: DeviceApprovalDecision, credentials: DeviceApprovalSigningCredentials,
                              reason: String) async throws -> DeviceApprovalDecisionRequest {
         try await sign(decision, actionSign: { transcript in

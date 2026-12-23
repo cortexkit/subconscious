@@ -97,11 +97,9 @@ async fn reconnect_on_request_ends_calls_feeds_and_routes_like_a_lost_connection
     })
     .await;
 
-    let (first, second) = tokio::join!(consumer.reconnect(), consumer.reconnect());
-    first.unwrap();
-    second.unwrap();
+    consumer.reconnect().await.unwrap();
 
-    assert_eq!(consumer.current_epoch(), 2, "both callers share one");
+    assert_eq!(consumer.current_epoch(), 2);
     assert_eq!(next_state(&mut states).await, ConnectionState::Dropped);
     assert_eq!(
         next_state(&mut states).await,

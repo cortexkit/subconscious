@@ -23,6 +23,7 @@ use super::{
 };
 
 mod activation;
+mod ceremony;
 mod keys;
 mod seeds;
 #[cfg(all(test, feature = "test-support"))]
@@ -30,6 +31,9 @@ mod tests_activation;
 #[cfg(all(test, feature = "test-support"))]
 mod tests_preflight;
 
+#[cfg(feature = "test-support")]
+pub use ceremony::testing as ceremony_testing;
+pub use ceremony::{ceremony_inputs_match, CeremonyKeys};
 #[cfg(feature = "test-support")]
 pub use seeds::seed_detector_test_vectors;
 
@@ -378,6 +382,7 @@ fn prepare(
     if previous.is_none() {
         BusTrust::pending().persist(inventory, nats_dir)?;
     }
+    let known_account = system_account(&absolute)?;
     let keys = keys::ensure(&mut auth, &listed)?;
     let mut bus = BusTool {
         runner,
@@ -422,6 +427,7 @@ fn prepare(
         return Err(UNEXPECTED_PLAN.into());
     };
     let inputs = read_payloads(&absolute, &payloads)?;
+    check_authorized_keys(&absolute, known_account, &root_pub, &keys, &inputs)?;
     let signed = inputs.map(|(kind, path, bytes)| (kind, path, sign_ceremony_input(&root, &bytes)));
     drop(root);
     let env = bus.apply(&root_pub, &signed)?;
@@ -638,6 +644,52 @@ fn read_payloads(nats_dir: &Path, payloads: &Value) -> Result<[SigningInput; 2],
     };
     // Neither payload may be signed until both buffers and digests pass.
     Ok([read(first)?, read(second)?])
+}
+
+/// The system account ID ck-bus keeps in the NATS directory.
+fn system_account(nats_dir: &Path) -> Result<Option<String>, String> {
+    let path = nats_dir.join("system_account");
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text.trim().to_owned())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
+/// Refuse to sign unless both inputs name only the new root, the two public
+/// keys from the vault and the system account. `known_account` is the ID from
+/// before the plan, which no ceremony may change. A first setup has none.
+fn check_authorized_keys(
+    nats_dir: &Path,
+    known_account: Option<String>,
+    root_pub: &str,
+    keys: &keys::BusKeys,
+    inputs: &[SigningInput; 2],
+) -> Result<(), String> {
+    let account = system_account(nats_dir)?.ok_or(UNEXPECTED_PLAN)?;
+    if known_account.is_some_and(|known| known != account) {
+        return Err(UNEXPECTED_PLAN.into());
+    }
+    let input = |wanted: PayloadKind| {
+        inputs
+            .iter()
+            .find(|(kind, ..)| *kind == wanted)
+            .map(|(_, _, bytes)| bytes.as_slice())
+            .ok_or(UNEXPECTED_PLAN)
+    };
+    let expected = CeremonyKeys {
+        root_pub,
+        signer_pub: &keys.signer_pub,
+        sysaccount_pub: &keys.sysaccount_pub,
+        system_account: &account,
+    };
+    ceremony_inputs_match(
+        &expected,
+        input(PayloadKind::Operator)?,
+        input(PayloadKind::SystemAccount)?,
+    )
+    .then_some(())
+    .ok_or_else(|| UNEXPECTED_PLAN.into())
 }
 
 fn hex(bytes: &[u8]) -> String {

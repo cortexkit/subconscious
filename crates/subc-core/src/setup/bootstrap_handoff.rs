@@ -8,7 +8,7 @@ use super::{
     data_directory, desktop, desktop_bootstrap_preflight,
     first_app::{self, Refusal},
     install_journal::{bootstrap::destination, files},
-    place_desktop_bootstrap, DesktopBootstrapError as Failure, PlatformObservation,
+    kept_app, place_desktop_bootstrap, DesktopBootstrapError as Failure, PlatformObservation,
 };
 
 pub fn run(
@@ -52,7 +52,7 @@ pub fn continue_after_setup(
     let PlatformObservation::Supported(target) = PlatformObservation::current() else {
         return Err(other("this computer has no supported release".into()));
     };
-    let index = first_app::kept_list(&root, pair).map_err(other)?;
+    let index = kept_app::current_list_named(&root, pair).map_err(other)?;
     let expected = index
         .components
         .get("core")

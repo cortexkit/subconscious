@@ -39,6 +39,7 @@ use super::{
     window_checks::{WindowRow, WindowScan},
 };
 
+mod placement;
 mod plain_tests;
 mod programs;
 
@@ -72,6 +73,7 @@ struct Fixture {
     window_gate: Option<Arc<Gate>>,
     sweep: Option<Box<dyn Fn() -> SweepReport + Send + Sync>>,
     configured: Result<Vec<String>, String>,
+    programs: BTreeMap<String, PathBuf>,
     outcome: RevertOutcome,
     reverts: Mutex<Vec<String>>,
 }
@@ -117,6 +119,7 @@ impl Fixture {
             window_gate: None,
             sweep: None,
             configured: Ok(Vec::new()),
+            programs: BTreeMap::new(),
             outcome: RevertOutcome::RefusedBeforeChange,
             reverts: Mutex::new(Vec::new()),
         }
@@ -303,6 +306,10 @@ impl DoctorHost for Fixture {
         self.configured.clone()
     }
 
+    fn module_program(&self, module: &str) -> Option<PathBuf> {
+        self.programs.get(module).cloned()
+    }
+
     fn describe(
         &self,
         _: Option<&Path>,
@@ -374,6 +381,8 @@ struct FakeDaemon {
     health: Reply,
     health_data: Vec<SupervisorHealthReport>,
     settings: Vec<subc_control::config::ConfigModule>,
+    stamped: bool,
+    catalog_rows: Vec<subc_control::CatalogEntry>,
     callosum_devices: Option<serde_json::Value>,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
@@ -423,8 +432,15 @@ impl DoctorDaemon for FakeDaemon {
         self.health.with(|| self.health_data.clone())
     }
 
-    fn config_modules(&self, _: Instant) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
-        Ok(self.settings.clone())
+    fn config_modules(&self, _: Instant) -> RpcResult<subc_client_rs::ConfigModulesResponse> {
+        Ok(subc_client_rs::ConfigModulesResponse {
+            modules: self.settings.clone(),
+            stamped: self.stamped,
+        })
+    }
+
+    fn catalog(&self, _: Instant) -> RpcResult<Vec<subc_control::CatalogEntry>> {
+        Ok(self.catalog_rows.clone())
     }
 
     fn doctor_capabilities(&self, _: Instant) -> RpcResult<std::collections::BTreeSet<String>> {

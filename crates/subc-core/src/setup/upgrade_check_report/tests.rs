@@ -86,6 +86,7 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
             installed_version: version.into(),
             installed_archive_sha256: Some(digest.repeat(32)),
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         },
     );
     let bytes = plexus_index_bytes();

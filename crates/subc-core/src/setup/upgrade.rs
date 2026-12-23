@@ -67,6 +67,8 @@ pub struct ManagedUpgradeTarget {
     /// Archive digest recorded at placement. Currency is undecidable without it.
     pub installed_archive_sha256: Option<String>,
     pub(super) registration_channel_missing: bool,
+    /// The archive of a new version that waits until the app is closed.
+    pub(super) waiting_archive_sha256: Option<String>,
 }
 
 impl ManagedUpgradeTarget {
@@ -310,6 +312,7 @@ pub fn discover_cli_upgrade(
                 &load_current_inventory()?,
             )?;
         }
+        super::waiting_app::place_first(&root);
     } else {
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
@@ -436,12 +439,11 @@ pub(super) fn ownership_outcomes(
         let mut left_alone = Vec::new();
         let owned = components::owned_binary_paths(inventory);
         for component in Component::ALL {
-            if component == Component::AlfonsoDesktop && !super::desktop::UPGRADES_APP {
-                if components::is_installed(component, binary_home, inventory) {
+            if component == Component::AlfonsoDesktop {
+                // An app from elsewhere is left alone and holds nothing up.
+                if app_state(inventory) == Some(super::desktop::Managed::Changed) {
                     outcomes.push(super::PlanOutcome::SetupNote {
-                        message:
-                            "Alfonso Desktop: this version of ck can't update it yet. Left as it is."
-                                .into(),
+                        message: APP_CHANGED.into(),
                     });
                 }
                 continue;
@@ -536,6 +538,13 @@ pub(super) fn ownership_outcomes(
     outcomes
 }
 
+const APP_CHANGED: &str = "Alfonso was changed outside CortexKit, so it isn't updated.";
+
+pub(super) fn app_state(inventory: &Inventory) -> Option<super::desktop::Managed> {
+    let place = super::desktop::Place::from_env().ok()?;
+    super::desktop::managed(&place, inventory).ok()
+}
+
 fn owned_program<'a>(owned: &'a [PathBuf], binary: &str) -> Option<&'a Path> {
     let name = components::platform_binary(binary);
     owned
@@ -597,7 +606,16 @@ pub fn dashboard_installed_binaries() -> Result<BTreeMap<String, InstalledBinary
         let version =
             inventory_string(&inventory, &path, "version").unwrap_or_else(|| "unknown".to_string());
         let sha256 = inventory_string(&inventory, &path, "sha256");
-        let archive_sha256 = inventory_string(&inventory, &path, "archive_sha256");
+        let mut archive_sha256 = inventory_string(&inventory, &path, "archive_sha256");
+        let mut version = version;
+        if target.component == Component::AlfonsoDesktop {
+            // A version that only waits until the app is closed needs no update.
+            let root = inventory.manifest().parent();
+            if let Some(waiting) = root.and_then(super::waiting_app::find) {
+                version = waiting.record.version;
+                archive_sha256 = Some(waiting.record.archive_sha256);
+            }
+        }
         installed.insert(
             target.label().to_string(),
             InstalledBinary {
@@ -728,6 +746,7 @@ fn discover_with_catalog(
                 installed_version: String::new(),
                 installed_archive_sha256,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             });
             continue;
         }
@@ -737,8 +756,9 @@ fn discover_with_catalog(
                 .find(|path| canonical_or_original(path) == executable)
                 .cloned()
         } else if target.component == Component::AlfonsoDesktop {
+            // A missing or changed app is left alone and holds nothing up.
             let path = super::desktop::Place::from_env()?.app;
-            owned.contains(&path).then_some(path)
+            (app_state(inventory) == Some(super::desktop::Managed::Yes)).then_some(path)
         } else {
             owned_program(&owned, target.binary).map(Path::to_path_buf)
         };
@@ -788,6 +808,7 @@ fn discover_with_catalog(
                             installed_version: String::new(),
                             installed_archive_sha256: None,
                             registration_channel_missing: false,
+                            waiting_archive_sha256: None,
                         });
                     }
                 }
@@ -810,12 +831,16 @@ fn discover_with_catalog(
             installed_version(target, &destination, inventory, catalog, diagnostics)
         };
         let installed_archive_sha256 = inventory_string(inventory, &destination, "archive_sha256");
+        let waiting = (target.component == Component::AlfonsoDesktop)
+            .then(|| super::waiting_app::find(inventory.manifest().parent()?))
+            .flatten();
         targets.push(ManagedUpgradeTarget {
             target,
             destination,
             installed_version,
             installed_archive_sha256,
             registration_channel_missing: false,
+            waiting_archive_sha256: waiting.map(|waiting| waiting.record.archive_sha256),
         });
     }
     Ok(targets)
@@ -909,6 +934,23 @@ pub fn observed_upgrade_targets(
         })
         .collect::<BTreeMap<_, _>>();
     let mut observed = observed_from_metadata(metadata, &installed, &first_placements);
+    // Nothing is left to download for a version that only waits until the app
+    // is closed.
+    for item in discovered {
+        let listed = metadata
+            .targets
+            .get(item.target.label())
+            .and_then(|release| release.sha256.as_deref());
+        if item
+            .waiting_archive_sha256
+            .as_deref()
+            .is_some_and(|waiting| listed.is_some_and(|sha| sha.eq_ignore_ascii_case(waiting)))
+        {
+            observed
+                .targets
+                .insert(item.target.label().into(), UpgradeState::Current);
+        }
+    }
     let platform = components::host_alpha_target();
     let grouped: Vec<_> = observed
         .roster
@@ -1009,11 +1051,13 @@ pub fn observed_upgrade_targets(
         let core = index.components.get(Component::Core.label());
         observed.available_core_version = core.and_then(|entry| entry.version.clone());
         if let super::PlatformObservation::Supported(platform) = observed.platform {
-            observed.desktop_repair = index
-                .components
-                .get(Component::AlfonsoDesktop.label())
-                .and_then(|entry| entry.assets.get(platform.label()))
-                .is_some_and(|assets| assets.contains_key(Component::AlfonsoDesktop.label()));
+            // Setup's menu entry for the app is a file of its own on Linux only.
+            observed.desktop_repair = cfg!(target_os = "linux")
+                && index
+                    .components
+                    .get(Component::AlfonsoDesktop.label())
+                    .and_then(|entry| entry.assets.get(platform.label()))
+                    .is_some_and(|assets| assets.contains_key(Component::AlfonsoDesktop.label()));
             for &target in &observed.roster {
                 // Check programs upgrade would place, including newly added companions.
                 // The component binary table excludes ck itself and non-binary assets.
@@ -1553,6 +1597,20 @@ impl SystemUpgradeBackend {
         command
     }
 
+    fn prepare_download(&mut self, target: UpgradeTarget) -> Result<PreparedUpgradeAsset, String> {
+        if super::app_bundle::AppBundle::for_release(self.platform, target.binary).is_some() {
+            super::upgrade_assets::prepare_upgrade_asset_with_runner(
+                &mut self.assets,
+                target,
+                self.platform,
+                &mut self.runner,
+            )
+        } else {
+            prepare_upgrade_asset(&mut self.assets, target, self.platform)
+        }
+        .map_err(|error| error.to_string())
+    }
+
     fn run_ck(&self, args: &[&str]) -> Result<String, String> {
         self.run_ck_with_error(args).map_err(|(_, message)| message)
     }
@@ -1635,25 +1693,6 @@ impl SystemUpgradeBackend {
             .and_then(Value::as_str)
             .is_some_and(|status| matches!(status, "ok" | "healthy"));
         Ok(live && healthy)
-    }
-
-    fn wait_until<F>(timeout: Duration, mut ready: F) -> Result<(), String>
-    where
-        F: FnMut() -> Result<bool, String>,
-    {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if ready()? {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "completion did not become healthy within {} seconds",
-                    timeout.as_secs()
-                ));
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
     }
 
     fn daemon_ready(&self) -> Result<bool, String> {
@@ -1939,16 +1978,6 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok(());
         }
         self.verify_journal_activation(target)?;
-        #[cfg(target_os = "linux")]
-        if target.component == Component::AlfonsoDesktop {
-            super::desktop::finish_upgrade(
-                &super::desktop::Place::from_env()?,
-                self.assets.signed_index(),
-                self.platform,
-                true,
-                &mut self.inventory,
-            )?;
-        }
         if target.is_daemon() {
             self.retire_flat_daemon()?;
             if let Some(nats) = self.core_cut.nats.as_mut() {
@@ -1963,19 +1992,44 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.close_upgrade_journal(true)
     }
 
+    fn keep_app(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        // Before placing the version, its record is compared with this list.
+        let version = super::desktop::version(self.assets.signed_index())?.to_owned();
+        let prepared = self.prepare_download(target)?;
+        let kept = (|| {
+            // The kept record names this release list.
+            self.publish_index_once()?;
+            // Undoing the update deletes a waiting version on its own.
+            crate::window::upgrade_recording::unrecorded(|| {
+                self.inventory.start_transaction()?;
+                let kept = super::waiting_app::keep(
+                    &mut self.inventory,
+                    &prepared.archive(),
+                    super::waiting_app::Download {
+                        version: &version,
+                        archive_sha256: &prepared.archive_sha256,
+                        index: self.assets.signed_index(),
+                        target: self.platform,
+                    },
+                );
+                self.close_upgrade_journal(kept.is_ok())?;
+                kept
+            })
+        })();
+        prepared.cleanup();
+        kept?;
+        let root = self.inventory.manifest().parent();
+        super::waiting_app::kept(root.ok_or("the install manifest has no folder")?);
+        Ok(super::waiting_app::ready(&version))
+    }
+
     #[cfg(target_os = "linux")]
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.target(target)?;
         let place = super::desktop::Place::from_env()?;
         self.inventory.start_transaction()?;
         self.publish_index_once()?;
-        super::desktop::finish_upgrade(
-            &place,
-            self.assets.signed_index(),
-            self.platform,
-            false,
-            &mut self.inventory,
-        )?;
+        super::desktop::repair_menu(&place, &mut self.inventory)?;
         self.close_upgrade_journal(true)?;
         Ok("Alfonso Desktop launcher checked against the installed release".into())
     }
@@ -2151,18 +2205,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .min_by_key(|target| !target.is_daemon())
     }
     fn download_and_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        let prepared =
-            if super::app_bundle::AppBundle::for_release(self.platform, target.binary).is_some() {
-                super::upgrade_assets::prepare_upgrade_asset_with_runner(
-                    &mut self.assets,
-                    target,
-                    self.platform,
-                    &mut self.runner,
-                )
-            } else {
-                prepare_upgrade_asset(&mut self.assets, target, self.platform)
-            }
-            .map_err(|error| error.to_string())?;
+        let prepared = self.prepare_download(target)?;
         let detail = format!("archive={} SHA-256=verified", prepared.names.archive);
         self.prepared.insert(target.label().to_string(), prepared);
         Ok(detail)
@@ -2289,14 +2332,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         ))
     }
 
-    fn initiate_module_restart(
-        &mut self,
-        target: UpgradeTarget,
-        drain_timeout: Duration,
-    ) -> Result<String, String> {
-        let drain_ms =
-            u64::try_from(drain_timeout.as_millis()).map_err(|error| error.to_string())?;
-        let drain = drain_ms.to_string();
+    fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String> {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
@@ -2305,36 +2341,28 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok("module left stopped; no restart requested".into());
         }
         let result = if let Some(control) = &self.module_control {
-            control.restart(module_id, Some(drain_ms)).map_err(|error| {
+            // No drain limit: the module's own decides how long its running
+            // work gets.
+            control.restart(module_id, None).map_err(|error| {
                 let code = error.code.clone();
-                (
-                    code,
-                    error.exited(&format!("module restart {module_id} --drain-ms {drain}")),
-                )
+                (code, error.exited(&format!("module restart {module_id}")))
             })
         } else {
-            self.run_ck_with_error(&[
-                "--json",
-                "module",
-                "restart",
-                module_id,
-                "--drain-ms",
-                &drain,
-            ])
-            .and_then(|output| {
-                if serde_json::from_str::<Value>(&output)
-                    .is_ok_and(|ack| ack["applied"].is_boolean())
-                {
-                    Ok(())
-                } else {
-                    Err((
-                        None,
-                        format!(
-                            "restart command returned no initiation acknowledgement for {target}"
-                        ),
-                    ))
-                }
-            })
+            self.run_ck_with_error(&["--json", "module", "restart", module_id])
+                .and_then(|output| {
+                    if serde_json::from_str::<Value>(&output)
+                        .is_ok_and(|ack| ack["applied"].is_boolean())
+                    {
+                        Ok(())
+                    } else {
+                        Err((
+                            None,
+                            format!(
+                                "restart command returned no initiation acknowledgement for {target}"
+                            ),
+                        ))
+                    }
+                })
         };
         if let Err((code, message)) = result {
             if code.as_deref() == Some("module_disabled") {
@@ -2343,16 +2371,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Err(message);
         }
-        Ok(format!(
-            "initiation acknowledged; drain={}s",
-            drain_timeout.as_secs()
-        ))
+        Ok("initiation acknowledged".into())
     }
 
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
+        say: &mut dyn FnMut(String),
     ) -> Result<String, String> {
         if target.component.stops_before_upgrade_on(self.platform)
             && !self.journal_activations.contains_key(target.label())
@@ -2360,7 +2386,29 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok("module was left stopped; no restart to verify".into());
         }
         let started = Instant::now();
-        Self::wait_until(completion_timeout, || self.module_ready(target))?;
+        let module = target
+            .module_id()
+            .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        let mut wait = super::restart_wait::RestartWait::new(completion_timeout, started);
+        while !self.module_ready(target)? {
+            let said = wait.follow(Instant::now(), module, || {
+                let list = self
+                    .run_ck_with_runner(&["--json", "module", "list"])
+                    .ok()?;
+                super::restart_wait::Draining::from_list(&list, module)
+            });
+            if let Some(line) = said {
+                self.lines.completed(line.clone());
+                say(line);
+            }
+            if wait.expired(Instant::now()) {
+                return Err(format!(
+                    "completion did not become healthy within {} seconds",
+                    completion_timeout.as_secs()
+                ));
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
         Ok(format!(
             "module is live and healthy {:.0}s after restart (budget {}s)",
             started.elapsed().as_secs_f64(),
@@ -2864,6 +2912,7 @@ pub(super) mod tests {
                 .into(),
                 installed_archive_sha256: None,
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             })
             .collect();
         let metadata = UpdateMetadata {
@@ -3051,6 +3100,7 @@ pub(super) mod tests {
             installed_version: "1.0.0".into(),
             installed_archive_sha256: None,
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         }];
         for binary in ["ck-broca", "ck-models", "ck-cerebellum-extension"] {
             fs::write(
@@ -3246,6 +3296,7 @@ pub(super) mod tests {
                     },
                     installed_archive_sha256: None,
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             );
         }
@@ -3435,6 +3486,7 @@ pub(super) mod tests {
                     installed_version: "0.1.0".into(),
                     installed_archive_sha256: None,
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             )]
             .into_iter()
@@ -3688,6 +3740,7 @@ pub(super) mod tests {
                     installed_version: "0.1.0".into(),
                     installed_archive_sha256: None,
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             )]),
             executable: root.join("ck"),
@@ -3948,6 +4001,7 @@ pub(super) mod tests {
             installed_version: "1.0.0".to_string(),
             installed_archive_sha256: Some("ab".repeat(32)),
             registration_channel_missing: false,
+            waiting_archive_sha256: None,
         };
         let mut metadata = UpdateMetadata {
             format_version: super::super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
@@ -4024,6 +4078,7 @@ pub(super) mod tests {
                 installed_version: "0.17.19".to_string(),
                 installed_archive_sha256: Some("old-daemon".to_string()),
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             },
             ManagedUpgradeTarget {
                 target: aft,
@@ -4031,6 +4086,7 @@ pub(super) mod tests {
                 installed_version: "0.9.0".to_string(),
                 installed_archive_sha256: Some("old-aft".to_string()),
                 registration_channel_missing: false,
+                waiting_archive_sha256: None,
             },
         ];
         let mut metadata = UpdateMetadata {
@@ -4086,6 +4142,8 @@ pub(super) mod tests {
             r#"#!/bin/sh
 if [ "$1" = "--json" ] && [ "$2" = "module" ] && [ "$3" = "restart" ]; then
     if [ "$4" = "aft" ]; then
+        # A drain limit here would override the module's own.
+        [ "$#" = 4 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
         echo '{"applied":true}'
         exit 0
     else
@@ -4125,6 +4183,7 @@ exit 1
                     installed_version: "1.0.0".to_string(),
                     installed_archive_sha256: None,
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             )]
             .into_iter()
@@ -4152,7 +4211,7 @@ exit 1
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
-        let result = backend.initiate_module_restart(aft, Duration::from_secs(30));
+        let result = backend.initiate_module_restart(aft);
         assert!(result.is_ok(), "initiate_module_restart failed: {result:?}");
     }
 
@@ -4188,6 +4247,7 @@ exit 1
                     installed_version: "0.1.0".to_string(),
                     installed_archive_sha256: None,
                     registration_channel_missing: false,
+                    waiting_archive_sha256: None,
                 },
             )]
             .into_iter()

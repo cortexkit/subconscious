@@ -113,3 +113,35 @@ fn verification_environment_obeys_test_support() {
         );
     }
 }
+
+#[test]
+fn a_list_admits_a_version_between_its_floor_and_its_listed_one() {
+    let list = |version: serde_json::Value, floor: Option<&str>| -> ReleaseIndex {
+        let mut component = serde_json::json!({"release": "v2", "version": version});
+        if let Some(floor) = floor {
+            component["min_version"] = floor.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "schema": 1, "channel": "stable", "generated_at_ms": 0,
+            "components": {"app": component},
+        }))
+        .unwrap()
+    };
+    let open = list("2.0.0".into(), None);
+    for (version, admitted) in [
+        ("2.0.0", true),
+        ("2.0.0+other", true),
+        ("1.0.0", true),
+        ("2.0.0-rc.1", true),
+        ("2.0.1", false),
+        ("newest", false),
+    ] {
+        assert_eq!(open.admits("app", version), admitted, "{version}");
+    }
+    assert!(!open.admits("other", "1.0.0"));
+    let floored = list("2.0.0".into(), Some("1.5.0"));
+    assert!(floored.admits("app", "1.5.0"));
+    assert!(!floored.admits("app", "1.4.9"));
+    assert!(!list("2.0.0".into(), Some("lowest")).admits("app", "2.0.0"));
+    assert!(!list(serde_json::Value::Null, None).admits("app", "1.0.0"));
+}

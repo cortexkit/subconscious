@@ -1,8 +1,10 @@
-use super::*;
+use super::{super::index_publication, *};
 use base64::Engine as _;
+use cortexkit_release_index::kept;
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::{io::Write as _, process::Command};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 

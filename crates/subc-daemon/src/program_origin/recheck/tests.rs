@@ -262,6 +262,29 @@ fn first_list_waits_for_a_readable_one_and_never_revives_a_lowered_spawn() {
     );
 }
 
+#[test]
+fn first_list_gives_nothing_to_a_spawn_that_is_lowered_while_the_list_is_read() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::first_list_gives_nothing_to_a_spawn_that_is_lowered_while_the_list_is_read"
+    )) else {
+        return;
+    };
+    let (program, digest) = capture(&program_path(&sandbox), b"release");
+    let root = sandbox.join("index");
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let spawn = waiting(&owner, 1, program);
+    let record = spawn.authority().unwrap().clone();
+    watch_evidence_reads(move |_| {
+        record.lower(|_, _| ());
+    });
+    publish(&root, release("1.0.0", &digest));
+    pass(&owner, &root, Trigger::Poll);
+    let after = spawn.authority().unwrap().capture().unwrap();
+    assert_eq!(after.origin, CallerOrigin::Other);
+    assert!(!after.first_party);
+}
+
 fn result(sequence: u64, generation: &str, qualifies: bool) -> RecheckResult<'_> {
     RecheckResult {
         sequence,

@@ -43,7 +43,85 @@ const LEGACY_OPERATOR_ROOT: &str = "signing:ck-bus-operator-root:1";
 const MALFORMED_ROW: &str = "setup's message-bus record is malformed; nothing was changed";
 const UNEXPECTED_PLAN: &str = "ck-bus install-plan returned an unexpected plan; nothing was signed";
 const TRUST_FILES: [&str; 3] = ["server.conf", "operator.jwt", "system_account"];
-const PORTS: [u16; 2] = [14222, 18222];
+const PORT_STEP: u16 = 10;
+/// How many pairs setup can choose from. The last one is 15212 and 19212. The pairs stay
+/// below every system's range of ephemeral ports, and clear of the hub's ports (from 7422
+/// and 17422, see ck-bus).
+const PORT_PAIRS: u16 = 100;
+
+/// The loopback ports of the Message Bus Server. All accounts on a computer share
+/// them, so another account's CortexKit may have the usual ones.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Ports {
+    client: u16,
+    monitor: u16,
+}
+
+impl Ports {
+    const USUAL: Self = Self {
+        client: 14222,
+        monitor: 18222,
+    };
+
+    fn step(self, step: u16) -> Self {
+        Self {
+            client: self.client + step * PORT_STEP,
+            monitor: self.monitor + step * PORT_STEP,
+        }
+    }
+
+    /// The first pair where both ports are free, from the account's own place in the list
+    /// on. The first account's place is the usual pair. Another account may be signed out
+    /// now, with its ports free, so looking for free ports alone would not keep two
+    /// accounts apart.
+    fn choose(control: &mut dyn BusControl) -> Result<Self, String> {
+        let own = subc_os::account_slot(control.account(), PORT_PAIRS);
+        (own..PORT_PAIRS)
+            .chain(0..own)
+            .map(|step| Self::USUAL.step(step))
+            .find(|ports| control.port_is_free(ports.client) && control.port_is_free(ports.monitor))
+            .ok_or_else(|| {
+                let last = Self::USUAL.step(PORT_PAIRS - 1);
+                format!(
+                    "ports {} and {} are in use, and so is a port of every other pair up to {} and {}; free a pair and rerun ck setup",
+                    Self::USUAL.client, Self::USUAL.monitor, last.client, last.monitor
+                )
+            })
+    }
+
+    /// The pair an earlier setup installed: the one in `server.conf`, or, if that file is
+    /// gone, the one that the settings give the bus module.
+    fn recorded(paths: &BusPaths<'_>) -> Result<Option<Self>, String> {
+        let path = paths.nats_dir.join("server.conf");
+        let conf = match fs::read_to_string(&path) {
+            Ok(conf) => conf,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        };
+        let port = |name: &str| {
+            conf.lines().find_map(|line| {
+                line.strip_prefix(name)?
+                    .trim()
+                    .strip_prefix("\"127.0.0.1:")?
+                    .strip_suffix('"')?
+                    .parse::<u16>()
+                    .ok()
+            })
+        };
+        if let Some(client) = port("listen:") {
+            let monitor = port("http:").unwrap_or(Self::USUAL.monitor);
+            return Ok(Some(Self { client, monitor }));
+        }
+        let settings = config::read_registration_config(paths.config_path)?;
+        Ok(settings.and_then(|(_, settings)| {
+            let url = settings["modules"][CKBUS_MODULE]["env"]["CKBUS_NATS_URL"].as_str()?;
+            let client = url.strip_prefix("nats://127.0.0.1:")?.parse::<u16>().ok()?;
+            (0..PORT_PAIRS)
+                .map(|step| Self::USUAL.step(step))
+                .find(|ports| ports.client == client)
+        }))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BusStatus {
@@ -59,6 +137,8 @@ pub(super) struct BusRescan {
 }
 
 pub(super) trait BusControl {
+    /// The number of the account that the bus is for, see `subc_os::account_number`.
+    fn account(&self) -> u32;
     /// Whether this loopback port can be bound.
     fn port_is_free(&mut self, port: u16) -> bool;
     /// `None` is a not-supervised answer, not a failed status call.
@@ -174,6 +254,7 @@ pub(super) struct BusPrepared {
     pub trust_changed: bool,
     pub env: BTreeMap<String, String>,
     pub record: BusTrust,
+    ports: Ports,
 }
 
 /// `HandMade` leaves a hand-made bus alone: setup and upgrade report the
@@ -303,6 +384,7 @@ fn hand_made_files(nats_dir: &Path, config_path: &Path) -> Result<bool, String> 
 }
 
 struct Preflight {
+    ports: Ports,
     record: Option<BusTrust>,
     listed: Vec<Credential>,
 }
@@ -344,14 +426,20 @@ fn preflight(
         return Err(format!("{} is missing; rerun ck setup", ck_bus.display()));
     }
     keys::check_active(&listed)?;
-    if record.is_none() {
-        for port in PORTS {
-            if !control.port_is_free(port) {
-                return Err(format!("port {port} is in use; free it and rerun ck setup"));
-            }
-        }
-    }
-    Ok(PreflightOutcome::Ready(Preflight { record, listed }))
+    // An installed bus keeps its ports: its own server may be the one that has them.
+    let recorded = match &record {
+        Some(_) => Ports::recorded(paths)?,
+        None => None,
+    };
+    let ports = match recorded {
+        Some(ports) => ports,
+        None => Ports::choose(control)?,
+    };
+    Ok(PreflightOutcome::Ready(Preflight {
+        ports,
+        record,
+        listed,
+    }))
 }
 
 /// Prepare and persist trust before changing the daemon configuration.
@@ -370,8 +458,12 @@ fn prepare(
         runner,
         wait: wait_for_lease,
     };
-    let (previous, listed) = match preflight(paths, inventory, &mut auth, control)? {
-        PreflightOutcome::Ready(Preflight { record, listed }) => (record, listed),
+    let (ports, previous, listed) = match preflight(paths, inventory, &mut auth, control)? {
+        PreflightOutcome::Ready(Preflight {
+            ports,
+            record,
+            listed,
+        }) => (ports, record, listed),
         PreflightOutcome::HandMade(message) => {
             return Ok(PrepareOutcome::HandMade(message));
         }
@@ -388,6 +480,7 @@ fn prepare(
         runner,
         program: paths.ck_bus,
         nats_dir: &absolute,
+        ports,
     };
     let prior = previous
         .as_ref()
@@ -412,6 +505,7 @@ fn prepare(
                     trust_changed: before != after,
                     env,
                     record,
+                    ports,
                 }));
             }
             Plan::Ceremony(payloads) => {
@@ -446,6 +540,7 @@ fn prepare(
         trust_changed: true,
         env,
         record,
+        ports,
     }))
 }
 
@@ -502,6 +597,7 @@ struct BusTool<'a> {
     runner: &'a mut dyn CommandRunner,
     program: &'a Path,
     nats_dir: &'a Path,
+    ports: Ports,
 }
 
 impl BusTool<'_> {
@@ -564,7 +660,12 @@ impl BusTool<'_> {
         root: &str,
         signed: &[(PayloadKind, PathBuf, String)],
     ) -> Result<BTreeMap<String, String>, String> {
-        let mut extra = Vec::new();
+        let mut extra = vec![
+            "--port".into(),
+            self.ports.client.to_string(),
+            "--monitor-port".into(),
+            self.ports.monitor.to_string(),
+        ];
         for (kind, path, signature) in signed {
             let (input_flag, sig_flag) = kind.apply_flags();
             extra.extend([

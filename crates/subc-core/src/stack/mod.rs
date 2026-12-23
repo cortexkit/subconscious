@@ -3,6 +3,7 @@
 mod binding;
 pub(crate) mod host;
 pub(crate) mod manager;
+pub(crate) mod named_port;
 mod report;
 
 pub use report::*;
@@ -896,6 +897,10 @@ impl LockedStack<'_> {
             return StackResult::refused("deadline passed before starting the stack");
         }
 
+        if let Some(message) = named_port::in_use(&self.stack.config) {
+            return StackResult::refused(message);
+        }
+
         let mut restore_off = false;
         if changes == StateChanges::MarkerAndLoginStart {
             restore_off = fs::symlink_metadata(self.stack.marker()).is_ok();
@@ -1294,6 +1299,9 @@ impl Stack {
                 });
             }
         } else {
+            if matches!(manager, ManagerState::Loaded | ManagerState::NotLoaded) {
+                report.port_in_use = named_port::in_use(&self.config);
+            }
             if let Ok(config) = host.configured() {
                 for name in config.into_keys() {
                     roster.entry(name).or_insert(ModuleState::Stopped);

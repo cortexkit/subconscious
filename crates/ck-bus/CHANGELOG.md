@@ -2,7 +2,9 @@
 
 ## 0.13.85
 
-- Built with subc-os 0.1.83 and subc-control 0.52.12. Nothing changes in how the message bus works.
+- Built with subc-os 0.1.83 and subc-control 0.52.12.
+- Two people with their own accounts on one computer can both have a hub. The first account's hub has the usual ports (7422 and 17422), and the hub of every other account gets a pair of its own and keeps it, also when the first account is signed out. Your other computers learn the port from the hub. An existing hub keeps its ports.
+- `ck-bus install-apply` without `--port` and `--monitor-port` keeps the ports that `server.conf` already has. Before, it wrote the default ports back.
 
 ## 0.13.84
 

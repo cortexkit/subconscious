@@ -630,8 +630,9 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
   An unowned `ck-bus` in setup's binary home blocks both `ck setup` and
   `ck upgrade` until moved aside, even with a hand-made bus. Neither command
   runs that binary.
-- `server.conf` contains `listen: "127.0.0.1:<port>"` (`install-apply --port`, default
-  14222), `http: "127.0.0.1:<monitor_port>"` (`--monitor-port`, default 18222),
+- `server.conf` contains `listen: "127.0.0.1:<port>"` (`install-apply --port`;
+  without it the port the file already has, or else 14222),
+  `http: "127.0.0.1:<monitor_port>"` (`--monitor-port`, likewise, or else 18222),
   `max_control_line: 65536`, the JetStream store directory, operator JWT path, system
   account id, full directory resolver with `allow_delete: false`, and system account
   JWT preload. Both ports must differ and both hosts are always IPv4 loopback. The
@@ -644,6 +645,14 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
   Normal re-apply verifies/reuses stored JWTs when no signatures are supplied, but
   still rewrites `operator.jwt` as well as `server.conf`; it does not generate keys or
   touch existing resolver files. `install-plan` records signing inputs, not ports.
+- The first account's hub has leaf port 7422 and admin port 17422, and another account's
+  hub has its own; `leaf_port` and `admin_port` in `hub.json` say which. Hub setup looks
+  for a free pair in a list that ends with 8112 and 18112 (7422 and 17422, 7432 and 17432,
+  and so on). Each account starts at a place of its own (`subc_os::account_slot`), so two
+  accounts don't meet even when only one is signed in. A record without the two members
+  means the first account's ports. `server.conf`, the `hub_listener` state and
+  `ckbus.hub_identity_read` all take them from the record, so other computers must use
+  the `leaf_port` they are told.
   `install-apply --conf-only --nats-dir <dir> [--monitor-port <port>]` uses the existing
   rendered config as the record and changes only its monitoring line, preserving
   every other byte and the file mode. It refuses a missing install-apply header,

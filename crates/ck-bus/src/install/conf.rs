@@ -83,6 +83,16 @@ fn loopback_port(line: &str, name: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("{name} must be a quoted {LISTEN_HOST}:<port> listener"))
 }
 
+/// The client and monitoring ports of a configuration that this renderer wrote; `None`
+/// for a line that is absent or not in its grammar.
+pub fn recorded_ports(conf: &str) -> [Option<u16>; 2] {
+    ["listen", "http"].map(|name| {
+        conf.starts_with(HEADER)
+            .then(|| conf.lines().find_map(|line| loopback_port(line, name).ok()))
+            .flatten()
+    })
+}
+
 /// What [`with_monitoring`] does when the file already has a monitoring listener on a
 /// port other than the requested one: replace it, or keep the operator's port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -63,6 +63,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
         Ok(Vec::new())
     }
     fn manager(&self) -> (Result<Job, String>, MarkerState);
+    /// Why the stopped service can't start: see `stack::named_port::in_use`.
+    fn port_in_use(&self) -> Option<String> {
+        None
+    }
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry>;
     fn process_start_time_ms(&self, pid: u32) -> Option<u64>;
     fn process_start_time(&self, pid: u32) -> Option<u64>;
@@ -214,6 +218,10 @@ impl DoctorHost for SystemHost {
             ),
             Err(error) => (Err(error), MarkerState::Unknown),
         }
+    }
+
+    fn port_in_use(&self) -> Option<String> {
+        stack::named_port::in_use(&daemon_config::default_config_path())
     }
 
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry> {

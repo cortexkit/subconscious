@@ -142,15 +142,19 @@ impl Observe {
 
 struct Control {
     observed: Rc<RefCell<Observe>>,
-    busy: Option<u16>,
+    busy: Vec<u16>,
+    account: u32,
 }
 
 impl BusControl for Control {
+    fn account(&self) -> u32 {
+        self.account
+    }
     fn port_is_free(&mut self, port: u16) -> bool {
         let mut observed = self.observed.borrow_mut();
         observed.calls.push(Call::Port(port));
         observed.inspect_files();
-        self.busy != Some(port)
+        !self.busy.contains(&port)
     }
     fn status(&mut self, _: &str) -> Result<Option<BusStatus>, String> {
         panic!("trust must not read status")
@@ -249,6 +253,19 @@ fn flag<'a>(args: &'a [String], name: &str) -> &'a str {
     args.windows(2).find(|pair| pair[0] == name).unwrap()[1].as_str()
 }
 
+/// The two listener lines of the `server.conf` that ck-bus writes for these arguments.
+pub(super) fn listeners(args: &[String]) -> String {
+    format!(
+        "listen: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
+        flag(args, "--port"),
+        flag(args, "--monitor-port")
+    )
+}
+
+pub(super) fn client_url(args: &[String]) -> String {
+    format!("nats://127.0.0.1:{}", flag(args, "--port"))
+}
+
 pub(super) fn bus_nats_dir(args: &[String]) -> PathBuf {
     // ck-bus resolves --nats-dir before joining output filenames.
     std::path::absolute(flag(args, "--nats-dir")).unwrap()
@@ -335,8 +352,8 @@ impl Runner {
     fn apply(&self, args: &[String]) -> CommandResult {
         let nats = bus_nats_dir(args);
         let root = flag(args, "--root-pub");
-        if args.len() > 5 {
-            assert_eq!(args.len(), 13, "install-apply must use its default ports");
+        if args.len() > 9 {
+            assert_eq!(args.len(), 17, "unexpected install-apply arguments");
             let key = SigningKey::from_bytes(&FIXED_ROOT).verifying_key();
             assert_eq!(root, hex(key.as_bytes()));
             let [operator, account] = planned_claims(root)
@@ -357,18 +374,19 @@ impl Runner {
                     .unwrap();
             }
             fs::write(nats.join("operator.jwt"), "operator public JWT").unwrap();
-            fs::write(nats.join("server.conf"), "server config").unwrap();
+            fs::write(nats.join("server.conf"), listeners(args)).unwrap();
         } else {
             assert_eq!(root, PRIOR_ROOT);
         }
         if self.re_render {
-            fs::write(nats.join("server.conf"), "re-rendered config").unwrap();
+            let conf = format!("{}re-rendered config", listeners(args));
+            fs::write(nats.join("server.conf"), conf).unwrap();
         }
         if let Some(file) = &self.plant_seed_in {
             fs::write(nats.join(file), FIXED_NKEY.replace('X', "Y")).unwrap();
         }
         let mut doc = json!({"status": "applied", "env": {
-            "CKBUS_NATS_URL":"nats://127.0.0.1:14222",
+            "CKBUS_NATS_URL": client_url(args),
             "CKBUS_OPERATOR_JWT":nats.join("operator.jwt").display().to_string(),
             "CKBUS_SYSTEM_ACCOUNT":system_account_id()
         }});
@@ -495,7 +513,8 @@ impl Scenario {
         };
         let control = Control {
             observed: observed.clone(),
-            busy: None,
+            busy: vec![],
+            account: subc_os::FIRST_ACCOUNT,
         };
         Self {
             _root: root,
@@ -552,7 +571,8 @@ impl Scenario {
         ]));
         fs::create_dir_all(&self.nats).unwrap();
         fs::write(self.nats.join("operator.jwt"), "old public JWT").unwrap();
-        fs::write(self.nats.join("server.conf"), "old config").unwrap();
+        let conf = "listen: \"127.0.0.1:14222\"\nhttp: \"127.0.0.1:18222\"\nold config";
+        fs::write(self.nats.join("server.conf"), conf).unwrap();
         fs::write(self.nats.join("system_account"), system_account_id()).unwrap();
     }
 
@@ -845,7 +865,7 @@ fn binary_key_state_and_port_stops_leave_no_row() {
         .runner
         .lists
         .push_back(listing(&[(keys::ACCOUNT, "retired")]));
-    scenario.control.busy = Some(14222);
+    scenario.control.busy = vec![14222];
     scenario.preflight_stop(
         &format!(
             "{} is in the vault but not active; nothing was changed",
@@ -855,14 +875,108 @@ fn binary_key_state_and_port_stops_leave_no_row() {
         &[],
     );
 
-    for (port, seen) in [(14222, &[14222][..]), (18222, &[14222, 18222][..])] {
+    let mut scenario = Scenario::new();
+    scenario.control.busy = (14222..=19212).collect();
+    let every_client_port: Vec<u16> = (14222..=15212).step_by(10).collect();
+    scenario.preflight_stop(
+        "ports 14222 and 18222 are in use, and so is a port of every other pair up to 15212 and 19212; free a pair and rerun ck setup",
+        &["list"],
+        &every_client_port,
+    );
+}
+
+/// Another account may be signed out while this one sets up, with its ports free. Each
+/// account starts at a pair of its own, so they don't meet.
+#[test]
+fn every_account_starts_at_its_own_pair_and_wraps_around_the_list() {
+    let first = subc_os::FIRST_ACCOUNT;
+    let installs = |account, busy: &[u16], pair: (u16, u16)| {
         let mut scenario = Scenario::new();
-        scenario.control.busy = Some(port);
-        scenario.preflight_stop(
-            &format!("port {port} is in use; free it and rerun ck setup"),
-            &["list"],
-            seen,
+        scenario.control.account = account;
+        scenario.control.busy = busy.to_vec();
+        scenario.run_prepared();
+        assert_eq!(
+            fs::read_to_string(scenario.nats.join("server.conf")).unwrap(),
+            format!(
+                "listen: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
+                pair.0, pair.1
+            ),
+            "account {account}, busy {busy:?}"
         );
+        scenario
+    };
+    installs(first, &[], (14222, 18222));
+    let mut second = installs(first + 1, &[], (14232, 18232));
+    installs(first + 1, &[18232], (14242, 18242));
+    installs(first + 99, &[], (15212, 19212));
+    installs(first + 99, &[15212], (14222, 18222));
+
+    // What is installed doesn't move to the account's own pair.
+    second.control.account = first;
+    second.runner.lists.push_back(listing(&[
+        (keys::SIGNER, "active"),
+        (keys::SYSACCOUNT, "active"),
+        (keys::ACCOUNT, "active"),
+    ]));
+    second
+        .runner
+        .plans
+        .extend([PlanReply::CheckNeedsOne, PlanReply::Full]);
+    let prepared = second.run_prepared();
+    assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14232");
+}
+
+/// Another account on this computer has a usual port. The next pair where both ports are
+/// free is installed, and every later run keeps it, even when the usual pair is free again.
+#[test]
+fn a_taken_port_moves_the_bus_to_the_next_free_pair_for_good() {
+    for (busy, seen) in [
+        (&[14222][..], &[14222, 14232, 18232][..]),
+        (&[18222], &[14222, 18222, 14232, 18232]),
+        (&[14222, 18222], &[14222, 14232, 18232]),
+    ] {
+        let mut scenario = Scenario::new();
+        scenario.control.busy = busy.to_vec();
+        let prepared = scenario.run_prepared();
+        assert_eq!(scenario.ports(), seen);
+        assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14232");
+        let conf = scenario.nats.join("server.conf");
+        let installed = "listen: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n";
+        assert_eq!(fs::read_to_string(&conf).unwrap(), installed);
+
+        scenario.control.busy.clear();
+        let active = || {
+            listing(&[
+                (keys::SIGNER, "active"),
+                (keys::SYSACCOUNT, "active"),
+                (keys::ACCOUNT, "active"),
+            ])
+        };
+        let keeps_the_pair = |scenario: &mut Scenario| {
+            scenario.observed.borrow_mut().calls.clear();
+            scenario.runner.lists.push_back(active());
+            scenario
+                .runner
+                .plans
+                .extend([PlanReply::CheckNeedsOne, PlanReply::Full]);
+            let prepared = scenario.run_prepared();
+            assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14232");
+            assert!(fs::read_to_string(&conf).unwrap().starts_with(installed));
+            assert!(
+                scenario.ports().is_empty(),
+                "an installed bus asks for no port"
+            );
+        };
+        // A new ceremony, as after a key rotation or for a changed payload.
+        keeps_the_pair(&mut scenario);
+        // The file is gone: the settings still have the bus module's address.
+        fs::remove_file(&conf).unwrap();
+        fs::write(
+            &scenario.config,
+            r#"{"modules":{"ckbus":{"env":{"CKBUS_NATS_URL":"nats://127.0.0.1:14232"}}}}"#,
+        )
+        .unwrap();
+        keeps_the_pair(&mut scenario);
     }
 }
 

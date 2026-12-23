@@ -33,8 +33,9 @@
 //!
 //! Rig 8 runs the same pair as the hub instance (`nats-hub`), configured from ck-bus's
 //! hub setup and signing its TLS handshakes through ck-bus, with a second pair as a box
-//! joining it. It needs only the two binaries, and the fixed hub ports 7422 (leaf) and
-//! 17422 (admin) free on loopback.
+//! joining it. It needs only the two binaries. The rig treats the hub's usual ports as
+//! taken, so the hub runs on the next free pair and the leaf connects to the port that the
+//! hub names, whatever the computer running the test has on the usual ones.
 //!
 //! Rigs 9 to 11 run the pair as a leaf against a stock hub whose grants the test changes:
 //! which connection is replaced when a leaf's permissions change, after a restart, when
@@ -1221,7 +1222,7 @@ mod leaf_link {
         federation::{
             hub::{
                 area::{HubArea, HubDeps, HubFiles, HubTiming},
-                conf::admin_url,
+                conf::{self, admin_url},
                 issue_code,
                 jwt::{admin_user_permissions, sign_claims, UserJwt},
                 production::{NatsHubServer, CONNECTION_REUSE},
@@ -1270,7 +1271,7 @@ mod leaf_link {
             &RootCredential::BusHubAccount.credential_id().unwrap(),
             KeyPair::from_seed(&account.kp.seed().unwrap()).unwrap(),
         );
-        let hub = NatsHubServer::new(server.url(), Arc::new(Credentials::new(vault)));
+        let hub = NatsHubServer::new(Arc::new(Credentials::new(vault)));
         let record = HubRecord {
             hub_account: account.public_key(),
             operator_public: String::new(),
@@ -1284,6 +1285,8 @@ mod leaf_link {
             removed: Default::default(),
             revocations: Default::default(),
             revocations_pushed: true,
+            leaf_port: None,
+            admin_port: conf::url_port(&server.url()),
         };
 
         let desired = config_for(&HubStream::Memory).unwrap();
@@ -1435,8 +1438,9 @@ mod leaf_link {
             KeyPair::from_seed(&account.kp.seed().unwrap()).unwrap(),
         );
         let credentials = Arc::new(Credentials::new(vault.clone()));
+        let admin_port = conf::url_port(&server.url());
         AdminRig {
-            hub: NatsHubServer::new(server.url(), credentials.clone()),
+            hub: NatsHubServer::new(credentials.clone()),
             server,
             credentials,
             vault,
@@ -1453,6 +1457,8 @@ mod leaf_link {
                 removed: Default::default(),
                 revocations: Default::default(),
                 revocations_pushed: true,
+                leaf_port: None,
+                admin_port,
             },
             account,
         }
@@ -2806,8 +2812,8 @@ mod leaf_link {
         message
     }
 
-    async fn hub_server_id() -> String {
-        let stream = TcpStream::connect(("127.0.0.1", 17422)).await.unwrap();
+    async fn hub_server_id(admin_port: u16) -> String {
+        let stream = TcpStream::connect(("127.0.0.1", admin_port)).await.unwrap();
         let mut line = String::new();
         timeout(LIMIT, BufReader::new(stream).read_line(&mut line))
             .await
@@ -2818,7 +2824,7 @@ mod leaf_link {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[ignore = "needs the engine pair (CK_NATS_SERVER_BIN, CK_NATS_ENGINE_BIN) and free ports 7422 and 17422"]
+    #[ignore = "needs the engine pair (CK_NATS_SERVER_BIN, CK_NATS_ENGINE_BIN)"]
     async fn rig8_ck_bus_hub_side_runs_the_hub_instance() {
         let _serial = RIG_LOCK.lock().await;
         let root = tempfile::tempdir().unwrap();
@@ -2855,13 +2861,17 @@ mod leaf_link {
                     }),
                     devices: devices.clone(),
                     vault: vault.clone(),
-                    server: Arc::new(NatsHubServer::new(
-                        admin_url(),
-                        Arc::new(Credentials::new(vault.clone())),
-                    )),
+                    server: Arc::new(NatsHubServer::new(Arc::new(Credentials::new(
+                        vault.clone(),
+                    )))),
                     own: Arc::new(RigOwn),
                     files: files.clone(),
                     local_server_url: None,
+                    account: subc_os::FIRST_ACCOUNT,
+                    port_is_free: |port| {
+                        ![conf::HUB_LEAF_PORT, conf::HUB_ADMIN_PORT].contains(&port)
+                            && conf::port_is_free(port)
+                    },
                 },
                 HubTiming {
                     leaf_poll: Duration::from_millis(500),
@@ -2899,6 +2909,19 @@ mod leaf_link {
             .identity_json()
             .expect("a hub that finished setup knows its identity");
         let pin = identity["spki_sha256"].as_str().unwrap().to_string();
+        let leaf_port = u16::try_from(identity["leaf_port"].as_u64().unwrap()).unwrap();
+        let hub_record = crate::federation::hub::record::read(&files.store_root);
+        let crate::federation::hub::record::RecordFile::Present(record) = hub_record else {
+            panic!("missing persisted hub record");
+        };
+        let ports = record.ports();
+        assert_ne!(ports.leaf, conf::HUB_LEAF_PORT);
+        assert_ne!(ports.admin, conf::HUB_ADMIN_PORT);
+        assert_eq!(leaf_port, ports.leaf);
+        assert_eq!(
+            hub.current().to_json()["hub_listener"]["port"],
+            json!(leaf_port)
+        );
 
         // The joining computer: its own operator and federation account, connecting to
         // the pinned hub through the relay with a JWT from `hub_leaf_issue`.
@@ -2930,9 +2953,9 @@ mod leaf_link {
         let peer_row = json!({"hub": {
             "source": "peer", "fingerprint": HUB_FINGERPRINT, "generation": "1",
             "spki_sha256": pin,
-            "candidates": [{"host": "127.0.0.1", "port": 7422, "kind": "lan"}],
+            "candidates": [{"host": "127.0.0.1", "port": leaf_port, "kind": "lan"}],
         }});
-        let bridge = Proxy::start(7422).await;
+        let bridge = Proxy::start(leaf_port).await;
         let new_leaf = || {
             LeafArea::new(
                 LeafDeps {
@@ -2992,11 +3015,7 @@ mod leaf_link {
         let fed_public = fed.public_key();
         let before = links.leafs(&fed_public).await.unwrap();
         assert_eq!(before.len(), 1);
-        let hub_record = crate::federation::hub::record::read(&files.store_root);
-        let crate::federation::hub::record::RecordFile::Present(record) = hub_record else {
-            panic!("missing persisted hub record");
-        };
-        let original_hub = hub_server_id().await;
+        let original_hub = hub_server_id(ports.admin).await;
         let restarted_hub = new_hub();
         let restarted_leaf = new_leaf();
         hub_pair
@@ -3014,7 +3033,7 @@ mod leaf_link {
             before,
             "the original leaf link must survive undecided watches"
         );
-        assert_eq!(hub_server_id().await, original_hub);
+        assert_eq!(hub_server_id(ports.admin).await, original_hub);
         restarted_hub.apply_hub(crate::federation::leaf::hub::parse_hub_body(
             &serde_json::to_vec(&self_hub).unwrap(),
         ));
@@ -3023,7 +3042,10 @@ mod leaf_link {
             &serde_json::to_vec(&peer_row).unwrap(),
         ));
         restarted_leaf.step(tokio::time::Instant::now()).await;
-        assert_eq!(restarted_hub.current().listener, Some(record.cert_der));
+        assert_eq!(
+            restarted_hub.current().listener,
+            Some(record.as_ref().into())
+        );
         assert_eq!(restarted_leaf.current().remotes, leaf.current().remotes);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(
@@ -3031,7 +3053,7 @@ mod leaf_link {
             before,
             "the unchanged decisions must not replace the link"
         );
-        assert_eq!(hub_server_id().await, original_hub);
+        assert_eq!(hub_server_id(ports.admin).await, original_hub);
 
         // 2. Its own hub inbox answers across the leaf; another box's never does.
         let other_key = Arc::new(KeyPair::new_user());
@@ -3123,7 +3145,7 @@ mod leaf_link {
                 let key = key.clone();
                 async move { key.sign(&nonce).map_err(async_nats::AuthError::new) }
             })
-            .connect(admin_url())
+            .connect(admin_url(ports.admin))
             .await
         };
         connect_other(other_jwt.clone(), other_key.clone())

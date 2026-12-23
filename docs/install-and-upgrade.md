@@ -104,6 +104,10 @@ on the new computer, run `ck hub join <hub computer>`.
 | Linux | `systemd --user` unit `cortexkit-subc.service` (needs a reachable user session bus) |
 | Windows | Task Scheduler task `\CortexKit\subc-daemon`, started at logon |
 
+Task names belong to the whole Windows computer. The first account that sets CortexKit
+up gets that name; the task of every other account is `\CortexKit\subc-daemon-<SID>`,
+with the account's own SID. CortexKit never changes another account's task.
+
 On Linux the unit file goes where the user manager looks for it:
 `$XDG_CONFIG_HOME/systemd/user/` when `XDG_CONFIG_HOME` is set to an absolute
 path, otherwise `~/.config/systemd/user/`. After reloading the manager, setup

@@ -248,6 +248,10 @@ impl SystemBusControl {
 }
 
 impl bus::BusControl for SystemBusControl {
+    fn account(&self) -> u32 {
+        subc_os::account_number()
+    }
+
     fn port_is_free(&mut self, port: u16) -> bool {
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
     }
@@ -471,6 +475,10 @@ struct StubBusControl(std::collections::BTreeMap<String, u32>);
 
 #[cfg(feature = "test-support")]
 impl bus::BusControl for StubBusControl {
+    fn account(&self) -> u32 {
+        subc_os::FIRST_ACCOUNT
+    }
+
     fn port_is_free(&mut self, _port: u16) -> bool {
         true
     }

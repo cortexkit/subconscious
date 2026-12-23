@@ -31,7 +31,10 @@ lives in its own repository and talks to the daemon through the same wire.
 Everything is a TCP connection to `127.0.0.1` (and `::1` when available) on a
 port 8757 by default; `port` in `subc.jsonc` or the `SUBC_PORT` environment
 variable overrides it (`DEFAULT_SUBC_PORT` in
-`crates/subc-daemon/src/bootstrap.rs`). The daemon
+`crates/subc-daemon/src/bootstrap.rs`). All accounts on a computer share the loopback
+ports. When 8757 is in use and neither setting names a port, the daemon takes any free
+one; the connection file says which. A port that was named is never replaced: the daemon doesn't start while another
+program has it. The daemon
 writes the endpoint and a fresh 32-byte key to the connection file, mode
 `0600` on Unix. It prefers `$XDG_RUNTIME_DIR`; on Unix without it, the daemon
 uses its run directory. See [Connection file](data-model.md#2-connection-file)

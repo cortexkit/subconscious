@@ -63,9 +63,9 @@ To connect a new computer, follow [Add a second computer](https://docs.cortexkit
 
 ## Security
 
-**What it listens on.** The Message Bus Server listens only on your own computer, at `127.0.0.1`: port 14222 for the modules and port 18222 for its status. Other computers can't reach these ports. The status port has no password, so any program on this computer can read counters and connection details there. It shows no message contents.
+**What it listens on.** The Message Bus Server listens only on your own computer, at `127.0.0.1`: port 14222 for the modules and port 18222 for its status. The first account on a computer has these ports, and another account has its own; `listen` and `http` in `nats/server.conf` in the CortexKit data folder say which. Other computers can't reach these ports. The status port has no password, so any program on this computer can read counters and connection details there. It shows no message contents.
 
-The hub computer opens one more port for the connection between computers, 7422, also only at `127.0.0.1`. Nobody else on your network can see it. Your other computers reach it through Connected Devices, so you never open a port in your router. The hub also asks for a login, which it gives only to computers you have paired. When you remove a computer in Connected Devices, the hub takes its login away. A computer that isn't the hub doesn't open the port, and an old hub closes it about 10 minutes after you move the hub away.
+The hub computer opens one more port for the connection between computers, 7422 for the first account on it, also only at `127.0.0.1`. Another account's hub has its own; `leaf_port` in `ckbus/hub.json` in the CortexKit data folder says which. Nobody else on your network can see it. Your other computers reach it through Connected Devices, so you never open a port in your router. The hub also asks for a login, which it gives only to computers you have paired. When you remove a computer in Connected Devices, the hub takes its login away. A computer that isn't the hub doesn't open the port, and an old hub closes it about 10 minutes after you move the hub away.
 
 **What is encrypted, and by whom.**
 

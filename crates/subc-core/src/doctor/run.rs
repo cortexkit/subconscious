@@ -773,6 +773,7 @@ fn pass(
             None,
         ),
     };
+    stack_checks::explain_port(&mut service_findings, || host.port_in_use());
     stack_checks::advise_start(
         &mut service_findings,
         blocker

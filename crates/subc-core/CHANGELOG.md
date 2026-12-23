@@ -12,6 +12,9 @@
 - If the new version of a part doesn't work and you keep it, the next `ck upgrade` no longer puts the old version back on databases that the new one has already changed. It tries the new version once more and keeps it, so a repaired release can replace it. If the backup has the databases, they go back together with the old version.
 - Setup and upgrades call the app "Alfonso" everywhere, no longer "Alfonso Desktop".
 - Linux: `ck upgrade --undo` works on a computer where systemd manages CortexKit's processes. It stopped with "could not stop the stack" and left CortexKit stopped, although everything had ended: systemd had already removed the folders in which `ck` looked for remaining processes. `ck stack stop` reported the same.
+- Two people with their own accounts on one computer can both use CortexKit. The first account has the usual ports of the message bus, and `ck setup` gives every other account a pair of its own, also when the first one is signed out. Every later run keeps the pair. On Windows, the first account keeps the start task `\CortexKit\subc-daemon`, and every other account gets a task of its own with its account's SID at the end of the name. Nothing changes for an existing installation.
+- When your settings name a port that another program has, `ck stack status`, `ck stack start` and `ck doctor` say so and how to fix it. Before, they told you to start the stack, which failed again.
+- When the message bus server doesn't come up during setup, the message names the ports it needs.
 
 ## 0.25.19
 

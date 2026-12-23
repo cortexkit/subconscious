@@ -10,20 +10,69 @@
 //!   engine builds the listener from the `hub_listener` state ck-bus sends, because the
 //!   certificate's key lives in the vault.
 //! - One client listener, on IPv4 loopback only, for ck-bus's own admin connection.
-//!   Its port is fixed at [`HUB_ADMIN_PORT`] (see there).
+//!   Hub setup chooses its port and the hub record keeps it (see [`choose_ports`]).
 
-use std::path::Path;
+use std::{
+    net::{Ipv4Addr, TcpListener},
+    path::Path,
+};
 
-/// The hub's leaf port. The engine opens it at 127.0.0.1 only; other computers
-/// reach it through Callosum.
+/// The hub's usual leaf port. The engine opens it at 127.0.0.1 only; other computers
+/// reach it through Callosum, which gets the number from `ckbus.hub_identity_read`.
 pub const HUB_LEAF_PORT: u16 = 7422;
 
-/// The hub instance's client listener, which only ck-bus uses. It cannot meet the local
-/// server's listeners: `ck setup` installs those on 14222 (client) and 18222 (monitor),
-/// and hub setup refuses to write the file when the local server's client URL names
-/// this port anyway. It is also below every platform's ephemeral range (Linux starts at
-/// 32768, macOS and Windows at 49152), so no outgoing connection can be holding it.
+/// The usual port of the hub instance's client listener, which only ck-bus uses. It is
+/// below every platform's ephemeral range (Linux starts at 32768, macOS and Windows at
+/// 49152), so no outgoing connection can be holding it.
 pub const HUB_ADMIN_PORT: u16 = 17422;
+
+const PORT_STEP: u16 = 10;
+/// How many pairs there are. The last one is 8112 and 18112. All of them stay clear of the
+/// ports `ck setup` gives the local server, whose client ports start at 14222 and
+/// monitoring ports at 18222.
+const PORT_PAIRS: u16 = 70;
+
+/// The two ports of one hub instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HubPorts {
+    pub leaf: u16,
+    pub admin: u16,
+}
+
+/// The ports for a hub that is set up for the first time: the first pair that is free,
+/// from the account's own place in the list on. The first account's place is the usual
+/// pair. All accounts on a computer share the loopback ports, and another account's hub
+/// may have its ports free now only because that account is signed out. `account` is the
+/// number that `subc_os::account_number` gives. `local` is the local server's client port,
+/// which is never chosen, even while that server is down.
+pub fn choose_ports(
+    account: u32,
+    local: Option<u16>,
+    is_free: impl Fn(u16) -> bool,
+) -> Result<HubPorts, String> {
+    let own = subc_os::account_slot(account, PORT_PAIRS);
+    let free = |port| local != Some(port) && is_free(port);
+    (own..PORT_PAIRS)
+        .chain(0..own)
+        .map(|step| HubPorts {
+            leaf: HUB_LEAF_PORT + step * PORT_STEP,
+            admin: HUB_ADMIN_PORT + step * PORT_STEP,
+        })
+        .find(|ports| free(ports.leaf) && free(ports.admin))
+        .ok_or_else(|| {
+            format!(
+                "no free pair of ports for the hub between {HUB_LEAF_PORT}/{HUB_ADMIN_PORT} and \
+                 {}/{}",
+                HUB_LEAF_PORT + (PORT_PAIRS - 1) * PORT_STEP,
+                HUB_ADMIN_PORT + (PORT_PAIRS - 1) * PORT_STEP
+            )
+        })
+}
+
+/// Whether a server can listen on this loopback port now.
+pub fn port_is_free(port: u16) -> bool {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
 
 /// The only host the admin listener is ever written with.
 pub const HUB_ADMIN_HOST: &str = "127.0.0.1";
@@ -35,6 +84,7 @@ const HEADER: &str = "# Written by ck-bus hub setup; ck-bus rewrites it when a h
 
 /// What the file names. Paths are absolute.
 pub struct HubConf<'a> {
+    pub admin_port: u16,
     pub js_dir: &'a Path,
     pub operator_jwt: &'a Path,
     pub jwt_dir: &'a Path,
@@ -61,7 +111,7 @@ impl HubConf<'_> {
              resolver {{\n  type: full\n  dir: {jwt}\n  allow_delete: false\n}}\n\
              resolver_preload {{\n  {system}: {system_jwt}\n  {hub}: {hub_jwt}\n}}\n\
              leafnodes {{\n  no_advertise: true\n}}\n",
-            listen = quoted(&format!("{HUB_ADMIN_HOST}:{HUB_ADMIN_PORT}"))?,
+            listen = quoted(&format!("{HUB_ADMIN_HOST}:{}", self.admin_port))?,
             js = path_text(self.js_dir)?,
             operator = path_text(self.operator_jwt)?,
             system = self.system_account,
@@ -129,8 +179,8 @@ fn quoted_path_end(value: &str) -> Option<usize> {
 }
 
 /// The admin connection's URL.
-pub fn admin_url() -> String {
-    format!("nats://{HUB_ADMIN_HOST}:{HUB_ADMIN_PORT}")
+pub fn admin_url(admin_port: u16) -> String {
+    format!("nats://{HUB_ADMIN_HOST}:{admin_port}")
 }
 
 /// The port of a `nats://host:port` URL, for the collision check against the local
@@ -167,6 +217,7 @@ mod tests {
     #[test]
     fn the_file_has_one_loopback_listener_domain_hub_and_both_accounts_preloaded() {
         let conf = HubConf {
+            admin_port: 17432,
             js_dir: Path::new(r"C:\hub dir\js"),
             operator_jwt: Path::new("/hub/operator.jwt"),
             jwt_dir: Path::new("/hub/jwt"),
@@ -179,7 +230,7 @@ mod tests {
         .unwrap();
         assert!(conf.starts_with(HEADER));
         let listens: Vec<_> = conf.lines().filter(|l| l.starts_with("listen")).collect();
-        assert_eq!(listens, ["listen: \"127.0.0.1:17422\""]);
+        assert_eq!(listens, ["listen: \"127.0.0.1:17432\""]);
         assert!(!conf.contains("http"), "{conf}");
         assert!(conf.contains("  domain: hub\n"), "{conf}");
         assert!(conf.contains("  type: full\n"), "{conf}");
@@ -193,14 +244,67 @@ mod tests {
         );
         assert!(conf.contains(r#"store_dir: "C:\\hub dir\\js""#), "{conf}");
         // The leaf port and TLS come from the engine's state, never from this file.
-        assert!(!conf.contains("7422\n") && !conf.contains("tls"), "{conf}");
+        assert!(!conf.contains("7422") && !conf.contains("tls"), "{conf}");
     }
 
     #[test]
-    fn the_admin_port_differs_from_the_local_servers_defaults_and_reads_from_a_url() {
-        assert_ne!(HUB_ADMIN_PORT, 14222);
-        assert_ne!(HUB_ADMIN_PORT, 18222);
+    fn a_port_reads_back_from_its_url() {
         assert_eq!(url_port("nats://127.0.0.1:14222"), Some(14222));
-        assert_eq!(url_port(&admin_url()), Some(HUB_ADMIN_PORT));
+        assert_eq!(url_port(&admin_url(17432)), Some(17432));
+    }
+
+    #[test]
+    fn every_account_starts_at_its_own_pair_and_wraps_around_the_list() {
+        let ports = |leaf, admin| Ok(HubPorts { leaf, admin });
+        let first = subc_os::FIRST_ACCOUNT;
+        assert_eq!(choose_ports(first, None, |_| true), ports(7422, 17422));
+        assert_eq!(choose_ports(first + 1, None, |_| true), ports(7432, 17432));
+        assert_eq!(
+            choose_ports(first + 1, None, |port| port != 17432),
+            ports(7442, 17442)
+        );
+        assert_eq!(choose_ports(first + 69, None, |_| true), ports(8112, 18112));
+        assert_eq!(
+            choose_ports(first + 69, None, |port| port != 8112),
+            ports(7422, 17422)
+        );
+    }
+
+    #[test]
+    fn the_usual_pair_is_taken_when_free_and_otherwise_the_next_pair_where_both_are() {
+        let ports = |leaf, admin| Ok(HubPorts { leaf, admin });
+        assert_eq!(
+            choose_ports(subc_os::FIRST_ACCOUNT, None, |_| true),
+            ports(7422, 17422)
+        );
+        assert_eq!(
+            choose_ports(subc_os::FIRST_ACCOUNT, None, |port| port != 7422),
+            ports(7432, 17432)
+        );
+        // One port of a pair is not enough.
+        assert_eq!(
+            choose_ports(subc_os::FIRST_ACCOUNT, None, |port| ![7422, 17432]
+                .contains(&port)),
+            ports(7442, 17442)
+        );
+        // The local server's port isn't chosen, although it is free while that server is down.
+        assert_eq!(
+            choose_ports(subc_os::FIRST_ACCOUNT, Some(17422), |_| true),
+            ports(7432, 17432)
+        );
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let error = choose_ports(subc_os::FIRST_ACCOUNT, None, |port| {
+            asked.borrow_mut().push(port);
+            port < 10_000
+        })
+        .unwrap_err();
+        assert!(error.contains("7422/17422"), "{error}");
+        for port in asked.into_inner() {
+            assert!(
+                (7422..14222).contains(&port) || (17422..18222).contains(&port),
+                "{port}"
+            );
+        }
     }
 }

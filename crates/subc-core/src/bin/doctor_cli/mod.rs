@@ -708,6 +708,31 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_named_port_in_use_is_shown_instead_of_the_start_command() {
+        use subc_core::doctor::{Finding, Layer, Severity};
+        let reason = "Another program uses port 9000: change or remove \"port\"";
+        let mut report = diagnostic(1).document;
+        report.findings = [
+            (
+                "service.not_running",
+                Layer::Service,
+                serde_json::json!({"port_in_use": reason}),
+            ),
+            ("daemon.not_running", Layer::Daemon, serde_json::json!({})),
+        ]
+        .map(|(id, layer, evidence)| {
+            Finding::sample_observation(id, layer, Severity::Error, "ck", reason, evidence)
+        })
+        .into();
+        let mut out = Vec::new();
+        plain::write_summary(&mut out, &report, plain::Options::default(), &"09:00").unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(reason), "{out}");
+        assert!(!out.contains("ck stack start"), "{out}");
+    }
+
     #[tokio::test]
     async fn precheck_refusals_do_not_create_a_report() {
         let dir = ScratchDir::new("doctor-argument-refusals");

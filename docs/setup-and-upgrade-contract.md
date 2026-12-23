@@ -696,7 +696,7 @@ Runtime registration is persistent and user-scoped on every alpha platform:
 | --- | --- | --- |
 | macOS | launchd label `cortexkit.subc` at `~/Library/LaunchAgents/cortexkit.subc.plist` | Register with launchd, then bootstrap/kickstart it immediately. |
 | Linux | systemd user unit `cortexkit-subc.service` under `~/.config/systemd/user/` | Run `systemctl --user enable --now` so the unit is both persistent and live now. |
-| Windows | Scheduled task `\CortexKit\subc-daemon` | Create the user-session task at logon, then run it immediately with `schtasks`. |
+| Windows | Scheduled task `\CortexKit\subc-daemon`, or `\CortexKit\subc-daemon-<SID>` when another account has that one | Create the user-session task at logon, then run it immediately with `schtasks`. |
 
 The Windows path is native PowerShell, requires neither Git Bash nor WSL, and
 requires no UAC prompt or elevation. An elevated Windows service is not an

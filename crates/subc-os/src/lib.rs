@@ -78,6 +78,8 @@ mod user_home;
 #[cfg(unix)]
 pub use user_home::{effective_uid, real_user_home_dir};
 
+mod account_slot;
+pub use account_slot::{account_number, account_slot, FIRST_ACCOUNT};
 #[cfg(unix)]
 pub mod admission_gate;
 pub mod boot_id;

@@ -54,6 +54,7 @@ use crate::{
         Health, OpenError, Opener, Peer, PeerKeys, Peers,
     },
     federation::hub::{
+        conf::url_port,
         grant::leaf_permissions,
         production::NatsHubServer,
         record::HubRecord,
@@ -1071,7 +1072,7 @@ impl PurgeHub {
             &RootCredential::BusHubAccount.credential_id().unwrap(),
             nkeys::KeyPair::from_seed(&account.kp.seed().unwrap()).unwrap(),
         );
-        let server = NatsHubServer::new(self.server.url(), Arc::new(Credentials::new(vault)));
+        let server = NatsHubServer::new(Arc::new(Credentials::new(vault)));
         let record = HubRecord {
             hub_account: account.public_key(),
             operator_public: String::new(),
@@ -1085,6 +1086,8 @@ impl PurgeHub {
             removed: Default::default(),
             revocations: Default::default(),
             revocations_pushed: true,
+            leaf_port: None,
+            admin_port: url_port(&self.server.url()),
         };
         let specs: Vec<_> = boxes
             .iter()

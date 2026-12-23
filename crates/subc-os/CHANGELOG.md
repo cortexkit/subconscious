@@ -4,6 +4,7 @@
 
 - Add `release_free_memory()`: on Linux it gives back the memory that a program has freed. Without it a module that once read the whole model list holds hundreds of megabytes for as long as it runs. It does nothing on other systems.
 - Add `hold_readable_lock` and `is_readable_lock_held`: a lock that tells whether the program that writes a file still runs, while others read the file. The system lets go of it when that program ends, however it ends.
+- Add `account_number()` and `account_slot()`: a starting place in a list of choices that all accounts on a computer share, such as loopback ports. The first account starts at the beginning, the second one a place further, so they don't meet even when only one is signed in.
 
 ## 0.1.82
 

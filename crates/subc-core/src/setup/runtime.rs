@@ -11,6 +11,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 mod lifecycle;
+mod windows_task;
 pub(super) use lifecycle::connected_daemon;
 pub(crate) use lifecycle::wait_for_service_ready;
 use lifecycle::{daemon_processes, wait_for_exit};
@@ -45,11 +46,13 @@ impl RuntimePlatform {
         }
     }
 
-    pub const fn identifier(self) -> &'static str {
+    /// The name by which the service manager knows this account's service. On Windows
+    /// it can differ between accounts, so everything that names the task asks here.
+    pub fn identifier(self) -> &'static str {
         match self {
             Self::Macos => "cortexkit.subc",
             Self::Linux => "cortexkit-subc.service",
-            Self::Windows => "\\CortexKit\\subc-daemon",
+            Self::Windows => windows_task::name(),
         }
     }
 }
@@ -396,8 +399,8 @@ pub(in crate::setup) fn windows_definition_path(
             new.display()
         )
     };
-    let registered = export_windows_task("\\CortexKit\\", "subc-daemon", runner)
-        .map_err(|error| format!("{}: {error}", refusal()))?;
+    let registered =
+        export_windows_task(runner).map_err(|error| format!("{}: {error}", refusal()))?;
     if !registered.success {
         return Err(refusal());
     }
@@ -492,6 +495,7 @@ fn desired_definition_for_user(
         RuntimePlatform::Macos | RuntimePlatform::Windows => xml_text(&raw_daemon),
     };
     let windows_user = xml_text(windows_user);
+    let task_name = xml_text(platform.identifier());
     match platform {
         // NO AbandonProcessGroup, deliberately. launchd's default kills what is
         // left in the job's process group when the daemon exits. Supervised
@@ -531,7 +535,7 @@ fn desired_definition_for_user(
         // allowed by the schema's unsignedByte (over four hours of retries).
         // Remove runtime/battery limits so power changes do not stop the daemon.
         RuntimePlatform::Windows => format!(
-            "<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo><URI>\\CortexKit\\subc-daemon</URI></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{windows_user}</UserId></LogonTrigger></Triggers><Principals><Principal id=\"Author\"><UserId>{windows_user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure></Settings><Actions Context=\"Author\"><Exec><Command>{daemon}</Command><Arguments>--config-store-root {store}</Arguments></Exec></Actions></Task>\n"
+            "<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo><URI>{task_name}</URI></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{windows_user}</UserId></LogonTrigger></Triggers><Principals><Principal id=\"Author\"><UserId>{windows_user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure></Settings><Actions Context=\"Author\"><Exec><Command>{daemon}</Command><Arguments>--config-store-root {store}</Arguments></Exec></Actions></Task>\n"
         ),
     }
 }
@@ -992,7 +996,7 @@ pub fn definition_state<R: CommandRunner>(
         return Ok(RuntimeState::Outdated { restart: false });
     }
     if platform == RuntimePlatform::Windows && status.registered && query_task {
-        let result = export_windows_task("\\CortexKit\\", "subc-daemon", runner)?;
+        let result = export_windows_task(runner)?;
         if !result.success {
             return Err(format!(
                 "could not read installed task definition: {}",
@@ -1395,7 +1399,9 @@ pub fn deregister<R: CommandRunner>(
     // A registration that is already gone is deregistered. A previous
     // uninstall that failed after this step leaves exactly that state, and
     // the retry must get past it rather than refuse forever.
+    // Windows says "path" when only another account still has a task in the folder.
     if result.stderr.contains("cannot find the file specified")
+        || result.stderr.contains("cannot find the path specified")
         || result.stderr.contains("Could not find")
         || result.stderr.contains("No such file")
     {
@@ -1416,7 +1422,12 @@ fn is_access_denied(explanation: &str) -> bool {
         || explanation.contains("0x80070005")
 }
 
-fn export_windows_task<R: CommandRunner>(
+fn export_windows_task<R: CommandRunner>(runner: &mut R) -> Result<CommandResult, String> {
+    let (path, name) = windows_task::path_and_name();
+    export_windows_task_at(path, name, runner)
+}
+
+fn export_windows_task_at<R: CommandRunner>(
     task_path: &str,
     task_name: &str,
     runner: &mut R,
@@ -1441,7 +1452,8 @@ pub(super) fn update_windows_task<R: CommandRunner>(
     paths: &RuntimePaths,
     runner: &mut R,
 ) -> Result<(), String> {
-    update_windows_task_at(paths, "\\CortexKit\\", "subc-daemon", runner)
+    let (path, name) = windows_task::path_and_name();
+    update_windows_task_at(paths, path, name, runner)
 }
 
 fn update_windows_task_at<R: CommandRunner>(
@@ -3443,20 +3455,28 @@ mod tests {
     /// must carry the manager's words.
     #[test]
     fn deregistering_an_absent_registration_is_already_done() {
-        struct NotFound;
+        struct NotFound(&'static str);
         impl CommandRunner for NotFound {
             fn run(&mut self, _p: &str, _a: &[String]) -> Result<CommandResult, String> {
                 Ok(CommandResult {
                     success: false,
                     exit_code: Some(1),
                     stdout: String::new(),
-                    stderr: "ERROR: The system cannot find the file specified.".to_string(),
+                    stderr: format!("ERROR: The system cannot find the {} specified.", self.0),
                 })
             }
         }
         let root = fixture_dir("deregister-absent");
         let paths = runtime_paths(RuntimePlatform::Windows, &root.join("bin"), root.path());
-        deregister(RuntimePlatform::Windows, &paths, None, &mut NotFound).unwrap();
+        for missing in ["file", "path"] {
+            deregister(
+                RuntimePlatform::Windows,
+                &paths,
+                None,
+                &mut NotFound(missing),
+            )
+            .unwrap();
+        }
         let error =
             deregister(RuntimePlatform::Macos, &paths, None, &mut RefusingRunner).unwrap_err();
         assert!(error.contains("Bootstrap failed: 5"), "{error}");

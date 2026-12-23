@@ -2307,3 +2307,45 @@ fn replaced_executable_is_not_proof_that_a_live_process_is_gone() {
     assert!(child.wait().unwrap().success());
     assert_eq!(survivor_reason(&mut host, &record, false), None);
 }
+
+/// The only port that is still refused is one that the settings name. Starting the service
+/// again would fail in the same way, so all three commands give the reason and the way out.
+#[test]
+fn a_named_port_that_another_program_has_is_the_reason_the_service_is_stopped() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let fixture = Fixture::new(Linux);
+    let settings = &fixture.stack.config;
+    fs::write(settings, format!(r#"{{"version":1,"port":{port}}}"#)).unwrap();
+    let reason = format!(
+        "Another program uses port {port}, which your settings name for CortexKit: change or remove \"port\" in {}, then run ck stack start.",
+        settings.display()
+    );
+    let clock = FakeClock::default();
+    let mut host = FakeHost::default();
+    let mut runner = fixture.runner(&clock);
+    runner.default_job = Seen::Idle;
+
+    let status = |runner: &mut FakeRunner<'_>, host: &mut FakeHost| {
+        let status = fixture.stack.status_inner(&clock, SHORT, host, runner);
+        status.human().lines().last().unwrap().to_owned()
+    };
+    assert_eq!(status(&mut runner, &mut host), reason);
+
+    let started = fixture.lock("ck stack start").start_inner(
+        Budget::new(&clock, SHORT),
+        LoginStartPolicy::Update,
+        || WindowCheck::NoWindow,
+        &mut host,
+        &mut runner,
+    );
+    assert_eq!(started.exit, 2);
+    assert_eq!(started.message.as_deref(), Some(reason.as_str()));
+    assert!(runner.mutations().is_empty());
+
+    drop(taken);
+    assert_eq!(
+        status(&mut runner, &mut host),
+        "Stopped. It starts at the next sign-in."
+    );
+}

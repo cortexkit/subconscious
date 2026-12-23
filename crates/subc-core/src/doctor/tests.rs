@@ -52,6 +52,7 @@ struct Fixture {
     replacements: Mutex<std::collections::VecDeque<RpcResult<Arc<FakeDaemon>>>>,
     manager: (Result<Job, String>, MarkerState),
     manager_gate: Option<Arc<Gate>>,
+    port_in_use: Option<String>,
     process: Option<ProcessEntry>,
     start_reads: AtomicUsize,
     process_changed: bool,
@@ -100,6 +101,7 @@ impl Fixture {
                 MarkerState::Absent,
             ),
             manager_gate: None,
+            port_in_use: None,
             process: None,
             start_reads: AtomicUsize::new(0),
             process_changed: false,
@@ -239,6 +241,10 @@ impl DoctorHost for Fixture {
             gate.wait();
         }
         self.manager.clone()
+    }
+
+    fn port_in_use(&self) -> Option<String> {
+        self.port_in_use.clone()
     }
 
     fn process_entry(&self, _: u32) -> Option<ProcessEntry> {
@@ -1503,6 +1509,39 @@ fn legacy_finished_updates_have_no_keep_findings_or_offer() {
             .iter()
             .any(|f| f.layer == Layer::Window));
         assert!(result.document.offer.is_none());
+    }
+}
+
+#[test]
+fn a_named_port_in_use_explains_a_stopped_service_but_not_one_that_a_person_stopped() {
+    let reason = "Another program uses port 9000";
+    for (state, marker, id, explained) in [
+        (
+            ManagerState::Loaded,
+            MarkerState::Absent,
+            "service.not_running",
+            true,
+        ),
+        (
+            ManagerState::NotLoaded,
+            MarkerState::Absent,
+            "service.not_loaded",
+            true,
+        ),
+        (
+            ManagerState::Loaded,
+            MarkerState::Present,
+            "service.stopped",
+            false,
+        ),
+    ] {
+        let mut host = Fixture::new("doctor-port-in-use");
+        host.set_manager(state, marker, None);
+        host.port_in_use = Some(reason.into());
+        let result = execute(host);
+        let service = finding(&result, id);
+        assert_eq!(service.summary == reason, explained, "{service:?}");
+        assert_eq!(service.evidence["port_in_use"] == reason, explained);
     }
 }
 

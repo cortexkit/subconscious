@@ -591,6 +591,10 @@ schtasks /End /TN "\CortexKit\subc-daemon"
 schtasks /Run /TN "\CortexKit\subc-daemon"
 ```
 
+On a Windows computer where another account set CortexKit up first, that task is
+theirs. Yours is `\CortexKit\subc-daemon-<SID>`, with the SID that `whoami /user`
+prints. `ck stack restart` always uses the right one.
+
 A daemon restart closes every route, re-reads the configuration, writes a new
 connection key, and ends any module process the previous daemon left behind
 before it starts new ones. Clients reconnect by re-reading the connection file.

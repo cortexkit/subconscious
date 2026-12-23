@@ -17,7 +17,7 @@ ck upgrade --dry-run   # the full plan; changes nothing
 When you run `ck upgrade`, it first asks whether to take a backup:
 
 ```text
-Back up before upgrading? It takes about <size> bytes, and `ck upgrade --undo` works only with a backup. [Y/n]
+Back up before upgrading? It takes about <size>, and `ck upgrade --undo` works only with a backup. [Y/n]
 ```
 
 The answer is yes unless you type `n`. If there isn't enough free disk space for the backup (CortexKit keeps 1 GiB free), it asks instead whether to upgrade without a backup; the answer is no unless you type `y`. You can answer in advance with `--backup` or `--no-backup`. Without a terminal, `ck upgrade` takes a backup when it fits and otherwise stops and tells you to run `ck upgrade --no-backup`.

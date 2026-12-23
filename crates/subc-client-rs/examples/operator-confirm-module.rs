@@ -181,6 +181,7 @@ fn answer(result: Result<(), OperatorConfirmError>) -> HandlerOutcome {
         Err(OperatorConfirmError::PresenceTimedOut) => "timed_out",
         Err(OperatorConfirmError::PresenceUnsupportedPlatform) => "unsupported_platform",
         Err(OperatorConfirmError::PresenceSetupRequired) => "setup_required",
+        Err(OperatorConfirmError::PresenceAccountWithoutPassword) => "account_without_password",
         Err(OperatorConfirmError::PresenceBusy) => "busy",
         Err(OperatorConfirmError::PresenceAppOnly) => "app_only",
         Err(OperatorConfirmError::PresenceNoKey) => "no_key",

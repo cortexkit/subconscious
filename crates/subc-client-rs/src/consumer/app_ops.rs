@@ -1,8 +1,18 @@
 use super::*;
+use serde::Deserialize;
+use std::sync::Weak;
 use subc_control::{
     AppBuildEntry, AppConfirmAction, AppConfirmReply, AppConfirmReplyOutcome, AppConfirmRequest,
-    AppLaunchCheck, AppTrustedReply, AppTrustedRequest,
+    AppLaunchCheck, AppTrustReply, AppTrustRequest, AppTrustedReply, AppTrustedRequest,
+    ConnectionDescribeRequest, ConnectionDevBuild,
 };
+
+/// How long `app.trust` waits for its answer. The service itself waits up to
+/// `OPERATOR_RESPONSE_BUDGET` for the person. The 10 seconds on top let its own
+/// answer arrive first, so a question that times out there isn't reported as an
+/// unknown outcome here. `ck app trust` waits equally long.
+pub(super) const APP_TRUST_TIMEOUT: Duration =
+    OPERATOR_RESPONSE_BUDGET.saturating_add(Duration::from_secs(10));
 
 /// Failure to ask the daemon to open an installed operator app.
 #[non_exhaustive]
@@ -37,6 +47,83 @@ impl Error for AppOpenError {
 }
 
 impl From<CallError> for AppOpenError {
+    fn from(err: CallError) -> Self {
+        Self::Call(err)
+    }
+}
+
+/// One connection to the CortexKit service, with what the service said about it.
+///
+/// Get it from [`SubcConsumer::app_trust_connection`], show the person the build
+/// that it names, and give the same value to [`SubcConsumer::app_trust`]. It
+/// stays tied to that one connection. After a reconnect, get a new one.
+#[derive(Debug, Clone)]
+pub struct AppTrustConnection {
+    facts: ConnectionFacts,
+    offered: bool,
+    consumer: Weak<Shared>,
+    generation: u64,
+}
+
+impl AppTrustConnection {
+    /// What the service knows about this connection. If it runs from a
+    /// development build that nobody trusted yet, `dev_build()` is
+    /// `ConnectionDevBuild::Untrusted` with the code hash to show.
+    pub fn facts(&self) -> &ConnectionFacts {
+        &self.facts
+    }
+
+    /// Whether the service on this connection can trust exactly the build that
+    /// the person sees: it lists both the operation `app.trust` and the
+    /// capability `app-trust-expected-cdhash/v1`. Don't offer the choice if not.
+    pub fn offers_app_trust(&self) -> bool {
+        self.offered
+    }
+}
+
+/// Why [`SubcConsumer::app_trust`] returned no trusted build.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum AppTrustError {
+    /// The service or the person refused. Codes are open strings: show the
+    /// message for a code you don't know. `detail` depends on the code, for
+    /// example the hash that was found for `build_changed`.
+    Refused {
+        code: String,
+        message: String,
+        detail: Option<serde_json::Value>,
+    },
+    /// The service can't compare the code hash, so nothing was sent. An older
+    /// service ignores the hash and would trust whatever build is at the path.
+    Unsupported,
+    /// `CallError::NotSent` means that the request never left, for example
+    /// because its connection is gone. `CallError::OutcomeUnknown` means that it
+    /// was sent and no usable answer came, so the build may be trusted or not.
+    Call(CallError),
+}
+
+impl fmt::Display for AppTrustError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused { code, message, .. } => write!(f, "{code}: {message}"),
+            Self::Unsupported => {
+                f.write_str("this CortexKit service can't check a build's code hash")
+            }
+            Self::Call(err) => err.fmt(f),
+        }
+    }
+}
+
+impl Error for AppTrustError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Call(err) => Some(err),
+            Self::Refused { .. } | Self::Unsupported => None,
+        }
+    }
+}
+
+impl From<CallError> for AppTrustError {
     fn from(err: CallError) -> Self {
         Self::Call(err)
     }
@@ -78,6 +165,7 @@ pub(super) enum ControlRequestKind {
     ManagedRouteOpen(Arc<Mutex<Option<PendingKey>>>),
     ActivityRead,
     AppConfirm,
+    AppTrust(u64),
     ReviewAnswer(operator_review::ReviewAnswerFence),
     OnGeneration(u64),
 }
@@ -86,7 +174,7 @@ impl ControlRequestKind {
     pub(super) fn check_connection(&self, generation: u64) -> Result<(), CallError> {
         match self {
             Self::ReviewAnswer(fence) => fence.check(generation),
-            Self::OnGeneration(expected) => {
+            Self::OnGeneration(expected) | Self::AppTrust(expected) => {
                 super::permission_setup::check_generation(*expected, generation)
             }
             _ => Ok(()),
@@ -94,8 +182,11 @@ impl ControlRequestKind {
     }
 
     pub(super) fn withdraw_on_drop(&self) -> Option<tokio::runtime::Handle> {
-        matches!(self, Self::AppConfirm | Self::ReviewAnswer(_))
-            .then(tokio::runtime::Handle::current)
+        matches!(
+            self,
+            Self::AppConfirm | Self::AppTrust(_) | Self::ReviewAnswer(_)
+        )
+        .then(tokio::runtime::Handle::current)
     }
 }
 
@@ -143,6 +234,109 @@ impl SubcConsumer {
             TerminalFrame::StreamEnd => Err(CallError::invalid_response(
                 "app.trusted returned StreamEnd",
             )),
+        }
+    }
+
+    /// Describe this connection for [`Self::app_trust`]: which build it runs
+    /// from, and whether the service can trust exactly that build.
+    ///
+    /// It asks `connection.describe` and `server.describe` on one connection,
+    /// connecting first if there is none. It asks the person nothing and grants
+    /// nothing. `None` means that the service is too old for
+    /// `connection.describe`. If the connection ends between the two questions,
+    /// it fails, and you can call it again.
+    pub async fn app_trust_connection(&self) -> Result<Option<AppTrustConnection>, CallError> {
+        let body = serde_json::to_vec(&ConnectionDescribeRequest::new()).map_err(|err| {
+            CallError::not_sent(format!("failed to encode connection.describe: {err}"))
+        })?;
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        self.shared.ensure_connected_for_call(deadline).await?;
+        let generation = self.shared.lock_inner().generation;
+        let described = self
+            .shared
+            .exchange_on_generation(body, deadline, generation)
+            .await?;
+        let Some(facts) = ConnectionFacts::from_terminal(described)? else {
+            return Ok(None);
+        };
+        let offered = self.shared.offers_app_trust(deadline, generation).await?;
+        Ok(Some(AppTrustConnection {
+            facts,
+            offered,
+            consumer: Arc::downgrade(&self.shared),
+            generation,
+        }))
+    }
+
+    /// Trust the development build that `connection` runs from, after the person
+    /// verified it's them. `path` is the absolute path of its `.app`.
+    ///
+    /// The request names the code hash that the service reported on
+    /// `connection`, so a different build at `path` is refused with
+    /// `build_changed`. Call this only for a press of the person who saw that
+    /// build. The returned entry is the one that is trusted now. This connection
+    /// stays unrecognised: call [`Self::reconnect`] afterwards.
+    ///
+    /// The request goes over that one connection, at most once. If the
+    /// connection is gone, the call fails with `CallError::NotSent` and makes no
+    /// new one. It never sends again by itself, also not when the service
+    /// answers `module_reloading` ("busy, try again"), because each request can
+    /// ask the person anew. If the connection ends after the send, the call fails
+    /// with `CallError::OutcomeUnknown`: reconnect and describe the new
+    /// connection to see whether the build is trusted.
+    ///
+    /// It waits up to 300 seconds, independent of `call_timeout`. Dropping the
+    /// future withdraws the question.
+    pub async fn app_trust(
+        &self,
+        connection: &AppTrustConnection,
+        path: &str,
+    ) -> Result<AppBuildEntry, AppTrustError> {
+        if !connection.consumer.ptr_eq(&Arc::downgrade(&self.shared)) {
+            return Err(CallError::not_sent("the connection belongs to another consumer").into());
+        }
+        if !connection.offered {
+            return Err(AppTrustError::Unsupported);
+        }
+        let Some(ConnectionDevBuild::Untrusted { cdhash }) = connection.facts.dev_build() else {
+            return Err(
+                CallError::not_sent("the service named no untrusted build to trust").into(),
+            );
+        };
+        let request = AppTrustRequest::new(path.into()).with_expected_cdhash(cdhash.clone());
+        let body = serde_json::to_vec(&request)
+            .map_err(|err| CallError::not_sent(format!("failed to encode app.trust: {err}")))?;
+        // No `ensure_connected_for_call` here: it would connect anew, and the
+        // person saw the hash of the old connection.
+        let reply = self
+            .shared
+            .send_request_with_slot_and_identity(
+                RequestSend::control(body, Instant::now() + APP_TRUST_TIMEOUT),
+                None,
+                None,
+                ControlRequestKind::AppTrust(connection.generation),
+                None,
+            )
+            .await?;
+        // The service answered, but an unreadable answer doesn't say whether it
+        // stored the build. That is an unknown outcome, never "not sent".
+        let unreadable = |reason: String| {
+            CallError::outcome_unknown(reason, OutcomeUnknownCause::CompletionFailed)
+        };
+        match reply {
+            TerminalFrame::Response { body, .. } => {
+                let reply: AppTrustReply<AppBuildEntry> = serde_json::from_slice(&body)
+                    .map_err(|err| unreadable(format!("failed to decode app.trust: {err}")))?;
+                Ok(reply.entry)
+            }
+            TerminalFrame::Error { body, .. } => Err(AppTrustError::Refused {
+                code: body.code,
+                message: body.message,
+                detail: body.detail,
+            }),
+            TerminalFrame::StreamEnd => {
+                Err(unreadable("app.trust returned StreamEnd".into()).into())
+            }
         }
     }
 
@@ -282,6 +476,52 @@ impl SubcConsumer {
 }
 
 impl Shared {
+    /// Ask the service on this one connection whether it can trust an app build
+    /// by its code hash.
+    async fn offers_app_trust(
+        self: &Arc<Self>,
+        deadline: Instant,
+        generation: u64,
+    ) -> Result<bool, CallError> {
+        // Only the two lists are read, so a newer service can change the rest.
+        #[derive(Deserialize)]
+        struct Description {
+            op: String,
+            #[serde(default)]
+            subc_ops: Vec<String>,
+            #[serde(default)]
+            capabilities: Vec<String>,
+        }
+        let body = br#"{"op":"server.describe"}"#.to_vec();
+        match self
+            .exchange_on_generation(body, deadline, generation)
+            .await?
+        {
+            TerminalFrame::Response { body, .. } => {
+                let described: Description = serde_json::from_slice(&body).map_err(|err| {
+                    CallError::invalid_response(format!("failed to decode server.describe: {err}"))
+                })?;
+                if described.op != "server.describe" {
+                    return Err(CallError::invalid_response(
+                        "server.describe got the answer to another request",
+                    ));
+                }
+                let lists =
+                    |names: &[String], name: &str| names.iter().any(|listed| listed == name);
+                Ok(lists(&described.subc_ops, subc_control::ops::APP_TRUST)
+                    && lists(
+                        &described.capabilities,
+                        subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY,
+                    ))
+            }
+            TerminalFrame::Error { body, .. } if body.code == "unknown_control_op" => Ok(false),
+            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
+                "server.describe returned StreamEnd",
+            )),
+        }
+    }
+
     pub(super) fn withdraw_app_confirm(&self, key: PendingKey, runtime: &tokio::runtime::Handle) {
         let writer = {
             let inner = self.lock_inner();

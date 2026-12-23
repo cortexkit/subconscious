@@ -16,6 +16,7 @@ the daemon.
 | `connection-describe-unavailable.json` | A development build whose trust status could not be checked, with a reason. |
 | `connection-describe-unknown-status.json` | A future `dev_build.status` that decodes as `Unknown`. |
 | `connection-describe-neither.json` | Neither member is present, as for another app or on Windows and Linux. |
+| `connection-describe-check-incomplete.json` | The CortexKit service answered before it finished checking the connection. Ask again after a short pause. |
 | `route-open-operator-carrier-required.json` | An untrusted desktop build cannot open a module route. Channel-0 `connection.describe` remains available. |
 | `app-trust-request.json` | The request to trust the build at an absolute app bundle path. |
 | `app-trust-request-expected-cdhash.json` | A macOS request that approves only the build with the given code hash. |
@@ -58,7 +59,7 @@ Regenerate from the repository root (then inspect the diff):
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::app_trust_vectors::app_trust_vectors_match_wire_bytes
 ```
 
-Without `UPDATE_GOLDEN`, the same test byte-compares all 29 JSON samples and
+Without `UPDATE_GOLDEN`, the same test byte-compares all 30 JSON samples and
 `SHA256SUMS`. On macOS, `app_trust_vectors_match_macos_daemon` also checks the
 refusals and the macOS operation list against the daemon's replies. The
 checksum file covers the samples in filename order. To check it independently,

@@ -228,6 +228,22 @@ fn layout_removes_padding_in_order_and_reserves_all_four_chrome_rows() {
 }
 
 #[test]
+fn a_phone_through_the_account_is_shown_without_an_address() {
+    let mut app = app();
+    claim(&mut app);
+    let s = app.pairing.window.as_mut().unwrap();
+    s.claim.as_mut().unwrap().source_addr = "relay".into();
+    s.foreign_attempt = Some("relay".into());
+    let body = text(&render(&app, 140, 40));
+    assert!(body.contains("Through your account ·"), "{body}");
+    assert!(
+        body.contains("Someone tried this code through your account"),
+        "{body}"
+    );
+    assert!(!body.contains("relay"), "{body}");
+}
+
+#[test]
 fn long_claim_metadata_wraps_in_the_right_column_at_every_size() {
     let mut app = app();
     claim(&mut app);

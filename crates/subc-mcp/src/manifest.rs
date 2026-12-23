@@ -30,6 +30,7 @@ pub(crate) fn supervision_manifest(module_id: String) -> ModuleManifest {
         .expect("MCP gateway module name is valid")
         .icon("plug")
         .expect("MCP gateway icon name is valid")
+        .hosts_third_party_code(false)
         .provenance(Some(
             subc_protocol::manifest::build_provenance(
                 option_env!("CK_BUILD_REV"),
@@ -78,6 +79,7 @@ mod tests {
         let manifest = supervision_manifest("subc-mcp".to_string());
         assert_eq!(manifest.display_name.as_deref(), Some("MCP Gateway"));
         assert_eq!(manifest.icon.as_deref(), Some("plug"));
+        assert_eq!(manifest.hosts_third_party_code, Some(false));
     }
 
     #[test]

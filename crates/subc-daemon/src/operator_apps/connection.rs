@@ -1302,6 +1302,7 @@ impl ControlHandler {
         use crate::operator_confirm::{
             audit, AnyDeviceContext, Outcome, PhoneContext, PromptNames, ShortcutContext,
         };
+        use subc_protocol::session::OperatorConfirmAnswerAt;
         let review = crate::operator_confirm::review::SensitiveReview::classify(&frame.body);
         let registration = self
             .registry
@@ -1327,7 +1328,26 @@ impl ControlHandler {
             );
             return Ok(vec![outcome.frame(&frame)]);
         };
+        // Malformed members are refused before anybody is asked. The audit line
+        // names nothing from the request, because none of it was understood.
+        let malformed = |frame: &Frame| {
+            let outcome = Outcome::refusal("invalid_control_body");
+            audit(
+                "",
+                "",
+                "",
+                &outcome,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                None,
+            );
+            Ok(vec![outcome.frame(frame)])
+        };
         if let Some(review) = review {
+            if review.names_answer_at() {
+                return malformed(&frame);
+            }
             let not_permitted = || {
                 vec![
                     Outcome::refusal(subc_protocol::error_codes::OPERATOR_REQUEST_NOT_PERMITTED)
@@ -1440,21 +1460,16 @@ impl ControlHandler {
         }
         let request = match serde_json::from_slice::<OperatorConfirmRequest>(&frame.body) {
             Ok(request) => request,
-            Err(_) => {
-                let outcome = Outcome::refusal("invalid_control_body");
-                audit(
-                    "",
-                    "",
-                    "",
-                    &outcome,
-                    Duration::ZERO,
-                    Duration::ZERO,
-                    false,
-                    None,
-                );
-                return Ok(vec![outcome.frame(&frame)]);
-            }
+            Err(_) => return malformed(&frame),
         };
+        // To ask everywhere instead would let a yes come from a place that the
+        // module ruled out.
+        if !matches!(
+            request.answer_at,
+            None | Some(OperatorConfirmAnswerAt::ThisComputer)
+        ) {
+            return malformed(&frame);
+        }
         let declared = matches!(
             request.kind,
             Some(subc_protocol::session::OperatorConfirmKind::Operation)

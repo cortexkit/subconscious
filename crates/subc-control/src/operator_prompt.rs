@@ -54,6 +54,7 @@ pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
     match reason {
         "operator_prompt_setup_required" => Some(SETUP_REQUIRED_REFUSAL),
         ROOT_USER => Some(ROOT_USER_REFUSAL),
+        ACCOUNT_WITHOUT_PASSWORD => Some(ACCOUNT_WITHOUT_PASSWORD_REFUSAL),
         "no_presence" if cfg!(target_os = "linux") => Some(NOWHERE_TO_ASK_REFUSAL),
         "no_presence" => Some(NO_PRESENCE_REFUSAL),
         _ => None,
@@ -66,6 +67,18 @@ pub const NO_PRESENCE_REFUSAL: &str = "this computer can't show the Verify it's 
 /// The same for a service that runs as root.
 pub const ROOT_USER_REFUSAL: &str =
     "Verify it's you can't work while the CortexKit service runs as root; run the service as your own user";
+/// The same for an account that has no password. macOS never refuses for it.
+pub const ACCOUNT_WITHOUT_PASSWORD_REFUSAL: &str = if cfg!(target_os = "linux") {
+    NO_PASSWORD_LINUX
+} else {
+    NO_PASSWORD_WINDOWS
+};
+/// `passwd` alone asks for the old password first, which such an account can't
+/// answer. The shell writes the account's name.
+const NO_PASSWORD_LINUX: &str =
+    "this account has no password, and Verify it's you needs one; set one with `sudo passwd $USER`, and choose a long one: if this server allows logins with a password, it works there, too";
+const NO_PASSWORD_WINDOWS: &str =
+    "this account has no password, and Verify it's you needs one; set one in the system's settings, under Accounts > Sign-in options";
 /// The same when Linux had neither a desktop window nor a terminal to ask in.
 pub const NOWHERE_TO_ASK_REFUSAL: &str =
     "nothing here could ask whether it's you; type the command yourself in a terminal, or at this computer's desktop";
@@ -94,6 +107,10 @@ pub const RULE_OUTDATED: &str = "rule_outdated";
 pub const NO_POLKIT: &str = "no_polkit";
 /// `reason` of [`OperatorPromptState::NotPossible`]: the service runs as root.
 pub const ROOT_USER: &str = "root_user";
+/// `detail.reason` of a refusal: this account has no password, so nobody could
+/// answer the question. On Linux it goes with [`OperatorPromptState::PasswordMissing`],
+/// and nobody was asked. Windows says it only after the person tried.
+pub const ACCOUNT_WITHOUT_PASSWORD: &str = "account_without_password";
 
 /// Reading it asks nobody.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -202,6 +219,24 @@ mod tests {
             .unwrap()
             .contains(SETUP_COMMAND));
         assert!(refusal_sentence("root_user").is_some());
+        assert_eq!(
+            refusal_sentence("account_without_password"),
+            Some(ACCOUNT_WITHOUT_PASSWORD_REFUSAL)
+        );
+        assert_eq!(
+            ACCOUNT_WITHOUT_PASSWORD_REFUSAL.contains("sudo passwd"),
+            cfg!(target_os = "linux")
+        );
+        for (sentence, remedy) in [
+            (NO_PASSWORD_LINUX, "`sudo passwd $USER`"),
+            (NO_PASSWORD_WINDOWS, "the system's settings"),
+        ] {
+            assert!(sentence.starts_with("this account has no password"));
+            assert!(sentence.contains("Verify it's you needs one"));
+            assert!(sentence.contains(remedy), "{sentence}");
+            // Every caller goes on after it, and most print it on one line.
+            assert!(!sentence.ends_with('.') && !sentence.contains('\n'));
+        }
         assert_eq!(
             refusal_sentence("no_presence")
                 .unwrap()

@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 mod app_confirm_tests;
 #[path = "module_control_tests.rs"]
 mod module_control_tests;
+#[path = "no_password_tests.rs"]
+mod no_password_tests;
 #[path = "phone_tests.rs"]
 mod phone_tests;
 #[cfg(target_os = "linux")]

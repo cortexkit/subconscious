@@ -79,3 +79,9 @@ schtasks /Run /TN "\CortexKit\subc-daemon"
 If another account on this computer set CortexKit up before you, that task is theirs. Yours is named `\CortexKit\subc-daemon-` followed by your account's SID, which `whoami /user` prints. `ck stack restart` always restarts your own.
 
 If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, which puts it back. To see why the service stopped, read its log; see [Where logs are](./logs.md).
+
+## Ask a person
+
+If nothing here helps, write to [help@cortexkit.io](mailto:help@cortexkit.io). Say which system your computer runs, what you did, and what you saw, word for word if you can. You don't need an account for it.
+
+If you're fine with a public answer, you can also [open an issue on GitHub](./send-a-report.md).

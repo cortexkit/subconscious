@@ -74,7 +74,7 @@ impl SubcConsumer {
         let generation = self.shared.setup_generation(op, deadline).await?;
         let reply = self
             .shared
-            .setup_exchange(encode(&request)?, deadline, generation)
+            .exchange_on_generation(encode(&request)?, deadline, generation)
             .await
             .map_err(setup_call_error)?;
         match reply {
@@ -173,7 +173,7 @@ impl Shared {
                     subc_ops: Vec<String>,
                 }
                 let terminal = self
-                    .setup_exchange(
+                    .exchange_on_generation(
                         br#"{"op":"server.describe"}"#.to_vec(),
                         deadline.min(Instant::now() + CAPABILITY_PROBE_TIMEOUT),
                         generation,
@@ -207,7 +207,9 @@ impl Shared {
         Ok(generation)
     }
 
-    async fn setup_exchange(
+    /// Send one control request on the connection that `generation` names. If
+    /// that connection is gone, nothing is sent and no new one is made.
+    pub(super) async fn exchange_on_generation(
         self: &Arc<Self>,
         body: Vec<u8>,
         deadline: Instant,
@@ -227,7 +229,7 @@ impl Shared {
 pub(super) fn check_generation(expected: u64, actual: u64) -> Result<(), CallError> {
     if expected != actual {
         return Err(CallError::not_sent(
-            "connection changed after permission setup discovery",
+            "the connection this request belongs to is gone",
         ));
     }
     Ok(())

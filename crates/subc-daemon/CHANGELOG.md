@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.69.4
+
+- A module can ask for a "Verify it's you" that only a person at this computer may answer. It adds `answer_at: "this_computer"` to `operator.confirm`. Then no paired phone or desktop is asked, and no shortcut approves the request. The reply says in `interactive` whether a person really confirmed in a prompt on this computer, and the audit line says so too. The service advertises `operator-confirm-answer-at/v1` to modules. It refuses an unknown value, and the member together with `review`, before it asks anybody. Requests without the member work as before.
+- "Verify it's you" on an account without a password is refused with the new reason `account_without_password`, so an app can say "set a password first". On Linux nobody is asked first; as soon as a password is set, the next question works without a restart. On Windows without Windows Hello it is the answer when the person typed nothing. A paired phone can still answer, and everything that isn't certainly a missing password is asked as before.
+
 ## 0.69.3
 
 - A setting for all computers can be saved again, for example a spending limit. The service refused it for every module whose name is reserved, and since `ck setup` reserves all names, that was every module. Now each module's own `x-ck-fleet` mark decides; only Connected Devices and the service itself take no such setting.

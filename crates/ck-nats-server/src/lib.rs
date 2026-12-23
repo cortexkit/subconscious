@@ -206,6 +206,8 @@ fn manifest(module_id: &str) -> ModuleManifest {
             "server"
         })
         .expect("message bus icon names are valid")
+        // The only program it starts is the engine of the same CortexKit release.
+        .hosts_third_party_code(false)
         .build()
 }
 
@@ -276,6 +278,8 @@ mod tests {
         assert_eq!(server.display_name.as_deref(), Some("Message Bus Server"));
         assert_eq!(server.module_name.as_deref(), Some("ck-nats-server"));
         assert_eq!(server.icon.as_deref(), Some("server"));
+        assert_eq!(hub.hosts_third_party_code, Some(false));
+        assert_eq!(server.hosts_third_party_code, Some(false));
     }
 
     fn status() -> Snapshot {

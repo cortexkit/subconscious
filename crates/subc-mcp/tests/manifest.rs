@@ -62,7 +62,7 @@ fn manifest_is_emitted_offline_without_module_setup() {
     let mut rest = manifest.clone();
     rest.as_object_mut().unwrap().remove("module_version");
     rest.as_object_mut().unwrap().remove("provenance");
-    let baseline = "{\"capabilities\":{\"provides\":[\"doctor/v1\"],\"requires\":[],\"must_never_reach\":[]},\"consumes\":[{\"of\":[],\"role\":\"tool_client\"}],\"display_name\":\"MCP Gateway\",\"icon\":\"plug\",\"module_id\":\"ck-subc-mcp\",\"module_name\":\"ck-subc-mcp\",\"protocol_ver\":2,\"provides\":[],\"runtime_computed\":[]}";
+    let baseline = "{\"capabilities\":{\"provides\":[\"doctor/v1\"],\"requires\":[],\"must_never_reach\":[]},\"consumes\":[{\"of\":[],\"role\":\"tool_client\"}],\"display_name\":\"MCP Gateway\",\"hosts_third_party_code\":false,\"icon\":\"plug\",\"module_id\":\"ck-subc-mcp\",\"module_name\":\"ck-subc-mcp\",\"protocol_ver\":2,\"provides\":[],\"runtime_computed\":[]}";
     assert_eq!(
         rest,
         serde_json::from_str::<serde_json::Value>(baseline).unwrap()

@@ -746,6 +746,9 @@ async fn apply_command(
             return Err(*stopped.error);
         }
     };
+    let has_devices = discovered
+        .iter()
+        .any(|found| found.target.component == setup::Component::Callosum);
     let person_stopped = authorization
         .as_ref()
         .is_some_and(|(decision, _)| decision.person_stopped());
@@ -768,7 +771,7 @@ async fn apply_command(
         out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
         drop(install_hold);
-        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
+        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
         if let Some(run) = run {
             run.up_to_date(observed.app_needs_newer_system.as_deref());
         }
@@ -800,7 +803,7 @@ async fn apply_command(
         }
         out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         drop(install_hold);
-        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
+        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
         return Ok(());
     }
 
@@ -979,12 +982,13 @@ async fn apply_command(
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);
             }
-            summary.hub_step = ck_hub_setup::run_automatic_with(subc, has_vault, json, || {
-                if let Some(run) = run {
-                    run.phase(Phase::Sharing);
-                }
-            })
-            .await;
+            summary.hub_step =
+                ck_hub_setup::run_automatic_with(subc, has_vault, has_devices, json, || {
+                    if let Some(run) = run {
+                        run.phase(Phase::Sharing);
+                    }
+                })
+                .await;
             if let Some(finished) = finished {
                 out.line(backup::undo_line(finished));
             } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {

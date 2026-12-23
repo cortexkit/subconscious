@@ -6,9 +6,11 @@ mod agent_commands;
 #[cfg(windows)]
 pub mod app_launch;
 pub mod config;
+mod confirm_at_this_computer;
 mod control_ops;
 mod live_upgrade;
 pub use agent_commands::AgentCommandsError;
+pub use confirm_at_this_computer::{OperatorConfirmAnswerAt, OperatorConfirmation};
 #[cfg(any(test, feature = "test-support"))]
 use live_upgrade::connection_serve_future_with_options;
 use live_upgrade::register_connection;
@@ -49,27 +51,27 @@ pub use activity::*;
 pub use config::ConfigFleetDeliverError;
 pub use consumer::{
     is_retryable_route_open_code, AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError,
-    CallError, CallOptions, CallReply, CancelHandle, CancelOutcome, CatalogList,
-    CatalogSubscription, CloseRouteOptions, ConfigApplyResponse, ConfigEdit, ConfigEditAction,
-    ConfigFileError, ConfigFileErrorLayer, ConfigModule, ConfigModulesResponse, ConfigPlanRefusal,
-    ConfigPlanView, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSafetyLevelsResponse,
-    ConfigSafetyQuestionResponse, ConfigSchemaResponse, ConfigSettingsLayer, ConfigShowResponse,
-    ConfigStatus, ConfigSubscription, ConfigThrough, ConfigWatchEvent, ConnectionFacts,
-    ConnectionState, ConsumerCapabilityError, ConsumerError, ConsumerOptions, ControlPush,
-    CorrelationId, Digest, HealthProbeResponse, NotSentCause, OutcomeUnknownCause,
-    PendingCallReply, PendingReply, PushEvent, ReconnectError, RequestBody, RequestReservation,
-    RetryBackoff, ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
-    ReverseRequestRegistry, RouteCloseDisposition, RouteCloseReason, RouteEndReason,
-    RouteOpenTarget, RouteOpenTargetKind, RoutePollResult, RouteTargetPin, SafetyLevel,
-    ScopeBindProofRefusal, ScopeSelector, ServerDescription, SpawnStreamError, SpawnSubscription,
-    StderrTailResponse, SubcConsumer, SubscribeOptions, Subscription, SubscriptionClosed,
-    SubscriptionEnd, SupervisorAck, SupervisorEntry, SupervisorHealthResponse,
-    SupervisorListResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
-    SupervisorProcessesResponse, SupervisorProvenanceResponse, UpdatesSubscription,
-    ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW,
-    DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD,
-    SPAWN_SUBSCRIBER_LAGGED,
+    AppTrustConnection, AppTrustError, CallError, CallOptions, CallReply, CancelHandle,
+    CancelOutcome, CatalogList, CatalogSubscription, CloseRouteOptions, ConfigApplyResponse,
+    ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigModule,
+    ConfigModulesResponse, ConfigPlanRefusal, ConfigPlanView, ConfigSafetyLevelDifference,
+    ConfigSafetyLevelEntry, ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues,
+    ConfigSafetyLevelsResponse, ConfigSafetyQuestionResponse, ConfigSchemaResponse,
+    ConfigSettingsLayer, ConfigShowResponse, ConfigStatus, ConfigSubscription, ConfigThrough,
+    ConfigWatchEvent, ConnectionFacts, ConnectionState, ConsumerCapabilityError, ConsumerError,
+    ConsumerOptions, ControlPush, CorrelationId, Digest, HealthProbeResponse, NotSentCause,
+    OutcomeUnknownCause, PendingCallReply, PendingReply, PushEvent, ReconnectError, RequestBody,
+    RequestReservation, RetryBackoff, ReverseRequestContext, ReverseRequestError,
+    ReverseRequestRegistrationError, ReverseRequestRegistry, RouteCloseDisposition,
+    RouteCloseReason, RouteEndReason, RouteOpenTarget, RouteOpenTargetKind, RoutePollResult,
+    RouteTargetPin, SafetyLevel, ScopeBindProofRefusal, ScopeSelector, ServerDescription,
+    SpawnStreamError, SpawnSubscription, StderrTailResponse, SubcConsumer, SubscribeOptions,
+    Subscription, SubscriptionClosed, SubscriptionEnd, SupervisorAck, SupervisorEntry,
+    SupervisorHealthResponse, SupervisorListResponse, SupervisorLogsResponse,
+    SupervisorLogsSubscription, SupervisorProcessesResponse, SupervisorProvenanceResponse,
+    UpdatesSubscription, ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT,
+    DEFAULT_LIVENESS_PROBE_WINDOW, DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH,
+    SPAWN_CURSOR_TOO_OLD, SPAWN_SUBSCRIBER_LAGGED,
 };
 pub use operator_app::{operator_app_candidates, operator_app_path, OperatorAppPathError};
 pub use policy_cache::{
@@ -77,9 +79,9 @@ pub use policy_cache::{
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
 pub use subc_control::{
-    AppConfirmAction, AppConfirmTargets, AppLaunchCheck, AppOpenReply, AppOpenStatus,
-    CatalogOrigin, CatalogWatchResponse, ConnectionDevBuild, SupervisorHealthReport,
-    SupervisorHealthReports,
+    AppBuildEntry, AppConfirmAction, AppConfirmTargets, AppLaunchCheck, AppOpenReply,
+    AppOpenStatus, CatalogOrigin, CatalogWatchResponse, ChecksumAppBuild, ConnectionDevBuild,
+    SupervisorHealthReport, SupervisorHealthReports, TrustedAppBuild,
 };
 pub use subc_control::{
     ChildMemoryKind, SupervisorAuthorizeModuleControlReply, SupervisorLogEvent, SupervisorLogLevel,
@@ -1474,22 +1476,35 @@ impl ModuleHandle {
         operation: Option<String>,
         duration: Duration,
     ) -> Result<(), OperatorConfirmError> {
-        let shared = self.shared();
+        let request =
+            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
+                .with_kind(kind)
+                .with_operation(operation);
+        self.send_confirm(&self.shared(), request, caller_route, duration)
+            .await
+            .map(|_| ())
+    }
+
+    /// Send one confirmation on the connection `shared` stands for, so that a
+    /// capability checked on it still holds for the request.
+    async fn send_confirm(
+        &self,
+        shared: &Arc<ModuleHandleShared>,
+        request: OperatorConfirmRequest,
+        caller_route: &RouteHandle,
+        duration: Duration,
+    ) -> Result<OperatorConfirmReply, OperatorConfirmError> {
         if caller_route.connection_token() != shared.connection_token {
             return Err(OperatorConfirmError::NotPermitted);
         }
         if !shared.supports_operator_confirm {
             return Err(OperatorConfirmError::Unsupported);
         }
-        let request =
-            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
-                .with_kind(kind)
-                .with_operation(operation);
         let reply = shared.send_operator_confirm(request, duration).await?;
         match reply.header.ty {
             FrameType::Response => {
                 match serde_json::from_slice::<OperatorConfirmReply>(&reply.body) {
-                    Ok(body) if body.outcome == "confirmed" => Ok(()),
+                    Ok(body) if body.outcome == "confirmed" => Ok(body),
                     _ => Err(OperatorConfirmError::ConnectionLost),
                 }
             }
@@ -1931,6 +1946,9 @@ fn classify_operator_confirm_error(body: &ErrorBody) -> Option<OperatorConfirmEr
             Some("unsupported_platform") => OperatorConfirmError::PresenceUnsupportedPlatform,
             Some("timeout") => OperatorConfirmError::PresenceTimedOut,
             Some("operator_prompt_setup_required") => OperatorConfirmError::PresenceSetupRequired,
+            Some(subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD) => {
+                OperatorConfirmError::PresenceAccountWithoutPassword
+            }
             Some("module_limit" | "queue_full" | "provider_stuck") => {
                 OperatorConfirmError::PresenceBusy
             }
@@ -2078,6 +2096,11 @@ pub enum OperatorConfirmError {
     /// `operator_presence_unavailable` with `detail.reason` `withdrawn`. A
     /// person's refusal arrives as [`OperatorConfirmError::Declined`] instead.
     PresenceWithdrawn,
+    /// The account of this computer has no password, and Verify it's you needs one:
+    /// `operator_presence_unavailable` with `detail.reason`
+    /// `account_without_password`. Tell the person to set a password first;
+    /// asking again before that can't succeed.
+    PresenceAccountWithoutPassword,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -2096,6 +2119,9 @@ impl fmt::Display for OperatorConfirmError {
             }
             Self::PresenceSetupRequired => {
                 subc_control::operator_prompt::SETUP_REQUIRED_REFUSAL
+            }
+            Self::PresenceAccountWithoutPassword => {
+                subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD_REFUSAL
             }
             Self::PresenceBusy => {
                 "another Verify it's you request is waiting; try again after it is answered"

@@ -204,13 +204,20 @@ fn vault_intro() -> Question {
     )
 }
 
-fn recovery_question() -> Question {
+/// `passkeys` is true on macOS, where the app can keep the key as a passkey file.
+fn recovery_question(passkeys: bool) -> Question {
+    let later = "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create.";
+    let later = if passkeys {
+        format!("{later} The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.")
+    } else {
+        later.to_owned()
+    };
     Question::paragraphs(
         "Your recovery key",
         &[
             "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
             "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
-            "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create. The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.",
+            &later,
         ],
         &["Show my recovery key", "Skip for now"],
     )
@@ -232,7 +239,9 @@ fn offer_create<T, E>(
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
     create: impl FnOnce() -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if ask(vault_intro())? == Some(0) && ask(recovery_question())? == Some(0) {
+    if ask(vault_intro())? == Some(0)
+        && ask(recovery_question(cfg!(target_os = "macos")))? == Some(0)
+    {
         create().map(Some)
     } else {
         Ok(None)

@@ -587,6 +587,7 @@ fn manifest_declares_process_inspector_names_and_icon() {
     assert_eq!(manifest.display_name.as_deref(), Some("Process Inspector"));
     assert_eq!(manifest.module_name.as_deref(), Some("ck-inspect"));
     assert_eq!(manifest.icon.as_deref(), Some("activity"));
+    assert_eq!(manifest.hosts_third_party_code, Some(false));
 }
 #[test]
 fn every_refusal_is_terminal_with_detail() {

@@ -1,0 +1,18 @@
+{
+  "reply": {
+    "body": {
+      "answered_at": "this_computer",
+      "interactive": false,
+      "op": "operator.confirm",
+      "outcome": "confirmed"
+    },
+    "type": "RESPONSE"
+  },
+  "request": {
+    "answer_at": "this_computer",
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Apply the workspace changes"
+  }
+}

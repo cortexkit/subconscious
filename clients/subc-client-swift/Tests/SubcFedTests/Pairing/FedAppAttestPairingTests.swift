@@ -111,6 +111,25 @@ final class FedAppAttestPairingTests: XCTestCase {
         XCTAssertEqual(writes.count, 1, "a failed attestation sends nothing")
     }
 
+    func testAProviderWithoutAProofCanEndThePairingBeforeItsWords() async throws {
+        let stream = try AttestingPairingStream(resultBytes: Self.rawFrame("{\"type\":\"pairing_result\",\"outcome\":\"granted\"}"))
+        let recorder = AttestingConnectRecorder(stream: stream)
+        let provider = FakeAppAttestProvider(pairingResult: .failure(FedPairingProofUnavailable()))
+        let client = try pairingClient(stream: stream, recorder: recorder, provider: provider)
+        do {
+            _ = try await client.pair(qr: pairingQR())
+            XCTFail("the provider ended the pairing")
+        } catch {
+            XCTAssertTrue(error is FedPairingProofUnavailable, "\(error)")
+        }
+        XCTAssertEqual(provider.recordedPairingCalls().count, 1, "one address answered, so no other one is tried")
+        XCTAssertTrue(provider.recordedSettlements().isEmpty)
+        let writes = await stream.writes
+        XCTAssertEqual(writes.count, 1, "nothing follows the handshake")
+        let closed = await stream.closed
+        XCTAssertTrue(closed, "an open connection would keep the computer's pairing window")
+    }
+
     func testMissingPairingProviderSendsNothing() async throws {
         let stream = try AttestingPairingStream(resultBytes: Self.rawFrame("{\"type\":\"pairing_result\",\"outcome\":\"granted\"}"))
         let recorder = AttestingConnectRecorder(stream: stream)

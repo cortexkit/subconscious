@@ -141,6 +141,9 @@ fn status(col: &mut Column, y: i32, flow: &Flow, text: &str) -> i32 {
 
 fn foreign(col: &mut Column, y: i32, s: &PairingState) -> i32 {
     match &s.foreign_attempt {
+        Some(addr) if addr == THROUGH_ACCOUNT => {
+            col.wrap(0, y, "Someone tried this code through your account", St::W)
+        }
         Some(addr) => col.wrap(0, y, &format!("Someone at {addr} tried this code"), St::W),
         None => y,
     }
@@ -176,25 +179,36 @@ fn waiting(flow: &Flow, s: &PairingState, now: Timestamp) -> Column {
         y = col.wrap(
             0,
             y + 3,
-            &format!("The code works once, for {} minutes, and only", s.minutes()),
+            &format!(
+                "The code works once, for {} minutes. Anyone who",
+                s.minutes()
+            ),
             St::D,
         );
-        y = col.wrap(0, y, "on your own network. Anyone who sees it still", St::D);
-        y = col.wrap(0, y, "needs your phone.", St::D);
+        y = col.wrap(0, y, "sees it still needs your phone.", St::D);
     }
     foreign(&mut col, y + 1, s);
     col
 }
 
+/// What callosum sends instead of an address when the phone came through the
+/// relay of the person's account.
+const THROUGH_ACCOUNT: &str = "relay";
+
 /// "From <address> · key <fingerprint>", broken only after the "·" and,
 /// within the fingerprint, at the spaces callosum sends, or every 16
-/// characters when it sends none. No character is dropped.
+/// characters when it sends none. No character is dropped. Without an address
+/// it starts with "Through your account".
 pub fn from_lines(source_addr: &str, fingerprint: &str) -> Vec<String> {
+    let from = if source_addr == THROUGH_ACCOUNT {
+        "Through your account".to_string()
+    } else {
+        format!("From {source_addr}")
+    };
     // Each piece with the text that joins it to the piece before when both
     // share a line; a line may break only before a breakable piece.
     let mut pieces: Vec<(&str, String, bool)> = vec![
-        ("", "From".to_string(), false),
-        (" ", source_addr.to_string(), false),
+        ("", from, false),
         (" ", "·".to_string(), false),
         (" ", "key".to_string(), true),
     ];

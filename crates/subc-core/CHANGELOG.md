@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.22
+
+- `ck setup share-keys` also lets Model Runner read a deployment key that this computer already has, for example because the vaults exchanged it by themselves. Before, a Fonso from the other computer couldn't be read here until you gave the permission by hand.
+- While your CortexKit account is scheduled for deletion, `ck doctor` says so first and names `ck account delete --cancel` to keep it.
+- `ck upgrade` and its undo name what they changed by the names people know ("Updated CortexKit and Credential Vault at 20:16"), give the size of a backup in MB or GB, and no longer mention the message hub on a computer without Connected Devices.
+- When an update can't be undone because a part has saved data that its previous version can't read, `ck upgrade --undo` says so in one sentence, with the technical detail below it.
+- `ck setup` starts its last page with "Not finished:" when a part failed, no longer with "Done."
+- On Linux and Windows, Setup's recovery key page no longer talks about Face ID and iCloud Drive.
+- Linux: `ck harness` can ask for your password in the terminal, too, when it installs a chat program on a computer without a screen.
+- When something can't be confirmed because this account has no password, `ck`, Setup and `ck doctor` say so and how to set one. Before, it looked as if somebody had said no.
+
 ## 0.25.21
 
 - Linux: `ck setup operator-prompt` without a terminal ends with an error after it has printed the commands for the administrator, because nothing is set up until somebody runs them. When it's set up already, it says so.

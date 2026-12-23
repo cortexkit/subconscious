@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.86"
+version = "0.13.87"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.29"
+version = "0.5.30"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.46"
+version = "0.9.47"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -4226,7 +4226,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.20"
+version = "0.52.21"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4263,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.13"
+version = "0.52.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -4273,7 +4273,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.21"
+version = "0.25.22"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4315,7 +4315,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.7",
+ "subc-presence 0.2.8",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4332,7 +4332,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.69.3"
+version = "0.69.4"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4363,7 +4363,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.7",
+ "subc-presence 0.2.8",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.49"
+version = "0.2.50"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4466,7 +4466,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "block2",
  "objc2",
@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.9"
+version = "0.40.10"
 dependencies = [
  "base64 0.22.1",
  "serde",

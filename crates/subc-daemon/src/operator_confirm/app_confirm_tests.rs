@@ -289,6 +289,9 @@ async fn app_confirm_presence_replies_match_vectors() {
         ProviderResult::Approved,
         ProviderResult::Declined,
         ProviderResult::NoPresence,
+        ProviderResult::ProviderError {
+            reason: ACCOUNT_WITHOUT_PASSWORD,
+        },
     ] {
         for (request, prompt) in [
             (request(91), PROMPT),
@@ -319,6 +322,11 @@ async fn app_confirm_presence_replies_match_vectors() {
                 ProviderResult::NoPresence => {
                     assert_sample::<ErrorBody>(&reply, FrameType::Error, sample!("no-presence"))
                 }
+                ProviderResult::ProviderError { .. } => assert_sample::<ErrorBody>(
+                    &reply,
+                    FrameType::Error,
+                    sample!("account-without-password"),
+                ),
                 _ => unreachable!(),
             }
             assert_eq!(provider.calls.load(Ordering::SeqCst), 1);

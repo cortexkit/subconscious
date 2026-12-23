@@ -120,6 +120,23 @@ fn claimed_is_read_with_its_name_address_and_fingerprint() {
     );
 }
 
+/// A phone that came through the relay of the account has no address.
+#[test]
+fn a_phone_through_the_account_is_read() {
+    assert_eq!(
+        read("valid/claimed-through-account.json"),
+        Some(WatchEvent::Claimed(Claim {
+            device_name: Some("iPhone".into()),
+            source_addr: "relay".into(),
+            fingerprint: FINGERPRINT.into(),
+        }))
+    );
+    assert_eq!(
+        read("valid/foreign-attempt-through-account.json"),
+        Some(WatchEvent::ForeignAttempt("relay".into()))
+    );
+}
+
 #[test]
 fn claimed_with_a_null_name_has_no_name() {
     assert_eq!(

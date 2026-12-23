@@ -352,6 +352,30 @@ final class PairingBatchSessionTests: XCTestCase {
         await f.h.shutdown()
     }
 
+    func testATargetWithoutAProofEndsAloneAndSaysWhy() async throws {
+        let provider = FakeAppAttestProvider(pairingResult: .failure(FedPairingProofUnavailable()))
+        let f = try await twoComputers(provider: provider)
+        let (watch, id) = try await f.h.open()
+        var updates = watch.makeAsyncIterator()
+        try await f.h.notice(BatchPreview.substitute("registry-01-offered", keys: f.keys), id: id)
+        _ = await updates.next()
+        let accept = Task { try await f.h.client.acceptPairingOffer(BatchPreview.id, rendezvous: f.h.rdv.rendezvous) }
+        defer { accept.cancel() }
+        let (request, _) = try await f.h.call(BatchTestHarness.acceptOp)
+        try await f.h.reply(request)
+        try await accept.value
+        _ = try await exchange(f.h, pipe: f.first)
+        var states: [FedPairingTargetState] = []
+        while let batch = await updates.next() {
+            states = batch.targets.map(\.state)
+            if states.first == .proofUnavailable { break }
+        }
+        XCTAssertEqual(states.first, .proofUnavailable)
+        XCTAssertNotEqual(states.last, .proofUnavailable, "the other computer's pairing hasn't asked for a proof yet")
+        XCTAssertEqual(provider.recordedPairingCalls().map(\.target), [f.keys[0]])
+        await f.h.shutdown()
+    }
+
     func testChannelLossExpiresUnmatchedAndWaitsForAlreadyMatchedTarget() async throws {
         let f = try await twoComputers()
         let (watch, id) = try await f.h.open()

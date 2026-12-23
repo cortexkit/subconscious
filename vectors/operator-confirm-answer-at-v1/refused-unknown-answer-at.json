@@ -1,0 +1,16 @@
+{
+  "reply": {
+    "body": {
+      "code": "invalid_control_body",
+      "message": "operator confirmation refused"
+    },
+    "type": "ERROR"
+  },
+  "request": {
+    "answer_at": "elsewhere",
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Apply the workspace changes"
+  }
+}

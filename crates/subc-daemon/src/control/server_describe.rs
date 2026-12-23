@@ -122,7 +122,8 @@ impl ControlHandler {
                 .and_then(|status| status.borrow().clone())
                 .map(Box::new),
         };
-        let response = ServerDescribeReply::new(response, self.operator_prompt.last());
+        let readiness = self.forwarding.operator_confirms().readiness();
+        let response = ServerDescribeReply::new(response, readiness.last());
         Ok(vec![control_response_body_frame(
             &frame,
             &response,

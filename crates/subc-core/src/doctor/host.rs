@@ -87,6 +87,11 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
         None
     }
+    /// Unix milliseconds when a pending account deletion executes, read from
+    /// the installed `ck-account` before `deadline`. `None` in every other case.
+    fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
+        None
+    }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
@@ -273,6 +278,10 @@ impl DoctorHost for SystemHost {
 
     fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
         setup::operator_prompt::missing().map(|missing| missing.prompt)
+    }
+
+    fn pending_account_deletion(&self, deadline: Instant) -> Option<u64> {
+        super::account_checks::pending_deletion(deadline)
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {

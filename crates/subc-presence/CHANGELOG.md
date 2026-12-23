@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8
+
+- Windows: without Windows Hello, an account that has no password could never confirm anything, and it looked like a "no". When the person types nothing and Windows answers that such an account can't sign in this way, the outcome is now `ProviderErrorWithReason` with the new `ACCOUNT_WITHOUT_PASSWORD` (`account_without_password`). A wrong or empty password on an account that has one stays `Declined`.
+
 ## 0.2.7
 
 - Linux: the installed rule now asks for the account's own password also over SSH, not only at the computer's own screen. An account with the old rule gets the new one from `ck setup operator-prompt`. Until then, a refusal away from the screen says that setup is needed.

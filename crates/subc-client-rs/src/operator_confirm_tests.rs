@@ -14,12 +14,20 @@ fn handle_on(
     runtime: tokio::runtime::Handle,
     ops: &[&str],
 ) -> (ModuleHandle, mpsc::Receiver<Frame>) {
+    handle_with(runtime, ops, &[])
+}
+
+fn handle_with(
+    runtime: tokio::runtime::Handle,
+    ops: &[&str],
+    capabilities: &[&str],
+) -> (ModuleHandle, mpsc::Receiver<Frame>) {
     let (writer, rx) = mpsc::channel(1);
     let ack = ModuleHelloAckBody {
         resume_token: None,
         negotiated_ver: PROTOCOL_VERSION,
         subc_ops: ops.iter().map(|op| (*op).to_owned()).collect(),
-        subc_capabilities: Vec::new(),
+        subc_capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
         storage: None,
         machine_id: None,
     };
@@ -207,6 +215,127 @@ async fn operator_confirm_unadvertised_is_unsupported_without_sending() {
     assert!(rx.try_recv().is_err());
 }
 
+fn handle_with_answer_at() -> (ModuleHandle, mpsc::Receiver<Frame>) {
+    handle_with(
+        tokio::runtime::Handle::current(),
+        &[OPERATOR_CONFIRM_OP],
+        &["operator-confirm-answer-at/v1"],
+    )
+}
+
+#[tokio::test]
+async fn confirm_at_this_computer_is_unsupported_without_sending() {
+    let runtime = tokio::runtime::Handle::current;
+    for (mut rx, handle) in [
+        handle_with(runtime(), &[OPERATOR_CONFIRM_OP], &[]),
+        // The capability is not an operation.
+        handle_with(
+            runtime(),
+            &[OPERATOR_CONFIRM_OP, "operator-confirm-answer-at/v1"],
+            &[],
+        ),
+        handle_with(runtime(), &[], &["operator-confirm-answer-at/v1"]),
+    ]
+    .map(|(handle, rx)| (rx, handle))
+    {
+        assert!(!handle.supports_confirm_at_this_computer());
+        assert_eq!(
+            handle
+                .confirm_at_this_computer("Replace identity", &handle.route_handle(7, 3), None)
+                .await,
+            Err(OperatorConfirmError::Unsupported)
+        );
+        assert_eq!(pending_count(&handle), 0);
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn confirm_at_this_computer_sends_the_member_and_returns_how_it_was_answered() {
+    let here = Some(OperatorConfirmAnswerAt::ThisComputer);
+    for (operation, members, answered_at, interactive, person) in [
+        (
+            None,
+            serde_json::json!({"answered_at":"this_computer", "interactive":true}),
+            here.clone(),
+            true,
+            true,
+        ),
+        (
+            Some("identity.replace"),
+            serde_json::json!({"answered_at":"this_computer", "interactive":false}),
+            here,
+            false,
+            false,
+        ),
+        // A service that says nothing, or names another place, proves nothing.
+        (None, serde_json::json!({}), None, false, false),
+        (
+            None,
+            serde_json::json!({"answered_at":"elsewhere", "interactive":true}),
+            Some(OperatorConfirmAnswerAt::Unknown("elsewhere".into())),
+            true,
+            false,
+        ),
+    ] {
+        let (handle, mut rx) = handle_with_answer_at();
+        assert!(handle.supports_confirm_at_this_computer());
+        let route = handle.route_handle(7, 3);
+        let mut call =
+            Box::pin(handle.confirm_at_this_computer("Replace identity", &route, operation));
+        still_pending(call.as_mut()).await;
+        let request = rx.recv().await.unwrap();
+        let mut expected = serde_json::json!({"op":"operator.confirm", "summary":"Replace identity",
+            "route_channel":7, "route_epoch":3, "answer_at":"this_computer"});
+        if let Some(operation) = operation {
+            expected["kind"] = "operation".into();
+            expected["operation"] = operation.into();
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+            expected
+        );
+        let mut body = serde_json::json!({"op":"operator.confirm", "outcome":"confirmed"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(members.as_object().unwrap().clone());
+        assert!(handle.handle_control_reply(reply(FrameType::Response, request.header.corr, body)));
+        let confirmation = call.await.unwrap();
+        assert_eq!(confirmation.answered_at, answered_at);
+        assert_eq!(confirmation.interactive, interactive);
+        assert_eq!(confirmation.is_from_person_at_this_computer(), person);
+    }
+}
+
+#[tokio::test]
+async fn confirm_at_this_computer_keeps_the_shared_refusals() {
+    let (handle, mut rx) = handle_with_answer_at();
+    let route = handle.route_handle(7, 3);
+    assert_eq!(
+        handle
+            .confirm_at_this_computer("Replace identity", &route, Some(""))
+            .await,
+        Err(OperatorConfirmError::OperationInvalid)
+    );
+    assert_eq!(
+        handle
+            .confirm_at_this_computer("Replace identity", &RouteHandle::new(7, 3, 2), None)
+            .await,
+        Err(OperatorConfirmError::NotPermitted)
+    );
+    assert!(rx.try_recv().is_err());
+    let mut call = Box::pin(handle.confirm_at_this_computer("Replace identity", &route, None));
+    still_pending(call.as_mut()).await;
+    let request = rx.recv().await.unwrap();
+    assert!(handle.handle_control_reply(reply(
+        FrameType::Error,
+        request.header.corr,
+        serde_json::json!({"code":"operator_presence_unavailable", "message":"refused",
+            "detail":{"reason":"operator_prompt_setup_required"}})
+    )));
+    assert_eq!(call.await, Err(OperatorConfirmError::PresenceSetupRequired));
+}
+
 #[tokio::test]
 async fn operator_confirm_foreign_route_is_not_permitted_without_sending() {
     let (handle, mut rx) = handle();
@@ -277,6 +406,11 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
             Some("operator_prompt_setup_required"),
             PresenceSetupRequired,
         ),
+        (
+            presence,
+            Some("account_without_password"),
+            PresenceAccountWithoutPassword,
+        ),
         (presence, Some("module_limit"), PresenceBusy),
         (presence, Some("queue_full"), PresenceBusy),
         (presence, Some("provider_stuck"), PresenceBusy),
@@ -327,6 +461,14 @@ fn operator_confirm_error_displays_distinct_next_steps() {
     assert_eq!(
         OperatorConfirmError::PresenceSetupRequired.to_string(),
         "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
+    );
+    assert_eq!(
+        Some(
+            OperatorConfirmError::PresenceAccountWithoutPassword
+                .to_string()
+                .as_str()
+        ),
+        subc_control::operator_prompt::refusal_sentence("account_without_password")
     );
     assert_eq!(
         OperatorConfirmError::PresenceBusy.to_string(),

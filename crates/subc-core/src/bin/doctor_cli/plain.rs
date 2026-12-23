@@ -422,6 +422,20 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
                 None => row,
             }
         }
+        (Layer::Service, "account.deletion_pending") => {
+            // Keep the command on its own line, as `Presentation` does for
+            // other findings: `sentence` must never put a full stop after it.
+            let message = match text("when") {
+                Some(when) => format!("Your CortexKit account will be deleted, not before {when}"),
+                None => finding
+                    .summary
+                    .split(". To keep it")
+                    .next()
+                    .unwrap_or(&finding.summary)
+                    .to_owned(),
+            };
+            P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
+        }
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

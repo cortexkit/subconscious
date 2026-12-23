@@ -21,8 +21,8 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupScreen, Se
 use super::{
     listen, part_name,
     render::{
-        ask_checklist, details_line, header_line, plain_part_line, rough_size, settings_line,
-        summary_done_line, unicode_supported, working_text, NOTHING_CHANGED,
+        any_failed, ask_checklist, details_line, header_line, plain_part_line, rough_size,
+        settings_line, summary_done_line, unicode_supported, working_text, NOTHING_CHANGED,
     },
     summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
     TerminalSession, MODEL_DOWNLOAD_CONTINUES,
@@ -375,10 +375,7 @@ impl ScreenRenderer {
             Finished::Stopped => vec![details],
             Finished::Summary { settings_path } => {
                 let (healthy, total) = self.summary_count();
-                let failed = self
-                    .states
-                    .values()
-                    .any(|state| matches!(state, PartState::Failed { .. }));
+                let failed = any_failed(self.states.values());
                 let tone = if failed {
                     Tone::Bad
                 } else if healthy == total {
@@ -387,7 +384,7 @@ impl ScreenRenderer {
                     Tone::Plain
                 };
                 let mut lines = vec![(
-                    summary_done_line(healthy, total, self.removing, self.choosing),
+                    summary_done_line((healthy, total), failed, self.removing, self.choosing),
                     tone,
                 )];
                 for part in &self.parts {
@@ -431,10 +428,9 @@ impl ScreenRenderer {
         let summary = match &self.finished {
             Some(Finished::NothingChanged) => vec![NOTHING_CHANGED.to_string()],
             Some(Finished::Summary { settings_path }) => {
-                let (healthy, total) = self.summary_count();
                 let mut summary = vec![summary_done_line(
-                    healthy,
-                    total,
+                    self.summary_count(),
+                    any_failed(self.states.values()),
                     self.removing,
                     self.choosing,
                 )];
@@ -971,7 +967,7 @@ mod choice_tests {
         renderer.check().unwrap();
         let mut view = SetupView::default();
         renderer.fill(&mut view);
-        let line = "Done. 2 of 3 changes finished.";
+        let line = "Not finished: 2 of 3 changes finished.";
         assert_eq!(view.summary.unwrap()[0], (line.into(), Tone::Bad));
         assert!(renderer.closing_lines(true).iter().any(|text| text == line));
     }

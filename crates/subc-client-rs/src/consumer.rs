@@ -114,7 +114,10 @@ mod permission_setup;
 pub use permission_setup::PermissionSetupSubscription;
 mod catalog;
 use app_ops::ControlRequestKind;
-pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
+pub use app_ops::{
+    AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError, AppTrustConnection,
+    AppTrustError,
+};
 mod config_ops;
 mod connection_facts;
 pub use connection_facts::ConnectionFacts;
@@ -123,6 +126,8 @@ mod updates;
 use catalog::decode_route_open_response;
 pub use {catalog::CatalogSubscription, config_ops::*, updates::UpdatesSubscription};
 
+#[cfg(test)]
+mod app_trust_tests;
 #[cfg(test)]
 mod connection_ops_tests;
 #[cfg(test)]
@@ -1590,23 +1595,7 @@ impl SubcConsumer {
                 CallError::not_sent(format!("failed to encode connection.describe: {err}"))
             })?;
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        match self.shared.control_call(body, deadline).await? {
-            TerminalFrame::Response { body, .. } => {
-                let reply: subc_control::ConnectionDescribeReply = serde_json::from_slice(&body)
-                    .map_err(|err| {
-                        CallError::invalid_response(format!(
-                            "failed to decode connection.describe: {err}"
-                        ))
-                    })?;
-                Ok(Some(ConnectionFacts::from_reply(reply)))
-            }
-            // The client-control dispatcher uses this exact code for unknown ops.
-            TerminalFrame::Error { body, .. } if body.code == "unknown_control_op" => Ok(None),
-            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
-            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
-                "connection.describe returned StreamEnd",
-            )),
-        }
+        ConnectionFacts::from_terminal(self.shared.control_call(body, deadline).await?)
     }
 
     /// Fetch the supervisor's configured module list over channel 0.

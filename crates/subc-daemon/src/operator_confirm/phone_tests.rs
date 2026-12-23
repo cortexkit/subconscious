@@ -9,6 +9,8 @@ use subc_protocol::{
     },
 };
 
+#[path = "answer_at_tests.rs"]
+mod answer_at_tests;
 #[path = "any_device_tests.rs"]
 mod any_device_tests;
 

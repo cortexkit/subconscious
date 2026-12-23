@@ -29,7 +29,7 @@ ck upgrade
 `ck upgrade` first asks whether to take a backup:
 
 ```text
-Back up before upgrading? It takes about <size> bytes, and `ck upgrade --undo` works only with a backup. [Y/n]
+Back up before upgrading? It takes about <size>, and `ck upgrade --undo` works only with a backup. [Y/n]
 ```
 
 Press Enter to take it. Without a backup, you can't undo the update. To answer in advance, add `--backup` or `--no-backup`.

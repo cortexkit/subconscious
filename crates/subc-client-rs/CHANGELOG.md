@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.21
+
+- Add `OperatorConfirmError::PresenceAccountWithoutPassword` for `operator_presence_unavailable` with `detail.reason` `account_without_password`: the account has no password, so nobody can confirm. Its text says how to set one. Before, such a refusal looked like `Declined`.
+- Add `SubcConsumer::app_trust`, with which a development build of an app on macOS can ask the person to trust exactly that build. First call the new `app_trust_connection`: the `AppTrustConnection` it returns has the code hash to show, and `offers_app_trust()` says whether the service can compare it. `app_trust` uses only that connection, sends at most once, and withdraws the question when its future is dropped. It returns the trusted entry or an `AppTrustError`.
+- `ModuleHandle::confirm_at_this_computer` asks for a yes that only a person at this computer can give: no paired phone or desktop is asked, and no shortcut applies. It returns `OperatorConfirmation` with `answered_at` and `interactive`. Before you sign anything with such a yes, check `is_from_person_at_this_computer()`. A service that doesn't advertise `operator-confirm-answer-at/v1` gets no request, and the call returns `OperatorConfirmError::Unsupported`.
+
 ## 0.52.20
 
 - Linux: new `terminal_confirm`. A command calls `terminal_confirm::enable()` before a request that "Verify it's you" may guard. On a computer without a screen, or over SSH, the question for the account's password then appears in that command's own terminal. It does nothing on other systems and without a terminal. Its documentation says what a command has to respect.

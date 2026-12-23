@@ -1640,6 +1640,26 @@ member and approve the build at the path without comparing its hash. Send it
 only when `HELLO_ACK.subc_capabilities` contains
 `app-trust-expected-cdhash/v1`. That capability is advertised on macOS only.
 
+A Rust app asks for this with two calls:
+
+1. `SubcConsumer::app_trust_connection` sends `connection.describe` and
+   `server.describe` over one connection. A client connection gets no HELLO_ACK;
+   `server.describe` returns the same lists as `subc_ops` and `capabilities`.
+   The returned `AppTrustConnection` has the facts with the code hash to show,
+   and `offers_app_trust()` says whether both the operation and the capability
+   are there.
+2. `SubcConsumer::app_trust` takes that value and the path. It sends the hash
+   from that description over that same connection, at most once.
+
+If that connection is gone, nothing is sent (`CallError::NotSent`), and the
+call makes no new connection. If the connection ends after the send, the
+outcome is unknown (`CallError::OutcomeUnknown`): reconnect and ask
+`connection.describe`. Without the capability the call returns
+`AppTrustError::Unsupported` and sends no `app.trust`. It waits up to 300
+seconds, 10 more than the service waits for the person, and dropping the future
+withdraws the question.
+Tests: `crates/subc-client-rs/src/consumer/app_trust_tests.rs`.
+
 Only a new eligible build asks you to verify it's you. Approval pins the cdhash, not
 the path. The build at `path` need not be the caller: the CLI can request
 trust too. An untrusted copy of Alfonso can ask for trust over its owner-local
@@ -1840,7 +1860,8 @@ Except for `approve_review` (below), presence refusals include daemon-origin err
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
-`provider_stuck`, `unsupported_platform`, or `timeout`. Treat errors and unknown
+`provider_stuck`, `unsupported_platform`,
+[`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown
 outcomes as not confirmed.
 
 See [`app-confirm-v1`](../vectors/app-confirm-v1/README.md) for wire samples.
@@ -1877,6 +1898,7 @@ code `operator_presence_unavailable` and `detail.reason`:
 | `busy` | Another prompt holds the slot. |
 | `check_failed` | The OS check was cancelled, dismissed, or failed to verify. |
 | `no_presence`, `provider_stuck`, `provider_error`, `unsupported_platform` | The local provider is unavailable. |
+| `account_without_password` | The account has no password, so the check [can't succeed](#account-without-password). |
 
 None of these is a decline or starts backoff. `approve_review` is for approvals
 only; the presence check does not replace the press on the review screen.
@@ -2211,6 +2233,8 @@ returns `operator_presence_unavailable` and preserves the optional `reason`.
 An error, malformed reply, missing handler or lost connection also fails
 closed (`phone_path_unavailable` if no reason was supplied); deadline expiry
 uses `timeout`. Neither eligible route falls back to the computer prompt.
+A request with [`answer_at`](#asking-only-at-this-computer) is never sent to
+`callosum`; it goes to this computer's prompt on these routes too.
 The daemon withdraws a pending request with an empty channel-0 `CANCEL` on
 the original correlation. Late or duplicate replies do not decide another
 request. Even when the routine shortcut allows trusted phones to confirm
@@ -2239,7 +2263,8 @@ cannot show the review, the module gets `operator_presence_unavailable` with
 
 A summary-only `operator.confirm` raised on a route that did not come from a
 paired device (for example, a command run on this computer) is asked in two
-places at once, and the first final answer decides it:
+places at once, and the first final answer decides it. A request with
+[`answer_at`](#asking-only-at-this-computer) is asked in the first place only.
 
 1. **This computer**, through Verify it's you (Touch ID, Windows
    Hello, polkit), when it has one that can show a prompt. A computer with no
@@ -2773,7 +2798,7 @@ Summary-only refusals:
 | Code | Meaning |
 | --- | --- |
 | `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
-| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
+| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `account_without_password` (the account has no password; [see below](#account-without-password)), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
@@ -2791,8 +2816,77 @@ tried once as well. So the same request can be answered on a desktop and refused
 `no_presence` on a server. A command that wants to be asked in its terminal follows
 [module-surface.md](module-surface.md#verify-its-you-in-a-commands-terminal).
 
+<a id="account-without-password"></a>
+**An account without a password.** `account_without_password` means that nobody could
+confirm it with a password, because this account has none. It isn't a decline and
+starts no cooldown. The person has to set a password first; show that, and don't ask
+again by yourself. On Linux the daemon looks before it asks and shows no prompt. It
+goes with the state `password_missing` of
+[`server.describe.operator_prompt`](#can-the-person-confirm-here). It reads that state
+again before every such refusal, so the next question works as soon as there is a
+password. If the state can't be read, it asks. On Windows without Windows Hello the
+reason comes after the prompt: the person typed nothing, and Windows answered that an
+account without a password can't sign in this way. macOS never sends it. While a
+paired device can still answer an any-device question, the daemon waits for that answer.
+For a settings approval, `approval_surface_unavailable` stands for this reason, too.
+
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
+
+#### Asking only at this computer
+
+Some confirmations must come from a person at this computer, for example when
+the module then signs with a key of this computer. Such a request has the
+optional member `answer_at`:
+
+```json
+{"op":"operator.confirm","summary":"Unlock the approval key","route_channel":3,"route_epoch":1,"answer_at":"this_computer"}
+```
+
+`"this_computer"` is the only value. With it:
+
+- Only this computer's own prompt can answer: Touch ID or the password on macOS,
+  Windows Hello or the password on Windows, polkit or the password in a terminal
+  on Linux. No paired phone or paired desktop is asked, and no answer from one
+  is taken, also when a paired device opened the route.
+- No confirmation shortcut applies. The person is asked even for an operation in
+  `confirm_operations` or `routine_operations`, from every route and under every
+  `routine_actions` setting.
+- If this computer can't ask, the refusal is the usual
+  `operator_presence_unavailable` with its reason. `dangerous_from_terminal:
+  "refuse"` applies as without the member.
+
+The reply then has two more members:
+
+```json
+{"op":"operator.confirm","outcome":"confirmed","answered_at":"this_computer","interactive":true}
+```
+
+`interactive` is `true` only when the operating system reported that a person
+confirmed in a prompt that this computer showed. It is `false` when the yes came
+from anything else, for example the test setting that approves without a prompt,
+and whenever the service can't tell. A yes that a polkit rule gives without asking
+is still refused with `provider_error`, as for every `operator.confirm`. A module
+that needs a person must check both members, not only `outcome`.
+
+The service refuses any other value of `answer_at`, `null` included, with
+`invalid_control_body` before it asks anybody. It does the same when the request
+also has `review`, because a review has its own rules about where it is
+answered. It never asks in more places instead.
+
+Send `answer_at` only when the current connection's
+`HELLO_ACK.subc_capabilities` lists `operator-confirm-answer-at/v1`. Check again
+after a reconnect. An older service may ignore the member and ask everywhere; its
+reply has neither `answered_at` nor `interactive`, so never read a reply without
+them as the yes of a person at this computer. Requests without `answer_at`, and
+their replies, are unchanged.
+
+The audit line `operator_confirm_audit` of such a request has
+`answer_at="this_computer"` and `interactive`, which is `false` for every refusal.
+
+In Rust, `ModuleHandle::confirm_at_this_computer` checks the capability, sends the
+request and returns both members. The recorded samples are in
+[`vectors/operator-confirm-answer-at-v1`](../vectors/operator-confirm-answer-at-v1/README.md).
 
 #### Operator review
 
@@ -3110,6 +3204,7 @@ only in `server.describe`.
 | `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
+| `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 
 A client checks for a capability before sending a field or op that depends on

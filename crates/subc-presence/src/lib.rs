@@ -27,6 +27,11 @@ pub enum LocalAuthenticationFailure {
     ProviderError,
 }
 
+/// `reason` of [`Outcome::ProviderErrorWithReason`]: this account has no password,
+/// and the system's question needs one. Asking again can't help before the person
+/// has set a password.
+pub const ACCOUNT_WITHOUT_PASSWORD: &str = "account_without_password";
+
 /// Only an explicit OS authorization approves a request.
 /// Authorization without an interactive prompt is reported separately.
 /// Treat unknown outcomes as provider unavailability, never approval.
@@ -87,6 +92,28 @@ pub(crate) fn local_authentication_outcome(success: bool, error: Option<(&str, i
         failure,
         domain: domain.to_string(),
         code,
+    }
+}
+
+/// What it means that Windows refused the password typed into its credential
+/// prompt. `error` is the Win32 error code of that sign-in, if it had one.
+///
+/// Windows never signs an account without a password in this way, not even when
+/// the person rightly types nothing, and answers with an error of its own. That is
+/// not a "no". The same error also stands for other restrictions of an account,
+/// for example the hours in which it may sign in, but Windows checks those only
+/// after the right password. So the error alone proves nothing after somebody
+/// typed something.
+#[cfg(any(windows, test))]
+pub(crate) fn refused_password_outcome(error: Option<u32>, typed_nothing: bool) -> Outcome {
+    // Written out, so that this compiles and is tested without the Windows bindings.
+    const ERROR_ACCOUNT_RESTRICTION: u32 = 1327;
+    if typed_nothing && error == Some(ERROR_ACCOUNT_RESTRICTION) {
+        Outcome::ProviderErrorWithReason {
+            reason: ACCOUNT_WITHOUT_PASSWORD,
+        }
+    } else {
+        Outcome::Declined
     }
 }
 
@@ -207,6 +234,38 @@ mod tests {
         assert!(!no_presence(false, true));
         assert!(!no_presence(true, false));
         assert!(!no_presence(true, true));
+    }
+
+    #[test]
+    fn windows_refusing_an_empty_password_by_rule_means_there_is_no_password() {
+        assert_eq!(
+            refused_password_outcome(Some(1327), true),
+            Outcome::ProviderErrorWithReason {
+                reason: "account_without_password"
+            }
+        );
+    }
+
+    #[test]
+    fn every_other_password_that_windows_refuses_stays_a_decline() {
+        for (case, error, typed_nothing) in [
+            ("a restricted account, right password", Some(1327), false),
+            ("wrong password", Some(1326), false),
+            ("nothing typed, but there is a password", Some(1326), true),
+            ("sign-in hours", Some(1328), true),
+            ("expired password", Some(1330), true),
+            ("disabled account", Some(1331), true),
+            ("expired account", Some(1793), true),
+            ("password must be changed", Some(1907), true),
+            ("locked account", Some(1909), true),
+            ("no Win32 code", None, true),
+        ] {
+            assert_eq!(
+                refused_password_outcome(error, typed_nothing),
+                Outcome::Declined,
+                "{case}"
+            );
+        }
     }
 
     #[test]

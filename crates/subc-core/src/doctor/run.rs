@@ -16,7 +16,7 @@ use subc_control::CatalogEntry;
 use crate::{stack::MarkerState, window::sweep::SweepReport};
 
 use super::{
-    classify_service_and_daemon, fix,
+    account_checks, classify_service_and_daemon, fix,
     host::{DoctorDaemon, RpcError, RpcResult, SystemHost},
     module_checks::{self, ModuleFindings, OfflineLogs, HEALTH, LIST},
     module_log::LogFileReads,
@@ -630,6 +630,11 @@ fn pass(
         let host = host.clone();
         move || stack_checks::operator_prompt(host.as_ref())
     });
+    let account_deadline = (start + account_checks::BUDGET).min(local_deadline);
+    let account_deletion = launch(account_deadline, {
+        let host = host.clone();
+        move || host.pending_account_deletion(account_deadline)
+    });
     let service = launch(start + limits.budget(Budget::Manager), {
         let host = host.clone();
         let use_process = connection_override.is_none();
@@ -741,6 +746,11 @@ fn pass(
         Layer::Service,
         "operator_prompt",
     ));
+    // Quiet on timeout or failure: never turn a missing or slow `ck-account`
+    // into a check_failed or timed_out finding.
+    if let Check::Finished(Some(execute_after_ms)) = account_deletion.receive() {
+        findings.extend(account_checks::finding(execute_after_ms));
+    }
 
     let WindowFindings {
         findings: window_findings,

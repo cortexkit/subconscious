@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal, Write};
 
-use subc_core::setup::UpgradeBackupPlan;
+use subc_core::setup::{presentation::rough_size, UpgradeBackupPlan};
 
 use super::CkError;
 
@@ -25,15 +25,16 @@ pub(super) fn require_backup_consent(
 }
 
 pub(super) fn question(bytes: u64, fits: bool, open: usize) -> String {
+    let size = rough_size(bytes);
     let close = if open == 0 {
         ""
     } else {
-        " Committing an upgrade without a backup closes all open updates."
+        " Without a backup, earlier updates can't be undone any more either."
     };
     if fits {
-        format!("Back up before upgrading? It takes about {bytes} bytes, and `ck upgrade --undo` works only with a backup.{close} [Y/n]")
+        format!("Back up before upgrading? It takes about {size}, and `ck upgrade --undo` works only with a backup.{close} [Y/n]")
     } else {
-        format!("The backup does not fit ({bytes} bytes needed, plus 1 GiB to leave free).{close} Upgrade without a backup or stop? [y/N]")
+        format!("The backup doesn't fit ({size} needed, plus 1 GB to leave free).{close} Upgrade without a backup or stop? [y/N]")
     }
 }
 
@@ -179,10 +180,10 @@ mod tests {
 
     #[test]
     fn upgrade_backup_questions_name_the_choices_and_cascade() {
-        assert_eq!(question(83, true, 0), "Back up before upgrading? It takes about 83 bytes, and `ck upgrade --undo` works only with a backup. [Y/n]");
-        assert_eq!(question(83, true, 1), "Back up before upgrading? It takes about 83 bytes, and `ck upgrade --undo` works only with a backup. Committing an upgrade without a backup closes all open updates. [Y/n]");
-        assert_eq!(question(83, false, 0), "The backup does not fit (83 bytes needed, plus 1 GiB to leave free). Upgrade without a backup or stop? [y/N]");
-        assert_eq!(question(83, false, 2), "The backup does not fit (83 bytes needed, plus 1 GiB to leave free). Committing an upgrade without a backup closes all open updates. Upgrade without a backup or stop? [y/N]");
+        assert_eq!(question(83, true, 0), "Back up before upgrading? It takes about 1 MB, and `ck upgrade --undo` works only with a backup. [Y/n]");
+        assert_eq!(question(83, true, 1), "Back up before upgrading? It takes about 1 MB, and `ck upgrade --undo` works only with a backup. Without a backup, earlier updates can't be undone any more either. [Y/n]");
+        assert_eq!(question(83, false, 0), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Upgrade without a backup or stop? [y/N]");
+        assert_eq!(question(83, false, 2), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Without a backup, earlier updates can't be undone any more either. Upgrade without a backup or stop? [y/N]");
     }
 
     #[test]

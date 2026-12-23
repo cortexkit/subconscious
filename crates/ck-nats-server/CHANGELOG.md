@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23
+
+- The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.
+
 ## 0.1.22
 
 - On Linux and macOS, everything the message bus server creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.

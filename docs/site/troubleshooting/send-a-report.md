@@ -69,7 +69,7 @@ Saved reports are readable only by your account. They are kept in:
 
 `ck doctor --report <file>` saves a different kind of report: the full `ck doctor` result with recent log lines, without anything removed. While the service is running it holds both each module's captured error output and the end of each module's own log files, in `log_tails` (`source` is `stderr_tail` or `log_file`).
 
-This file holds log lines of the modules, which can contain names of folders and projects, file paths, and other private details. Do not post it publicly. It is for your own use, or to share privately with someone you trust after you have read it.
+This file holds log lines of the modules, which can contain names of folders and projects, file paths, and other private details. Do not post it publicly. It is for your own use, or to share privately after you have read it, for example with [help@cortexkit.io](mailto:help@cortexkit.io).
 
 Each module gets at most 20 lines and 8,000 bytes of text in its `log_file` tail. Files are read from their ends (including dated and rotated segments, read with the same reader as `ck module logs`), capped at 4 MiB per whole file; a record that hit that bound has status `truncated` and says so in `reason`. Slow or unreadable logs only produce a status in their record and never delay the report past its time budget.
 

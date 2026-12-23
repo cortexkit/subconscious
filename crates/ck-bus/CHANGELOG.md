@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.87
+
+- The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.
+
 ## 0.13.86
 
 - Agent Coordination may read Service Connections' notice that a plugin's skills changed (cortexkit-bus-naming 0.5.31), so a Fonso learns about a new or changed skill without waiting for its next start.

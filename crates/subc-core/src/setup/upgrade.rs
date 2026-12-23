@@ -2283,7 +2283,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.close_upgrade_journal(true)?;
         }
         let detail = format!(
-            "Only the program that CortexKit starts can register as {module_id} now (modules.{module_id} in subc.jsonc)"
+            "Only the program that CortexKit starts can register as {} now",
+            super::Component::module_name(None, module_id)
         );
         self.lines.completed(detail.clone());
         Ok((true, detail))

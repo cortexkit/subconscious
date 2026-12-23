@@ -11,7 +11,7 @@ use windows::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     },
     Win32::{
-        Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HWND},
+        Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HWND, WIN32_ERROR},
         Security::{
             Credentials::{
                 CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
@@ -38,7 +38,9 @@ use windows::{
 use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{no_presence, quick_decline::BeforePrompt, Outcome, Publish, Withdraw};
+use crate::{
+    no_presence, quick_decline::BeforePrompt, refused_password_outcome, Outcome, Publish, Withdraw,
+};
 
 // The availability check must finish within 5 s (a CI test asserts this).
 // Waiting at most 4 s for its answer leaves room for thread startup, so even a
@@ -498,7 +500,7 @@ fn check_credentials(buffer: &AuthBuffer) -> Outcome {
     let mut token = HANDLE::default();
     // SAFETY: the non-null strings are NUL-terminated and remain live through
     // LogonUser. No credentials are persisted, logged or used for impersonation.
-    if unsafe {
+    if let Err(error) = unsafe {
         LogonUserW(
             PCWSTR(secrets.user.as_ptr()),
             secrets.logon_domain(),
@@ -507,10 +509,11 @@ fn check_credentials(buffer: &AuthBuffer) -> Outcome {
             LOGON32_PROVIDER_DEFAULT,
             &mut token,
         )
-    }
-    .is_err()
-    {
-        return Outcome::Declined;
+    } {
+        // Only whether something was typed leaves the buffer, not what.
+        let typed_nothing = secrets.password.first() == Some(&0);
+        let code = WIN32_ERROR::from_error(&error).map(|code| code.0);
+        return refused_password_outcome(code, typed_nothing);
     }
     match same_user(&Token(token)) {
         Ok(true) => Outcome::Approved,

@@ -58,4 +58,7 @@ public enum FedPairingTargetState: Sendable, Equatable {
     case notGranted(code: String)
     case skipped(code: String)
     case expired, mismatch, resultUnknown
+    /// The app ended this pairing itself, as it had no proof for it
+    /// (`FedPairingProofUnavailable`).
+    case proofUnavailable
 }

@@ -457,11 +457,14 @@ pub(super) enum HubStep {
 
 async fn automatic_hub(
     calls: &mut impl ModuleCalls,
+    devices_installed: bool,
     json: bool,
     starting: impl FnOnce(),
 ) -> Option<HubStep> {
     let body = match read_devices(calls).await {
         Ok(body) => body,
+        // Without Connected Devices there is no hub to set up, and nothing to say.
+        Err(_) if !devices_installed => return None,
         Err(_) => return Some(skip(DEVICES_UNAVAILABLE, json)),
     };
     let hub = match read_hub(&body) {
@@ -604,9 +607,10 @@ pub(super) async fn run_first_computer(subc: Option<&Path>, first: bool) {
 pub(super) async fn run_automatic(
     subc: Option<&Path>,
     bus_installed: bool,
+    devices_installed: bool,
     json: bool,
 ) -> Option<HubStep> {
-    run_automatic_with(subc, bus_installed, json, || {}).await
+    run_automatic_with(subc, bus_installed, devices_installed, json, || {}).await
 }
 
 /// The same. `starting` is called if this computer becomes the hub now, which
@@ -614,6 +618,7 @@ pub(super) async fn run_automatic(
 pub(super) async fn run_automatic_with(
     subc: Option<&Path>,
     bus_installed: bool,
+    devices_installed: bool,
     json: bool,
     starting: impl FnOnce(),
 ) -> Option<HubStep> {
@@ -621,7 +626,7 @@ pub(super) async fn run_automatic_with(
         return Some(skip(BUS_NOT_INSTALLED, json));
     }
     let mut calls = connect(subc).await.ok()?;
-    automatic_hub(&mut calls, json, starting).await
+    automatic_hub(&mut calls, devices_installed, json, starting).await
 }
 
 #[cfg(test)]
@@ -967,7 +972,9 @@ mod tests {
             registry_state: Some("disabled"),
             ..FakeModules::default()
         };
-        assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
+        assert!(automatic_hub(&mut calls, true, false, || {})
+            .await
+            .is_none());
         assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
     }
 
@@ -985,7 +992,9 @@ mod tests {
                 ..FakeModules::default()
             };
             let starting = || panic!("nothing starts");
-            assert!(automatic_hub(&mut calls, false, starting).await.is_none());
+            assert!(automatic_hub(&mut calls, true, false, starting)
+                .await
+                .is_none());
             assert_eq!(
                 calls.requests,
                 [
@@ -1007,7 +1016,7 @@ mod tests {
                 ..FakeModules::default()
             };
             let mut started = false;
-            let step = automatic_hub(&mut calls, false, || started = true).await;
+            let step = automatic_hub(&mut calls, true, false, || started = true).await;
             assert!(matches!(step, Some(HubStep::Completed { .. })), "{step:?}");
             assert!(started);
             assert_eq!(
@@ -1035,7 +1044,8 @@ mod tests {
                 registry_failures: VecDeque::from([code]),
                 ..FakeModules::default()
             };
-            let Some(HubStep::Skipped { message }) = automatic_hub(&mut calls, false, || {}).await
+            let Some(HubStep::Skipped { message }) =
+                automatic_hub(&mut calls, true, false, || {}).await
             else {
                 panic!("{code}");
             };
@@ -1049,6 +1059,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_connected_devices_is_only_named_when_it_should_be_there() {
+        struct NoDevices;
+        impl ModuleCalls for NoDevices {
+            async fn hub_health(&mut self) -> Result<Value, CallFailure> {
+                panic!("without devices the bus isn't asked")
+            }
+            async fn call(&mut self, _: &str, _: &str, _: Value) -> Result<Value, CallFailure> {
+                Err(CallFailure::Unavailable)
+            }
+        }
+        assert!(automatic_hub(&mut NoDevices, false, false, || {})
+            .await
+            .is_none());
+        let Some(HubStep::Skipped { message }) =
+            automatic_hub(&mut NoDevices, true, false, || {}).await
+        else {
+            panic!("an installed module that doesn't answer is named");
+        };
+        assert_eq!(message, DEVICES_UNAVAILABLE);
+    }
+
+    #[tokio::test]
     async fn automatic_hub_requires_both_not_set_up_and_positive_evidence_of_no_history() {
         for health in [
             json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":false}),
@@ -1059,7 +1091,9 @@ mod tests {
                 eligibility_health: Some(health),
                 ..FakeModules::default()
             };
-            assert!(automatic_hub(&mut calls, false, || {}).await.is_none());
+            assert!(automatic_hub(&mut calls, true, false, || {})
+                .await
+                .is_none());
             assert_eq!(
                 calls.requests,
                 ["callosum/callosum.devices_read", "ckbus/health"]

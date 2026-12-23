@@ -10,7 +10,10 @@ use crate::{
     },
 };
 use subc_config::safety_line_forbidden;
-use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
+use subc_control::{
+    operator_prompt::ACCOUNT_WITHOUT_PASSWORD, ops, AppConfirmAction, AppConfirmReply,
+    AppConfirmRequest, AppConfirmTargets,
+};
 use subc_protocol::{error_codes, ErrorBody, Frame};
 
 const MAX_SUMMARY_CHARS: usize = 200;
@@ -158,6 +161,9 @@ impl ControlHandler {
                 },
             ) => Err("no_presence"),
             Ok(ProviderResult::UnsupportedPlatform) => Err("unsupported_platform"),
+            Ok(ProviderResult::ProviderError {
+                reason: ACCOUNT_WITHOUT_PASSWORD,
+            }) => Err(ACCOUNT_WITHOUT_PASSWORD),
             _ => Err("provider_error"),
         }
     }

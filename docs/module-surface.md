@@ -255,7 +255,9 @@ the daemon predates it, never that the machine has none.
   listed does not itself grant approval. An empty list declares none; omission
   means the module has not declared a list. A list that is not an array of
   strings, has more than 256 names, repeats a name, or names something other
-  than one of the manifest's management operations is dropped.
+  than one of the manifest's management operations is dropped. A request that
+  must be [answered at this computer](control-plane.md#asking-only-at-this-computer)
+  always asks the person, also for a listed operation.
 - Optional `routine_operations`: the subset of `confirm_operations` that may
   also skip the prompt on a Direct route (such as `ck` or a script) when
   `routine_actions` is `no_prompt`. Include only actions the person can undo
@@ -405,6 +407,28 @@ See [client connection limits](concurrency-and-time-limits.md#12-client-connecti
 The age follows the writer's current frame (or the frame that made the queue
 non-empty); it can be one frame older than the true head between writes.
 
+### A yes that must come from a person at this computer
+
+`operator.confirm` can also be answered on a paired phone or by a shortcut. When a
+module needs a person at this computer, for example before it signs with a key of
+this computer, it calls `ModuleHandle::confirm_at_this_computer`:
+
+```rust
+let answer = handle
+    .confirm_at_this_computer("Unlock the approval key", &ctx.route_handle(), None)
+    .await?;
+if answer.is_from_person_at_this_computer() {
+    // Sign.
+}
+```
+
+`Ok` alone doesn't prove that a person was there, because test settings can approve
+without a prompt. A service that is too old gets no request, and the call returns
+`OperatorConfirmError::Unsupported`. Don't ask in another way then: that yes could
+come from another device. See
+[control-plane.md](control-plane.md#asking-only-at-this-computer) for the request
+and the reply.
+
 ### Verify it's you in a command's terminal
 
 On a Linux computer without a screen, the person confirms a module's
@@ -437,6 +461,14 @@ starts no second agent. Before a command shows a code or starts something that e
 in this question, it reads
 [`server.describe.operator_prompt`](control-plane.md#can-the-person-confirm-here)
 and shows its `message` if the state isn't `ready`.
+
+### Verify it's you on an account without a password
+
+Nobody can confirm an `operator.confirm` with a password that doesn't exist. The
+daemon then refuses with `operator_presence_unavailable` and `detail.reason`
+[`account_without_password`](control-plane.md#account-without-password); in Rust it is
+`OperatorConfirmError::PresenceAccountWithoutPassword`. This is not a "no": tell the
+person to set a password first. The error's text says how.
 
 Nothing but the daemon's own `confirmed` confirms. Never ask for a typed "yes" when
 the daemon answers that it couldn't ask.

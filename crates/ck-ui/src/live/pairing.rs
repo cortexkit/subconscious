@@ -305,15 +305,19 @@ pub fn watch_event(value: &Value) -> Result<Option<WatchEvent>, Unreadable> {
     let Some(state) = value.get("state").and_then(Value::as_str) else {
         return Err(bad("no string state"));
     };
-    // Callosum sends an address without a port, so anything else is
-    // unreadable rather than shown in part.
+    // Callosum sends an address without a port, or a word for a way that has
+    // no address, such as `relay`. Anything else is unreadable rather than
+    // shown in part.
     let addr = || -> Result<String, Unreadable> {
         let text = value
             .get("source_addr")
             .and_then(Value::as_str)
             .ok_or_else(|| bad("no source_addr"))?;
-        text.parse::<std::net::IpAddr>()
-            .map_err(|_| bad("source_addr is not an IP address"))?;
+        let word = (1..=32).contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        if !word && text.parse::<std::net::IpAddr>().is_err() {
+            return Err(bad("source_addr is neither an IP address nor a word"));
+        }
         Ok(text.to_string())
     };
     Ok(Some(match state {

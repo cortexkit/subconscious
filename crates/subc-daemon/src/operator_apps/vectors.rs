@@ -129,6 +129,10 @@ fn pin_describe_samples(samples: &mut Samples) {
 
     let mut reply = ConnectionDescribeReply::new(true, None);
     samples.pin("connection-describe-neither.json", &reply);
+    // The checksum list names every sample in the folder, this one too.
+    let mut incomplete = ConnectionDescribeReply::new(true, None);
+    incomplete.check_incomplete = true;
+    samples.pin("connection-describe-check-incomplete.json", &incomplete);
     for (name, dev_build) in [
         (
             "connection-describe-untrusted.json",
@@ -282,11 +286,6 @@ fn app_trust_vectors_match_wire_bytes() {
 
     pin_hello_ack_samples(&mut samples);
     samples.check_sums();
-
-    // Keep the earlier samples and their checksum list unchanged.
-    let mut incomplete = ConnectionDescribeReply::new(true, None);
-    incomplete.check_incomplete = true;
-    Samples::default().pin("connection-describe-check-incomplete.json", &incomplete);
 }
 
 #[test]
@@ -372,7 +371,11 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         .cloned()
         .collect();
     let mut macos = without_expected.clone();
-    macos.push(subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into());
+    // HELLO_ACK ends with the capability that only modules are told about.
+    macos.insert(
+        macos.len() - 1,
+        subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into(),
+    );
     if cfg!(target_os = "macos") {
         assert_eq!(native, macos);
     } else {

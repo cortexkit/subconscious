@@ -1,7 +1,12 @@
 #![cfg(target_os = "linux")]
 
 use cortexkit_test_support::ScratchDir;
-use std::{fs, io, os::unix::fs::symlink, path::PathBuf, time::Duration};
+use std::{
+    fs, io,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use subc_cgroup::{
     freeze_path, freeze_path_blocking, kill_path, prepare_at, FreezeOutcome, KillOutcome,
     Placement, ProcsOutcome, ThawOutcome,

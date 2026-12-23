@@ -64,6 +64,22 @@ fn only_one_run_goes_on_and_the_five_newest_files_stay() {
     assert!(!records::ids(&root).unwrap().contains(&empty));
 }
 
+/// A start gives up after a while and takes its request back. The process that it
+/// started may get its turn later; an update that nobody expects must not begin.
+#[test]
+fn a_start_that_was_given_up_begins_no_update() {
+    let root = ScratchDir::new("update-run-given-up");
+    file_modes::create_private_directory(&records::folder(&root)).unwrap();
+    assert!(answer_starter(&root, "1-2").is_none());
+    assert!(records::ids(&root).unwrap().is_empty());
+
+    let request = records::folder(&root).join(".start-1-2");
+    create_private(&request).unwrap();
+    let run = answer_starter(&root, "1-2").expect("this start still waits");
+    let answer: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    assert_eq!(answer["run_id"], run.id());
+}
+
 #[test]
 fn every_text_for_the_person_is_one_short_line_and_causes_stand_apart() {
     let root = ScratchDir::new("update-run-text");

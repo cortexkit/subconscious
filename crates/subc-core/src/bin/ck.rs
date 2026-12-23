@@ -1460,7 +1460,7 @@ async fn module_inspect(
     let route = client.route_open_management("inspect").await.map_err(|error| {
         match &error {
             CkError::Rejected { code: Some(code), .. } if matches!(code.as_str(), "unknown_module" | "target_unavailable" | "module_warming" | "module_removed") =>
-                CkError::Message("inspect is not installed or running; use ck setup or configure the inspect module in daemon config".into()),
+                CkError::Message("inspect is not installed or running. A normal installation doesn't have this module; `ck module status <id>` shows one module's memory and processor time".into()),
             _ => error,
         }
     })?;

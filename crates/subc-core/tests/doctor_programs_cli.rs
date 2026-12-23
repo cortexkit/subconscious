@@ -2120,7 +2120,9 @@ fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_note
         stdout.contains("\nNo checks yet: usage-one, usage-sixty-four\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("\n  notes checked: 1 note\n"), "{stdout}");
+    // One line counts every note; the list per module comes with --verbose.
+    assert!(!stdout.contains("notes checked:"), "{stdout}");
+    let all_notes = note_count(&stdout);
     assert!(
         !stdout.contains("The fixture state needs repair."),
         "{stdout}"
@@ -2140,7 +2142,20 @@ fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_note
         stdout.contains("  notes: The fixture state needs repair.\n"),
         "{stdout}"
     );
+    assert!(stdout.contains("\n  notes checked: 1 note\n"), "{stdout}");
+    assert_eq!(note_count(&stdout) + 1, all_notes);
     assert!(!stdout.contains("Evidence:"), "{stdout}");
+}
+
+/// The number in the report's own line "  2 notes".
+fn note_count(report: &str) -> usize {
+    report
+        .lines()
+        .find_map(|line| {
+            let (count, word) = line.strip_prefix("  ")?.split_once(' ')?;
+            matches!(word, "note" | "notes").then(|| count.parse().ok())?
+        })
+        .expect("the report counts its notes")
 }
 
 #[test]

@@ -50,13 +50,20 @@ pub(super) fn write_summary(
             local_notes += 1;
         }
     }
-    writeln!(out, "  {}", notes_summary(local_notes))?;
-    for (owner, count) in module_notes {
-        writeln!(
-            out,
-            "  {}",
-            module_summary(report_module_name(report, owner), count)
-        )?;
+    if options.verbose {
+        writeln!(out, "  {}", notes_summary(local_notes))?;
+        for (owner, count) in module_notes {
+            writeln!(
+                out,
+                "  {}",
+                module_summary(report_module_name(report, owner), count)
+            )?;
+        }
+    } else {
+        // A running module usually has a note that its store is in use. A list
+        // of them would hide what matters, and the footer names --verbose.
+        let all = local_notes + module_notes.values().sum::<usize>();
+        writeln!(out, "  {}", notes_summary(all))?;
     }
     for note in notes {
         if options.verbose

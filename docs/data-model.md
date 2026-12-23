@@ -91,7 +91,9 @@ stale one.
   the only candidate; otherwise `SUBC_CONNECTION_FILE`, when set and non-empty, is the only
   candidate; otherwise it tries `$XDG_RUNTIME_DIR/subc-connection.json`,
   `$HOME/.local/share/cortexkit/run/subc-connection.json` and the
-  temporary-directory name above, in that order. It never searches the Windows
+  temporary-directory name above, in that order. On Linux, when
+  `XDG_RUNTIME_DIR` isn't set (after `su` or `sudo -u`) and `HOME` is the
+  account's own home folder, it last tries `/run/user/<uid>`. It never searches the Windows
   profile file, so a run isolated through these variables can't reach the
   account's real daemon through it. Tests:
   `set_and_wrong_environment_path_fails_without_fallback` (`crates/subc-transport/src/connection_file.rs`) and

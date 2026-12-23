@@ -4,14 +4,14 @@
   Settings            │  Modules subc.jsonc     │  broca                                                enabled  ◉ on   
   ──────────────────  │  ─────────────────────  │  AI model runner. Edits here save to subc.jsonc and keep its comments.
   ▸ Modules           │  ◉ aft                  │                                                                       
-    Daemon  ╭─ Save subc.jsonc ────────────────────────────────────────────────────────────────────────────╮            
+    Service ╭─ Save subc.jsonc ────────────────────────────────────────────────────────────────────────────╮            
     Updates │                                                                                              │            
     About   │  ~/.config/cortexkit/subc.jsonc · 1 change · comments kept · a copy of the old file is kept  │            
             │                                                                                              │/broca      
             │   306    // difference.                                                                      │g     new   
             │   307    "env": {                                                                            │            
             │   308  -   "BROCA_STATE_ROOT": "/Users/alex/.local/share/cortexkit/broca"                    │            
-            │   308  +   "BROCA_STATE_ROOT": "/Users/alex/.local/share/cortexkit/broca",                   │ster        
+            │   308  +   "BROCA_STATE_ROOT": "/Users/alex/.local/share/cortexkit/broca",                   │ister       
             │   309  +   "CK_LOG": "info,broca.requests=debug"                                             │            
             │   310    },                                                                                  │            
             │                                                                                              │            

@@ -323,7 +323,7 @@ fn plan_setup_with_text(
         if version_is_newer(installed, release) {
             plan.outcomes.push(PlanOutcome::Refusal {
                 reason: observed.program_files.as_ref().map_or_else(
-                    || downgrade_refusal("CortexKit daemon", installed, release, stream),
+                    || downgrade_refusal("CortexKit service", installed, release, stream),
                     |(component, _)| format!("{} repair isn't available on a developer install: the CortexKit service ({installed}) is newer than the latest release ({release}).", component.repair_name()),
                 ),
             });
@@ -743,7 +743,8 @@ fn runtime_steps(
         }
         RuntimeState::Unowned { reason } => outcomes.push(PlanOutcome::Refusal {
             reason: if stream {
-                "Setup can't use the existing daemon service definition. See the log, then try again.".into()
+                "Setup can't use the existing service definition. See the log, then try again."
+                    .into()
             } else {
                 reason.clone()
             },
@@ -1611,10 +1612,10 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
                             let reason = observed
                                 .daemon_unreachable_reason
                                 .as_deref()
-                                .unwrap_or("daemon is unreachable");
+                                .unwrap_or("service is unreachable");
                             plan.outcomes.push(PlanOutcome::Refusal {
                                 reason: format!(
-                                    "{target} requires a supervised restart, but the daemon is unreachable: {reason}"
+                                    "{target} requires a supervised restart, but the service is unreachable: {reason}"
                                 ),
                             });
                         } else {
@@ -1638,7 +1639,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     if super::upgrade_executor::unpaired_nats_upgrade(&plan).is_some() {
         plan.outcomes.push(PlanOutcome::Refusal {
             reason:
-                "the message server is upgraded together with the daemon; upgrade CortexKit together"
+                "the message server is upgraded together with the service; upgrade CortexKit together"
                     .into(),
         });
     }
@@ -1832,7 +1833,7 @@ fn plan_stopped_module_upgrade(
     if let Some(reason) = &observed.daemon_unreachable_reason {
         plan.outcomes.push(PlanOutcome::Refusal {
             reason: format!(
-                "{module} requires a supervised stop, but the daemon is unreachable: {reason}"
+                "{module} requires a supervised stop, but the service is unreachable: {reason}"
             ),
         });
         return;
@@ -1945,7 +1946,7 @@ fn plan_plexus_upgrade(plan: &mut UpgradePlan, observed: &UpgradeObserved, modul
     if let Some(reason) = &observed.daemon_unreachable_reason {
         plan.outcomes.push(PlanOutcome::Refusal {
             reason: format!(
-                "{module} requires a supervised restart, but the daemon is unreachable: {reason}"
+                "{module} requires a supervised restart, but the service is unreachable: {reason}"
             ),
         });
         return;
@@ -3499,7 +3500,7 @@ mod tests {
         assert!(!plan.is_authorized());
         assert_eq!(plan.mutation_count(), 0);
         assert!(plan.blocking_outcome().unwrap().to_string().contains(
-            "CortexKit daemon 0.20.98+local.build, newer than the latest release (0.20.83)"
+            "CortexKit service 0.20.98+local.build, newer than the latest release (0.20.83)"
         ));
     }
 
@@ -4723,14 +4724,14 @@ mod tests {
                 sections: vec!["storage".to_string()],
             }
             .to_string(),
-            "restart daemon: config sections changed that rescan cannot apply: storage"
+            "restart the service: config sections changed that rescan cannot apply: storage"
         );
         assert_eq!(
             PlanOutcome::CoreRestartRequired {
                 sections: vec!["storage".to_string()],
             }
             .to_string(),
-            "CortexKit: configuration change requires a daemon restart (storage)"
+            "CortexKit: configuration change requires a service restart (storage)"
         );
         let mut observed = live_runtime_adding_claustrum();
         observed.restart_required = vec!["storage".to_string()];
@@ -4741,13 +4742,13 @@ mod tests {
         let rendered = plan.render();
         assert!(
             rendered.contains(
-                "restart daemon: config sections changed that rescan cannot apply: storage"
+                "restart the service: config sections changed that rescan cannot apply: storage"
             ),
             "{rendered}"
         );
         assert!(
             rendered.contains(
-                "outcome: CortexKit: configuration change requires a daemon restart (storage)"
+                "outcome: CortexKit: configuration change requires a service restart (storage)"
             ),
             "{rendered}"
         );

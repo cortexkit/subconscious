@@ -480,7 +480,7 @@ fn after_rows(save: &SaveState, w: i32) -> Vec<Row> {
             }
             for section in &result.restart_required {
                 rows.extend(lines(
-                    &format!("{section} changed; it applies only when the daemon restarts"),
+                    &format!("{section} changed; it applies only when the service restarts"),
                     St::W,
                 ));
             }

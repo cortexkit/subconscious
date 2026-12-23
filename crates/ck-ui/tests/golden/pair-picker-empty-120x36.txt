@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│   1 Choose the computer     2 Start pairing on it too     3 Compare the code                         │        
   Pairin│ ──────────────────────────────────────────────────────────────────────────────────────────────────── │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   There's no other computer on your account.                                                         │        
   Vault │                                                                                                      │        
         │   Sign in to CortexKit on the other computer with the same account. It shows up here                 │        

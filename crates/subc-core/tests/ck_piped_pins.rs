@@ -267,7 +267,7 @@ const RULES: &[Rule] = &[
     // never one release's number.
     Rule {
         name: "daemon_versions",
-        text: |text, _| mask_between(text, "daemon ", " · pid ", "daemon_versions"),
+        text: |text, _| mask_between(text, "service ", " · pid ", "daemon_versions"),
         json_keys: &[],
         json_kind: any,
         pins: &[],

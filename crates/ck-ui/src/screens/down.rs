@@ -11,7 +11,7 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
         draw_setup(c, v);
         return;
     }
-    header(c, v, "daemon not running");
+    header(c, v, "service not running");
 
     let (service, button, shortcut, extra_width) = match &d.service {
         ServiceStatus::NotInstalled => unreachable!(),
@@ -28,7 +28,13 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
     // footer.
     let top = ((c.h - 2 - 18) / 2).max(2);
     c.center(0, c.w, top, "○", St::D.bold());
-    c.center(0, c.w, top + 2, "The CortexKit daemon isn't running", St::B);
+    c.center(
+        0,
+        c.w,
+        top + 2,
+        "The CortexKit service isn't running",
+        St::B,
+    );
     c.center(
         0,
         c.w,
@@ -81,7 +87,7 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
         0,
         c.w,
         top + 17,
-        "ck reconnects by itself as soon as the daemon is back.",
+        "ck reconnects by itself as soon as the service is back.",
         St::F,
     );
 

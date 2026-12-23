@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│   1 Choose the computer     2 Start pairing on it too     3 Compare the code                         │        
   Pairin│ ──────────────────────────────────────────────────────────────────────────────────────────────────── │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   Choose the computer to pair with. It has to be signed in to your account too.                      │        
   Vault │                                                                                                      │        
         │     Computer                  System      Id          Status                                         │        

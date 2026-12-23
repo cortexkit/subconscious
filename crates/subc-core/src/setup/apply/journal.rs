@@ -756,7 +756,10 @@ impl SetupBackend {
         let paths = &self.paths.runtime_paths;
         let status = runtime::observe(self.platform, &mut self.runner)?;
         if !status.live {
-            return Err("The daemon stopped during setup; run ck setup again to start it.".into());
+            return Err(
+                "The CortexKit service stopped during setup; run ck setup again to start it."
+                    .into(),
+            );
         }
         runtime::enable_for_setup(self.platform, paths, &mut self.runner)?;
         clear_stopped_marker(&self.paths.data_dir)
@@ -2031,7 +2034,7 @@ mod removal_tests {
 
         assert_eq!(
             message,
-            "Other module changes are waiting for the daemon. Run ck setup first, then try again."
+            "Other module changes are waiting for the CortexKit service. Run ck setup first, then try again."
         );
         assert_eq!(*commands.borrow(), ["preview module rescan"]);
     }

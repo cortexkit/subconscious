@@ -162,7 +162,7 @@ impl StackStatus {
 
     pub fn human(&self) -> String {
         let mut lines = vec![format!(
-            "Stack status ({})\nManager: {}; stopped marker: {}; login start: {}\nDaemon: pid {}, start time {}, version {}",
+            "Stack status ({})\nManager: {}; stopped marker: {}; login start: {}\nService: pid {}, start time {}, version {}",
             label(self.source), label(self.manager), label(self.stopped_marker), self.login_start,
             self.daemon_pid.map_or_else(|| "unknown".into(), |pid| pid.to_string()),
             self.daemon_start_time.map_or_else(|| "unknown".into(), |time| time.to_string()),
@@ -308,7 +308,7 @@ impl StackResult {
             let reason = if !self.unhealthy.is_empty() {
                 self.unhealthy.join(", ")
             } else if self.daemon_unreachable {
-                "the daemon did not answer supervisor.list by the deadline".into()
+                "the service did not answer supervisor.list by the deadline".into()
             } else {
                 "the start leg did not complete successfully".into()
             };
@@ -387,10 +387,12 @@ impl StackResult {
             lines.push("Removed the stopped marker.".into());
         }
         if self.daemon_unreachable {
-            lines.push("The daemon did not answer supervisor.list by the deadline.".into());
+            lines.push(
+                "The CortexKit service did not answer supervisor.list by the deadline.".into(),
+            );
         }
         if self.daemon_past_bound {
-            lines.push("The daemon did not stop within its wait bound.".into());
+            lines.push("The CortexKit service did not stop within its wait bound.".into());
         }
         if stopping {
             lines.push(super::STOP_DURATION.into());

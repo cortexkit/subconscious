@@ -173,13 +173,13 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
     --tag <tag>             show one canonical tag
     --level <level>         show this level and more severe levels
     --lane <source>         select module, stderr, daemon, or a harness lane
-  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A daemon restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
+  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A service restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
-const CATALOG_HELP: &str = "ck catalog — what is registered with the daemon right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module, exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the daemon did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
+const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module, exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
 const ROUTES_HELP: &str = "ck routes — inspect live route consumers and openers\n\nusage: ck [--json] routes [<module-id>]\n\n  ck routes          live routes for every connected module\n  ck routes <id>     live routes for one connected module";
 
-const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module provenance\n\nusage: ck [--json] [--verbose] provenance <module-id>\n\n  ck provenance <id>  daemon-attested process facts beside module declarations";
+const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module provenance\n\nusage: ck [--json] [--verbose] provenance <module-id>\n\n  ck provenance <id>  service-attested process facts beside module declarations";
 
 const QUOTA_HELP: &str = "ck quota - AI-provider quota and usage windows\n\nusage: ck [--json] quota [--verbose] [--redact] [<provider-id>]\n\n  ck quota              connected providers and their usage windows\n  ck quota --verbose    include unavailable accounts, but omit accounts without a quota plan\n  ck quota claude       one provider's windows and status in detail\n  ck quota --redact     hide emails and org names for screenshots; not with --json";
 
@@ -187,7 +187,7 @@ const QUOTA_REDACT_JSON_REFUSAL: &str = "--redact cannot be used with --json. Om
 
 const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--verbose] health [<module-id>]\n\n  ck health            one-line health for every supervised module (cached)\n  ck health <id>       fresh health.check probe with headline metrics\n  ck health <id> --verbose  fresh probe with the complete metrics tree";
 
-const MACHINE_HELP: &str = "ck machine — this machine's id, the name the daemon gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running daemon serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next daemon start, and\n  every module on this machine then reports the new id. It refuses while the\n  daemon is running unless --force is given; even then the running daemon keeps\n  serving its current id until it restarts.";
+const MACHINE_HELP: &str = "ck machine — this machine's id, the name the CortexKit service gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running service serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next service start, and\n  every module on this machine then reports the new id. It refuses while the\n  service is running unless --force is given; even then the running service keeps\n  serving its current id until it restarts.";
 
 const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --undo [--list | --forget]\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
@@ -823,7 +823,7 @@ fn print_dashboard(
     let clients = display_field(&snapshot.describe, "connected_clients");
     let (pid, uptime) = daemon_pid_and_uptime(&snapshot.describe, snapshot.connection_file_pid);
     println!(
-        "ck {} · daemon running (pid {pid}, up {uptime}, {clients} clients)",
+        "ck {} · service running (pid {pid}, up {uptime}, {clients} clients)",
         env!("CARGO_PKG_VERSION")
     );
     print_dashboard_module_summary(&snapshot.modules, &snapshot.health);
@@ -860,7 +860,7 @@ fn print_degraded_dashboard(
     verbose: bool,
 ) {
     println!(
-        "ck {} · daemon stopped ({})",
+        "ck {} · service stopped ({})",
         env!("CARGO_PKG_VERSION"),
         dashboard_error_text(error)
     );
@@ -887,7 +887,7 @@ fn dashboard_connection_error(path: &Path, error: CkError) -> CkError {
 fn dashboard_error_text(error: &CkError) -> String {
     match error {
         CkError::Discovery { .. } | CkError::Connection { .. } => error.to_string(),
-        other => format!("subc daemon did not answer: {other}"),
+        other => format!("CortexKit service did not answer: {other}"),
     }
 }
 
@@ -2272,7 +2272,7 @@ async fn module_terminals(
         let started = daemon_started_at_ms
             .map(format_age_from_epoch_ms_now)
             .unwrap_or_else(|| "an unknown time ago".to_string());
-        println!("no retained exits (current daemon started {started})");
+        println!("no retained exits (current service started {started})");
     } else {
         let rows = entries
             .iter()
@@ -2306,7 +2306,7 @@ async fn module_terminals(
         ("journal_read_errors", "terminal journal file read errors"),
         (
             "journal_write_failures",
-            "terminal journal append failures in this daemon",
+            "terminal journal append failures in this service",
         ),
     ] {
         let count = response.get(field).and_then(Value::as_u64).unwrap_or(0);
@@ -2425,9 +2425,9 @@ async fn module_rescan(
         .unwrap_or(false);
     if preview && !honoured {
         return Err(CkError::Usage(
-            "this daemon does not support `rescan --dry-run` and IGNORED the flag: it may \
+            "the CortexKit service does not support `rescan --dry-run` and IGNORED the flag: it may \
              have applied a real reconciliation just now. Compare `ck module list` against \
-             your config, and upgrade the daemon before relying on --dry-run."
+             your config, and upgrade the service before relying on --dry-run."
                 .to_string(),
         ));
     }
@@ -2581,7 +2581,7 @@ async fn provenance(
         .first()
         .ok_or_else(|| CkError::Message("provenance response omitted module".to_string()))?;
 
-    println!("Daemon build");
+    println!("CortexKit service build");
     let daemon_build = daemon.get("daemon_build").unwrap_or(&Value::Null);
     println!(
         "  commit: {}",
@@ -2591,7 +2591,7 @@ async fn provenance(
         "  lock digest: {}",
         provenance_value(daemon_build.get("build_lock_digest"))
     );
-    println!("Daemon observed");
+    println!("CortexKit service observed");
     let daemon_observed = daemon.get("daemon_observed").unwrap_or(&Value::Null);
     println!("  pid: {}", provenance_value(daemon_observed.get("pid")));
     println!(
@@ -2644,7 +2644,7 @@ async fn provenance(
         _ => println!("  unverifiable"),
     }
 
-    println!("Daemon observed");
+    println!("CortexKit service observed");
     let observed = module.get("daemon_observed").unwrap_or(&Value::Null);
     if let Some(source) = observed.get("launch_nonce_source") {
         println!("  launch nonce source: {}", provenance_value(Some(source)));
@@ -2788,7 +2788,7 @@ async fn print_ack_with_state(
         // nothing in the output says so -- the command is loud, correct-looking,
         // and about the wrong subject, which is the hardest kind of mistake to
         // notice because there is no error to see.
-        println!("daemon: {}", client.path.display());
+        println!("service: {}", client.path.display());
         if let Some(line) = module
             .as_ref()
             .and_then(|entry| enabled_drift_notice(verb, entry))
@@ -2801,8 +2801,8 @@ async fn print_ack_with_state(
 
 fn enabled_drift_notice(verb: &str, module: &Value) -> Option<&'static str> {
     match (verb, module.get("configured_enabled").and_then(Value::as_bool)) {
-        ("start", Some(false)) => Some("started; subc.jsonc has \"enabled\": false, so the next rescan or daemon restart stops it. Set \"enabled\": true to keep it running."),
-        ("stop", Some(true)) => Some("stopped; subc.jsonc has \"enabled\": true, so the next rescan or daemon restart starts it again. Set \"enabled\": false to keep it stopped."),
+        ("start", Some(false)) => Some("started; subc.jsonc has \"enabled\": false, so the next rescan or service restart stops it. Set \"enabled\": true to keep it running."),
+        ("stop", Some(true)) => Some("stopped; subc.jsonc has \"enabled\": true, so the next rescan or service restart starts it again. Set \"enabled\": false to keep it stopped."),
         _ => None,
     }
 }
@@ -3016,13 +3016,13 @@ async fn daemon(
     let (pid, uptime) = daemon_pid_and_uptime(&describe, client.info.pid);
     let clients = display_field(&describe, "connected_clients");
     println!(
-        "daemon {} · pid {pid} · up {uptime} · {clients} clients · {}",
+        "service {} · pid {pid} · up {uptime} · {clients} clients · {}",
         client.info.daemon_ver,
         daemon_frame_drop_summary(&describe)
     );
     match describe.get("machine_id").and_then(Value::as_str) {
         Some(id) => println!("machine id: {id}"),
-        None => println!("machine id: not reported by this daemon"),
+        None => println!("machine id: not reported by this service"),
     }
     print_build_skew(&describe);
     if verbose {
@@ -3111,29 +3111,29 @@ async fn machine_show(subc: Option<&Path>, json_output: JsonOutput) -> Result<()
     }
 
     match &stored {
-        Ok(Some(id)) => println!("file:   {id} ({})", path.display()),
+        Ok(Some(id)) => println!("file:     {id} ({})", path.display()),
         Ok(None) => println!(
-            "file:   absent ({}); the daemon mints one at its next start",
+            "file:     absent ({}); the service mints one at its next start",
             path.display()
         ),
-        Err(error) => println!("file:   unusable: {error}"),
+        Err(error) => println!("file:     unusable: {error}"),
     }
     match &daemon {
-        RunningDaemon::NotRunning => println!("daemon: not running"),
+        RunningDaemon::NotRunning => println!("service:  not running"),
         RunningDaemon::Running {
             pid,
             machine_id: Some(id),
-        } => println!("daemon: {id} (pid {pid})"),
+        } => println!("service:  {id} (pid {pid})"),
         RunningDaemon::Running {
             pid,
             machine_id: None,
         } => println!(
-            "daemon: running (pid {pid}) but reports no machine id; it predates the machine id"
+            "service:  running (pid {pid}) but reports no machine id; it predates the machine id"
         ),
     }
     if differ {
         println!(
-            "they differ: modules see the daemon's id until the daemon restarts, then the file's"
+            "they differ: modules see the service's id until the service restarts, then the file's"
         );
     }
     Ok(())
@@ -3151,8 +3151,8 @@ async fn machine_adopt(
     let daemon = probe_running_daemon(subc).await;
     if let (RunningDaemon::Running { pid, .. }, false) = (&daemon, force) {
         return Err(CkError::Message(format!(
-            "the daemon is running (pid {pid}); stop it, then run `ck machine adopt {id}` again. \
-             --force writes the file now, but the running daemon keeps serving its current id \
+            "the service is running (pid {pid}); stop it, then run `ck machine adopt {id}` again. \
+             --force writes the file now, but the running service keeps serving its current id \
              until it restarts"
         )));
     }
@@ -3184,14 +3184,14 @@ async fn machine_adopt(
         Err(error) => println!("it replaces an unusable file: {error}"),
     }
     println!(
-        "This takes effect at the next daemon start. From then on every module on this machine reports {id}."
+        "This takes effect at the next service start. From then on every module on this machine reports {id}."
     );
     if let RunningDaemon::Running { pid, machine_id } = &daemon {
         match machine_id {
             Some(current) => println!(
-                "The running daemon (pid {pid}) keeps serving {current} until it restarts."
+                "The running service (pid {pid}) keeps serving {current} until it restarts."
             ),
-            None => println!("The running daemon (pid {pid}) is unchanged until it restarts."),
+            None => println!("The running service (pid {pid}) is unchanged until it restarts."),
         }
     }
     Ok(())
@@ -3267,25 +3267,25 @@ fn print_build_skew(describe: &Value) {
     let daemon_sha = describe.get("build_git_sha").and_then(Value::as_str);
     match daemon_sha {
         None => println!(
-            "build skew: daemon predates provenance reporting (CLI {cli_sha:.12}); unverifiable"
+            "build skew: service predates provenance reporting (CLI {cli_sha:.12}); unverifiable"
         ),
         Some("unavailable") => {
             println!(
-                "build skew: daemon build recorded no commit (CLI {cli_sha:.12}); unverifiable"
+                "build skew: service build recorded no commit (CLI {cli_sha:.12}); unverifiable"
             );
         }
         Some(sha) if cli_sha == "unavailable" => {
             println!(
-                "build skew: this ck build recorded no commit (daemon {sha:.12}); unverifiable"
+                "build skew: this ck build recorded no commit (service {sha:.12}); unverifiable"
             );
         }
         Some(sha) if sha == cli_sha => {}
         Some(sha) => {
             println!(
-                "BUILD SKEW: daemon {sha:.12} != ck {cli_sha:.12} -- one of the pair is stale;"
+                "BUILD SKEW: service {sha:.12} != ck {cli_sha:.12} -- one of the pair is stale;"
             );
             println!(
-                "  fields this ck expects may be absent from the daemon (or arrive unrecognized)"
+                "  fields this ck expects may be absent from the service (or arrive unrecognized)"
             );
         }
     }
@@ -4539,7 +4539,7 @@ fn reload_list_marker(module: &Value) -> &'static str {
 
 fn print_reload_verdict(module: &Value) {
     let Some(verdict) = module.get("pending_reload") else {
-        println!("  pending reload: unknown (daemon did not report a verdict)");
+        println!("  pending reload: unknown (the service did not report a verdict)");
         return;
     };
     let path = verdict.get("path");
@@ -4627,11 +4627,11 @@ fn image_reload_sentence(image: Option<&Value>) -> String {
 
 fn pending_apply_text(applies: &str) -> &'static str {
     match applies {
-        "next_supervision" => "when supervision next starts (daemon restart, or remove and re-add)",
+        "next_supervision" => "when supervision next starts (service restart or remove and re-add)",
         "with_next_launch_or_health_change" => {
-            "with the next launch or health change, or at daemon restart"
+            "with the next launch or health change, or at service restart"
         }
-        "daemon_restart" => "at daemon restart",
+        "daemon_restart" => "at service restart",
         "config_gate" => "through an approved config-gate plan, not rescan",
         _ => "at an unknown activation boundary",
     }
@@ -4724,7 +4724,7 @@ fn print_status_table(
     }
     if let Some(source) = module.get("launch_nonce_source") {
         println!(
-            "  launch nonce source (daemon): {}",
+            "  launch nonce source (service): {}",
             provenance_value(Some(source))
         );
     }
@@ -5130,7 +5130,7 @@ fn format_effective_policy(module: &Value) -> String {
 /// sends a status this build does not know. None of them renders as zero.
 fn format_child_resources(module: &Value) -> String {
     let Some(resources) = module.get("resources") else {
-        return "not reported by this daemon".to_string();
+        return "not reported by this service".to_string();
     };
     match resources.get("status").and_then(Value::as_str) {
         Some("measured") => {
@@ -5187,7 +5187,7 @@ fn tree_resource_unavailable(module: &Value) -> &'static str {
         Some("not_running") => "not running",
         Some("not_yet_measured") => "not measured yet",
         Some(_) => "not measured",
-        None => "not reported by this daemon",
+        None => "not reported by this service",
     }
 }
 
@@ -5583,9 +5583,9 @@ async fn preview_rescan_restart_required_async() -> Result<Vec<String>, String> 
         .unwrap_or(false);
     if !honoured {
         return Err(
-            "this daemon does not support `rescan --dry-run` and IGNORED the flag: it may \
+            "the CortexKit service does not support `rescan --dry-run` and IGNORED the flag: it may \
              have applied a real reconciliation just now. Compare `ck module list` against \
-             your config, and upgrade the daemon before relying on setup to preview a restart."
+             your config, and upgrade the service before relying on setup to preview a restart."
                 .to_string(),
         );
     }
@@ -5617,10 +5617,10 @@ fn setup_no_change_summary(
         .collect::<Vec<_>>();
     installed.sort_unstable();
     vec![if installed.is_empty() {
-        "CortexKit is set up: daemon running.".to_string()
+        "CortexKit is set up: service running.".to_string()
     } else {
         format!(
-            "CortexKit is set up: daemon running, {} ok.",
+            "CortexKit is set up: service running, {} ok.",
             installed.join(" · ")
         )
     }]
@@ -5658,7 +5658,7 @@ mod module_help_tests {
     fn stop_help_names_start_restart_and_rescan_semantics() {
         assert!(MODULE_HELP.contains("disable and stop a module; start re-enables it"));
         assert!(MODULE_HELP
-            .contains("A daemon restart or rescan re-applies the configured enabled value"));
+            .contains("A service restart or rescan re-applies the configured enabled value"));
         assert!(!MODULE_HELP.contains("persists until start"));
     }
 }
@@ -6375,7 +6375,7 @@ impl fmt::Display for CkError {
             Self::Connection { path, source } => {
                 write!(
                     f,
-                    "subc daemon at {} did not answer: {source}",
+                    "CortexKit service at {} did not answer: {source}",
                     path.display()
                 )
             }
@@ -6394,7 +6394,7 @@ impl fmt::Display for CkError {
                 timeout,
             } => write!(
                 f,
-                "outcome unknown: `{operation}` timed out after {timeout:?} waiting for the daemon reply; it may have completed\nverify with: {verify_command}"
+                "outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify_command}"
             ),
             Self::FleetLintConfig(message) => write!(f, "ck daemon lint: {message}"),
             Self::UpdateCheck(error) => error.fmt(f),
@@ -6627,9 +6627,9 @@ mod tests {
     #[test]
     fn start_and_stop_drift_notices_are_exact_and_only_for_divergence() {
         assert_eq!(enabled_drift_notice("start", &serde_json::json!({"configured_enabled": false})),
-            Some("started; subc.jsonc has \"enabled\": false, so the next rescan or daemon restart stops it. Set \"enabled\": true to keep it running."));
+            Some("started; subc.jsonc has \"enabled\": false, so the next rescan or service restart stops it. Set \"enabled\": true to keep it running."));
         assert_eq!(enabled_drift_notice("stop", &serde_json::json!({"configured_enabled": true})),
-            Some("stopped; subc.jsonc has \"enabled\": true, so the next rescan or daemon restart starts it again. Set \"enabled\": false to keep it stopped."));
+            Some("stopped; subc.jsonc has \"enabled\": true, so the next rescan or service restart starts it again. Set \"enabled\": false to keep it stopped."));
         for (verb, module) in [
             ("start", serde_json::json!({"configured_enabled": true})),
             ("stop", serde_json::json!({"configured_enabled": false})),
@@ -6802,7 +6802,7 @@ mod tests {
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("root_user"),
-                    "Verify it's you can't work while the daemon runs as root; run the daemon as your own user",
+                    "Verify it's you can't work while the CortexKit service runs as root; run the service as your own user",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -7170,7 +7170,7 @@ mod tests {
             assert_eq!(error.exit_code(), 1);
             assert_eq!(
                 error.to_string(),
-                "Timed out after 120s waiting for the daemon's executable image proof."
+                "Timed out after 120s waiting for the service's executable image proof."
             );
         }
 
@@ -8027,7 +8027,7 @@ mod tests {
         );
         assert_eq!(
             format_tree_cpu(&serde_json::json!({})),
-            "not reported by this daemon"
+            "not reported by this service"
         );
     }
 
@@ -8055,7 +8055,7 @@ mod tests {
         );
         assert_eq!(
             format_subtree_memory(&serde_json::json!({})),
-            "not reported by this daemon"
+            "not reported by this service"
         );
     }
 
@@ -8071,7 +8071,7 @@ mod tests {
         );
         assert_eq!(
             format_subtree_memory(&serde_json::json!({})),
-            "not reported by this daemon"
+            "not reported by this service"
         );
     }
 
@@ -8142,7 +8142,7 @@ mod tests {
         });
         assert_eq!(
             format_child_resources(&absent),
-            "not reported by this daemon"
+            "not reported by this service"
         );
         assert_eq!(
             format_child_resources(&unavailable),
@@ -8952,9 +8952,9 @@ mod tests {
         ]);
         let lines = pending_field_lines(fields.as_array(), true);
         assert_eq!(lines, [
-            "register timeout 1800 s pending: applies when supervision next starts (daemon restart, or remove and re-add)",
-            "drain timeout 60000 ms pending: applies with the next launch or health change, or at daemon restart",
-            "route bind relay timeout 12000 ms pending: applies at daemon restart",
+            "register timeout 1800 s pending: applies when supervision next starts (service restart or remove and re-add)",
+            "drain timeout 60000 ms pending: applies with the next launch or health change, or at service restart",
+            "route bind relay timeout 12000 ms pending: applies at service restart",
             "registration channel true pending: applies through an approved config-gate plan, not rescan",
         ]);
         assert!(pending_field_lines(None, true).is_empty());

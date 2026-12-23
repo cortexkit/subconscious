@@ -20,10 +20,10 @@ Findings you are likely to see:
 
 | Finding | What to do |
 | --- | --- |
-| The daemon isn't running. | Run `ck stack start`. |
+| The CortexKit service isn't running. | Run `ck stack start`. |
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
-| The daemon is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
+| The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
 | CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password. See [Approvals](../how-it-works/approvals.md). |
 | This installation is missing a program. | Run `ck setup`. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
@@ -89,4 +89,4 @@ At the end, `ck doctor` prints one line per repair: whether you applied, decline
 
 If the problem was found by a deep check, the finding suggests `ck doctor --full --fix`; run that to repair it.
 
-`--fix` checks only this computer's own daemon. It can't be combined with `--subc`.
+`--fix` checks only this computer's own CortexKit service. It can't be combined with `--subc`.

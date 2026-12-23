@@ -43,7 +43,7 @@
       "ungated_inputs": [],
       "ungated_modules": [],
       "warnings": [
-        "Digest-only: while the daemon is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",
+        "Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",
         "Deleting the sealed key and rewriting the store as digest-only bypasses sealing; pre-gate binaries ignore the store"
       ]
     }

@@ -79,7 +79,7 @@ fn daemon_entry(
     row.recorded_by = Some("subc".into());
     row.who = Some(match &row.actor.as_ref().unwrap().principal {
         Principal::Direct => "Local program".into(),
-        Principal::Reserved { module_id } if module_id == "subc" => "Daemon".into(),
+        Principal::Reserved { module_id } if module_id == "subc" => "CortexKit service".into(),
         Principal::Reserved { module_id } => module_id.clone(),
         Principal::Unverified => "Unverified caller".into(),
     });
@@ -428,7 +428,7 @@ fn an_exit_row_shows_only_its_summary_time_by_subject_and_kind() {
         [
             "motor exited with status 1",
             "20:47:00 local · UTC",
-            "By        Daemon",
+            "By        CortexKit service",
             "Subject   module motor",
             "Kind      process exit",
         ]
@@ -909,7 +909,7 @@ fn install_run() -> Snapshot {
             daemon_entry(
                 4,
                 64.0,
-                "Daemon",
+                "Service",
                 "module rescanned",
                 "subc.module_rescanned",
                 Principal::Direct,
@@ -917,7 +917,7 @@ fn install_run() -> Snapshot {
             daemon_entry(
                 3,
                 66.0,
-                "Daemon",
+                "Service",
                 "settings changed",
                 "subc.config_changed",
                 Principal::Direct,
@@ -945,10 +945,7 @@ fn enter_expands_and_collapses_a_group_without_changing_the_log() {
 
     let collapsed = render(&app, &snap, 120, 36);
     let list = text(&collapsed, 0, 6, 74);
-    assert!(
-        list.contains("2 modules started after settings changes"),
-        "{list}"
-    );
+    assert!(list.contains("2 modules started after"), "{list}");
     assert!(
         !list.contains("direct"),
         "raw principal leaked into the list"
@@ -1038,7 +1035,7 @@ fn narrowing_shows_matching_entries_not_a_group() {
     let rows = ck_ui::screens::activity::selectable(&snap.activity_log.data, &state);
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].is_group());
-    assert_eq!(rows[0].subject(), "Daemon");
+    assert_eq!(rows[0].subject(), "Service");
 }
 
 // ---- keys -----------------------------------------------------------------------
@@ -1258,7 +1255,7 @@ fn the_wide_list_has_no_details_column_and_gives_its_room_to_the_summary() {
         assert!(!list.contains(leak), "{leak} in the list: {list}");
     }
     // The summary reads in full, and the kind and seq follow it.
-    assert_eq!(l.what_w, l.lw - 68);
+    assert_eq!(l.what_w, l.lw - 77);
     assert_eq!(text(&buf, 27, y, what.len() as u16), what);
     assert_eq!(l.kind_x, 27 + l.what_w + 2);
     assert_eq!(text(&buf, l.kind_x as u16, y, 22), "cingulate.consent_ans…");

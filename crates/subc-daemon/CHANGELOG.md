@@ -2,6 +2,7 @@
 
 ## 0.69.3
 
+- The built-in `daemon` settings group is now titled "CortexKit service" in settings lists, approval cards and safety pages. Refusals, approval prompts, setting descriptions, and machine-id and config errors now call it "the CortexKit service" or "the service" instead of "the daemon".
 - A log line with a time that the strict reader refuses for another reason, such as a bracket at its end, keeps its place in time. It was sorted after all lines with a time.
 - On Macs and Linux computers with an Arm processor, the service reads its programs about nine times faster when it checks them, because it uses the processor's own SHA-256 instructions. A start with all modules reads over two gigabytes.
 

@@ -133,7 +133,7 @@ pub(super) fn print_rescan_table(result: &Value) {
         );
     }
     if let Some(sections) = restart_required {
-        println!("needs daemon restart: {sections}");
+        println!("needs service restart: {sections}");
         println!("ignored sections: {sections}");
     }
     for warning in warnings {
@@ -205,6 +205,6 @@ fn print_applied_rescan_table(result: &Value) {
     }
     let restart_required = module_ids("restart_required");
     if restart_required != "-" {
-        println!("needs daemon restart: {restart_required}");
+        println!("needs service restart: {restart_required}");
     }
 }

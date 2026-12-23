@@ -1,9 +1,9 @@
 ---
 title: Where logs are
-description: Where to find module and daemon logs on each platform.
+description: Where to find module and service logs on each platform.
 ---
 
-The daemon and each module write their own log files. The easiest way to read them is `ck module logs`, which merges every log for one module into a single timeline.
+The CortexKit service and each module write their own log files. The easiest way to read them is `ck module logs`, which merges every log for one module into a single timeline.
 
 ## Module logs
 
@@ -11,7 +11,7 @@ The daemon and each module write their own log files. The easiest way to read th
 ck module logs <id>
 ```
 
-This shows the newest 200 lines from the module's own log, its plugins, the error output the daemon captured, and the daemon's lines about that module. Useful options:
+This shows the newest 200 lines from the module's own log, its plugins, the error output the service captured, and the service's lines about that module. Useful options:
 
 ```sh
 ck module logs <id> -n 500           # the newest 500 lines
@@ -37,20 +37,20 @@ ck module terminals <id>       # when and how the module's process exited
 
 Each module writes one log file per day. Module log files are kept for 14 days by default.
 
-## Daemon logs
+## Service logs
 
-The daemon writes its own log, one file per day. It records starts, stops, restarts and health changes for each module. Nothing a module writes goes into the daemon's log.
+The service writes its own log, one file per day. It records starts, stops, restarts and health changes for each module. Nothing a module writes goes into the service's log.
 
-The daemon also keeps a file per module with anything that module printed outside its log, such as a crash message.
+The service also keeps a file per module with anything that module printed outside its log, such as a crash message.
 
-`ck daemon triage` shows the last lines of the daemon's log, even when the daemon isn't answering. See [Troubleshooting](./index.md#when-the-daemon-is-down).
+`ck daemon triage` shows the last lines of the service's log, even when the service isn't answering. See [Troubleshooting](./index.md#when-the-cortexkit-service-is-down).
 
 ## Logs on each platform
 
 | | macOS and Linux | Windows |
 | --- | --- | --- |
 | Module logs | `~/.local/share/cortexkit/<module>/logs/<module>.<date>.log` | `%LOCALAPPDATA%\cortexkit\<module>\logs\<module>.<date>.log` |
-| Daemon log | `~/.local/share/cortexkit/run/logs/subc.<date>.log` | `%LOCALAPPDATA%\cortexkit\run\logs\subc.<date>.log` |
+| Service log | `~/.local/share/cortexkit/run/logs/subc.<date>.log` | `%LOCALAPPDATA%\cortexkit\run\logs\subc.<date>.log` |
 | A module's captured output | `~/.local/share/cortexkit/run/logs/<module>.stderr.log` | `%LOCALAPPDATA%\cortexkit\run\logs\<module>.stderr.log` |
 
 On macOS and Linux, if `XDG_DATA_HOME` is set, replace `~/.local/share` with its value.
@@ -69,7 +69,7 @@ From left to right:
 
 1. the time, in UTC;
 2. the level: `TRACE`, `DEBUG`, `INFO`, `WARN` or `ERROR`;
-3. which part of which module wrote it, followed by a colon. The first word is the module id, or `subc` for the daemon;
+3. which part of which module wrote it, followed by a colon. The first word is the module id, or `subc` for the service;
 4. sometimes, a bracketed context such as `[harness=opencode session=…]`;
 5. the message;
 6. details as `key=value` pairs.

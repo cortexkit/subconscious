@@ -67,7 +67,7 @@ enum StopFailure {
 
 async fn send(shared: &Shared, module: &str, budget: Duration) -> Result<(), StopFailure> {
     if shared.conn().is_none() {
-        return Err(StopFailure::Refused("the daemon isn't connected".into()));
+        return Err(StopFailure::Refused("the service isn't connected".into()));
     }
     let (consumer, _) = connect(shared.connection_file.as_deref(), budget)
         .await

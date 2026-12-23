@@ -697,7 +697,7 @@ pub(crate) fn decide_app_open(
 ) -> AppOpenDecision {
     if matches!(platform, AppOpenPlatform::MacOS | AppOpenPlatform::Other) {
         return AppOpenDecision::Refuse(AppOpenRefusal::not_used(
-            "this platform never launches apps through the daemon",
+            "this platform never launches apps through the service",
         ));
     }
     let release_enabled = policy.switch_enabled(platform);
@@ -778,12 +778,15 @@ impl ControlHandler {
         use subc_control::AppLaunchCheck;
         let platform = AppOpenPlatform::current();
         let Some(app) = self.operator_app_policy.app_id() else {
-            return AppLaunchCheck::new("app_unknown", "This daemon has no compiled operator app.");
+            return AppLaunchCheck::new(
+                "app_unknown",
+                "This service has no compiled operator app.",
+            );
         };
         let path = match decide_app_open(&self.operator_app_policy, &self.launch_table, platform, app) {
             AppOpenDecision::Refuse(refusal) => return launch_check_refusal(refusal),
             AppOpenDecision::AlreadyRunning { .. } => return AppLaunchCheck::new(
-                "already_running", "The daemon has a verified live launch; the app connection must also pass the platform identity checks.",
+                "already_running", "The CortexKit service has a verified live launch; the app connection must also pass the platform identity checks.",
             ),
             AppOpenDecision::Launch { path } => Some(path),
             AppOpenDecision::LaunchTest => None,
@@ -1066,7 +1069,7 @@ impl ImageRefusal {
             Self::TooLarge => "too_large: app executable is larger than the 1 GiB launch limit",
             #[cfg(windows)]
             Self::CopyFailed => {
-                "launch_copy_failed: could not make the daemon's private copy of the app"
+                "launch_copy_failed: could not make the service's private copy of the app"
             }
             #[cfg(any(target_os = "linux", test))]
             Self::MemfdExecDenied => {

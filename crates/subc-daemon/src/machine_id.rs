@@ -168,7 +168,7 @@ impl fmt::Display for MachineIdFileError {
             ),
             Self::Corrupt { path, reason } => write!(
                 f,
-                "machine id file {} is corrupt ({reason}); the daemon will not replace a machine identity. Restore the file from backup, or run `ck machine adopt <id>` with the id this machine had",
+                "machine id file {} is corrupt ({reason}); the CortexKit service will not replace a machine identity. Restore the file from backup, or run `ck machine adopt <id>` with the id this machine had",
                 path.display()
             ),
             Self::Read { path, source } => {

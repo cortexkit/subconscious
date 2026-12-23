@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│   ✓ Choose the computer     ✓ Start pairing on it too     3 Compare the code                         │        
   Pairin│ ──────────────────────────────────────────────────────────────────────────────────────────────────── │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   Pairing with Studio PC · Windows · id 84126d0d                                                     │        
   Vault │                                                                                                      │        
         │   ○ Studio PC answered They don't match. Nothing was paired.                                         │        

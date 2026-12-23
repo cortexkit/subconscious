@@ -382,13 +382,13 @@ async fn unavailable_daemon_refusal() {
         async fn list(&self) -> Result<SupervisorListResponse, Refusal> {
             Err(Refusal::new(
                 "roster_unavailable",
-                "daemon does not provide the supervised roster",
+                "the service does not provide the supervised roster",
             ))
         }
         async fn snapshot(&self) -> Result<Vec<LiveSpawn>, Refusal> {
             Err(Refusal::new(
                 "roster_unavailable",
-                "daemon does not provide the supervised spawn snapshot",
+                "the service does not provide the supervised spawn snapshot",
             ))
         }
     }

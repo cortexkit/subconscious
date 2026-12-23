@@ -8,7 +8,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 ## Requirements
 
 - Linux on x64 or arm64.
-- systemd, with a user session you can reach with `systemctl --user`. CortexKit runs its daemon as a systemd user service.
+- systemd, with a user session you can reach with `systemctl --user`. CortexKit runs as a systemd user service.
 - `bash`, `curl`, and `unzip`.
 - One of `shasum`, `sha256sum`, or `openssl`, to check the download. Most systems have `sha256sum`.
 - You don't need root. Everything installs into your home folder.
@@ -112,7 +112,7 @@ ck health
 
 `ck --version` prints the installed version. `ck health` prints one line per module. See [Check the stack](../using-ck/check-the-stack.md) for what the lines mean.
 
-The daemon runs as the systemd user service `cortexkit-subc.service`. The unit file is in `~/.config/systemd/user/`, or in `$XDG_CONFIG_HOME/systemd/user/` if you set `XDG_CONFIG_HOME`. To see it, run:
+CortexKit runs as the systemd user service `cortexkit-subc.service`. The unit file is in `~/.config/systemd/user/`, or in `$XDG_CONFIG_HOME/systemd/user/` if you set `XDG_CONFIG_HOME`. To see it, run:
 
 ```sh
 systemctl --user status cortexkit-subc.service

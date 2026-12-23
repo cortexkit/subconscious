@@ -231,7 +231,12 @@ fn safety_highlights_put_daemon_headlines_first_without_reordering_details() {
 #[test]
 fn safety_highlights_deduplicate_within_each_module_without_hiding_other_settings() {
     let rows = [
-        ("daemon", "Daemon", "/restart", "Restart without asking"),
+        (
+            "daemon",
+            "CortexKit service",
+            "/restart",
+            "Restart without asking",
+        ),
         ("basal", "Basal", "/limit", "Limit automations"),
         (
             "colliculus",
@@ -253,7 +258,12 @@ fn safety_highlights_deduplicate_within_each_module_without_hiding_other_setting
         ),
         ("basal", "Basal", "/creator", "Report only to the creator"),
         ("local", "Local", "/names", "Share Fonso names"),
-        ("daemon", "Daemon", "/undo", "Undo without asking"),
+        (
+            "daemon",
+            "CortexKit service",
+            "/undo",
+            "Undo without asking",
+        ),
     ]
     .map(|(module, name, path, title)| {
         let mut entry = row(module, path, json!(false), json!(true), &[]);
@@ -269,13 +279,13 @@ fn safety_highlights_deduplicate_within_each_module_without_hiding_other_setting
             .map(|item| (item.heading.as_str(), item.line.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("Daemon", "Restart without asking"),
+            ("CortexKit service", "Restart without asking"),
             ("Automations", "Limit automations"),
             ("Voice and Media", "Share Fonso names"),
             ("Voice and Media", "Use cloud speech engines"),
             ("Automations", "Report only to the creator"),
             ("Local", "Share Fonso names"),
-            ("Daemon", "Undo without asking"),
+            ("CortexKit service", "Undo without asking"),
         ]
     );
     assert_eq!(

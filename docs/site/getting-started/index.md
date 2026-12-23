@@ -1,25 +1,25 @@
 ---
 title: What CortexKit is
-description: An overview of the CortexKit daemon, modules, and apps.
+description: An overview of the CortexKit service, modules, and apps.
 ---
 
 CortexKit runs on your own computers and gives your Fonsos (your long-lived AI partners) shared tools, memory, and credentials. You install it once per computer with a one-line installer. After that you manage it with the `ck` command.
 
-## The daemon and the modules
+## The CortexKit service and the modules
 
-Each computer runs one background service, the daemon. The daemon starts the modules, restarts them when they fail, and passes messages between them. Each module does one job. For example, [Credential Vault](https://docs.cortexkit.io/modules/claustrum) keeps secrets, [Approvals](https://docs.cortexkit.io/modules/cingulate) asks you before something important happens, and [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets your Fonsos use the tools the modules offer.
+Each computer runs one CortexKit service in the background. It starts the modules, restarts them when they fail, and passes messages between them. Each module does one job. For example, [Credential Vault](https://docs.cortexkit.io/modules/claustrum) keeps secrets, [Approvals](https://docs.cortexkit.io/modules/cingulate) asks you before something important happens, and [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets your Fonsos use the tools the modules offer.
 
-You choose the modules during [first-time setup](./first-setup.md). Every installation includes the daemon, the [Message Bus](https://docs.cortexkit.io/modules/ckbus), MCP Gateway, and Credential Vault. [Modules and the daemon](../how-it-works/modules-and-daemon.md) explains how they fit together.
+You choose the modules during [first-time setup](./first-setup.md). Every installation includes the CortexKit service, the [Message Bus](https://docs.cortexkit.io/modules/ckbus), MCP Gateway, and Credential Vault. [Modules and the CortexKit service](../how-it-works/modules-and-daemon.md) explains how they fit together.
 
 ## The apps
 
-- **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the daemon, modules, Fonsos, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
+- **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the service, modules, Fonsos, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
 - **Alfonso** is the app for your computer: you talk to your Fonsos, answer approval requests and change settings there. See [Use Alfonso on your computer](./alfonso.md).
 - **The CortexKit phone app** pairs with a computer so you can reach CortexKit from your phone. See [Add a phone](./phone.md).
 
 ## What runs on each computer
 
-Every computer you use runs its own daemon and its own modules. Your computers connect through a message bus. One of them is the hub: the computer that holds the shared records for all of them. The first computer you set up becomes the hub. [Add a second computer](./second-computer.md) shows how another computer joins it.
+Every computer you use runs its own service and its own modules. Your computers connect through a message bus. One of them is the hub: the computer that holds the shared records for all of them. The first computer you set up becomes the hub. [Add a second computer](./second-computer.md) shows how another computer joins it.
 
 CortexKit runs on:
 

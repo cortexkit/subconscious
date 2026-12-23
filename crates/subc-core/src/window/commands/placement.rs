@@ -267,7 +267,7 @@ pub(super) fn materialize(
                 let process = host.daemon()?;
                 if live && process.is_none() {
                     return Err(
-                        "the manager reports the daemon live, but its own identity is unavailable"
+                        "the manager reports the service live, but its own identity is unavailable"
                             .into(),
                     );
                 }
@@ -368,7 +368,7 @@ fn daemon_placement(
     }
     Err(paths::error_at(
         subject,
-        "a daemon change not recorded in this window cannot be undone by it",
+        "a service change not recorded in this window cannot be undone by it",
     ))
 }
 
@@ -399,7 +399,7 @@ pub(super) fn verify_done(root: &Path, step: &Step, host: &mut impl Host) -> Res
                 if !host.image_matches(&now, &path) {
                     return Err(paths::error_at(
                         &path,
-                        "the daemon running image does not match the file in place",
+                        "the service running image does not match the file in place",
                     ));
                 }
             }
@@ -436,14 +436,14 @@ fn wait_for_new_daemon(host: &mut impl Host, before: Option<&Owner>) -> Result<O
         let waiting = if host.manager_live()? {
             match host.daemon()? {
                 Some(now) if before.is_some_and(|before| before.same_process(&now)) => format!(
-                    "the daemon is still the recorded incarnation ({})",
+                    "the service is still the recorded incarnation ({})",
                     now.describe()
                 ),
                 Some(now) => return Ok(now),
-                None => "the daemon did not report its live incarnation".into(),
+                None => "the service did not report its live incarnation".into(),
             }
         } else {
-            "the manager does not report the daemon live".into()
+            "the manager does not report the service live".into()
         };
         let remaining = deadline.saturating_duration_since(host.now());
         if !remaining.is_zero() {

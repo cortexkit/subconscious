@@ -3,6 +3,6 @@ exit: Some(0)
 --- stdout ---
 module     applied  state   
 pin-alpha  true     draining
-daemon: <kit_temp_paths>/daemon/runtime/subc-connection.json
+service: <kit_temp_paths>/daemon/runtime/subc-connection.json
 restart initiated; verify: ck module status pin-alpha
 --- stderr ---

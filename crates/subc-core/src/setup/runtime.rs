@@ -897,7 +897,7 @@ pub fn definition_state<R: CommandRunner>(
 ) -> Result<RuntimeState, String> {
     let refusal = |reason: &str| RuntimeState::Unowned {
         reason: format!(
-            "daemon service definition {}: {reason}; nothing will be overwritten",
+            "service definition {}: {reason}; nothing will be overwritten",
             paths.definition.display()
         ),
     };
@@ -1184,7 +1184,7 @@ pub fn ensure<R: CommandRunner>(
             paths.definition.to_string_lossy().replace('\'', "'\"'\"'")
         );
         return Err(format!(
-            "refusal: live launchd definition {} differs at line {line}: current {before:?}; desired {after:?}. Nothing was written. At a time you choose, stop it with `launchctl bootout {domain}/{}` and re-run `ck setup` to write and load the new definition. The manual load command is `launchctl bootstrap {domain} {quoted_path}`. Setup will not stop a running daemon outside an explicitly planned reload.",
+            "refusal: live launchd definition {} differs at line {line}: current {before:?}; desired {after:?}. Nothing was written. At a time you choose, stop it with `launchctl bootout {domain}/{}` and re-run `ck setup` to write and load the new definition. The manual load command is `launchctl bootstrap {domain} {quoted_path}`. Setup will not stop a running CortexKit service outside an explicitly planned reload.",
             paths.definition.display(), platform.identifier()
         ));
     }
@@ -1760,10 +1760,10 @@ pub fn start_installed<R: CommandRunner>(
     runner: &mut R,
 ) -> Result<(), String> {
     if !paths.definition.exists() {
-        return Err("the daemon service isn't installed; run ck setup".to_string());
+        return Err("the service isn't installed; run ck setup".to_string());
     }
     if !observe(platform, runner)?.registered {
-        return Err("the daemon service isn't loaded; run ck setup".to_string());
+        return Err("the service isn't loaded; run ck setup".to_string());
     }
     if platform == RuntimePlatform::Linux {
         super::systemd_unit::verify_fragment(&paths.definition, runner)?;

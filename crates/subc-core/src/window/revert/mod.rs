@@ -303,7 +303,7 @@ impl Windows {
         let intent = StopIntent::Restart;
         let live = stack.daemon_live().map_err(|report| {
             result.read_stack(*report, false);
-            result.stack_message("could not check the running daemon image")
+            result.stack_message("could not check the running service image")
         })?;
         let started = if live && reuse_running {
             stack.running_health()
@@ -313,7 +313,7 @@ impl Windows {
                 let failed = stopped.exit != 0;
                 result.read_stack(stopped, true);
                 if failed {
-                    return Err(result.stack_message("could not stop the running daemon"));
+                    return Err(result.stack_message("could not stop the running service"));
                 }
                 recheck_restored()?;
             }
@@ -335,11 +335,11 @@ impl Windows {
                     .or(result
                         .report
                         .daemon_unreachable
-                        .then_some("the daemon did not answer health checks"))
+                        .then_some("the service did not answer health checks"))
                     .map(|reason| format!(": {reason}"))
                     .unwrap_or_default();
                 return Err(format!(
-                    "Undo put the previous files back, but the daemon didn't start{reason}\nRun: ck upgrade --undo (only retries starting the stack)"
+                    "Undo put the previous files back, but the service didn't start{reason}\nRun: ck upgrade --undo (only retries starting the stack)"
                 ));
             }
             return Err(result.stack_message("could not start the stack"));

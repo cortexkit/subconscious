@@ -95,18 +95,24 @@ pub(crate) fn classify_service_and_daemon(
         let (id, summary) = match (&describe.override_path, state) {
             (Some(path), _) => (
                 "daemon.unreachable",
-                format!("The daemon named by {} did not answer", path.display()),
+                format!(
+                    "The CortexKit service named by {} did not answer",
+                    path.display()
+                ),
             ),
-            (_, ManagerState::Loaded | ManagerState::NotLoaded) => {
-                ("daemon.not_running", "The daemon is not running".into())
-            }
+            (_, ManagerState::Loaded | ManagerState::NotLoaded) => (
+                "daemon.not_running",
+                "The CortexKit service is not running".into(),
+            ),
             (_, ManagerState::Running) => (
                 "daemon.unreachable",
-                "The daemon did not answer; a Verify it's you prompt may be holding it".into(),
+                "The CortexKit service did not answer; a Verify it's you prompt may be holding it"
+                    .into(),
             ),
-            (_, ManagerState::Unknown) => {
-                ("daemon.unreachable", "The daemon did not answer".into())
-            }
+            (_, ManagerState::Unknown) => (
+                "daemon.unreachable",
+                "The CortexKit service did not answer".into(),
+            ),
         };
         findings.push(Finding::new(
             id,
@@ -580,7 +586,7 @@ pub(super) fn resources(sample: Result<CpuSample, &str>) -> Vec<Finding> {
                 json!({"cpu_ms": sample.cpu.as_millis(), "elapsed_ms": sample.elapsed.as_millis(), "cores": sample.cores,
                 "memory_bytes": sample.memory_bytes, "memory_kind": kind, "reason": null}),
                 format!(
-                    "Daemon used {:.2} cores and {} bytes ({kind})",
+                    "CortexKit service used {:.2} cores and {} bytes ({kind})",
                     sample.cores, sample.memory_bytes
                 ),
                 sample.cores,
@@ -589,7 +595,10 @@ pub(super) fn resources(sample: Result<CpuSample, &str>) -> Vec<Finding> {
         Err(reason) => (
             json!({"cpu_ms": null, "elapsed_ms": null, "cores": null,
                 "memory_bytes": null, "memory_kind": null, "reason": reason}),
-            format!("Daemon resources not measured: {}", one_line(reason)),
+            format!(
+                "CortexKit service resources not measured: {}",
+                one_line(reason)
+            ),
             0.0,
         ),
     };
@@ -609,7 +618,7 @@ pub(super) fn resources(sample: Result<CpuSample, &str>) -> Vec<Finding> {
             } else {
                 Severity::Warning
             },
-            format!("The daemon used {cores:.2} CPU cores"),
+            format!("The CortexKit service used {cores:.2} CPU cores"),
             evidence,
         ));
     }

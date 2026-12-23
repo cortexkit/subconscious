@@ -942,12 +942,12 @@ mod tests {
                 recommended: false,
                 highlights: vec![highlight(
                     "daemon",
-                    "Daemon",
+                    "CortexKit service",
                     "Settings changes apply without asking",
                 )],
                 changed_settings: 1,
                 details: vec![
-                    "Daemon /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking".into(),
+                    "CortexKit service /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking".into(),
                 ],
             },
             SafetyChoice {
@@ -957,14 +957,14 @@ mod tests {
                 highlights: vec![
                     highlight(
                         "daemon",
-                        "Daemon",
+                        "CortexKit service",
                         "A settings change that loosens a rule asks you",
                     ),
                     highlight("aft", "Agent Foundational Toolkit", "GitHub access stays read-only"),
                 ],
                 changed_settings: 2,
                 details: vec![
-                    "Daemon /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you".into(),
+                    "CortexKit service /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you".into(),
                     "Agent Foundational Toolkit /github/shim: false → true — GitHub access stays read-only".into(),
                 ],
             },
@@ -1010,19 +1010,19 @@ mod tests {
                             "label": "Open", "tone": null,
                             "detail": ["Almost nothing asks you.", "Applying Open changes 1 setting here."],
                             "recommended": false, "now": open_now,
-                            "points": [{"name":"Daemon", "lines":["Settings changes apply without asking"]}],
-                            "every_setting": ["Daemon /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking"],
+                            "points": [{"name":"CortexKit service", "lines":["Settings changes apply without asking"]}],
+                            "every_setting": ["CortexKit service /settings_changes: \"prompt_loosening\" → \"no_prompt\" — Settings changes apply without asking"],
                         },
                         {
                             "label": "Balanced", "tone": null,
                             "detail": ["Widening what Fonsos can do asks you.", "Applying Balanced changes 2 settings here."],
                             "recommended": true, "now": balanced_now,
                             "points": [
-                                {"name":"Daemon", "lines":["A settings change that loosens a rule asks you"]},
+                                {"name":"CortexKit service", "lines":["A settings change that loosens a rule asks you"]},
                                 {"name":"Agent Foundational Toolkit", "lines":["GitHub access stays read-only"]},
                             ],
                             "every_setting": [
-                                "Daemon /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you",
+                                "CortexKit service /settings_changes: \"no_prompt\" → \"prompt_loosening\" — A settings change that loosens a rule asks you",
                                 "Agent Foundational Toolkit /github/shim: false → true — GitHub access stays read-only",
                             ],
                         },

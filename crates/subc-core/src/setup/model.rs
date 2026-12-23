@@ -729,7 +729,7 @@ impl fmt::Display for PlanOutcome {
             }
             Self::CoreRestartRequired { sections } => write!(
                 formatter,
-                "CortexKit: configuration change requires a daemon restart ({})",
+                "CortexKit: configuration change requires a service restart ({})",
                 sections.join(", ")
             ),
             Self::UnsupervisedModule { target } => write!(
@@ -976,23 +976,23 @@ impl fmt::Display for SetupOperation {
             Self::EnableComponent { component } => write!(formatter, "enable {component} module"),
             Self::RestartRuntime { sections } => write!(
                 formatter,
-                "restart daemon: config sections changed that rescan cannot apply: {}",
+                "restart the service: config sections changed that rescan cannot apply: {}",
                 sections.join(", ")
             ),
-            Self::RegisterRuntime => formatter.write_str("register the per-user daemon runtime"),
+            Self::RegisterRuntime => formatter.write_str("register the per-user service runtime"),
             Self::UpdateRuntimeDefinition { restart } => {
                 formatter.write_str(
-                    "update the daemon service definition (includes restart after a crash)",
+                    "update the service definition (includes restart after a crash)",
                 )?;
                 if *restart {
                     formatter
-                        .write_str("; reload LaunchAgent: restarts the daemon and every module")?;
+                        .write_str("; reload LaunchAgent: restarts the service and every module")?;
                 } else {
-                    formatter.write_str("; update in place without stopping the running daemon")?;
+                    formatter.write_str("; update in place without stopping the running service")?;
                 }
                 Ok(())
             }
-            Self::StartRuntime => formatter.write_str("start the per-user daemon runtime"),
+            Self::StartRuntime => formatter.write_str("start the per-user service runtime"),
             Self::Validate { instrument } => write!(formatter, "validate with {instrument}"),
             Self::DeregisterRuntime => {
                 formatter.write_str("deregister the managed per-user runtime")

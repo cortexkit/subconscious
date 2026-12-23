@@ -21,7 +21,7 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                     .info
                     .endpoints
                     .first()
-                    .ok_or("no daemon endpoint")?;
+                    .ok_or("no service endpoint")?;
                 let address = std::net::SocketAddr::new(
                     endpoint
                         .host
@@ -55,10 +55,10 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                 let reply = read_frame(&mut stream)
                     .await
                     .map_err(|error| error.to_string())?
-                    .ok_or("daemon disconnected")?;
+                    .ok_or("service disconnected")?;
                 if reply.header.ty != FrameType::Response {
                     return Err(format!(
-                        "daemon refused restart announcement: {}",
+                        "service refused restart announcement: {}",
                         String::from_utf8_lossy(&reply.body)
                     ));
                 }
@@ -109,7 +109,7 @@ pub(super) fn daemon_processes<R: CommandRunner + ?Sized>(
     };
     if !result.success {
         return Err(format!(
-            "could not inspect daemon processes: {}",
+            "could not inspect service processes: {}",
             result.explanation()
         ));
     }
@@ -181,7 +181,7 @@ pub(super) fn wait_for_exit<R: CommandRunner>(
     let deadline = Instant::now() + timeout;
     while runner.process_running(old) {
         if Instant::now() >= deadline {
-            return Err(format!("refusal: daemon-stop-timeout: daemon pid {} did not exit within {} seconds; replacement was not started", old.pid, timeout.as_secs()));
+            return Err(format!("refusal: daemon-stop-timeout: service pid {} did not exit within {} seconds; replacement was not started", old.pid, timeout.as_secs()));
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -229,7 +229,7 @@ fn service_observation<R: CommandRunner>(
     let result = runner.run(program, &args)?;
     if !result.success {
         return Err(format!(
-            "could not observe daemon job: {}",
+            "could not observe service job: {}",
             result.explanation()
         ));
     }
@@ -309,11 +309,11 @@ pub(crate) fn wait_for_service_ready<R: CommandRunner>(
         if observation.finished && !observation.process_present {
             if retried {
                 return Err(format!(
-                    "the daemon did not stay running after one start retry: {detail}"
+                    "the service did not stay running after one start retry: {detail}"
                 ));
             }
             start(platform, paths, runner).map_err(|error| {
-                format!("the daemon did not stay running: {detail}; start retry failed: {error}")
+                format!("the service did not stay running: {detail}; start retry failed: {error}")
             })?;
             retried = true;
         }

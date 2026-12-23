@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.5.28
+## 0.5.29
+
+- Process inspection refusals now say "the service" instead of "the daemon" when they mean the CortexKit service.
+
 
 - `ck doctor` tells you when Process Inspector's system profiler is missing.
 

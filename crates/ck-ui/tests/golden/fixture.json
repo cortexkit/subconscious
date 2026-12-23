@@ -3712,7 +3712,7 @@
   {
    "t": "09:30",
    "who": "ck",
-   "mod": "daemon",
+   "mod": "Service",
    "what": "restarted on 0.36.17 · all 25 modules back in 31 s",
    "kind": "module"
   }
@@ -3790,7 +3790,7 @@
   ],
   [
    "09:30:28",
-   "daemon",
+   "Service",
    "started 0.36.17 · all 25 modules running after 31 s"
   ]
  ],
@@ -4408,7 +4408,7 @@
    "replace"
   ],
   [
-   "daemon (ck-subc)",
+   "CortexKit (ck-subc)",
    "0.36.17",
    "0.36.18",
    "replace · restarts everything"
@@ -4468,8 +4468,8 @@
    "Devices"
   ],
   [
-   "Restart the daemon",
-   "Daemon"
+   "Restart the service",
+   "Service"
   ],
   [
    "Stop broca",

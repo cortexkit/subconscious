@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│                                                                                                      │        
   Pairin│                                                                                                      │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   This computer isn't signed in to your CortexKit account.                                           │        
   Vault │   Computers join each other through the account.                                                     │        
         │                                                                                                      │        

@@ -457,7 +457,7 @@ fn config_store_approval_newer_history_refuses_all_publications() {
             assert_eq!(error.code, StoreErrorCode::InvalidState);
             assert_eq!(
                 error.detail,
-                "the settings history was written by a newer daemon"
+                "the settings history was written by a newer CortexKit service"
             );
         };
         newer_history(store.ensure_history_writable().unwrap_err());

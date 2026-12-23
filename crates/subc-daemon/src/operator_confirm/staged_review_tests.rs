@@ -241,7 +241,7 @@ async fn confirm_stalled(paired: bool, elapsed: u64) {
     };
     assert!(
         text.contains(&format!(
-            "Candidate SHA-256 (requester-supplied, not yet verified): {CANDIDATE}"
+            "Requester-supplied SHA-256, not yet verified: {CANDIDATE}"
         )),
         "{text}"
     );
@@ -250,7 +250,7 @@ async fn confirm_stalled(paired: bool, elapsed: u64) {
         offer["review_digest"].as_str().unwrap(),
         offer["request_id"].as_str().unwrap(),
         offer["expires_at_ms"].as_u64().unwrap(),
-        "Prepare daemon update",
+        "Prepare CortexKit service update",
     )
     .unwrap()
     .review;

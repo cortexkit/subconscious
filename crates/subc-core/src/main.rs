@@ -137,7 +137,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
             .any(|arg| arg == "--help" || arg == "-h" || arg == "help")
     {
         println!(
-            "ck-subc {} — the CortexKit subc daemon\n\n\
+            "ck-subc {} — CortexKit service\n\n\
              Started by the service manager; reads its configuration\n\
              from subc.jsonc under the XDG config directory.\n\n\
               flags:\n  \
@@ -145,8 +145,8 @@ fn startup(args: &[OsString], resume_requested: bool) {
                 --build-info print offline CortexKit version and build identity as JSON\n  \
                 --config-store-root <absolute path> service-pinned configuration authority store\n  \
                 --help      print this and exit\n\n\
-             To inspect or control a running daemon use `ck` (`ck module list`,\n\
-             `ck health`, `ck daemon`). Running this binary directly starts a daemon.",
+             To inspect or control a running service use `ck` (`ck module list`,\n\
+             `ck health`, `ck daemon`). Running this binary directly starts a service.",
             env!("CARGO_PKG_VERSION")
         );
         return;

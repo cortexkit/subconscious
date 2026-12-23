@@ -6,7 +6,7 @@ mod fleet;
 // The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
 const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the daemon's dev-placement feature.\n";
+pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the service's dev-placement feature.\n";
 
 impl CkClient {
     pub(super) async fn connect_config_local(
@@ -27,10 +27,10 @@ impl CkClient {
         // that key is not the kernel-observed identity owner-local operations need.
         let read = connection_file::read_for_client_with_local_endpoint(&resolved.path)
             .map_err(|error| failure(error.to_string()))?;
-        let endpoint = read.local_endpoint.ok_or_else(|| failure(format!("the daemon published no local endpoint (its local listener may have failed); {domain} commands need it; check `ck daemon` and the daemon log, then retry")))?;
+        let endpoint = read.local_endpoint.ok_or_else(|| failure(format!("the service published no local endpoint (its local listener may have failed); {domain} commands need it; check `ck daemon` and the service log, then retry")))?;
         let mut stream = time::timeout(CONNECT_TIMEOUT, connect_local(&endpoint)).await
             .map_err(|_| failure(format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}")))?
-            .map_err(|error| failure(format!("local connect {endpoint:?}: {error}; check `ck daemon` and the daemon log, then retry")))?;
+            .map_err(|error| failure(format!("local connect {endpoint:?}: {error}; check `ck daemon` and the service log, then retry")))?;
         authenticate_client(&mut stream, &read.info, AUTH_DEADLINE)
             .await
             .map_err(|error| {

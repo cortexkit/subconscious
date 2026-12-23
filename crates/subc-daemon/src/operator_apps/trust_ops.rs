@@ -63,7 +63,7 @@ impl ControlHandler {
             return Ok(vec![control_error_frame(
                 &frame,
                 "app_trust_disabled",
-                "Operator apps are disabled on this daemon.",
+                "Operator apps are disabled on this service.",
             )?]);
         }
         let store = self.operator_app_policy.trusted_builds.clone();

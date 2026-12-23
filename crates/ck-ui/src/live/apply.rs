@@ -50,7 +50,7 @@ pub async fn run(
     let mut notes: Vec<String> = result
         .restart_required
         .iter()
-        .map(|section| format!("{section} changed; it applies only when the daemon restarts"))
+        .map(|section| format!("{section} changed; it applies only when the service restarts"))
         .chain(result.capability_warnings.iter().cloned())
         .collect();
     let extra: Vec<_> = result

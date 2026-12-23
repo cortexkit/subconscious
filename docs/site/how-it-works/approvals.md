@@ -53,21 +53,21 @@ ck setup operator-prompt
 
 The full-screen `ck` app leaves the screen while you type the password to pair a phone or a computer, or to turn on sharing, and then comes back. For its other actions, and for commands of modules that aren't ready for it, the terminal can't ask yet. If one of them needs a confirmation, it's refused and says so. Type the action as a command instead, for example `ck module restart <id>`.
 
-### Prompts for daemon actions
+### Prompts for service actions
 
-The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running daemon.
+The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running CortexKit service.
 
-If the installation is stopped, setup or upgrade may need to start the daemon and the modules it normally runs before it can ask. If it cannot start the installed daemon early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers Verify it's you.
+If the installation is stopped, setup or upgrade may need to start the CortexKit service and the modules it normally runs before it can ask. If it cannot start the installed service early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers Verify it's you.
 
 Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. That includes pairing a computer or phone, which at Locked works only from the desktop app or a phone. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
 
-For daemon actions governed by the legacy prompt policy, the default is to record that a prompt would have been shown and go ahead. To turn on that policy's prompts, set this in the daemon configuration file, `subc.jsonc`:
+For service actions governed by the legacy prompt policy, the default is to record that a prompt would have been shown and go ahead. To turn on that policy's prompts, set this in the service configuration file, `subc.jsonc`:
 
 ```json
 "privileged_operator_prompt": "enforce"
 ```
 
-The daemon reads `privileged_operator_prompt` only when it starts. The separate `confirm_module_control` setting in `daemon.jsonc` takes effect without a restart and can require Verify it's you even when the legacy policy only logs.
+The CortexKit service reads `privileged_operator_prompt` only when it starts. The separate `confirm_module_control` setting in `daemon.jsonc` takes effect without a restart and can require Verify it's you even when the legacy policy only logs.
 
 ## Approving from the apps
 

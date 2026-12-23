@@ -3,7 +3,7 @@ title: Check the stack
 description: Health checks, diagnostics, and logs for CortexKit.
 ---
 
-The stack is the daemon and the modules it runs. Use `ck health` for a quick look, `ck doctor` when something is wrong, and `ck module logs` to see what a module did.
+The stack is the CortexKit service and the modules it runs. Use `ck health` for a quick look, `ck doctor` when something is wrong, and `ck module logs` to see what a module did.
 
 ## ck health
 
@@ -18,7 +18,7 @@ This prints one line per module: the module's ID, its status, and a short summar
 | `healthy` | The module is running and answering. |
 | `degraded` | The module is running, but part of it isn't working. The summary says what. |
 | `unhealthy` | The module failed or stopped answering. |
-| `unknown` | The daemon has no answer from the module yet, for example right after it starts. |
+| `unknown` | The service has no answer from the module yet, for example right after it starts. |
 
 To check one module now, with its main figures, name it:
 
@@ -26,15 +26,15 @@ To check one module now, with its main figures, name it:
 ck health <module-id>
 ```
 
-Add `--verbose` to see every figure the module reports. If you see `no supervised modules`, the daemon runs no modules yet; run `ck setup` to install them.
+Add `--verbose` to see every figure the module reports. If you see `no supervised modules`, the service runs no modules yet; run `ck setup` to install them.
 
-`ck health` needs a running daemon. To see whether the daemon and modules are running even when the daemon is down, run:
+`ck health` needs the service to be running. To see whether the service and its modules are running even when it is down, run:
 
 ```sh
 ck stack status
 ```
 
-It prints the state of the service manager, the daemon's process and version, and one line per module.
+It prints the state of the service manager, the service's process and version, and one line per module.
 
 ## ck doctor
 
@@ -42,7 +42,7 @@ It prints the state of the service manager, the daemon's process and version, an
 ck doctor
 ```
 
-`ck doctor` checks the daemon, the modules, and the programs they need. It works even when the daemon is down.
+`ck doctor` checks the CortexKit service, the modules, and the programs they need. It works even when it is down.
 
 Its report has two parts. If something is wrong, it starts with a count such as `1 thing needs attention`, followed by one line per problem, each starting with `!`. Then comes `Fine`, a summary of everything that passed. [What ck doctor findings mean](../troubleshooting/doctor-findings.md) explains the findings.
 
@@ -62,7 +62,7 @@ The [`ck doctor` reference](https://docs.cortexkit.io/using-ck/reference/doctor)
 
 ## Read logs
 
-To see recent log lines from every module and the daemon, run:
+To see recent log lines from every module and the service, run:
 
 ```sh
 ck module logs

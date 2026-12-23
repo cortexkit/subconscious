@@ -279,7 +279,10 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
     };
     assert!(!stamped);
     assert_eq!(modules.len(), 1);
-    assert_eq!(modules[0].display_name.as_deref(), Some("Daemon"));
+    assert_eq!(
+        modules[0].display_name.as_deref(),
+        Some("CortexKit service")
+    );
     let reply = rig
         .owner
         .settings_schema(BTreeSet::new(), "daemon".into(), &BTreeSet::new(), "linux")
@@ -287,7 +290,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
     let ConfigControlResponse::Schema { schema, .. } = reply else {
         panic!("schema response")
     };
-    assert_eq!(schema["title"], "Daemon");
+    assert_eq!(schema["title"], "CortexKit service");
     assert!(schema["properties"]
         .as_object()
         .unwrap()
@@ -311,7 +314,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
     let entries = rig.levels()["entries"].as_array().cloned().unwrap();
     assert!(entries
         .iter()
-        .all(|entry| entry["display_name"] == "Daemon"));
+        .all(|entry| entry["display_name"] == "CortexKit service"));
     let locked_lines: Vec<_> = entries
         .iter()
         .map(|entry| entry["levels"]["locked"]["line"].as_str().unwrap())
@@ -323,7 +326,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
             "Undoing an update asks you",
             "Dangerous actions work only from the Alfonso app",
             "Routine actions like renaming a Fonso ask you, even in the app",
-            "Every screen-reader action in Alfonso Desktop asks you",
+            "Every screen-reader action in the Alfonso app on this computer asks you",
             "Every settings change asks you",
         ]
     );
@@ -792,7 +795,7 @@ async fn daemon_settings_newer_history_refuses_planning_but_keeps_reads() {
     assert_eq!(error.code, "config_gated");
     assert_eq!(
         error.detail,
-        "the settings history was written by a newer daemon"
+        "the settings history was written by a newer CortexKit service"
     );
     let error = restarted
         .prepare_level(SafetyLevel::Balanced, "linux".into())
@@ -801,7 +804,7 @@ async fn daemon_settings_newer_history_refuses_planning_but_keeps_reads() {
         .unwrap();
     assert_eq!(
         error.detail,
-        "the settings history was written by a newer daemon"
+        "the settings history was written by a newer CortexKit service"
     );
     assert_eq!(
         restarted.history().unwrap().0[0].approval_channel,

@@ -2084,7 +2084,7 @@ async fn privileged_applying_rescan_reads_after_approval_and_keeps_enforce_until
     let Event::Shown(text) = event(&mut events).await else {
         panic!("rescan prompt")
     };
-    assert_eq!(text, "Apply the daemon config file as it reads when approved (rescan) — requested by an unidentified local process");
+    assert_eq!(text, "Apply the service config file as it reads when approved (rescan) — requested by an unidentified local process");
     assert!(f.supervisor.get("edited-after-prompt").is_none());
     std::fs::write(&path, r#"{"version":1,"privileged_operator_prompt":"log","modules":{"edited-after-prompt":{"program":"never-executed","enabled":false}}}"#).unwrap();
     provider.release();

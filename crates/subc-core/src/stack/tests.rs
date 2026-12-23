@@ -76,7 +76,7 @@ impl Fixture {
     }
     fn refusal(&self, reason: &str) -> String {
         format!(
-            "the daemon start file {} {reason}; run ck setup to repair it",
+            "the service start file {} {reason}; run ck setup to repair it",
             self.stack.paths.definition.display()
         )
     }
@@ -1310,7 +1310,7 @@ fn restart_start_failure_rechecks_manager_and_reports_health_or_stop() {
     for platform in PLATFORMS {
         for (manager_after_start, fail_start, budget, module_health, message) in [
             (Seen::Live(None), false, SHORT, Some(SupervisorHealthStatus::Failing), "CortexKit restarted but is not healthy: index"),
-            (Seen::Live(None), false, SHORT, None, "CortexKit restarted but is not healthy: the daemon did not answer supervisor.list by the deadline"),
+            (Seen::Live(None), false, SHORT, None, "CortexKit restarted but is not healthy: the service did not answer supervisor.list by the deadline"),
             (Seen::Idle, true, SHORT, None, "CortexKit is stopped; it starts at the next sign-in or with ck stack start"),
             (Seen::Failure, false, Duration::ZERO, None, "CortexKit is stopped; it starts at the next sign-in or with ck stack start"),
         ] {
@@ -1393,14 +1393,14 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
                 WindowCheck::Open,
                 false,
                 true,
-                "reports the daemon live",
+                "reports the service live",
             ),
             (
                 Seen::Live(Some(99)),
                 WindowCheck::NoWindow,
                 false,
                 true,
-                "reports the daemon live",
+                "reports the service live",
             ),
             (
                 Seen::Idle,

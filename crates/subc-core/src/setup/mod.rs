@@ -354,9 +354,11 @@ fn check_removal_rescan_preview(
     removals: &BTreeSet<Component>,
 ) -> Result<(), String> {
     let preview: subc_control::SupervisorRescanResult = serde_json::from_value(value)
-        .map_err(|error| format!("Invalid daemon rescan preview: {error}"))?;
+        .map_err(|error| format!("Invalid service rescan preview: {error}"))?;
     if !preview.preview {
-        return Err("The daemon did not confirm the module rescan was a preview.".into());
+        return Err(
+            "The CortexKit service did not confirm the module rescan was a preview.".into(),
+        );
     }
     // The preview reads the config before setup edits it. Changes to entries
     // that setup is about to delete won't be applied by the forward rescan.

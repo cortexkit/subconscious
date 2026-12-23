@@ -23,7 +23,7 @@ pub(super) async fn request_provenance(
         .await
         .map_err(|error| match error {
             CkError::ResponseTimeout { timeout } => CkError::Message(format!(
-                "Timed out after {timeout:?} waiting for the daemon's executable image proof."
+                "Timed out after {timeout:?} waiting for the service's executable image proof."
             )),
             error => error,
         })

@@ -46,7 +46,7 @@ pub(crate) const VERSION: &str = "--version|-V";
 pub(crate) const HELP: &str = "--help|-h";
 
 pub(crate) const GLOBALS: &[OptionSpec] = &[
-    value("--subc", "file", "use a specific daemon connection file"),
+    value("--subc", "file", "use a specific service connection file"),
     flag("--json", "use JSON output for commands that support it"),
     flag(
         "--verbose",

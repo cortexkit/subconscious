@@ -183,7 +183,7 @@ pub(super) fn check_start(
     runner: &mut BoundedRunner<'_>,
 ) -> Result<(), String> {
     if job.state == ManagerState::NotLoaded && platform != RuntimePlatform::Macos {
-        return Err("the daemon service isn't loaded; run ck setup".into());
+        return Err("the service isn't loaded; run ck setup".into());
     }
     if platform == RuntimePlatform::Linux {
         systemd_unit::verify_fragment(&paths.definition, runner)?;

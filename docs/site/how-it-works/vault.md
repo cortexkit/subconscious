@@ -23,7 +23,7 @@ Setup makes the key file readable only by you. The vault refuses a key file insi
 
 A module never gets the whole vault. It asks for a credential, and the vault decides whether to hand it out.
 
-When settings approval is switched on (see [Settings and how they are approved](./settings.md#changes-that-need-approval)), the daemon also tells the vault which credentials each module's approved settings name, so the vault knows which credentials you approved for that module.
+When settings approval is switched on (see [Settings and how they are approved](./settings.md#changes-that-need-approval)), the service also tells the vault which credentials each module's approved settings name, so the vault knows which credentials you approved for that module.
 
 Some modules never see a secret at all. The Message Bus, for example, asks the vault to sign with a key; the key itself stays in the vault.
 

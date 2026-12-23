@@ -51,7 +51,7 @@ pub(super) fn removal_binary_refusal(path: &std::path::Path, detail: &str) -> St
 }
 
 pub(super) const PENDING_MODULE_CHANGES: &str =
-    "Other module changes are waiting for the daemon. Run ck setup first, then try again.";
+    "Other module changes are waiting for the CortexKit service. Run ck setup first, then try again.";
 
 /// Group paths so the explanation and next step appear only once.
 pub fn upgrade_unowned_binaries_refusal(paths: &[std::path::PathBuf]) -> String {

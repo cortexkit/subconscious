@@ -3,7 +3,7 @@ This installs CortexKit Stack (2 modules, download about 25 MB).
 
 
 macOS will now ask for your password so Credential Vault can protect the vault key.
-  ✓  Daemon (subconscious)         installed, running
+  ✓  CortexKit (subconscious)      installed, running
 
 Done. 1 of 4 parts are installed and healthy.
 Settings were written to ~/.config/cortexkit/subc.jsonc.

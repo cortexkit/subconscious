@@ -242,7 +242,8 @@ impl SetupBackend {
     #[doc(hidden)]
     pub const CHOICE_NOT_INSTALLED: &str = "Run ck setup first.";
     #[doc(hidden)]
-    pub const CHOICE_DAEMON_DOWN: &str = "The daemon isn't running. Run ck doctor for help.";
+    pub const CHOICE_DAEMON_DOWN: &str =
+        "The CortexKit service isn't running. Run ck doctor for help.";
     #[doc(hidden)]
     pub const CHOICE_NEEDS_REPAIR: &str = "Run ck setup to repair CortexKit, then try again.";
 
@@ -1136,24 +1137,24 @@ impl SetupBackend {
                     components::display_home_path(link)
                 )),
                 SetupOperation::EnableComponent { component } => steps.push(format!(
-                    "would register {} with the daemon and check its health",
+                    "would register {} with the service and check its health",
                     component.module_id().unwrap_or(component.label())
                 )),
                 SetupOperation::RestartRuntime { sections } => steps.push(format!(
-                    "would restart the daemon to apply {}",
+                    "would restart the service to apply {}",
                     sections.join(", ")
                 )),
                 SetupOperation::RegisterRuntime => {
-                    steps.push("would register and start the daemon".to_string())
+                    steps.push("would register and start the service".to_string())
                 }
                 operation @ SetupOperation::UpdateRuntimeDefinition { .. } => {
                     steps.push(format!("would {operation}"));
                 }
                 SetupOperation::StartRuntime if !registering_runtime => {
-                    steps.push("would start the daemon".to_string())
+                    steps.push("would start the service".to_string())
                 }
                 SetupOperation::DeregisterRuntime => {
-                    steps.push("would stop and deregister the daemon".to_string())
+                    steps.push("would stop and deregister the service".to_string())
                 }
                 operation @ SetupOperation::RemoveComponent { .. } => {
                     steps.push(format!("would {operation}"));
@@ -1417,7 +1418,7 @@ impl SetupBackend {
                 let module_id = component
                     .module_id()
                     .expect("setup enables only daemon modules");
-                println!("  registered with the daemon; {module_id} ok");
+                println!("  registered with the service; {module_id} ok");
             }
         }
         let maintenance_only = !plan.permission_repair
@@ -2242,12 +2243,12 @@ impl SetupExecutor for SetupBackend {
             }
             SetupOperation::RestartRuntime { .. } => {
                 self.write_runtime_transaction(false)?;
-                println!("  restarted the daemon");
+                println!("  restarted the service");
                 Ok(())
             }
             SetupOperation::RegisterRuntime => {
                 self.write_runtime_transaction(true)?;
-                println!("  registered and started the daemon");
+                println!("  registered and started the service");
                 Ok(())
             }
             SetupOperation::UpdateRuntimeDefinition { restart } => {
@@ -2255,10 +2256,10 @@ impl SetupExecutor for SetupBackend {
                     && !restart
                     && runtime::observe(self.platform, &mut self.runner)?.live
                 {
-                    return Err("refusal: daemon became live after planning; re-run ck setup to confirm a LaunchAgent reload".into());
+                    return Err("refusal: the service became live after planning; re-run ck setup to confirm a LaunchAgent reload".into());
                 }
                 self.write_runtime_transaction(true)?;
-                println!("  updated the daemon service definition");
+                println!("  updated the service definition");
                 Ok(())
             }
             // separate operation remains in the plan so its current-liveness
@@ -2420,7 +2421,9 @@ fn setup_authorization_preflight(
             let decision =
                 super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner);
             if decision.person_stopped() {
-                return Err("The daemon will be started by the confirmed setup plan.".into());
+                return Err(
+                    "The CortexKit service will be started by the confirmed setup plan.".into(),
+                );
             }
             let status = runtime::observe(platform, runner)?;
             if status.live {
@@ -2442,7 +2445,7 @@ fn setup_authorization_preflight(
                 && !bootstrap_expectation::owns_daemon(&inventory, &runtime_paths.daemon)
             {
                 let error = bootstrap_expectation::refusal(
-                    "the installed daemon could not be verified before authorization",
+                    "the installed service could not be verified before authorization",
                 );
                 preflight_error = Some(error.clone());
                 return Err(error);

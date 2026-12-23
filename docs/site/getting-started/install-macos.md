@@ -50,7 +50,7 @@ ck health
 
 `ck --version` prints the installed version. `ck health` prints one line per module. See [Check the stack](../using-ck/check-the-stack.md) for what the lines mean.
 
-On macOS, the daemon runs as a launchd agent named `cortexkit.subc`, registered at `~/Library/LaunchAgents/cortexkit.subc.plist`. It starts when you log in.
+On macOS, CortexKit runs as a launchd agent named `cortexkit.subc`, registered at `~/Library/LaunchAgents/cortexkit.subc.plist`. It starts when you log in.
 
 ## Uninstall
 

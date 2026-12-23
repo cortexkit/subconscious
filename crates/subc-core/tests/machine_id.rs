@@ -242,15 +242,15 @@ fn ck_machine_adopt_writes_the_file_and_refuses_a_malformed_id() {
     let adopted = home.ck(&["machine", "adopt", ADOPTED]);
     assert!(adopted.status.success(), "{}", text(&adopted.stderr));
     let stdout = text(&adopted.stdout);
-    assert!(stdout.contains("next daemon start"), "{stdout}");
+    assert!(stdout.contains("next service start"), "{stdout}");
     assert!(stdout.contains("every module on this machine"), "{stdout}");
     assert_eq!(home.stored(), format!("{ADOPTED}\n"));
 
     let shown = home.ck(&["machine", "show"]);
     assert!(shown.status.success(), "{}", text(&shown.stderr));
     let shown = text(&shown.stdout);
-    assert!(shown.contains(&format!("file:   {ADOPTED}")), "{shown}");
-    assert!(shown.contains("daemon: not running"), "{shown}");
+    assert!(shown.contains(&format!("file:     {ADOPTED}")), "{shown}");
+    assert!(shown.contains("service:  not running"), "{shown}");
 
     // The next daemon start serves the adopted id.
     let _daemon = home.boot();
@@ -267,7 +267,7 @@ fn ck_machine_adopt_refuses_a_running_daemon_and_force_never_changes_what_it_ser
     let refused = home.ck(&["machine", "adopt", ADOPTED]);
     assert!(!refused.status.success());
     assert!(
-        text(&refused.stderr).contains("the daemon is running"),
+        text(&refused.stderr).contains("the service is running"),
         "{}",
         text(&refused.stderr)
     );
@@ -290,11 +290,11 @@ fn ck_machine_adopt_refuses_a_running_daemon_and_force_never_changes_what_it_ser
     let shown = home.ck(&["machine", "show"]);
     let shown_text = text(&shown.stdout);
     assert!(
-        shown_text.contains(&format!("file:   {ADOPTED}")),
+        shown_text.contains(&format!("file:     {ADOPTED}")),
         "{shown_text}"
     );
     assert!(
-        shown_text.contains(&format!("daemon: {original}")),
+        shown_text.contains(&format!("service:  {original}")),
         "{shown_text}"
     );
     assert!(shown_text.contains("they differ"), "{shown_text}");

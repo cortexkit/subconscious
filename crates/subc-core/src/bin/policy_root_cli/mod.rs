@@ -122,7 +122,9 @@ pub(super) async fn run(
             }
             if let Some(pin) = view.pin {
                 let public = decode_public_key(&pin.public_key_hex).ok_or_else(|| {
-                    CkError::Message("daemon returned an invalid policy root public key".into())
+                    CkError::Message(
+                        "the CortexKit service returned an invalid policy root public key".into(),
+                    )
                 })?;
                 println!(
                     "Key id: {}\nFingerprint: {}\nRetired key ids: {}",
@@ -186,7 +188,7 @@ async fn print_plan(
         })
         .ok_or_else(|| {
             CkError::Message(format!(
-                "daemon did not return the policy root review; review with {next}"
+                "the CortexKit service did not return the policy root review; review with {next}"
             ))
         })?;
     let summary = match typed_key_id {

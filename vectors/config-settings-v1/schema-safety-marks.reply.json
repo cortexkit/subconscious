@@ -163,7 +163,7 @@
       },
       "screen_reader_actions": {
         "default": "one_check_per_window",
-        "description": "Whether Alfonso Desktop can reuse a local check for screen-reader actions.",
+        "description": "Whether to reuse a local check for screen-reader actions in the Alfonso app on this computer.",
         "oneOf": [
           {
             "const": "one_check_per_window",
@@ -187,19 +187,19 @@
         ],
         "x-ck-safety": {
           "balanced": {
-            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
             "value": "one_check_per_window"
           },
           "careful": {
-            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
             "value": "one_check_per_window"
           },
           "locked": {
-            "line": "Every screen-reader action in Alfonso Desktop asks you",
+            "line": "Every screen-reader action in the Alfonso app on this computer asks you",
             "value": "check_each_action"
           },
           "open": {
-            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
             "value": "one_check_per_window"
           }
         }
@@ -253,7 +253,7 @@
         }
       }
     },
-    "title": "Daemon",
+    "title": "CortexKit service",
     "type": "object",
     "unevaluatedProperties": false,
     "x-ck-apply": "live",
@@ -261,5 +261,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:4e28f9643d0d35ff35538ae2627c9ad87d0f8b67d86a71a8debfc1dfe74a057a"
+  "schema_digest": "sha256:1186e57fafd88bd67807e17a5d51a146c56270e08416eb96695e2563f015e927"
 }

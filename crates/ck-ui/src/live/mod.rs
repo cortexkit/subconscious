@@ -140,7 +140,7 @@ impl DaemonService for NoService {
         crate::model::ServiceStatus::Other("unknown".into())
     }
     fn start_service(&self) -> Result<String, String> {
-        Err("this program can't start the daemon".into())
+        Err("this program can't start the service".into())
     }
     fn daemon_log_tail(&self, _n: usize) -> Vec<String> {
         Vec::new()
@@ -1227,7 +1227,7 @@ fn daemon_panel(state: &State, now: Timestamp) -> Panel<Daemon> {
                         state
                             .down_note
                             .clone()
-                            .unwrap_or_else(|| "Checking for the daemon every 2 s.".into()),
+                            .unwrap_or_else(|| "Checking for the service every 2 s.".into()),
                     ),
                     log_tail,
                 }),

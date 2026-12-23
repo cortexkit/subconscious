@@ -17,7 +17,7 @@ use super::{from::FromFailure, invocation::Mode, plain, LocalLogs};
 const STACK: [(&str, &str); 6] = [
     ("install", "Installation"),
     ("service", "Background service"),
-    ("daemon", "Daemon"),
+    ("daemon", "CortexKit service"),
     ("disk", "Disk"),
     ("update", "Updates"),
     ("modules", "Modules"),

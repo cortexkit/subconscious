@@ -3,7 +3,7 @@ title: The message bus and connected computers
 description: How CortexKit components and devices communicate.
 ---
 
-Modules reach each other in two ways: through the daemon, for calls that expect a reply, and through the [Message Bus](https://docs.cortexkit.io/modules/ckbus), for messages that are sent and stored, such as events and shared records. The message bus is also how your computers share data with each other.
+Modules reach each other in two ways: through the CortexKit service, for calls that expect a reply, and through the [Message Bus](https://docs.cortexkit.io/modules/ckbus), for messages that are sent and stored, such as events and shared records. The message bus is also how your computers share data with each other.
 
 ## The message bus
 
@@ -61,4 +61,4 @@ For more about pairing and managing computers, see [Connect computers](../using-
 
 ## Phones and apps
 
-Desktop apps and the phone don't run a daemon of their own. A desktop app talks to the daemon on the same computer. The phone reaches your computers through [Connected Devices](https://docs.cortexkit.io/modules/callosum); see [Add a phone](../getting-started/phone.md) for how to pair it. The phone is also where you approve larger changes; see [Approvals and prompts](./approvals.md).
+Desktop apps and the phone don't run a CortexKit service of their own. A desktop app talks to the service on the same computer. The phone reaches your computers through [Connected Devices](https://docs.cortexkit.io/modules/callosum); see [Add a phone](../getting-started/phone.md) for how to pair it. The phone is also where you approve larger changes; see [Approvals and prompts](./approvals.md).

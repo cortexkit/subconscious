@@ -2105,7 +2105,7 @@ fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
     );
     assert!(other.get("evidence").is_some());
     for (group, sentence) in [
-        ("daemon", "Daemon running"),
+        ("daemon", "CortexKit service running"),
         ("modules", "0 modules running"),
         ("module:claustrum", "Credential Vault checked: 1 note"),
     ] {

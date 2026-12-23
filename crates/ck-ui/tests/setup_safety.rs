@@ -22,10 +22,14 @@ fn choices() -> Vec<SafetyChoice> {
     let previews = [
         highlight(
             "daemon",
-            "Daemon",
+            "CortexKit service",
             "Restarting or stopping a module doesn't ask",
         ),
-        highlight("daemon", "Daemon", "Undoing an update doesn't ask"),
+        highlight(
+            "daemon",
+            "CortexKit service",
+            "Undoing an update doesn't ask",
+        ),
         highlight(
             "basal",
             "Automations",
@@ -60,7 +64,7 @@ fn choices() -> Vec<SafetyChoice> {
         recommended: label == "Balanced",
         highlights: if label == "Locked" {
             vec![
-                highlight("daemon", "Daemon", "Restarting or stopping a module asks you first"),
+                highlight("daemon", "CortexKit service", "Restarting or stopping a module asks you first"),
                 highlight("basal", "Automations", "You approve every new automation"),
                 highlight("colliculus", "Voice and Media", "Fonso names stay on this computer"),
             ]
@@ -166,7 +170,7 @@ fn safety_level_selection_paints_the_whole_option_in_both_themes() {
 fn safety_level_preview_pages_and_resets_on_selection_change() {
     let mut choices = choices();
     choices[1].highlights.extend([
-        highlight("daemon", "Daemon", "Settings changes ask only when they would let Fonsos do more than the computer has already approved"),
+        highlight("daemon", "CortexKit service", "Settings changes ask only when they would let Fonsos do more than the computer has already approved"),
         highlight("basal", "Automations", "External destinations require your approval"),
         highlight("colliculus", "Voice and Media", "Transcripts can be edited before sending"),
         highlight("colliculus", "Voice and Media", "Microphone access uses your system permission"),
@@ -204,8 +208,8 @@ fn safety_level_details_golden_frame_and_keys_at_100x30() {
 fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
     let mut choices = choices();
     choices[1].highlights.extend([
-        highlight("daemon", "Daemon", "Hidden seventh highlight"),
-        highlight("daemon", "Daemon", "Hidden eighth highlight"),
+        highlight("daemon", "CortexKit service", "Hidden seventh highlight"),
+        highlight("daemon", "CortexKit service", "Hidden eighth highlight"),
     ]);
     let mut out = Vec::new();
     assert_eq!(
@@ -223,7 +227,7 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
             "  4  Locked     Fonsos stay inside the project folder. Almost every change asks\n",
             "                you.\n",
             "\nBalanced:\n",
-            "  Daemon\n",
+            "  CortexKit service\n",
             "    Restarting or stopping a module doesn't ask\n",
             "    Undoing an update doesn't ask\n",
             "  Automations\n",

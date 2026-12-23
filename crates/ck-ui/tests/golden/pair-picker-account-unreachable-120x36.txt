@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│                                                                                                      │        
   Pairin│                                                                                                      │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   Connected Devices can't reach the account service right now.                                       │        
   Vault │                                                                                                      │        
         │                                                                                                      │        

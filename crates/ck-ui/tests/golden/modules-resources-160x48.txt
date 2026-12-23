@@ -31,7 +31,7 @@
   ▲ thalamus-harness    degraded   1.4%      0.05   651 MB   9h 12m    38f67de     OpenCode configuration …  │                                                  
   ● wernicke            ok         0.2%      0.00    35 MB   9h 12m    755fe6b     3 adapter instances con…  │                                                  
   ● Fonsos' commands    via aft    181%      1.41   2.2 GB                                                   │                                                  
-  ● subc daemon         ok         1.9%      0.02   117 MB   9h 12m    0.40.0                                │                                                  
+  ● CortexKit service   ok         1.9%      0.02   117 MB   9h 12m    0.40.0                                │                                                  
   ─────────────────────────────────────────────────────────────────────────────────────────────────────────  │                                                  
     All of CortexKit               235%      2.26  11.5 GB                                                   │                                                  
                                                                                                              │                                                  

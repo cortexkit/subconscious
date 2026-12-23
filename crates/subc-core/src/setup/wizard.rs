@@ -711,7 +711,7 @@ pub fn plan_rows(
                         .unwrap_or(target.label())
                         .to_string()
                 } else if target.is_daemon() {
-                    format!("daemon ({target})")
+                    format!("CortexKit ({target})")
                 } else {
                     target.to_string()
                 },
@@ -1534,7 +1534,7 @@ mod tests {
             .collect();
         let rows = plan_rows(&discovered, &observed, &plan);
         let daemon = rows.iter().find(|r| r.daemon).expect("a daemon row");
-        assert_eq!(daemon.component, "daemon (ck-subc)");
+        assert_eq!(daemon.component, "CortexKit (ck-subc)");
         assert_eq!(daemon.what, "replace · restarts everything");
         assert!(daemon.replaces_daemon());
         let aft = rows.iter().find(|r| r.component == "ck-aft").unwrap();
@@ -1561,6 +1561,6 @@ mod tests {
                 .map(super::super::text::human_blocking_outcome)
                 .unwrap()
         );
-        assert!(refusal.contains("the daemon is unreachable: connection refused"));
+        assert!(refusal.contains("the service is unreachable: connection refused"));
     }
 }

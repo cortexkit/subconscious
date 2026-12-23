@@ -1261,7 +1261,7 @@ impl ControlHandler {
             return Ok(vec![control_error_frame(
                 &frame,
                 "release_unavailable",
-                "reserved-id release requires a daemon started with a reloadable config path",
+                "reserved-id release requires a service started with a reloadable config path",
             )?]);
         };
         let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
@@ -1296,7 +1296,7 @@ impl ControlHandler {
                     &frame,
                     "invalid_daemon_config",
                     format!(
-                        "daemon config not found at {}; refusing to release reserved module_id '{module_id}'",
+                        "service config not found at {}; refusing to release reserved module_id '{module_id}'",
                         context.config_path.display()
                     ),
                 )?])
@@ -1305,7 +1305,7 @@ impl ControlHandler {
                 return Ok(vec![control_error_frame(
                     &frame,
                     "invalid_daemon_config",
-                    format!("unable to verify reserved-id release against daemon config: {err}"),
+                    format!("unable to verify reserved-id release against service config: {err}"),
                 )?])
             }
         };

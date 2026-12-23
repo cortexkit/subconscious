@@ -926,7 +926,8 @@ pub(super) async fn run(
             if subc.is_some() {
                 // The vault CLI independently discovers the default daemon.
                 return Err(CkError::Usage(
-                    "ck setup share-keys uses the default local daemon; omit --subc.".into(),
+                    "ck setup share-keys uses the default local CortexKit service; omit --subc."
+                        .into(),
                 ));
             }
             let ck = running_executable()?;

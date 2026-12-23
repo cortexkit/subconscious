@@ -25,7 +25,7 @@ use super::{
 mod batch;
 mod text;
 
-pub(super) const HELP: &str = "ck safety — show or set the safety level\n\nusage:\n  ck safety [--json]\n  ck safety set <open|balanced|careful|locked> [--json]\n\nThe daemon decides whether the change needs approval.";
+pub(super) const HELP: &str = "ck safety — show or set the safety level\n\nusage:\n  ck safety [--json]\n  ck safety set <open|balanced|careful|locked> [--json]\n\nThe CortexKit service decides whether the change needs approval.";
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {

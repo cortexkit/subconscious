@@ -156,7 +156,7 @@ impl Roster for SubcConsumer {
         self.supervisor_list().await.map_err(|_| {
             Refusal::new(
                 "roster_unavailable",
-                "daemon does not provide the supervised roster",
+                "the service does not provide the supervised roster",
             )
         })
     }
@@ -167,7 +167,7 @@ impl Roster for SubcConsumer {
             .map_err(|_| {
                 Refusal::new(
                     "roster_unavailable",
-                    "daemon does not provide the supervised spawn snapshot",
+                    "the service does not provide the supervised spawn snapshot",
                 )
             })
     }
@@ -301,13 +301,13 @@ fn daemon_target(list: &SupervisorListResponse) -> Result<(u32, u64), Refusal> {
     {
         Err(Refusal {
             code: "daemon_not_measured",
-            reason: "daemon resource reading is not ready",
+            reason: "service resource reading is not ready",
             retry_after_ms: Some(500),
         })
     } else {
         Err(Refusal::new(
             "daemon_not_reported",
-            "daemon does not report its own process in the supervised roster",
+            "the service does not report its own process in the supervised roster",
         ))
     }
 }
@@ -415,7 +415,7 @@ impl Inspect {
                     return Err(Refusal::new(
                         "module_restarted",
                         if is_daemon {
-                            "daemon process changed during profiling"
+                            "service process changed during profiling"
                         } else {
                             "supervised process changed during profiling"
                         },

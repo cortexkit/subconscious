@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│                                                                                                      │        
   Pairin│                                                                                                      │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   ⠸ Checking this computer's account status                                                          │        
   Vault │                                                                                                      │        
         │                                                                                                      │        

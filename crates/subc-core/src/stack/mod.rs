@@ -40,7 +40,8 @@ pub const STOP_HELP: &str = "A stop holds until `ck stack start`, including acro
 `ck setup` also starts the stack; `ck upgrade` (including app upgrade and undo) and fleet placement tools leave a stopped stack stopped.\n\
 Standalone stop tells modules to stop and give up long-running work.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
-pub const START_HELP: &str = "Start the stack and wait for the daemon and configured modules.\n\
+pub const START_HELP: &str =
+    "Start the stack and wait for the CortexKit service and configured modules.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const RESTART_HELP: &str = "Restart without changing login start or the stopped marker.\n\
 The stop leg has its own 70 s timeout. --timeout applies only to the start leg.\n\
@@ -170,7 +171,7 @@ impl Stack {
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|error| format!("could not prepare daemon connection: {error}"))?,
+                .map_err(|error| format!("could not prepare service connection: {error}"))?,
         })
     }
 
@@ -291,13 +292,13 @@ impl Stack {
         let path = &self.paths.definition;
         let repair = |reason: &str| {
             format!(
-                "the daemon start file {} {reason}; run ck setup to repair it",
+                "the service start file {} {reason}; run ck setup to repair it",
                 path.display()
             )
         };
         let expected =
             runtime::desired_definition_checked(self.platform, &self.paths).map_err(|error| {
-                format!("could not determine how this install starts the daemon: {error}")
+                format!("could not determine how this install starts the service: {error}")
             })?;
         let mut file = subc_os::open_regular_nofollow(path).map_err(|error| match error {
             OpenRegularError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -471,7 +472,7 @@ impl LockedStack<'_> {
                 });
             if !proven {
                 return Err(Box::new(StackResult::refused(format!(
-                    "cannot prove the running daemon image matches {}",
+                    "cannot prove the running service image matches {}",
                     self.stack.paths.daemon.display()
                 ))));
             }
@@ -738,7 +739,7 @@ impl LockedStack<'_> {
                 if !daemon_budget.tick() {
                     result.daemon_past_bound = true;
                     result.note(format!(
-                        "Daemon pid {} (start time {}) was not proven gone.",
+                        "Service pid {} (start time {}) was not proven gone.",
                         daemon.pid, daemon.start_time_ms
                     ));
                     break;
@@ -866,8 +867,8 @@ impl LockedStack<'_> {
         }
         if job.live() {
             let mut result = StackResult::refused(job.pid.map_or_else(
-                || "the service manager reports the daemon live".into(),
-                |pid| format!("the service manager reports the daemon live (pid {pid})"),
+                || "the service manager reports the service live".into(),
+                |pid| format!("the service manager reports the service live (pid {pid})"),
             ));
             if changes != StateChanges::Neither {
                 remove_marker(self.stack, &mut result);
@@ -882,7 +883,7 @@ impl LockedStack<'_> {
             return result;
         }
         if host.connects(budget.remaining().min(DAEMON_REQUEST_BOUND)) {
-            return StackResult::refused("the daemon is already answering connections");
+            return StackResult::refused("the service is already answering connections");
         }
         if budget.remaining().is_zero() {
             return StackResult::refused("deadline passed before starting the stack");

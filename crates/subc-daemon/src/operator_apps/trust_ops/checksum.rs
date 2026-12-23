@@ -86,7 +86,7 @@ impl ControlHandler {
         removed.map(AppUntrustReply::new).map_err(|error| match error {
             RemoveError::Store(message) => Refusal::store(message),
             RemoveError::NotSaved => Refusal::store(
-                "The build is untrusted for now, but the trusted-build list could not be saved, so the build is trusted again after the daemon restarts unless a later change to the list is saved.",
+                "The build is untrusted for now, but the trusted-build list could not be saved, so the build is trusted again after the service restarts unless a later change to the list is saved.",
             ),
             RemoveError::Ambiguous => Refusal::new(
                 "app_untrust_ambiguous",

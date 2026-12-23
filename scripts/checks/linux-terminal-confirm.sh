@@ -254,7 +254,7 @@ def _():
     for _ in range(2):
         terminal.run(RESCAN)
         text = terminal.wait(QUESTION)
-        assert "Apply the daemon config file" in text and CK in text, text
+        assert "Apply the service config file" in text and CK in text, text
         terminal.send(PASSWORD + "\n")
         text = terminal.ends()
         assert "AUTHENTICATION COMPLETE" in text and not refused(text), text
@@ -329,7 +329,7 @@ def _():
     pid = terminal.wait("\n").strip()
     thief.run(f"pkttyagent --process {pid}")
     text = thief.wait(QUESTION)
-    assert "Apply the daemon config file" in text, text
+    assert "Apply the service config file" in text, text
     for _ in range(6):
         thief.send("I don't know it\n")
         if "AUTHENTICATION FAILED" in thief.quiet(4):

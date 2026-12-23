@@ -1,5 +1,5 @@
 Choose modules
-  1. [x] Daemon (subconscious) — installed (locked)
+  1. [x] CortexKit (subconscious) — installed (locked)
   2. [x] Credential Vault (claustrum) — installed (locked)
   3. [x] CortexKit account — installed (locked)
   4. [x] Search Index (entorhinal) — 8 MB
@@ -8,7 +8,7 @@ Choose modules
   7. [ ] Model Runner (broca) — 12 MB
 Enter numbers to toggle, Enter to continue, or q to leave.
 Ticked: Local AI Engine (synapse), Model Runner (broca).
-  1. [x] Daemon (subconscious) — installed (locked)
+  1. [x] CortexKit (subconscious) — installed (locked)
   2. [x] Credential Vault (claustrum) — installed (locked)
   3. [x] CortexKit account — installed (locked)
   4. [x] Search Index (entorhinal) — 8 MB
@@ -19,7 +19,7 @@ Enter numbers to toggle, Enter to continue, or q to leave.
 CortexKit account is always installed.
 Enter a number from 1 to 7.
 Unticked: Search Index (entorhinal), Service Connections (plexus).
-  1. [x] Daemon (subconscious) — installed (locked)
+  1. [x] CortexKit (subconscious) — installed (locked)
   2. [x] Credential Vault (claustrum) — installed (locked)
   3. [x] CortexKit account — installed (locked)
   4. [ ] Search Index (entorhinal) — 8 MB

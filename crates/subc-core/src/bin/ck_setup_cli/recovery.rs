@@ -774,7 +774,7 @@ impl<'a> Offer<'a> {
     fn set_running(&self, running: bool) -> Result<(), String> {
         self.control
             .as_ref()
-            .ok_or("Setup could not reach the daemon.")?
+            .ok_or("Setup could not reach the CortexKit service.")?
             .set_vault_recovery_running(running)
     }
 

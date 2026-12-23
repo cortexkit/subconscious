@@ -1,7 +1,7 @@
 ck doctor · this computer · 10:24
 
 1 thing needs attention
-  ! The daemon isn't running.
+  ! The CortexKit service isn't running.
       Run: ck stack start
 
 Fine

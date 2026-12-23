@@ -1626,7 +1626,7 @@ fn config_delivery_mixed_daemon_and_module_restart_waits_for_new_daemon_without_
     assert!(transition["explanation"]
         .as_str()
         .unwrap()
-        .contains("when the daemon next restarts"));
+        .contains("when the service next restarts"));
     let deferred = owner
         .module_get(INCUMBENT, "a", ConfigGetRequest::new())
         .unwrap();

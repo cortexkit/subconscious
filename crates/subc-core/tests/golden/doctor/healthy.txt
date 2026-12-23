@@ -1,7 +1,7 @@
 ck doctor · this computer · 10:24
 
 Fine
-  Daemon running (0.17 cores, 145 MB)
+  CortexKit service running (0.17 cores, 145 MB)
   6 modules running
   2 notes
 

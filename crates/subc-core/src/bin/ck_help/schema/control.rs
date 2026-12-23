@@ -10,7 +10,7 @@ const LINES: OptionSpec = value("-n", "count", "limit the number of retained lin
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("app", "<command>", "open desktop apps and manage trusted development builds", false, []),
-    command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, [
+    command!("app open", "<app>", "ask the local CortexKit service to open an installed desktop app", true, [
         value("--after-setup", "<id>", "check and open the app that a first install just placed; <id> comes from its setup stream"),
         flag("--bootstrap-desktop", "used by the downloaded Alfonso: hand over to the installed ck")]),
     command!("app place-waiting", "", "install the new version of Alfonso that waits until Alfonso is closed", true, [
@@ -21,7 +21,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("app trusted", "", "list trusted development builds", true, []),
     command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),
 
-    command!("config", "<command>", "plan, apply, and inspect daemon configuration changes", false, [],
+    command!("config", "<command>", "plan, apply, and inspect service configuration changes", false, [],
         detail = "Plans only prepare a view. Apply its digest to request approval on a trusted surface."),
     command!("config status", "", "show live and approved configuration status", true, []),
     command!("config fleet", "[<module>]", "show settings for all computers and what this computer uses", true, []),
@@ -33,19 +33,19 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("config history", "", "list approved configuration generations", true, []),
     command!("config rollback", "<generation>", "prepare a plan to restore an approved configuration generation", true, []),
     command!("config place-program", "<module> <path> <sha256> [<manifest-json>]", "place a module program for development", true, [],
-        detail = "Requires the daemon's dev-placement feature."),
+        detail = "Requires the service's dev-placement feature."),
 
     command!("safety", "", "show the current safety level and any differences", true, []),
     command!("safety set", "<open|balanced|careful|locked>", "apply a safety level", true, [],
-        detail = "The daemon decides whether the change needs approval."),
+        detail = "The CortexKit service decides whether the change needs approval."),
 
-    command!("daemon", "[<command>]", "inspect, triage, lint, or upgrade the daemon", true, [VERBOSE],
-        detail = "With no command, show the running daemon's status."),
-    command!("daemon announce-restart", "", "tell the daemon a restart is coming", true, [VERBOSE], hidden = true),
-    command!("daemon lint", "[<config-file>]", "check configuration and manifests without a running daemon", false, [VERBOSE]),
-    command!("daemon triage", "", "inspect the local run directory without contacting the daemon", true, [VERBOSE]),
-    command!("daemon upgrade", "--in-place", "replace the daemon with the executable at its startup path", true, [
-        flag("--in-place", "use the running daemon's executable path (required; Linux and macOS)"),
+    command!("daemon", "[<command>]", "inspect, triage, lint, or upgrade the CortexKit service", true, [VERBOSE],
+        detail = "With no command, show the status of the running CortexKit service."),
+    command!("daemon announce-restart", "", "tell the CortexKit service a restart is coming", true, [VERBOSE], hidden = true),
+    command!("daemon lint", "[<config-file>]", "check configuration and manifests without a running CortexKit service", false, [VERBOSE]),
+    command!("daemon triage", "", "inspect the local run directory without contacting the CortexKit service", true, [VERBOSE]),
+    command!("daemon upgrade", "--in-place", "replace the CortexKit service with the executable at its startup path", true, [
+        flag("--in-place", "use the executable path of the running CortexKit service (required; Linux and macOS)"),
         VERBOSE,
     ]),
 
@@ -62,10 +62,10 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("hub help windows-roaming", "", "recover a message hub store from the Windows Roaming folder", false, []),
 
     command!("machine", "<command>", "show or restore this machine's ID", false, [VERBOSE]),
-    command!("machine show", "", "compare the stored machine ID with the running daemon's ID", true, [VERBOSE]),
+    command!("machine show", "", "compare the stored machine ID with the ID of the running CortexKit service", true, [VERBOSE]),
     command!("machine adopt", "<id>", "restore a machine ID (32 lowercase hexadecimal digits)", true, [
-        flag("--force", "write the ID even if the daemon is running"), VERBOSE,
-    ], detail = "The new identity takes effect the next time the daemon starts."),
+        flag("--force", "write the ID even if the service is running"), VERBOSE,
+    ], detail = "The new identity takes effect the next time the CortexKit service starts."),
 
     command!("module", "<command>", "inspect and control supervised modules", false, [],
         detail = "exit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying"),
@@ -100,7 +100,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         value("--within", "duration", "with --for-update, how long callers are told to wait (default: 10m, at most 30m)"),
     ]),
     command!("module start", "<id>", "enable and start a module", true, [WAIT, NO_WAIT]),
-    command!("module rescan", "", "reread daemon configuration and reconcile the module set", true, [
+    command!("module rescan", "", "reread service configuration and reconcile the module set", true, [
         flag("--dry-run", "preview reconciliation without applying changes"),
     ]),
     command!("module release", "<id>", "release a removed module's reserved ID", true, []),

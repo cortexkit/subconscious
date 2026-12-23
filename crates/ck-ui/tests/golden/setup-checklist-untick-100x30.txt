@@ -6,7 +6,7 @@
                                                                                                     
   ╭─ Choose modules ─────────────────────────────────────────────────────────────────────────────╮  
   │                                                                                              │  
-  │    [x] Daemon (subconscious) — installed 🔒                                                   │  
+  │    [x] CortexKit (subconscious) — installed 🔒                                                │  
   │    [x] Credential Vault (claustrum) — installed 🔒                                            │  
   │  ❯ [ ] Memory Search (entorhinal) — 12 MB                                                    │  
   │    [ ] Service Connections (plexus) — 8 MB                                                   │  

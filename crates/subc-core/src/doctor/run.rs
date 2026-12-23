@@ -722,7 +722,7 @@ fn pass(
             Layer::Daemon,
             Severity::Error,
             format!(
-                "The daemon connection was lost during {step}; the pass did not use a replacement"
+                "The connection to the CortexKit service was lost during {step}; the pass did not use a replacement"
             ),
             json!({"step": step}),
         ));

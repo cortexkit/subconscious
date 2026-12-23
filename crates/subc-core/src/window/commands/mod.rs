@@ -25,7 +25,7 @@ use host::{Host, SystemHost};
 
 const PROTECTED: &str = "protected installs are not covered by saved updates";
 const UNCONFIRMED: &str =
-    "the daemon is not answering, so the install can't be confirmed unprotected";
+    "the service is not answering, so the install can't be confirmed unprotected";
 const MANUAL: &str = "recover this update by hand";
 
 impl Windows {

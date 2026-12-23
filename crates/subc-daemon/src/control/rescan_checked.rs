@@ -533,7 +533,7 @@ impl ControlHandler {
                 Config(
                     "rescan_config_read_timeout",
                     format!(
-                        "supervisor rescan timed out reading daemon config at {}; nothing was applied",
+                        "supervisor rescan timed out reading service config at {}; nothing was applied",
                         context.config_path.display()
                     ),
                 )
@@ -598,13 +598,13 @@ impl ControlHandler {
                 "after the preview",
             )),
             _ if current != staged => {
-                Some(("rescan_failed", &staged, "while reading daemon config"))
+                Some(("rescan_failed", &staged, "while reading service config"))
             }
             _ => None,
         };
         if let Some((code, before, reason)) = changed {
             return Err(Config(code, format!(
-                "the daemon's staged configuration changed {reason} (was {}:{}, now {}:{}); nothing was applied",
+                "the service's staged configuration changed {reason} (was {}:{}, now {}:{}); nothing was applied",
                 before.incarnation, before.counter, current.incarnation, current.counter,
             )));
         }
@@ -622,7 +622,7 @@ impl ControlHandler {
         let rejected = |err: crate::daemon_config::DaemonConfigError| {
             RescanInputError::Config(
                 "invalid_daemon_config",
-                format!("supervisor rescan rejected daemon config: {err}"),
+                format!("supervisor rescan rejected service config: {err}"),
             )
         };
         match mode {
@@ -653,7 +653,7 @@ impl ControlHandler {
                 return Err(Config(
                     CONFIG_CHANGED_SINCE_PREVIEW,
                     format!(
-                        "daemon config not found at {}; nothing was applied",
+                        "service config not found at {}; nothing was applied",
                         path.display()
                     ),
                 ));
@@ -662,7 +662,7 @@ impl ControlHandler {
                 return Err(Config(
                     "invalid_daemon_config",
                     format!(
-                        "supervisor rescan could not read daemon config at {}: {err}",
+                        "supervisor rescan could not read service config at {}: {err}",
                         path.display()
                     ),
                 ));
@@ -672,7 +672,7 @@ impl ControlHandler {
             return Err(Config(
                 CONFIG_CHANGED_SINCE_PREVIEW,
                 format!(
-                    "daemon config at {} is not the text that was previewed; nothing was applied",
+                    "service config at {} is not the text that was previewed; nothing was applied",
                     path.display(),
                 ),
             ));
@@ -682,7 +682,7 @@ impl ControlHandler {
         String::from_utf8(bytes).map_err(|err| {
             Config(
                 "invalid_daemon_config",
-                format!("daemon config at {} is not UTF-8: {err}", path.display()),
+                format!("service config at {} is not UTF-8: {err}", path.display()),
             )
         })
     }
@@ -1000,7 +1000,7 @@ impl ControlHandler {
             return Ok(vec![control_error_frame(
                 &frame,
                 "rescan_unavailable",
-                "the daemon was not started with a reloadable config path".to_string(),
+                "the service was not started with a reloadable config path".to_string(),
             )?]);
         };
 
@@ -1031,7 +1031,7 @@ impl ControlHandler {
                 &frame,
                 "invalid_daemon_config",
                 format!(
-                    "daemon config not found at {}; refusing to rescan (an absent config would \
+                    "service config not found at {}; refusing to rescan (an absent config would \
                      retire every supervised module)",
                     context.config_path.display()
                 ),
@@ -1110,7 +1110,7 @@ impl ControlHandler {
                 return Ok(vec![control_error_frame(
                     &frame,
                     "invalid_daemon_config",
-                    format!("supervisor rescan rejected daemon config: {err}"),
+                    format!("supervisor rescan rejected service config: {err}"),
                 )?]);
             }
         }

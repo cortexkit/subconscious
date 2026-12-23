@@ -42,7 +42,7 @@ Put these options before the domain:
 | --- | --- |
 | `--json` | Print JSON instead of tables. |
 | `--verbose` | Include diagnostic detail and complete metrics. |
-| `--subc <file>` | Talk to the daemon named in this connection file, instead of the one `ck` finds by itself. You rarely need this. |
+| `--subc <file>` | Talk to the service named in this connection file, instead of the one `ck` finds by itself. You rarely need this. |
 | `--version` | Print the version of `ck`. |
 
 Built-in domains also accept `--json` and `--subc` after the verb, for example `ck hub status --json`.

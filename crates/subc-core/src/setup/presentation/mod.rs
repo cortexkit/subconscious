@@ -525,7 +525,7 @@ pub fn parts(
 
 /// The row label for a part: its plain name, then the id the daemon and the
 /// config files use, so a reader can match the screen to `subc.jsonc` and
-/// `ck module` output. The daemon itself is listed as "Daemon (subconscious)".
+/// `ck module` output. The CortexKit service itself is listed as "CortexKit (subconscious)".
 pub fn part_name(component: Component) -> String {
     match part_module_id(component) {
         Some(id) => format!("{} ({id})", part_plain_name(component)),
@@ -536,7 +536,7 @@ pub fn part_name(component: Component) -> String {
 /// A part's plain name alone, as the app shows it ("Credential Vault").
 pub fn part_plain_name(component: Component) -> &'static str {
     if component == Component::Core {
-        return "Daemon";
+        return "CortexKit";
     }
     component
         .display_name()
@@ -686,7 +686,7 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
             SetupOperation::RestartRuntime { .. } | SetupOperation::UpdateRuntimeDefinition { .. }
         )
     }) {
-        return "restarting the daemon".into();
+        return "restarting the service".into();
     }
     if operations
         .iter()

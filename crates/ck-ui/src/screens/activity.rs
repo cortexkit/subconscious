@@ -169,7 +169,7 @@ impl<'a> DisplayRow<'a> {
 
     pub fn subject(&self) -> &str {
         if self.is_group() {
-            "Daemon"
+            "Service"
         } else {
             &self.row.subject
         }
@@ -414,7 +414,7 @@ pub fn layout(w: i32, h: i32) -> Layout {
         pane,
         wide,
         what_w: 0,
-        who_w: 6,
+        who_w: 17,
         kind_x: 0,
         seq_end: 0,
         last: h - 4,
@@ -429,7 +429,7 @@ pub fn layout(w: i32, h: i32) -> Layout {
     // gap, then who did it at the list's right edge. "What happened" takes
     // every column the others leave, so the kind and seq sit just left of
     // who did it.
-    let who_w = 8;
+    let who_w = 17;
     let fixed = WHAT_X + 2 + KIND_W + 1 + SEQ_W + 1 + who_w;
     let what_w = (lw - fixed).max(0);
     let kind_x = WHAT_X + what_w + 2;
@@ -773,10 +773,14 @@ fn list_row(c: &mut Canvas, v: &View, l: &Layout, y: i32, r: &DisplayRow) {
 /// The rows the detail pane draws under the summary and time, as label and
 /// value. An exit has no actor, seq or details: the daemon reports it.
 pub fn pane_rows(r: &ActivityRow) -> Vec<(&'static str, String)> {
-    let subject = format!("module {}", r.subject);
+    let subject = if r.subject == "Service" {
+        "CortexKit service".to_string()
+    } else {
+        format!("module {}", r.subject)
+    };
     if r.row == ActivityRowKind::Exit {
         return vec![
-            ("By", "Daemon".into()),
+            ("By", "CortexKit service".into()),
             ("Subject", subject),
             ("Kind", "process exit".into()),
         ];
@@ -825,7 +829,7 @@ fn visible_pane_rows(r: &DisplayRow) -> Vec<(&'static str, String)> {
     if let Some(actor) = &r.row.actor {
         rows.push(("Principal", principal_text(&actor.principal)));
     }
-    rows.push(("Subject", "daemon activity".into()));
+    rows.push(("Subject", "service activity".into()));
     rows.push(("Entries", group.len().to_string()));
     rows
 }

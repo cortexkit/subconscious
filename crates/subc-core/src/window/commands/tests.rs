@@ -1058,7 +1058,7 @@ fn daemon_activation_times_out_when_identity_stays_unavailable() {
     let error =
         placement::verify_done(Path::new("."), &daemon_activation_step(), &mut host).unwrap_err();
 
-    assert_eq!(error, "the daemon did not report its live incarnation");
+    assert_eq!(error, "the service did not report its live incarnation");
     assert_eq!(host.now - start, Duration::from_secs(30));
     assert_eq!(host.manager_reads, 30);
 }

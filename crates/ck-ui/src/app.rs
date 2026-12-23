@@ -356,9 +356,9 @@ impl App {
                     let panel = Panel::new(
                         snap.daemon.received_at,
                         LogView {
-                            module: "daemon".into(),
+                            module: "Service".into(),
                             lines: d.log_tail.clone(),
-                            source: "the daemon's own log".into(),
+                            source: "the CortexKit service log".into(),
                         },
                     );
                     screens::logs::draw(&mut c, &v, &panel, &LogState::default());

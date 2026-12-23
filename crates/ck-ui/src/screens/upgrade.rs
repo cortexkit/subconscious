@@ -16,7 +16,7 @@ use crate::upgrade::{
 
 /// The sentence that says what replacing the daemon does. It shows, and the
 /// confirmation names it, only when the plan replaces the daemon.
-pub const DAEMON_RESTART: &str = "Upgrading restarts the daemon, which restarts every module.";
+pub const DAEMON_RESTART: &str = "Upgrading restarts the service, which restarts every module.";
 
 /// The title when the check was refused before anything was checked.
 pub const REFUSED: &str = "Updates can't be checked";
@@ -351,7 +351,7 @@ fn outcome_lines<'a>(lines: &mut Vec<Line<'a>>, v: &View, run: &'a Run, w: usize
                 .count();
             format!("{healthy} of {total} modules healthy.")
         }
-        _ => "Waiting for the daemon to report its modules.".to_string(),
+        _ => "Waiting for the service to report its modules.".to_string(),
     };
     let st = if outcome.error.is_none() {
         St::B

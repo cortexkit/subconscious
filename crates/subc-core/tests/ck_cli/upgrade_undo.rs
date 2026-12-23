@@ -920,7 +920,7 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
     assert_same_install(&expected_after_undo, &installation(&fixture, &root, None));
     let output = format!("{}\n{}", text(&undone.stdout), text(&undone.stderr));
     assert!(
-        output.contains("Undo put the previous files back, but the daemon didn't start:"),
+        output.contains("Undo put the previous files back, but the service didn't start"),
         "{output}"
     );
     assert!(

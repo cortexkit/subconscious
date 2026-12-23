@@ -7,7 +7,7 @@
    │                      │  │ Fonsos work freely in their own projects. Anything that widens what they can do      │
    │    Open              │  │ asks you.                                                                            │
    │  ❯ Balanced          │  │                                                                                      │
-   │    Careful  closest  │  │ Daemon                                                                               │
+   │    Careful  closest  │  │ CortexKit service                                                                    │
    │    Locked            │  │   · Restarting or stopping a module doesn't ask                                      │
    │                      │  │   · Undoing an update doesn't ask                                                    │
    │                      │  │   · Settings changes ask only when they would let Fonsos do more than the computer   │

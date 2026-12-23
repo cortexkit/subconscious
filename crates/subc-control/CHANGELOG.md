@@ -2,6 +2,7 @@
 
 ## 0.52.13
 
+- `ROOT_USER_REFUSAL` now calls the daemon the CortexKit service when it explains why confirmation can't run as root.
 - Add `AppPlaceReason::AppNeedsNewerSystem` (`app_needs_newer_system`): a new version of the app was not installed because the computer's Linux is too old for it. `UpdateRun::reason` has the same value when that was the only update.
 
 ## 0.52.12

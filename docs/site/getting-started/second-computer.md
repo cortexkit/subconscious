@@ -43,7 +43,7 @@ If `ck` stops waiting, the join goes on by itself. Run `ck hub status` to follow
 
 After the join, the new computer uses the hub's shared records. Its projects and Fonsos become part of the shared registry, which is why some IDs can change during the join. Shared rooms, Fonso locations, and memory sharing work across all the joined computers.
 
-Each computer still runs its own daemon and its own modules. [The message bus and connected computers](../how-it-works/message-bus.md) explains how computers connect, and [The vault](../how-it-works/vault.md#sharing-between-computers) explains how secrets are shared.
+Each computer still runs its own service and its own modules. [The message bus and connected computers](../how-it-works/message-bus.md) explains how computers connect, and [The vault](../how-it-works/vault.md#sharing-between-computers) explains how secrets are shared.
 
 To make another computer the hub later, use `ck hub move`. See [Connect computers](../using-ck/connect-computers.md#ck-hub-move).
 

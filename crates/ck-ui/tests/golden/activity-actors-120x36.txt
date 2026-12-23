@@ -4,10 +4,10 @@
   Activity     All   Modules   Fonsos   Approvals   Settings                                                    live ●  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
   Today                                                                     │  broca run ended                          
-  20:47  broca             run ended                                Local…  │  20:47:00 local · UTC                     
-  20:46  Daemon            restarted                                Daemon  │                                           
+  20:47  broca             run ended                         Local program  │  20:47:00 local · UTC                     
+  20:46  Service           restarted                     CortexKit service  │                                           
   20:46  broca             run ended                                 broca  │  By        Local program                  
-  20:45  cingulate         approved a tool permission               Unver…  │  Principal direct                         
+  20:45  cingulate         approved a tool permission    Unverified caller  │  Principal direct                         
                                                                             │  Subject   module broca                   
                                                                             │  Kind      broca.run_ended                
                                                                             │  Seq       4                              

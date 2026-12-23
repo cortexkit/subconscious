@@ -84,7 +84,7 @@ fn daemon_plan() -> UpgradeCheck {
     UpgradeCheck {
         rows: vec![
             row("ck", "0.20.108", "0.20.110", false),
-            row("daemon (ck-subc)", "0.36.17", "0.36.18", true),
+            row("CortexKit (ck-subc)", "0.36.17", "0.36.18", true),
             row("ck-subc-mcp", "0.1.40", "0.1.40", false),
         ],
         refusal: None,
@@ -99,7 +99,7 @@ fn ck_only_plan() -> UpgradeCheck {
     UpgradeCheck {
         rows: vec![
             row("ck", "0.20.108", "0.20.110", false),
-            row("daemon (ck-subc)", "0.36.17", "0.36.17", true),
+            row("CortexKit (ck-subc)", "0.36.17", "0.36.17", true),
         ],
         refusal: None,
         stages: all,
@@ -147,10 +147,10 @@ fn each_stage_reads_with_its_label() {
         ("warm-execution", "ck-subc checking it runs"),
         ("restart-initiation", "ck-subc restarting"),
         ("restart-completion", "ck-subc waiting for the restart"),
-        ("service-manager-restart", "ck-subc restarting the daemon"),
+        ("service-manager-restart", "ck-subc restarting the service"),
         (
             "service-manager-completion",
-            "ck-subc waiting for the daemon",
+            "ck-subc waiting for the service",
         ),
         ("post-verification", "ck-subc verifying"),
         ("rollback", "ck-subc rolling back"),
@@ -256,7 +256,7 @@ fn a_plan_that_replaces_the_daemon_says_so_and_its_confirmation_names_the_restar
     assert!(text.contains(DAEMON_RESTART), "{text}");
     press(&mut app, &snap, KeyCode::Enter);
     let text = screen(&render(&app, &snap));
-    assert!(text.contains("restarts the daemon"), "{text}");
+    assert!(text.contains("restarts the service"), "{text}");
     assert!(confirmation(&daemon_plan()).contains(&DAEMON_RESTART.to_string()));
     assert!(press(&mut app, &snap, KeyCode::Enter));
     assert_eq!(app.requests, vec![Request::Upgrade]);
@@ -658,7 +658,7 @@ fn the_wizard_stays_through_the_daemon_restart_and_ends_with_what_happened() {
     app.tab = Tab::Settings;
     app.settings.section = 2;
     let text = screen(&render(&app, &down));
-    assert!(text.contains("ck-subc restarting the daemon"), "{text}");
+    assert!(text.contains("ck-subc restarting the service"), "{text}");
     assert!(!text.contains("isn't running"), "{text}");
     assert!(!press(&mut app, &down, KeyCode::Enter));
     assert!(
@@ -708,7 +708,7 @@ fn the_wizard_stays_through_the_daemon_restart_and_ends_with_what_happened() {
     reconnecting.upgrade = back.upgrade.clone();
     let text = screen(&render(&app, &reconnecting));
     assert!(
-        text.contains("Waiting for the daemon to report its"),
+        text.contains("Waiting for the service to report its"),
         "{text}"
     );
     // Long after, a daemon that is still down gets its own screen back.

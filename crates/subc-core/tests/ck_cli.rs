@@ -2424,6 +2424,23 @@ struct SignedIndex {
     body: Vec<u8>,
     signature: String,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    // Ends the server with its test. Otherwise every test's archives stay in memory
+    // until the last test of this program is done.
+    _server: ServerStop,
+}
+
+struct ServerStop {
+    address: std::net::SocketAddr,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ServerStop {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        // Wakes the server, which looks at the flag before it answers.
+        let _ = std::net::TcpStream::connect(self.address);
+    }
 }
 
 fn serve_signed_index(
@@ -2455,7 +2472,8 @@ fn serve_signed_index_observed(
     mut observe: impl FnMut(&str) + Send + 'static,
 ) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://{address}");
     let ((document, assets), second) = build(&base);
     let body = serde_json::to_vec(&document).unwrap();
     let signing = SigningKey::from_bytes(&[0x42; 32]);
@@ -2472,9 +2490,17 @@ fn serve_signed_index_observed(
     let served_requests = requests.clone();
     let served_body = body.clone();
     let served_signature = signature.clone();
+    let server = ServerStop {
+        address,
+        stopped: Default::default(),
+    };
+    let stopped = server.stopped.clone();
     std::thread::spawn(move || {
         let mut served_index = false;
         for stream in listener.incoming() {
+            if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
             let Ok(mut stream) = stream else {
                 continue;
             };
@@ -2529,6 +2555,7 @@ fn serve_signed_index_observed(
         body,
         signature,
         requests,
+        _server: server,
     }
 }
 

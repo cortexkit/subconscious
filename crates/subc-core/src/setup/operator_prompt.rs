@@ -214,20 +214,33 @@ fn scripted(state: &str) -> Option<Missing> {
     )
 }
 
+/// What a script reads after the commands, with an exit status of its own: it only
+/// got the commands, and nothing on the computer has changed.
+#[cfg(target_os = "linux")]
+const NOT_RUN: &str = "nothing has changed yet. Without a terminal, this command only prints what an administrator has to run. In a terminal, it asks for the administrator's password and does it.";
+
 /// `ck setup operator-prompt`. Interactive sudo inherits the terminal. Scripts
-/// get the complete policy and command instead; no password prompt or privileged
-/// mutation happens unseen.
+/// get the complete policy and command instead, and an error, so that nobody takes
+/// the printed commands for done; no password prompt or privileged mutation happens
+/// unseen.
 pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let uid = rustix::process::getuid().as_raw();
-        if !interactive {
-            println!("Run the following commands as the operator, with administrator approval:");
-            print!("{}", administrator_script(uid, uninstall));
-            return Ok(());
-        }
         let destination = subc_presence::polkit::action_path(uid);
         let before = subc_presence::polkit::rule_state(uid);
+        let wanted = if uninstall {
+            RuleState::Missing
+        } else {
+            RuleState::Current
+        };
+        if !interactive && before != wanted {
+            println!(
+                "# Run these commands as this user. sudo asks for the administrator's password."
+            );
+            print!("{}", administrator_script(uid, uninstall));
+            return Err(io::Error::other(NOT_RUN));
+        }
         if uninstall {
             println!("Removing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
             let mut command = Administrator::Terminal.command();

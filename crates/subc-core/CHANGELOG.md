@@ -2,6 +2,7 @@
 
 ## 0.25.21
 
+- Linux: `ck setup operator-prompt` without a terminal ends with an error after it has printed the commands for the administrator, because nothing is set up until somebody runs them. When it's set up already, it says so.
 - Linux: on a computer without a screen, `ck packages`, `ck agents`, `ck projects`, `ck workspaces`, `ck roles` and `ck plexus-admin` ask for your password in the terminal, as `ck auth` and `ck callosum` do. Before, they ended with "Verifying it's you didn't complete".
 - A second computer without projects or Fonsos of its own joins the first one's hub to the end. `ck hub join` and `ck setup join` waited for a report that never comes for such a computer. Right after a pairing they also wait up to a minute until the other computer has named its hub; before, they gave up with "no fleet hub was reported".
 - `ck setup share-keys` shows why the other computer refused a key. It showed `transfer_gone`, the failure of its own second try.

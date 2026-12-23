@@ -1395,7 +1395,7 @@ impl OperatorConfirms {
                 // fresh check's reservation across the handoff so the queue
                 // cannot run another provider before the check.
                 let prompt = self
-                    .reserve_review_prompt_after(state, Some(wait))
+                    .reserve_review_prompt_after(state, surface.connection(), Some(wait))
                     .map_err(ReviewPress::from_prompt_refusal)?;
                 let active = state.prompt.as_mut().expect("own service prompt checked");
                 active.committed = true;
@@ -1409,7 +1409,7 @@ impl OperatorConfirms {
                 self.wake.notify_one();
                 prompt
             } else {
-                self.reserve_review_prompt_locked(state)
+                self.reserve_review_prompt_locked(state, surface.connection())
                     .map_err(ReviewPress::from_prompt_refusal)?
             };
             state.next_id += 1;
@@ -1527,6 +1527,8 @@ pub(crate) struct ReviewPrompt {
     provider: Arc<dyn OperatorProvider>,
     control: Arc<PromptControl>,
     after: Option<oneshot::Receiver<()>>,
+    /// The connection of the app in which the person pressed the button.
+    program_of: ConnectionId,
 }
 
 impl ReviewPrompt {
@@ -1555,9 +1557,13 @@ impl ReviewPrompt {
                 {
                     return ProviderResult::Unavailable;
                 }
-                prompt
-                    .provider
-                    .prompt_gate(&text, Box::new(move |handle| control.publish(handle)))
+                let program = prompt.confirms.program(Some(prompt.program_of));
+                prompt.provider.prompt_for(
+                    &text,
+                    program.as_ref(),
+                    true,
+                    Box::new(move |handle| control.publish(handle)),
+                )
             })
             .await
             .unwrap_or(ProviderResult::Unavailable)
@@ -1592,13 +1598,15 @@ impl OperatorConfirms {
     /// Desktop press; neither joins the summary prompt queue.
     pub(crate) fn reserve_review_prompt(
         self: &Arc<Self>,
+        program_of: ConnectionId,
     ) -> Result<ReviewPrompt, ReviewPromptRefused> {
-        self.reserve_review_prompt_locked(&mut self.lock())
+        self.reserve_review_prompt_locked(&mut self.lock(), program_of)
     }
 
     fn reserve_review_prompt_locked(
         self: &Arc<Self>,
         state: &mut State,
+        program_of: ConnectionId,
     ) -> Result<ReviewPrompt, ReviewPromptRefused> {
         if state
             .prompt
@@ -1608,12 +1616,13 @@ impl OperatorConfirms {
         {
             return Err(ReviewPromptRefused::Busy);
         }
-        self.reserve_review_prompt_after(state, None)
+        self.reserve_review_prompt_after(state, program_of, None)
     }
 
     fn reserve_review_prompt_after(
         self: &Arc<Self>,
         state: &mut State,
+        program_of: ConnectionId,
         after: Option<oneshot::Receiver<()>>,
     ) -> Result<ReviewPrompt, ReviewPromptRefused> {
         if state.stuck {
@@ -1628,6 +1637,7 @@ impl OperatorConfirms {
             provider: state.provider.clone(),
             control: Arc::new(PromptControl::default()),
             after,
+            program_of,
         })
     }
 }

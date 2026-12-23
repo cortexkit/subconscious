@@ -191,6 +191,8 @@ mod tests {
             // The Desktop review flow fixture (compiled only in tests) reads its
             // child's scratch runtime folder and the case it replays.
             ("operator_confirm/operator_review_desktop.rs", 3),
+            // `UPDATE_GOLDEN` rewrites the setup state samples; test-only.
+            ("operator_prompt.rs", 1),
             ("privileged_prompt.rs", 1),
             // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
             ("program_origin/unstamped.rs", 1),

@@ -12,6 +12,8 @@ mod bootstrap_expectation;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "setup_stream/choose.rs"]
 mod choose;
+#[path = "setup_stream/operator_prompt.rs"]
+mod operator_prompt;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 

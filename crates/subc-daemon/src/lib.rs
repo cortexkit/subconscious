@@ -47,6 +47,7 @@ pub mod machine_id;
 pub mod observability;
 pub mod operator_apps;
 pub mod operator_confirm;
+pub mod operator_prompt;
 #[cfg(any(target_os = "macos", test))]
 mod peer_identity_lane;
 #[cfg(any(test, target_os = "macos"))]

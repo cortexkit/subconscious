@@ -48,7 +48,7 @@ impl ControlHandler {
             } if valid_prompt_value(&computer, 64) && valid_check_code(&check_code) => {
                 let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso Desktop");
                 // This path neither enters the confirmation queue nor audits the prompt.
-                if let Err(reason) = self.approve_paired_review(text).await {
+                if let Err(reason) = self.approve_paired_review(ctx, text).await {
                     return Ok(vec![Outcome::unavailable(reason).frame(&frame)]);
                 }
                 if !self.has_app_confirm_mark(ctx) {
@@ -128,11 +128,15 @@ impl ControlHandler {
         )?])
     }
 
-    async fn approve_paired_review(&self, text: String) -> Result<(), &'static str> {
+    async fn approve_paired_review(
+        &self,
+        ctx: &RouteCtx,
+        text: String,
+    ) -> Result<(), &'static str> {
         let prompt = self
             .forwarding
             .operator_confirms()
-            .reserve_review_prompt()
+            .reserve_review_prompt(ctx.connection_id)
             .map_err(|error| match error {
                 ReviewPromptRefused::Busy => "busy",
                 ReviewPromptRefused::ProviderStuck => "provider_stuck",

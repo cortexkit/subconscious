@@ -64,7 +64,19 @@ fn collect(
         );
     }
     let uid = credentials.uid;
-    let peer = LinuxSocketPeer { pid, uid, pidfd };
+    let opened_at_accept = if pidfd.is_none() {
+        // Start time first: a process that takes over the pid between the two
+        // reads then has a later one than recorded here.
+        crate::start_time(pid).zip(crate::pinned_process::open(pid))
+    } else {
+        None
+    };
+    let peer = LinuxSocketPeer {
+        pid,
+        uid,
+        pidfd,
+        opened_at_accept: opened_at_accept.map(|(start_time, pidfd)| (pidfd, start_time)),
+    };
     let Some(pidfd) = peer.pidfd.as_ref() else {
         return (ObservedPeer::Unobserved, Some(peer), diagnostic_pid);
     };
@@ -148,7 +160,7 @@ fn executable(pid: u32) -> Option<PathBuf> {
 
 /// A pidfd polls readable once its process has exited, reaped or not. Only a
 /// poll that answers "not readable" counts as alive; an error does not.
-pub(super) fn pidfd_alive(pidfd: &OwnedFd) -> bool {
+pub(crate) fn pidfd_alive(pidfd: &OwnedFd) -> bool {
     let mut fds = [PollFd::new(pidfd, PollFlags::IN)];
     matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0))
 }

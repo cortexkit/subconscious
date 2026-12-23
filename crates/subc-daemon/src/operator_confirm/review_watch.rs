@@ -842,13 +842,19 @@ mod tests {
             new.answer(answer(&reopened, Decision::Approve)),
             Outcome::Busy,
         );
-        assert!(f.confirms.reserve_review_prompt().is_err());
+        assert!(f
+            .confirms
+            .reserve_review_prompt(ConnectionId::new(71))
+            .is_err());
         assert!(f.prompts.try_recv().is_err());
 
         prompt.release.send(ProviderResult::Approved).unwrap();
         within(async {
             loop {
-                if f.confirms.reserve_review_prompt().is_ok() {
+                if f.confirms
+                    .reserve_review_prompt(ConnectionId::new(71))
+                    .is_ok()
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(1)).await;

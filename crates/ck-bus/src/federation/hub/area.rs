@@ -37,7 +37,7 @@ use super::{
     },
     rate::TokenBucket,
     record::{self, HubRecord, Issued, RecordFile, Removed},
-    seams::{HubServer, HubStream, OwnMachine, PairedDevices},
+    seams::{HubServer, HubStream, OwnMachine, PairedDevices, ReleaseConnection},
     tls_code,
 };
 use crate::{
@@ -257,6 +257,9 @@ struct Inner {
     /// The hub instance has the current accounts and the account-wide streams.
     online: bool,
     online_retry: Retry,
+    /// Answers requests to delete files in this hub account.
+    releases: Option<(String, Box<dyn ReleaseConnection>)>,
+    releases_retry: Retry,
     revocation_retry: Retry,
     /// The latest `iat` given to the hub account JWT: the server keeps the newer of two.
     account_iat: i64,
@@ -326,6 +329,8 @@ impl HubArea {
                 key_refusals: RefusalWait::default(),
                 online: false,
                 online_retry: Retry::default(),
+                releases: None,
+                releases_retry: Retry::default(),
                 revocation_retry: Retry::default(),
                 account_iat: 0,
                 devices: None,
@@ -486,6 +491,7 @@ impl HubArea {
                 inner.retiring = None;
                 inner.setup = SetupState::NotHub;
                 inner.online = false;
+                inner.releases = None;
                 false
             }
         };
@@ -506,6 +512,7 @@ impl HubArea {
         }
         self.publish(listener);
         self.ensure_online(now).await;
+        self.ensure_releases(now).await;
         self.revoke_removed().await;
         self.push_revocations(now).await;
         self.poll_leafs(now).await;
@@ -831,6 +838,42 @@ impl HubArea {
                 inner.setup = SetupState::SettingUp;
                 inner.online_retry.failed_key(now, &error);
                 inner.last_error = Some(error.message);
+            }
+        }
+    }
+
+    /// Keeps one connection that answers release requests. A new one is subscribed
+    /// before the old one goes, so no request falls between them.
+    async fn ensure_releases(&self, now: Instant) {
+        let record = {
+            let inner = self.inner();
+            let Some(record) = inner.record.as_ref().filter(|_| inner.online) else {
+                return;
+            };
+            let served = inner
+                .releases
+                .as_ref()
+                .is_some_and(|(account, open)| *account == record.hub_account && open.usable());
+            if served || !inner.releases_retry.due(now) {
+                return;
+            }
+            record.clone()
+        };
+        let result = self.deps.server.serve_releases(&record).await;
+        let mut inner = self.inner();
+        match result {
+            Ok(releases) => {
+                inner.releases = Some((record.hub_account, releases));
+                inner.releases_retry.succeeded();
+            }
+            Err(error) => {
+                if inner.releases_retry.at.is_none() {
+                    log_event(
+                        "ckbus.federation.file_release_unavailable",
+                        json!({ "reason": error.message }),
+                    );
+                }
+                inner.releases_retry.failed_key(now, &error);
             }
         }
     }
@@ -1262,6 +1305,7 @@ impl HubArea {
             expires_at: issued_at + LEAF_JWT_LIFETIME_SECS,
             publish: &publish,
             subscribe: &subscribe,
+            answers_within: None,
         };
         let signed = sign_claims(
             self.deps.vault.as_ref(),

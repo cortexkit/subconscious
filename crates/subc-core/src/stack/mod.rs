@@ -356,25 +356,29 @@ fn presence_message(outcome: Outcome) -> String {
     if was_declined(&outcome) {
         return "You declined the Verify it's you prompt. Nothing was done.".into();
     }
+    let shared = |reason| subc_control::operator_prompt::refusal_sentence(reason);
     let why = match outcome {
-        Outcome::SetupRequired => {
-            "Verify it's you needs setup: run `ck setup operator-prompt`, then try again."
-        }
+        Outcome::SetupRequired => shared("operator_prompt_setup_required"),
         Outcome::NoPresence
         | Outcome::UnsupportedPlatform
         | Outcome::LocalAuthenticationError {
             failure: LocalAuthenticationFailure::NoPresence,
             ..
-        } => "This computer can't show the Verify it's you prompt.",
-        Outcome::AuthorizedWithoutPrompt => {
-            "This computer approved without asking anybody, so CortexKit can't tell whether it's you."
-        }
+        } => shared("no_presence"),
+        Outcome::AuthorizedWithoutPrompt => Some(
+            "this computer approved without asking anybody, so CortexKit can't tell whether it's you",
+        ),
+        // The shared sentence is about a service that runs as root; here it is
+        // the command.
         Outcome::ProviderErrorWithReason {
             reason: "root_user",
-        } => "Verify it's you can't work as root. Run the command as your own user.",
-        _ => "Verifying it's you didn't complete.",
+        } => Some("Verify it's you can't work as root; run the command as your own user"),
+        _ => None,
     };
-    format!("Nothing was done. {why}")
+    match why {
+        Some(why) => format!("Nothing was done: {why}."),
+        None => "Nothing was done. Verifying it's you didn't complete.".into(),
+    }
 }
 
 /// Confirm a window command without contacting the daemon.

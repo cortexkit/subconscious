@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.82
+
+- Add `keep_new_files_private()`, for programs that write only CortexKit's own files: on Unix, everything they create is closed to other accounts.
+- On Linux, add `pinned_process`: the program at the other end of a Unix-domain socket or loopback connection, held by a kernel handle together with its start time, so that nobody can take its place through a reused process number. Programs of another account are never given out.
+
 ## 0.1.81
 
 - Add `DiagnosticProcess::executable()`: the program file of the process that opened a local connection, while that process runs. It is for display and must not decide what a caller may do.

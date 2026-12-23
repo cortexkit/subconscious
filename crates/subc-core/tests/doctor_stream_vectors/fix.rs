@@ -98,6 +98,7 @@ fn doctor_stream_vectors_fix() {
                     class: fix.finding.fix().class(),
                     decision: ModuleFixDecision::Applied,
                     skip_reason: None,
+                    not_asked: None,
                     result: Some(ModuleFixResult {
                         outcome,
                         code: None,

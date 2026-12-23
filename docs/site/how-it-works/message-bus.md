@@ -23,6 +23,7 @@ When you have more than one computer, one of them is the hub. The other computer
 What protects the link between computers:
 
 - The connection to the hub uses TLS.
+- The hub's port is open only on the hub computer itself (`127.0.0.1`). The other computers reach it through Connected Devices, so you never open a port in your router.
 - Messages delivered to another computer are encrypted for that computer and signed by the sender. The keys come from the computers you have paired with [Connected Devices](https://docs.cortexkit.io/modules/callosum).
 - If a computer is offline, messages for it wait and are delivered when it reconnects.
 

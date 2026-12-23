@@ -2094,6 +2094,8 @@ fn status_renders_offline_roster_errors_and_live_source_disagreement() {
 
 #[test]
 fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
+    // Linux names its terminal, the other systems their prompt.
+    let nobody_to_ask = subc_control::operator_prompt::refusal_sentence("no_presence").unwrap();
     for platform in PLATFORMS {
         let fixture = Fixture::new(platform);
         fs::write(fixture.marker(), "marker").unwrap();
@@ -2110,15 +2112,9 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
             for (outcome, sentence) in [
                 (Outcome::Declined, "You declined"),
                 (local(LocalAuthenticationFailure::Declined), "You declined"),
-                (
-                    local(LocalAuthenticationFailure::NoPresence),
-                    "can't show the Verify it's you prompt",
-                ),
-                (Outcome::NoPresence, "can't show the Verify it's you prompt"),
-                (
-                    Outcome::UnsupportedPlatform,
-                    "can't show the Verify it's you prompt",
-                ),
+                (local(LocalAuthenticationFailure::NoPresence), nobody_to_ask),
+                (Outcome::NoPresence, nobody_to_ask),
+                (Outcome::UnsupportedPlatform, nobody_to_ask),
                 (
                     Outcome::AuthorizedWithoutPrompt,
                     "approved without asking anybody",

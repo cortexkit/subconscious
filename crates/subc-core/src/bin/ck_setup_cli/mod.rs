@@ -17,6 +17,7 @@ use super::{
 
 pub(super) mod interaction;
 mod invocation;
+mod operator_prompt;
 mod recovery;
 mod synapse;
 use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
@@ -135,6 +136,16 @@ async fn setup_command_inner(
         presentation::SetupSession::start(request.verbose, full_screen)
     }
     .map_err(CkError::Message)?;
+    let _lender = if super::ck_terminal_confirm::asks_here_first() {
+        Some(session.lend_terminal_to_questions())
+    } else {
+        if session.screen().is_some() {
+            // The desktop's window asks. If it can't, a question in the terminal
+            // would write over setup's screen.
+            super::ck_terminal_confirm::finish();
+        }
+        None
+    };
     let result = {
         let _events = session.event_scope();
         run_setup(
@@ -158,6 +169,28 @@ async fn setup_command_inner(
     };
     session.finish(error.as_deref());
     result
+}
+
+/// Ask on the terminal, in setup's screen or as numbered lines.
+fn ask_on_terminal(
+    session: &setup::presentation::SetupSession,
+    question: &ck_ui::setup::Question,
+) -> Option<usize> {
+    if let Some(screen) = session.screen() {
+        return screen.ask(question.clone());
+    }
+    session.freeze();
+    let columns = terminal_size::terminal_size().map_or(100, |(width, _)| width.0);
+    let answer = setup::presentation::ask_paragraph_question(
+        question,
+        columns,
+        &mut io::stdin().lock(),
+        &mut io::stdout().lock(),
+    );
+    answer.unwrap_or_else(|error| {
+        setup::presentation::log(format!("could not ask: {error}"));
+        None
+    })
 }
 
 struct SetupRunOptions<'a> {
@@ -261,6 +294,7 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
+    let operator_prompt = operator_prompt::plan(request, session);
     let started = backend.presentation_start(&observed, &plan, request);
     let parts = match &started {
         SetupEvent::Started { parts, .. } => parts.clone(),
@@ -355,6 +389,7 @@ async fn run_setup(
             synapse::offer(session, may_offer_model, check).await?;
         }
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+        operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -486,6 +521,7 @@ async fn run_setup(
         synapse::offer(session, may_offer_model, check).await?;
     }
     safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+    operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()

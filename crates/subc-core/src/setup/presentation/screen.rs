@@ -668,6 +668,32 @@ pub fn signal_setup_group() {
     let _ = rustix::process::kill_current_process_group(rustix::process::Signal::INT);
 }
 
+static LENDER: std::sync::RwLock<Option<Arc<Shared>>> = std::sync::RwLock::new(None);
+
+/// Keeps [`terminal_for_question`] working for one run.
+pub struct QuestionLender {
+    previous: Option<Arc<Shared>>,
+}
+
+impl Drop for QuestionLender {
+    fn drop(&mut self) {
+        *LENDER.write().unwrap_or_else(PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+/// Take the setup screen off the terminal for as long as the returned value
+/// lives, because the service may ask for the password there. The screen must be
+/// gone before the question can come: it reads every key, and in its terminal
+/// mode the Enter key would not end the password. Does nothing without a screen,
+/// or when the question appears elsewhere.
+pub fn terminal_for_question() -> Option<ck_ui::setup::ReleasedTerminal> {
+    let shared = LENDER
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()?;
+    shared.screen.release_terminal().ok()
+}
+
 /// The renderer `ck setup` uses for one run.
 pub enum SetupSession {
     Plain(TerminalSession),
@@ -871,6 +897,23 @@ impl SetupSession {
             Self::Screen(session) => session.shared.screen.with_terminal(run),
             Self::Stream(_) => Err(io::Error::other("setup stream has no terminal")),
         }
+    }
+
+    /// Let "Verify it's you" ask in the terminal while this run shows a full
+    /// screen: [`terminal_for_question`] takes the screen away for it. Only for a
+    /// command whose terminal is where the question appears.
+    pub fn lend_terminal_to_questions(&self) -> QuestionLender {
+        let previous = match self {
+            Self::Screen(session) => {
+                let shared = Arc::clone(&session.shared);
+                LENDER
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .replace(shared)
+            }
+            _ => None,
+        };
+        QuestionLender { previous }
     }
 
     /// Ends the run's presentation. The screen waits for the person to

@@ -212,8 +212,8 @@ async fn inspect_missing_module_is_a_single_actionable_refusal() {
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(
             stderr.contains("inspect is not installed or running")
-                && stderr.contains("ck setup")
-                && stderr.contains("config"),
+                && stderr.contains("A normal installation doesn't have this module")
+                && stderr.contains("ck module status <id>"),
             "{stderr}"
         );
     }

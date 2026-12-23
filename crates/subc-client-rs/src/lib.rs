@@ -38,8 +38,11 @@ pub use consumer::{
 pub use operator_review::*;
 pub use presence_review::PresenceReviewRequest;
 pub mod policy_cache;
+#[cfg(target_os = "linux")]
+mod process_name;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in;
+pub mod terminal_confirm;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub use activity::*;
@@ -2092,7 +2095,7 @@ impl fmt::Display for OperatorConfirmError {
                 "Not done. This computer can't show the Verify it's you prompt."
             }
             Self::PresenceSetupRequired => {
-                "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
+                subc_control::operator_prompt::SETUP_REQUIRED_REFUSAL
             }
             Self::PresenceBusy => {
                 "another Verify it's you request is waiting; try again after it is answered"
@@ -3297,6 +3300,8 @@ async fn prepare_connection<H: ModuleHandler>(
     handler: H,
     mut options: ServeOptions,
 ) -> Result<Option<(ModuleHandle, ModuleServeFuture)>, SubcModuleError> {
+    #[cfg(target_os = "linux")]
+    process_name::restore();
     if options.live_upgrade {
         options.connection_file = Some(connection_file.to_owned());
     }

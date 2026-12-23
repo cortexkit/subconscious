@@ -59,6 +59,9 @@ write_release() {
 subconscious_release="$test_root/subconscious"
 aft_release="$test_root/aft"
 write_release "$subconscious_release" ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch
+for page in ckbus subc-mcp; do
+  write_asset "$subconscious_release" "module-$page.md"
+done
 write_release "$aft_release" ck-aft
 
 pass_output="$test_root/pass-output"
@@ -78,6 +81,10 @@ for binary in ck-bus ck-menu; do
     grep -Fq "inventory-available: component=$binary lane=subconscious archive=$archive sidecar=$archive.sha256" "$pass_output" \
       || fail "$binary archive and sidecar evidence was not recorded for $tuple"
   done
+done
+for page in ckbus subc-mcp; do
+  grep -Fq "inventory-available: component=$page lane=subconscious archive=module-$page.md sidecar=module-$page.md.sha256" "$pass_output" \
+    || fail "$page documentation page evidence was not recorded"
 done
 grep -Fq 'component=ck-aft lane=aft-external-dependency archive=ck-aft-darwin-arm64.zip sidecar=ck-aft-darwin-arm64.zip.sha256' "$pass_output" \
   || fail 'AFT archive and sidecar evidence was not recorded'
@@ -133,6 +140,17 @@ fi
 grep -Fq 'release-incomplete: component=ck-menu lane=subconscious missing=ck-menu-darwin-arm64.zip.sha256' "$test_root/missing-menu-sidecar-output" \
   || fail 'missing ck-menu bundle sidecar did not block the inventory by name'
 write_asset "$subconscious_release" 'ck-menu-darwin-arm64.zip'
+
+for asset in module-ckbus.md module-subc-mcp.md.sha256; do
+  rm -f "$subconscious_release/$asset"
+  if bash "$gate" --subconscious-release-url "file://${subconscious_release}" \
+    --aft-release-url "file://${aft_release}" >"$test_root/missing-page-output" 2>&1; then
+    fail "missing $asset unexpectedly passed"
+  fi
+  grep -Fq "lane=subconscious missing=$asset" "$test_root/missing-page-output" \
+    || fail "missing $asset did not block the inventory by name"
+  write_asset "$subconscious_release" "${asset%.sha256}"
+done
 
 rm -f "$aft_release/ck-aft-windows-x64.zip"
 missing_aft_output="$test_root/missing-aft-output"

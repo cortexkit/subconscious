@@ -134,8 +134,14 @@ mod known_folder;
 pub use known_folder::roaming_app_data;
 pub mod launch_nonce;
 pub mod local_peer;
+#[cfg(target_os = "linux")]
+pub mod login_session;
 #[cfg(windows)]
 mod loopback_connect;
+#[cfg(target_os = "linux")]
+pub mod pinned_process;
+#[cfg(target_os = "linux")]
+pub mod terminal_agent;
 #[cfg(target_os = "linux")]
 pub mod user_scope;
 #[cfg(windows)]
@@ -146,7 +152,7 @@ mod private_directory;
 #[cfg(unix)]
 pub mod process_group;
 pub mod process_identity;
-pub use private_directory::create_private_directory_exclusive;
+pub use private_directory::{create_private_directory_exclusive, keep_new_files_private};
 pub mod registration_channel;
 pub mod script_pipe;
 pub mod socket_peer;

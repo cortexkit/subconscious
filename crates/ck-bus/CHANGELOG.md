@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.84
+
+- Files that wait on the hub for another computer are deleted by the hub's message bus, when the computer that sent or received them asks. Each computer writes only below its own id. This needs the Backup and Restore of the same release; an older one can't send files to a hub with this version.
+
+## 0.13.83
+
+- On Linux and macOS, everything the message bus creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.
+- A test compares the documentation page with the settings schema. No runtime change.
+
 ## 0.13.82
 
 - On a computer that uses only its own message bus, the message bus no longer asks the

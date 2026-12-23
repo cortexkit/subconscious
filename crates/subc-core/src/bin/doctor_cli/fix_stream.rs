@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
@@ -123,7 +124,7 @@ fn batch<'a, W: Write>(
         all_fixed &= outcome == "fixed";
         events.emit(
             "fix_result",
-            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(message)}),
+            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(&message)}),
         )?;
     }
     let after_ok = events.is_detached() || after(events)?;
@@ -162,7 +163,18 @@ fn select<'a>(run: &'a ProgramRun, key: &str, digest: &str, force: bool) -> Sele
     Ok(target)
 }
 
-fn result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
+fn result_message(result: Option<&ModuleFix>) -> (&'static str, Cow<'static, str>) {
+    if let Some(why) = result.and_then(|result| result.not_asked) {
+        return (
+            "failed",
+            format!("The module was not stopped: {why}.").into(),
+        );
+    }
+    let (outcome, message) = fixed_result_message(result);
+    (outcome, message.into())
+}
+
+fn fixed_result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
     let Some(result) = result else {
         return (
             "changed",
@@ -302,6 +314,23 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_stop_that_nobody_could_confirm_names_what_is_missing() {
+        let program = fixture();
+        let (_, selection) = two_selections(&program).into_iter().next().unwrap();
+        let mut fix = applied_result(&selection.unwrap(), ModuleFixOutcome::NoResult);
+        fix.result = None;
+        fix.skip_reason = Some(ModuleFixSkip::OperatorPresenceUnavailable);
+        fix.not_asked = Some(subc_control::operator_prompt::SETUP_REQUIRED_REFUSAL);
+        let (outcome, message) = result_message(Some(&fix));
+        assert_eq!(outcome, "failed");
+        assert!(
+            message.starts_with("The module was not stopped: "),
+            "{message}"
+        );
+        assert!(message.contains("ck setup operator-prompt"), "{message}");
+    }
+
     fn applied_result(fix: &StreamFix<'_>, outcome: ModuleFixOutcome) -> ModuleFix {
         ModuleFix {
             module: fix.program.module_id.clone(),
@@ -309,6 +338,7 @@ mod tests {
             class: FixClass::Safe,
             decision: ModuleFixDecision::Applied,
             skip_reason: None,
+            not_asked: None,
             result: Some(ModuleFixResult {
                 outcome,
                 code: None,

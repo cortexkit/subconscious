@@ -27,12 +27,28 @@ fn polkit_child() {
             }
         }
     });
-    let outcome = subc_presence::prompt(
-        "approve a request from polkit-test: literal $(x) & <write> (requested by a local program)",
-        Box::new(move |handle| {
-            send.send(handle).unwrap();
-        }),
-    );
+    let sentence =
+        "approve a request from polkit-test: literal $(x) & <write> (requested by a local program)";
+    let publish = Box::new(move |handle| {
+        send.send(handle).unwrap();
+    });
+    let outcome = match std::env::var("SUBC_POLKIT_PROGRAM") {
+        Ok(pid) => {
+            let pid: u32 = pid.parse().unwrap();
+            let raw = rustix::process::Pid::from_raw(pid as i32).unwrap();
+            let pidfd =
+                rustix::process::pidfd_open(raw, rustix::process::PidfdFlags::empty()).unwrap();
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let fields = stat.rsplit_once(')').unwrap().1;
+            let program = subc_presence::Program {
+                pid,
+                start_time: fields.split_whitespace().nth(19).unwrap().parse().unwrap(),
+                pidfd,
+            };
+            subc_presence::prompt_for_program(sentence, &program, None, publish)
+        }
+        Err(_) => subc_presence::prompt(sentence, publish),
+    };
     println!("OUTCOME:{outcome:?}");
 }
 

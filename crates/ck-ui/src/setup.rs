@@ -12,7 +12,7 @@ mod run;
 mod safety;
 
 pub use checklist::{Checklist, ChecklistRow};
-pub use run::{Input, SetupScreen, TerminalInput};
+pub use run::{Input, ReleasedTerminal, SetupScreen, TerminalInput};
 pub use safety::{
     ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus, SAFETY_QUESTION,
 };

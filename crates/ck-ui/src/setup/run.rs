@@ -207,20 +207,24 @@ impl SetupScreen {
 
     /// Releases the terminal and stops reading keys until `run` returns.
     pub fn with_terminal<T>(&self, run: impl FnOnce() -> T) -> io::Result<T> {
-        let gone = |_| io::Error::other("the setup screen closed during terminal handoff");
+        let released = self.release_terminal()?;
+        let result = run();
+        released.take_back()?;
+        Ok(result)
+    }
+
+    /// Releases the terminal and stops reading keys until the returned value is
+    /// given back or dropped.
+    pub fn release_terminal(&self) -> io::Result<ReleasedTerminal> {
         let (ready, released) = mpsc::channel();
         let (resume, suspended) = mpsc::channel();
         self.commands
             .send(Command::Suspend(ready, suspended))
             .map_err(|_| io::Error::other("the setup screen is closed"))?;
-        released.recv().map_err(gone)??;
-        let result = run();
-        let (ready, resumed) = mpsc::channel();
-        resume
-            .send(ready)
-            .map_err(|_| io::Error::other("could not resume the setup screen"))?;
-        resumed.recv().map_err(gone)??;
-        Ok(result)
+        released.recv().map_err(closed_during_handoff)??;
+        Ok(ReleasedTerminal {
+            resume: Some(resume),
+        })
     }
 
     /// Waits until the person closes the summary (set it first with
@@ -252,6 +256,40 @@ impl SetupScreen {
         if let Some(hook) = hook {
             restore_panic_hook(hook);
         }
+    }
+}
+
+fn closed_during_handoff(_: mpsc::RecvError) -> io::Error {
+    io::Error::other("the setup screen closed during terminal handoff")
+}
+
+/// The terminal while the setup screen is off it.
+#[must_use = "the screen comes back when this is dropped"]
+pub struct ReleasedTerminal {
+    resume: Option<Sender<Sender<io::Result<()>>>>,
+}
+
+impl ReleasedTerminal {
+    /// Puts the screen back and reports whether that worked.
+    pub fn take_back(mut self) -> io::Result<()> {
+        self.resume_screen()
+    }
+
+    fn resume_screen(&mut self) -> io::Result<()> {
+        let Some(resume) = self.resume.take() else {
+            return Ok(());
+        };
+        let (ready, resumed) = mpsc::channel();
+        resume
+            .send(ready)
+            .map_err(|_| io::Error::other("could not resume the setup screen"))?;
+        resumed.recv().map_err(closed_during_handoff)?
+    }
+}
+
+impl Drop for ReleasedTerminal {
+    fn drop(&mut self) {
+        let _ = self.resume_screen();
     }
 }
 

@@ -239,6 +239,7 @@ mod lifecycle {
             class: finding.fix().class(),
             decision: ModuleFixDecision::Skipped,
             skip_reason: None,
+            not_asked: None,
             result: None,
             restart: None,
         }
@@ -273,6 +274,7 @@ mod lifecycle {
             &mut row,
             &mut Vec::new(),
         );
+        row.not_asked = daemon.not_asked.take();
         row
     }
 
@@ -316,6 +318,7 @@ mod lifecycle {
             {
                 row.skip_reason = Some(ModuleFixSkip::Interrupted);
             }
+            row.not_asked = daemon.not_asked.take();
             let outcome = row.result.as_ref().map(|result| result.outcome);
             repairs.recheck |= matches!(
                 outcome,
@@ -453,6 +456,9 @@ mod lifecycle {
         current: Option<Arc<dyn DoctorDaemon>>,
         rpc_budget: Duration,
         require_verified_stop: bool,
+        /// Set when the module couldn't be stopped for a fix because the daemon
+        /// could ask nobody whether it's them: the sentence that says why.
+        not_asked: Option<&'static str>,
     }
 
     impl<'a> Daemon<'a> {
@@ -466,6 +472,7 @@ mod lifecycle {
                 current,
                 rpc_budget,
                 require_verified_stop: false,
+                not_asked: None,
             }
         }
 
@@ -631,6 +638,10 @@ mod lifecycle {
                     stopped(!self.require_verified_stop || self.await_stopped(id, guard, programs)),
                 ),
                 Ok(true) => (true, stopped(self.await_stopped(id, guard, programs))),
+                Err(SetEnabledError::NotAsked(why)) => {
+                    self.not_asked = Some(why);
+                    (false, Err(ModuleFixSkip::OperatorPresenceUnavailable))
+                }
                 Err(SetEnabledError::Reply(code)) if code == "operator_presence_unavailable" => {
                     (false, Err(ModuleFixSkip::OperatorPresenceUnavailable))
                 }
@@ -697,7 +708,7 @@ mod lifecycle {
             }
             match result {
                 Ok(_) => Ok(()),
-                Err(SetEnabledError::Reply(_)) => Err("error_reply"),
+                Err(SetEnabledError::Reply(_) | SetEnabledError::NotAsked(_)) => Err("error_reply"),
                 Err(SetEnabledError::Rpc(RpcError::TimedOut)) => Err("timed_out"),
                 Err(SetEnabledError::Rpc(RpcError::Failed(_))) => Err("failed"),
                 Err(SetEnabledError::Rpc(RpcError::ConnectionLost)) => {

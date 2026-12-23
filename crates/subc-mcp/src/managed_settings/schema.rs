@@ -238,3 +238,34 @@ mod title_tests {
         assert_eq!(document()["title"], "MCP Gateway");
     }
 }
+
+#[cfg(test)]
+mod page_tests {
+    use super::document;
+    use subc_config::settings_coverage;
+
+    #[test]
+    fn module_page_names_every_setting_and_no_other() {
+        let page =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/module/subc-mcp.md");
+        let page = std::fs::read_to_string(&page)
+            .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+        let coverage = settings_coverage(&document(), &page).unwrap();
+        assert!(coverage.section_found, "the page has no `## Settings`");
+        assert!(
+            coverage.missing.is_empty(),
+            "settings without a heading on the page: {:?}",
+            coverage.missing
+        );
+        assert!(
+            coverage.unknown.is_empty(),
+            "headings that name no setting: {:?}",
+            coverage.unknown
+        );
+        assert!(
+            coverage.duplicate.is_empty(),
+            "settings with two headings: {:?}",
+            coverage.duplicate
+        );
+    }
+}

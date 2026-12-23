@@ -33,6 +33,8 @@ pub(crate) use any_device::AnyDeviceContext;
 pub(crate) mod attempt;
 mod phone;
 pub(crate) use phone::PhoneContext;
+pub(crate) mod program;
+pub use program::LocalProgram;
 pub(crate) mod review;
 pub(crate) mod review_devices;
 pub(crate) mod review_watch;
@@ -109,6 +111,25 @@ pub trait OperatorProvider: Send + Sync + 'static {
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
         self.prompt(text, publish)
+    }
+
+    /// Ask the question of `program`, the program on this computer that it
+    /// belongs to. `None` if it belongs to none, or if that can't be proven.
+    /// `gate` chooses [`Self::prompt_gate`]. The default ignores the program,
+    /// as every system but Linux does.
+    fn prompt_for(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        let _ = program;
+        if gate {
+            self.prompt_gate(text, publish)
+        } else {
+            self.prompt(text, publish)
+        }
     }
 }
 
@@ -203,6 +224,29 @@ impl OperatorProvider for OsProvider {
             let _ = (text, publish, self.prompt_timeout);
             ProviderResult::Unavailable
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prompt_for(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        let Some(program) = program.and_then(LocalProgram::to_presence) else {
+            return if gate {
+                self.prompt_gate(text, publish)
+            } else {
+                self.prompt(text, publish)
+            };
+        };
+        os_outcome(subc_presence::prompt_for_program(
+            text,
+            &program,
+            std::time::Instant::now().checked_add(self.prompt_timeout),
+            Box::new(move |handle| publish(Arc::new(OsWithdraw(handle)))),
+        ))
     }
 }
 
@@ -707,6 +751,8 @@ enum RequestKind {
 
 struct Request {
     gate_presence: bool,
+    /// The connection of the local program that the question belongs to.
+    program_of: Option<ConnectionId>,
     id: u64,
     module_id: String,
     summary: String,
@@ -812,6 +858,8 @@ struct State {
     /// When each privileged caller's cooldown ends.
     cooldowns: HashMap<DeclineKey, Instant>,
     module_control_grants: HashMap<ConnectionId, ModuleControlGrant>,
+    /// What was seen of each client connection when it was accepted.
+    programs: HashMap<ConnectionId, program::ProgramEvidence>,
     prompt: Option<Active>,
     review_prompt_busy: bool,
     reviews: review::Reviews,
@@ -874,6 +922,7 @@ impl Default for OperatorConfirms {
                 declines: HashMap::new(),
                 cooldowns: HashMap::new(),
                 module_control_grants: HashMap::new(),
+                programs: HashMap::new(),
                 prompt: None,
                 review_prompt_busy: false,
                 reviews: review::Reviews::default(),
@@ -1062,6 +1111,9 @@ impl OperatorConfirms {
             summary: request.summary,
             principal,
             gate_presence: false,
+            // A module that opened the route is no program with a terminal.
+            program_of: matches!(binding.principal, Principal::Direct)
+                .then_some(binding.client_connection_id),
             kind: RequestKind::Module(ModuleRouteKey {
                 endpoint: binding.module_endpoint,
                 channel: binding.module_channel,
@@ -1304,6 +1356,7 @@ impl OperatorConfirms {
                 principal: caller,
                 text,
                 gate_presence: matches!(prompt, ClientPrompt::Presence),
+                program_of: Some(ctx.connection_id),
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
@@ -1575,7 +1628,28 @@ impl OperatorConfirms {
             "module_closed",
         );
     }
+    /// Remember which program a client connection belongs to.
+    pub(crate) fn record_program(
+        &self,
+        connection: ConnectionId,
+        evidence: program::ProgramEvidence,
+    ) {
+        self.lock().programs.insert(connection, evidence);
+    }
+
+    /// The connection turned out to be a module's own, not a person's program.
+    pub(crate) fn forget_program(&self, connection: ConnectionId) {
+        self.lock().programs.remove(&connection);
+    }
+
+    /// Prove the program behind a connection. Call it on a blocking thread.
+    fn program(&self, connection: Option<ConnectionId>) -> Option<LocalProgram> {
+        let evidence = self.lock().programs.get(&connection?).cloned()?;
+        evidence.program()
+    }
+
     pub(crate) fn connection_closed(self: &Arc<Self>, connection: crate::ConnectionId) {
+        self.forget_program(connection);
         self.review_surfaces_closed(connection);
         self.withdraw_matching(
             |r| {
@@ -1819,16 +1893,21 @@ impl OperatorConfirms {
                             {
                                 return ProviderResult::Unavailable;
                             }
+                            let program = publish_to.program(request.program_of);
                             let publish = Box::new(move |handle| publish_to.publish(id, handle));
-                            if request.gate_presence {
+                            let reason = if request.gate_presence {
                                 // macOS adds its own period to the presence reason.
                                 // Keep the full review text for audit and other surfaces.
-                                let reason =
-                                    request.text.strip_suffix('.').unwrap_or(&request.text);
-                                provider.prompt_gate(reason, publish)
+                                request.text.strip_suffix('.').unwrap_or(&request.text)
                             } else {
-                                provider.prompt(&request.text, publish)
-                            }
+                                &request.text
+                            };
+                            provider.prompt_for(
+                                reason,
+                                program.as_ref(),
+                                request.gate_presence,
+                                publish,
+                            )
                         })
                         .await
                         .unwrap_or(ProviderResult::Unavailable);

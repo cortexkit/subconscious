@@ -452,6 +452,7 @@ impl Session {
         if let Some(error) = &self.stopped {
             return Err(error.clone());
         }
+        let asking = super::presentation::terminal_for_question();
         let reply = self
             .client
             .as_mut()
@@ -461,6 +462,7 @@ impl Session {
                 CONTROL_RESPONSE_TIMEOUT + operator_budget(),
             )
             .await;
+        drop(asking);
         let received = (self.now)();
         let result = match reply {
             Ok(value) => serde_json::from_value::<SupervisorAuthorizeModuleControlReply>(value)
@@ -476,8 +478,13 @@ impl Session {
             Err(RpcError::Refusal(Some(error), _)) if error.code == "unknown_control_op" => Ok(Grant::NotRequired),
             Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_DECLINED =>
                 Err(format!("Nothing was changed. You declined the Verify it's you prompt. Rerun `{rerun}` to try again.")),
-            Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE =>
-                Err(format!("Nothing was changed. Verifying it's you didn't complete. Rerun `{rerun}` to try again.")),
+            Err(RpcError::Refusal(Some(error), _)) if error.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE => {
+                Err(match subc_control::operator_prompt::refusal_sentence_in(error.detail.as_ref()) {
+                    // Trying again helps only after the reason is gone.
+                    Some(why) => format!("Nothing was changed: {why}. Rerun `{rerun}` when you can verify it's you on this computer."),
+                    None => format!("Nothing was changed. Verifying it's you didn't complete. Rerun `{rerun}` to try again."),
+                })
+            }
             Err(error) => Err(format!("Could not authorize module control: {}", error.text())),
         };
         match result {
@@ -635,27 +642,38 @@ fn rejection(error: ErrorBody) -> String {
     let reason = detail.and_then(|detail| detail["reason"].as_str());
     let message = match error.code.as_str() {
         error_codes::OPERATOR_DECLINED | error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-            if reason == Some("backoff") => {
-                let base = "refused without asking: too many recent declines";
-                detail.and_then(|detail| detail["retry_after_ms"].as_u64()).map_or_else(
+            if reason == Some("backoff") =>
+        {
+            let base = "refused without asking: too many recent declines";
+            detail
+                .and_then(|detail| detail["retry_after_ms"].as_u64())
+                .map_or_else(
                     || base.to_owned(),
                     |ms| format!("{base} · try again in {} s", ms.div_ceil(1000)),
                 )
-            }
+        }
         error_codes::OPERATOR_DECLINED => match reason {
             Some("person") => "declined at the Verify it's you prompt",
             _ => "Nothing was done. Verifying it's you didn't complete.",
-        }.into(),
+        }
+        .into(),
         error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-            Some("operator_prompt_setup_required") => "Verify it's you needs setup: run `ck setup operator-prompt`",
-            Some("root_user") => "Verify it's you can't work while the daemon runs as root; run the daemon as your own user",
             Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.",
-            Some("queue_wait") => "refused without asking: waited too long behind other Verify it's you requests",
-            Some("queue_full") => "refused without asking: too many Verify it's you requests are waiting",
+            Some("queue_wait") => {
+                "refused without asking: waited too long behind other Verify it's you requests"
+            }
+            Some("queue_full") => {
+                "refused without asking: too many Verify it's you requests are waiting"
+            }
             Some("module_limit") => "refused without asking: too many pending operator requests",
-            Some("provider_stuck") => "couldn't show the Verify it's you prompt: an earlier one is stuck",
-            _ => "this computer can't show the Verify it's you prompt",
-        }.into(),
+            Some("provider_stuck") => {
+                "couldn't show the Verify it's you prompt: an earlier one is stuck"
+            }
+            other => other
+                .and_then(subc_control::operator_prompt::refusal_sentence)
+                .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL),
+        }
+        .into(),
         _ => error.message,
     };
     format!("{} — {message}", error.code)

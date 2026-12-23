@@ -42,7 +42,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.3\n" {
+	if string(output) != "ck-nats-engine 0.1.4\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }
@@ -62,7 +62,12 @@ func startEngineWith(t *testing.T, hub bool, clientPort int) engineChild {
 	t.Helper()
 	dir := t.TempDir()
 	config := filepath.Join(dir, "server.conf")
-	text := fmt.Sprintf("host: 127.0.0.1\nport: %d\nhttp_port: -1\njetstream {store_dir: %q, max_memory_store: 16MB, max_file_store: 32MB}\nleafnodes {host: 127.0.0.1, no_advertise: true}\n", clientPort, filepath.ToSlash(filepath.Join(dir, "js")))
+	leafHost := "host: 127.0.0.1, "
+	if hub {
+		// A real hub's settings name no address; the engine has to choose it.
+		leafHost = ""
+	}
+	text := fmt.Sprintf("host: 127.0.0.1\nport: %d\nhttp_port: -1\njetstream {store_dir: %q, max_memory_store: 16MB, max_file_store: 32MB}\nleafnodes {%sno_advertise: true}\n", clientPort, filepath.ToSlash(filepath.Join(dir, "js")), leafHost)
 	if err := os.WriteFile(config, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}

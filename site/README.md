@@ -17,6 +17,8 @@ The Worker config does not publish to a domain or enable a `workers.dev` URL.
 Assembly replaces `content/docs/` with stack pages and a page for every module
 in `components.json`. It reads GitHub releases using `GITHUB_TOKEN` when set;
 `GITHUB_API_URL` can point at a test server instead of `https://api.github.com`.
+The pages of the modules that this repository releases are in `docs/module/`;
+each core release publishes them, and `scripts/gate.sh fast module-pages` checks them.
 Modules without a verified page get a placeholder, but a release-listing or
 download failure stops the build. `.assembled/manifest.json` has a `modules` object keyed
 by component id: a placeholder entry has a `reason`; a published entry records

@@ -1,7 +1,7 @@
 //! The bound on `ckbus.hub_tls_sign`: a token bucket of 20 per second with a burst of 40.
 //!
-//! The hub's leaf port faces the network, and any client can open TLS handshakes in a
-//! loop. Each handshake costs one vault signature, so a flood is refused here, at the
+//! Every paired computer reaches the hub's leaf port through Callosum, and each program on
+//! this computer reaches it directly. Any of them can open TLS handshakes in a loop. Each handshake costs one vault signature, so a flood is refused here, at the
 //! hub, instead of queueing on the vault.
 
 use std::time::Duration;

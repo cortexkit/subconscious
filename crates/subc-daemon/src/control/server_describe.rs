@@ -1,3 +1,5 @@
+use subc_control::operator_prompt::ServerDescribeReply;
+
 use super::*;
 
 pub(super) const CAP_MANIFEST_REGISTRATION: &str = "manifest_registration_v1";
@@ -120,6 +122,7 @@ impl ControlHandler {
                 .and_then(|status| status.borrow().clone())
                 .map(Box::new),
         };
+        let response = ServerDescribeReply::new(response, self.operator_prompt.last());
         Ok(vec![control_response_body_frame(
             &frame,
             &response,

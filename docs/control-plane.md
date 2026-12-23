@@ -62,7 +62,7 @@ so over a second, client connection. Test:
 
 | Op | Purpose | Notes |
 | --- | --- | --- |
-| `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
+| `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), whether [Verify it's you](#can-the-person-confirm-here) can be asked here (`operator_prompt`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `operator_prompt`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
 | `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
@@ -111,6 +111,27 @@ ancestor if the data directory does not yet exist. The field is omitted while
 there is no sample or the latest measurement failed. `low` becomes true below
 2 GiB or below 1% available space, and clears only when at least 2.5 GiB and
 1.25% are available.
+
+<a id="can-the-person-confirm-here"></a>
+`server.describe.operator_prompt` says whether "Verify it's you" can be asked on
+this computer. Read it before you show a code or start something that ends in that
+question. Reading it asks nobody. It has a `state`, a `message` and sometimes a
+`reason`:
+
+| `state` | `reason` | Meaning |
+| --- | --- | --- |
+| `ready` | absent | The check is set up and, as far as anyone can tell without asking, the account has a password. macOS and Windows always answer this. |
+| `setup_required` | `rule_missing`, `rule_outdated` | Linux: `ck setup operator-prompt` must run once. An outdated rule still works in the desktop's window, so it counts only when the account has no graphical session. |
+| `password_missing` | absent | Linux: the account has no password that could be typed. |
+| `not_possible` | `no_polkit`, `root_user` | polkit isn't there, or the daemon runs as root. |
+
+`message` is finished text for the person, with the account's real name; show it as
+it is. `ready` doesn't promise that a given command has a terminal to be asked in.
+The daemon reads the facts again when they are older than two seconds. The member is
+absent from older daemons and when the facts couldn't be read within a second: go on
+then, and let the request itself answer. Treat an unknown `state` the same way.
+Samples are in
+[`server-describe-operator-prompt-v1`](../vectors/server-describe-operator-prompt-v1/README.md).
 
 A successful privileged operation that has no other result answers
 `supervisor.ack` with `module_id` and `applied`.
@@ -2746,13 +2767,23 @@ Summary-only refusals:
 | Code | Meaning |
 | --- | --- |
 | `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
-| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, `provider_error`, `app_only`. |
+| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
 If the "Verify it's you" prompt on this computer is declined within 1.2 seconds,
 it is shown once more, because the key was probably meant for another window; the
 second answer counts. The time limit covers both prompts together.
+
+**Where Linux asks.** The question belongs to the program that opened the route, if
+that is a client on this computer and not a module. It then appears where that
+program runs: in the desktop's window, or in the terminal of a command over SSH. The
+daemon proves which process it is before it asks. Without such a program, or if it
+can't be proven, the daemon asks for itself, which reaches a desktop's window and
+never a terminal. If the program's own session can't ask, the daemon's window is
+tried once as well. So the same request can be answered on a desktop and refused with
+`no_presence` on a server. A command that wants to be asked in its terminal follows
+[module-surface.md](module-surface.md#verify-its-you-in-a-commands-terminal).
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.

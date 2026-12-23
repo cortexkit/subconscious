@@ -1,6 +1,6 @@
 [package]
 name = "subc-os"
-version = "0.1.81"
+version = "0.1.82"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -34,6 +34,15 @@ required-features = ["test-support"]
 # Enables the test-support feature for this crate's own tests and fixture. It
 # carries no version on purpose: a path-only dev-dependency is dropped when the
 # crate is packaged, so publishing never looks for this version on crates.io.
+[[bin]]
+name = "subc-os-terminal-fixture"
+path = "tests/fixtures/terminal-agent.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "terminal_agent"
+required-features = ["test-support"]
+
 [dev-dependencies]
 cortexkit-test-support = "0.1.3"
 subc-os = { path = ".", features = ["test-support"] }

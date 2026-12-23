@@ -1,0 +1,208 @@
+//! Whether "Verify it's you" can be asked on the daemon's computer, and what a
+//! person has to do if it can't. `server.describe` carries it.
+//!
+//! Every text about it that a person reads is written here, so that the service,
+//! `ck`, setup and modules say the same. `message` is ready to be shown.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ClientControlResponse;
+
+/// The whole `server.describe` reply. It stays outside the exhaustive control
+/// enums, whose `ServerDescribe` variant lacks `operator_prompt`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ServerDescribeReply {
+    /// A [`ClientControlResponse::ServerDescribe`].
+    #[serde(flatten)]
+    pub describe: ClientControlResponse,
+    /// Whether "Verify it's you" can be asked on the daemon's computer. Absent
+    /// from older daemons, and when it couldn't be read in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_prompt: Option<OperatorPrompt>,
+}
+
+impl ServerDescribeReply {
+    pub fn new(describe: ClientControlResponse, operator_prompt: Option<OperatorPrompt>) -> Self {
+        Self {
+            describe,
+            operator_prompt,
+        }
+    }
+}
+
+/// Sets the check up on Linux. The texts below name it.
+pub const SETUP_COMMAND: &str = "ck setup operator-prompt";
+
+/// What a person reads when a request was refused because the check isn't set up.
+pub const SETUP_REQUIRED_REFUSAL: &str =
+    "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`";
+/// [`refusal_sentence`] for the `detail` of an error reply.
+pub fn refusal_sentence_in(detail: Option<&serde_json::Value>) -> Option<&'static str> {
+    refusal_sentence(detail?.get("reason")?.as_str()?)
+}
+
+/// What a person reads when a request was refused because nobody could be asked.
+/// `reason` is the refusal's `detail.reason`. `None` for reasons that have nothing
+/// to do with this computer's setup.
+pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
+    match reason {
+        "operator_prompt_setup_required" => Some(SETUP_REQUIRED_REFUSAL),
+        ROOT_USER => Some(ROOT_USER_REFUSAL),
+        "no_presence" if cfg!(target_os = "linux") => Some(NOWHERE_TO_ASK_REFUSAL),
+        "no_presence" => Some(NO_PRESENCE_REFUSAL),
+        _ => None,
+    }
+}
+
+/// The same when macOS or Windows can't show its prompt, for example while the
+/// screen is locked.
+pub const NO_PRESENCE_REFUSAL: &str = "this computer can't show the Verify it's you prompt";
+/// The same for a service that runs as root.
+pub const ROOT_USER_REFUSAL: &str =
+    "Verify it's you can't work while the daemon runs as root; run the daemon as your own user";
+/// The same when Linux had neither a desktop window nor a terminal to ask in.
+pub const NOWHERE_TO_ASK_REFUSAL: &str =
+    "nothing here could ask whether it's you; type the command yourself in a terminal, or at this computer's desktop";
+
+open_string_enum! {
+    /// Whether a person can confirm something on this computer.
+    OperatorPromptState {
+        /// The check is set up, and the account has a password as far as anyone
+        /// can tell. A command may still have no terminal to be asked in.
+        Ready => "ready",
+        /// Linux only: an administrator has to install the rule once.
+        SetupRequired => "setup_required",
+        /// Linux only: the account has no password that could be typed.
+        PasswordMissing => "password_missing",
+        /// The check can't work here at all.
+        NotPossible => "not_possible",
+    }
+}
+
+/// `reason` of [`OperatorPromptState::SetupRequired`]: there is no rule yet.
+pub const RULE_MISSING: &str = "rule_missing";
+/// `reason` of [`OperatorPromptState::SetupRequired`]: the rule of an earlier
+/// version asks only at the computer's own screen, and nobody is logged in there.
+pub const RULE_OUTDATED: &str = "rule_outdated";
+/// `reason` of [`OperatorPromptState::NotPossible`]: polkit isn't there.
+pub const NO_POLKIT: &str = "no_polkit";
+/// `reason` of [`OperatorPromptState::NotPossible`]: the service runs as root.
+pub const ROOT_USER: &str = "root_user";
+
+/// Reading it asks nobody.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OperatorPrompt {
+    pub state: OperatorPromptState,
+    /// Which case of `state` it is, for programs. Open: more can follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Finished sentences for the person, with the account's real name.
+    pub message: String,
+}
+
+impl OperatorPrompt {
+    fn new(state: OperatorPromptState, reason: Option<&str>, message: String) -> Self {
+        Self {
+            state,
+            reason: reason.map(str::to_owned),
+            message,
+        }
+    }
+
+    /// The command that helps, if a single one does. `message` names it, too.
+    pub fn command(&self) -> Option<&str> {
+        matches!(
+            self.state,
+            OperatorPromptState::SetupRequired | OperatorPromptState::PasswordMissing
+        )
+        .then(|| self.message.split('`').nth(1))
+        .flatten()
+    }
+
+    pub fn ready() -> Self {
+        Self::new(
+            OperatorPromptState::Ready,
+            None,
+            "Verify it's you works on this computer.".into(),
+        )
+    }
+
+    pub fn rule_missing() -> Self {
+        Self::new(
+            OperatorPromptState::SetupRequired,
+            Some(RULE_MISSING),
+            format!("CortexKit can't ask whether it's you yet. Set it up with `{SETUP_COMMAND}`. It needs your administrator password once."),
+        )
+    }
+
+    pub fn rule_outdated() -> Self {
+        Self::new(
+            OperatorPromptState::SetupRequired,
+            Some(RULE_OUTDATED),
+            format!("CortexKit can ask whether it's you only at this computer's own screen. Run `{SETUP_COMMAND}` to be asked over SSH, too. It needs your administrator password once."),
+        )
+    }
+
+    pub fn password_missing(account: &str) -> Self {
+        Self::new(
+            OperatorPromptState::PasswordMissing,
+            None,
+            format!("This account has no password, so CortexKit can't check whether it's you. Set one with `sudo passwd {account}`, and choose a long one: if this server allows logins with a password, it works there, too."),
+        )
+    }
+
+    pub fn no_polkit() -> Self {
+        Self::new(
+            OperatorPromptState::NotPossible,
+            Some(NO_POLKIT),
+            format!("CortexKit can't ask whether it's you, because polkit isn't running on this computer. Install it (the package is called `polkitd` or `polkit`), then run `{SETUP_COMMAND}`."),
+        )
+    }
+
+    pub fn root_user() -> Self {
+        Self::new(
+            OperatorPromptState::NotPossible,
+            Some(ROOT_USER),
+            "CortexKit runs as root here, and for root the system would say yes without asking. Run it with your own account to confirm things.".into(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_that_helps_is_the_one_in_the_message() {
+        for (prompt, command) in [
+            (OperatorPrompt::rule_missing(), Some(SETUP_COMMAND)),
+            (OperatorPrompt::rule_outdated(), Some(SETUP_COMMAND)),
+            (
+                OperatorPrompt::password_missing("ada"),
+                Some("sudo passwd ada"),
+            ),
+            (OperatorPrompt::no_polkit(), None),
+            (OperatorPrompt::root_user(), None),
+            (OperatorPrompt::ready(), None),
+        ] {
+            assert_eq!(prompt.command(), command, "{}", prompt.message);
+        }
+    }
+
+    #[test]
+    fn refusals_that_setup_can_change_say_what_to_do() {
+        assert!(refusal_sentence("operator_prompt_setup_required")
+            .unwrap()
+            .contains(SETUP_COMMAND));
+        assert!(refusal_sentence("root_user").is_some());
+        assert_eq!(
+            refusal_sentence("no_presence")
+                .unwrap()
+                .contains("terminal"),
+            cfg!(target_os = "linux")
+        );
+        assert_eq!(refusal_sentence("queue_full"), None);
+    }
+}

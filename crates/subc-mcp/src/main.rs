@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod connection_publish;
 mod doctor;
 mod held_call;
 mod managed_settings;
@@ -75,7 +76,7 @@ use subc_protocol::{
 };
 use subc_transport::{
     authenticate_client, authenticate_server, connection_file, generate_daemon_id, generate_key,
-    read_frame, write_frame, ConnectionInfo, Endpoint, SCHEMA_VERSION,
+    read_frame, write_frame,
 };
 use tokio::{
     io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
@@ -1372,6 +1373,7 @@ fn main() -> process::ExitCode {
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
+    subc_os::keep_new_files_private();
     run_gateway()
 }
 
@@ -2267,7 +2269,7 @@ async fn run_module(args: ModuleArgs) -> Result<()> {
     let connection_file_path = args
         .own_connection_file
         .unwrap_or_else(default_module_connection_file_path);
-    publish_module_connection_file(&connection_file_path, key.clone(), daemon_id, port)?;
+    connection_publish::publish(&connection_file_path, key.clone(), daemon_id, port)?;
 
     serve_shim_accepts(
         || listener.accept(),
@@ -2359,44 +2361,6 @@ async fn start_supervision_connection(
             tracing::error!("supervision control loop failed: {error}");
         }
     }))
-}
-
-fn publish_module_connection_file(
-    path: &Path,
-    key: Vec<u8>,
-    daemon_id: [u8; subc_transport::DAEMON_ID_LEN],
-    port: u16,
-) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).map_err(|source| {
-            other_error(format!(
-                "failed to create module connection-file directory {}: {source}",
-                parent.display()
-            ))
-        })?;
-    }
-
-    let info = ConnectionInfo {
-        schema: SCHEMA_VERSION,
-        wire_version: None,
-        endpoints: vec![Endpoint {
-            host: Ipv4Addr::LOCALHOST.to_string(),
-            port,
-        }],
-        key,
-        daemon_id,
-        pid: process::id(),
-        daemon_ver: env!("CARGO_PKG_VERSION").to_owned(),
-    };
-    connection_file::write_atomic(path, &info).map_err(|source| {
-        other_error(format!(
-            "failed to publish module connection file {}: {source}",
-            path.display()
-        ))
-    })
 }
 
 async fn handle_shim_connection(
@@ -6829,6 +6793,7 @@ mod tests {
     use std::{collections::VecDeque, future::Future, sync::Mutex as StdMutex};
 
     use super::*;
+    use subc_transport::{ConnectionInfo, Endpoint, SCHEMA_VERSION};
 
     #[tokio::test]
     async fn health_metrics_complete_while_reverse_settlement_waits_for_writer_capacity() {

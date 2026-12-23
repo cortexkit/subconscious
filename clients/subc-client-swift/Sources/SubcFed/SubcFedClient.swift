@@ -151,6 +151,14 @@ public actor SubcFedClient {
     private var reconnectTestBarrier: (@Sendable () async -> Void)?
     private var activeSession: FedDialedSession?
     private var establishingSession: FedDialedSession?
+    /// Sessions the app ended on purpose whose transport is still open for the
+    /// goodbye, by engine. Each task ends once the transport is closed. Until
+    /// then the session's own loops must not close the transport.
+    private var goodbyes: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// Counts `suspend()` and `disconnect()` calls. When two overlap, only the
+    /// later one publishes its state, so a suspend that finishes late cannot
+    /// make an explicitly disconnected client resumable.
+    private var endRequests: UInt64 = 0
     private var receiveTask: Task<Void, Never>?
     private var receiveSessionEngine: FedSessionEngine?
     private var timerTask: Task<Void, Never>?
@@ -1253,24 +1261,36 @@ public actor SubcFedClient {
         reenrollmentAcknowledgment = acknowledgment
     }
 
+    /// Ends the connection until the next `connect()`. The computer is told that
+    /// the app left on purpose; that takes at most half a second, and the
+    /// transport is closed when this returns, also when the caller is cancelled.
     public func disconnect() async {
+        endRequests &+= 1
+        let request = endRequests
         explicitlyDisconnected = true
         dialGeneration &+= 1
         cancelMutationRecovery()
         cancelBackgroundWork()
-        await tearDownSession(reason: .disconnected)
+        await tearDownSession(reason: .disconnected, sayingGoodbye: true)
         await cancelPairing()
-        publish(.idle)
+        if request == endRequests { publish(.idle) }
+        await waitForGoodbyes()
     }
 
+    /// Ends the connection until `resume()`, for example when the app leaves the
+    /// screen. It ends the session as `disconnect()` does. Keep the app's
+    /// background time until this returns.
     public func suspend() async {
+        endRequests &+= 1
+        let request = endRequests
         explicitlyDisconnected = false
         dialGeneration &+= 1
         cancelMutationRecovery()
         cancelBackgroundWork()
-        await tearDownSession(reason: .suspended)
+        await tearDownSession(reason: .suspended, sayingGoodbye: true)
         await cancelPairing()
-        publish(.dormant)
+        if request == endRequests { publish(.dormant) }
+        await waitForGoodbyes()
     }
 
     public func resume() async throws {
@@ -2665,6 +2685,7 @@ public actor SubcFedClient {
             }
             await self?.sessionLoopEnded(session)
             await signal.stop()
+            guard await self?.isSayingGoodbye(on: session) != true else { return }
             // Retirement normally closes first. Keep this defense-in-depth
             // cleanup for a task whose client or session ownership disappears.
             await session.transport.close()
@@ -2697,6 +2718,7 @@ public actor SubcFedClient {
                 await self?.handleSessionLoss(error, context: cause ?? "receive", session: session)
             }
             await self?.sessionLoopEnded(session)
+            guard await self?.isSayingGoodbye(on: session) != true else { return }
             // Retirement normally closes first. Keep this defense-in-depth
             // cleanup for a task whose client or session ownership disappears.
             await session.transport.close()
@@ -2846,6 +2868,7 @@ public actor SubcFedClient {
 
     private func handleSessionLoss(_ error: Error, context: String = "receive", session: FedDialedSession? = nil) async {
         if let session, !isCurrentSession(session) {
+            guard !isSayingGoodbye(on: session) else { return }
             await session.transport.close()
             await session.engine.disconnect()
             return
@@ -3155,20 +3178,28 @@ public actor SubcFedClient {
         reason: FedFailure,
         pendingError: Error? = nil,
         preservingEstablishing: FedSessionEngine? = nil,
-        recoverMutations: Bool = false
+        recoverMutations: Bool = false,
+        sayingGoodbye: Bool = false
     ) async {
         let session = activeSession
         if let pairingBatch, pairingBatch.session === session?.engine { pairingBatch.gate.cancel() }
         let establishing = establishingSession?.engine === preservingEstablishing ? nil : establishingSession
         activeSession = nil
         if establishingSession?.engine !== preservingEstablishing { establishingSession = nil }
-        receiveTask?.cancel()
+        let loops = [receiveTask, timerTask].compactMap { $0 }
         receiveTask = nil
         receiveSessionEngine = nil
-        timerTask?.cancel()
         timerTask = nil
         let signal = timerSignal
         timerSignal = nil
+        // Must start before the first suspension below: once `activeSession` is
+        // nil, a loop that notices it would close the transport.
+        var ending: Task<Task<Void, Never>?, Never>?
+        if sayingGoodbye, let session {
+            ending = startGoodbye(on: session, reason: reason, loops: loops, signal: signal)
+        } else {
+            loops.forEach { $0.cancel() }
+        }
         subscriptionWriter?.cancel()
         subscriptionWriter = nil
         subscriptionOutbox.removeAll()
@@ -3199,16 +3230,20 @@ public actor SubcFedClient {
         negotiatedFeatures = []
         peerAdvertisedFeatures = []
         peerMachineID = nil
-        // Closing the carrier first unblocks pending I/O even if engine/store
-        // cleanup suspends. Task cancellation alone cannot cancel a socket read.
-        await session?.transport.close()
+        if let ending {
+            _ = await ending.value
+        } else {
+            // Closing the carrier first unblocks pending I/O even if engine/store
+            // cleanup suspends. Task cancellation alone cannot cancel a socket read.
+            await session?.transport.close()
+        }
         if let establishing, establishing.engine !== session?.engine {
             await establishing.transport.close()
             await establishing.engine.disconnect(reason: reason)
         }
-        await signal?.stop()
-        if let session {
-            await session.engine.disconnect(reason: reason)
+        if ending == nil {
+            await signal?.stop()
+            await session?.engine.disconnect(reason: reason)
         }
         // A mutation that may have reached the computer must not be reported
         // as a plain disconnect, which reads as "nothing happened, safe to
@@ -3218,6 +3253,45 @@ public actor SubcFedClient {
             let error = await call.engine.resolveMutationLostWithSession(call.prepared)
             complete(call, with: .failure(recoverMutations ? Self.sessionLossResult(for: call, error: error) : error))
         }
+    }
+
+    /// Ends `session` with a goodbye if it can still say one, and otherwise as a
+    /// lost session is ended. The returned task ends as soon as the engine can
+    /// no longer send a request, so callers get their answers without waiting
+    /// for the goodbye; `goodbyes` tracks the transport until it is closed.
+    ///
+    /// The session's loops keep running until then. Cancelling a pending read
+    /// closes a Noise session when the next record arrives, which would cut the
+    /// goodbye off. Neither loop handles a frame of a session that is not active.
+    private func startGoodbye(
+        on session: FedDialedSession,
+        reason: FedFailure,
+        loops: [Task<Void, Never>],
+        signal: FedSessionTimerSignal?
+    ) -> Task<Task<Void, Never>?, Never> {
+        let id = ObjectIdentifier(session.engine)
+        let ending = Task { () -> Task<Void, Never>? in
+            if let closing = await session.engine.disconnectSayingGoodbye(reason: reason) { return closing }
+            await session.transport.close()
+            await session.engine.disconnect(reason: reason)
+            return nil
+        }
+        goodbyes[id] = Task {
+            await ending.value?.value
+            await session.transport.close()
+            loops.forEach { $0.cancel() }
+            await signal?.stop()
+            goodbyes[id] = nil
+        }
+        return ending
+    }
+
+    private func isSayingGoodbye(on session: FedDialedSession) -> Bool {
+        goodbyes[ObjectIdentifier(session.engine)] != nil
+    }
+
+    private func waitForGoodbyes() async {
+        for goodbye in goodbyes.values { await goodbye.value }
     }
 
     private func cancelBackgroundWork() {

@@ -26,6 +26,7 @@ pub mod area;
 pub mod cert;
 pub mod conf;
 pub mod devices;
+pub mod file_release;
 pub mod grant;
 pub mod handler;
 pub mod jwt;

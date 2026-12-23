@@ -60,6 +60,7 @@ struct Fixture {
     cpu_gate: Option<Arc<Gate>>,
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
+    operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
     damaged_programs: Vec<crate::setup::DamagedProgram>,
@@ -107,6 +108,7 @@ impl Fixture {
             cpu_gate: None,
             install_gate: None,
             disk_gate: None,
+            operator_prompt: None,
             binaries: Ok([true, true]),
             legacy_ck: false,
             damaged_programs: Vec::new(),
@@ -294,6 +296,10 @@ impl DoctorHost for Fixture {
             free_bytes,
             total_bytes: self.total_space,
         })
+    }
+
+    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
+        self.operator_prompt.clone()
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {
@@ -1149,6 +1155,36 @@ fn disk_uses_existing_ancestor_and_strict_space_limits() {
         finding(&execute(host), "disk.check_failed").evidence["check"],
         "disk_space"
     );
+}
+
+#[test]
+fn a_computer_that_cannot_ask_whether_it_is_you_is_a_warning_with_its_command() {
+    use subc_control::operator_prompt::OperatorPrompt;
+    for (prompt, command) in [
+        (
+            OperatorPrompt::rule_missing(),
+            json!("ck setup operator-prompt"),
+        ),
+        (
+            OperatorPrompt::password_missing("ada"),
+            json!("sudo passwd ada"),
+        ),
+        (OperatorPrompt::no_polkit(), json!(null)),
+    ] {
+        let mut host = Fixture::new("doctor-operator-prompt");
+        host.operator_prompt = Some(prompt.clone());
+        let run = execute(host);
+        let finding = finding(&run, "service.operator_prompt");
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.summary, prompt.message);
+        assert_eq!(finding.evidence["command"], command);
+    }
+    let run = execute(Fixture::new("doctor-operator-prompt-ready"));
+    assert!(run
+        .document
+        .findings
+        .iter()
+        .all(|finding| finding.id != "service.operator_prompt"));
 }
 
 #[cfg(unix)]

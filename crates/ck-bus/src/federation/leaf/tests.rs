@@ -1395,6 +1395,34 @@ fn settings_declaration_is_empty_and_valid() {
         .expect("the settings schema must be valid");
 }
 
+#[test]
+fn module_page_says_that_there_are_no_settings() {
+    let fixture = Fixture::new();
+    let handler = LeafHandler::new(Inner, fixture.area.clone(), "ckbus".into());
+    let schema = handler
+        .config_declaration()
+        .expect("the served handler declares its settings")
+        .schema;
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/module/ckbus.md");
+    let page = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    let coverage = subc_config::settings_coverage(&schema, &page).unwrap();
+    assert!(
+        coverage.missing.is_empty(),
+        "settings without a heading on the page: {:?}",
+        coverage.missing
+    );
+    assert!(
+        coverage.unknown.is_empty(),
+        "headings that name no setting: {:?}",
+        coverage.unknown
+    );
+    assert!(
+        page.contains("\n## Settings\n\nThis module has no settings.\n"),
+        "the page must say under `## Settings` that there are none"
+    );
+}
+
 #[tokio::test]
 async fn health_gains_fed_entries_and_keeps_everything_else() {
     let fixture = Fixture::new();

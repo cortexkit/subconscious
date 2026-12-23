@@ -218,6 +218,11 @@ jobs:
       - name: Check the third-party notices inside every finished archive
         run: python scripts/release/third_party_notices.py check linux ${{ matrix.arch }} dist
 
+      # The pages are the same for every platform, so only one job adds them.
+      - name: Add the module documentation pages and digest sidecars
+        if: matrix.arch == 'x64'
+        run: bash scripts/release/package-module-pages.sh dist
+
       - name: Upload release archives
         if: github.event_name == 'push'
         env:
@@ -685,6 +690,14 @@ jobs:
                 expected=$((expected+1))
                 if ! printf '%s\n' "$assets" | grep -qxF "$name"; then missing="$missing $name"; fi
               done
+            done
+          done
+          # The documentation site reads these pages from the newest release.
+          pages="ckbus subc-mcp"
+          for page in $pages; do
+            for name in "module-$page.md" "module-$page.md.sha256"; do
+              expected=$((expected+1))
+              if ! printf '%s\n' "$assets" | grep -qxF "$name"; then missing="$missing $name"; fi
             done
           done
           if [ -n "$missing" ]; then

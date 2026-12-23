@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.11
+
+- `server.describe` has the new optional member `operator_prompt` (`operator_prompt::OperatorPrompt`): whether "Verify it's you" can be asked on the daemon's computer, and a finished sentence that says what to do if it can't. Read it with `operator_prompt::ServerDescribeReply`; the variant `ClientControlResponse::ServerDescribe` stays as it was.
+
 ## 0.52.10
 
 - Add `AppPlaceReport` (`ck.app.place/v1`), the answer of `ck app place-waiting --json`, and `AppPlacement`, the last result of putting a new version of the app in place. Its `reason` says why a version still waits, also `app_state_unknown` when nobody can tell whether the app runs.

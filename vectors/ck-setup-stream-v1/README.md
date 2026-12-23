@@ -38,6 +38,11 @@ as the small downloader.
 | `plan-changed.jsonl` | Refuse to apply the confirmed plan after the installation changes. |
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
 | `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
+| `operator-prompt-done.jsonl` | Setup's last part on Linux: let CortexKit ask "Verify it's you". The administrator's password is accepted. |
+| `operator-prompt-not-now.jsonl` | Leave that question; the part ends as `not_now` and setup as finished. |
+| `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
+| `operator-prompt-refused.jsonl` | The administrator's password is refused; the part is limited and setup finished. |
+| `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
 | `choose-add.jsonl` | Tick Magic Context and install it. |
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
@@ -54,10 +59,12 @@ as the small downloader.
 | `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
 | `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
 
-On x86-64 Linux, compare the `choose-*` recordings byte for byte from the repository root:
+On x86-64 Linux, compare the `choose-*` and `operator-prompt-*` recordings byte for byte
+from the repository root:
 
 ```sh
 cargo test -p subc-core --test ck_cli setup_stream::choose::
+cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
 ```
 
 To record those samples again, run the same filter with
@@ -77,4 +84,4 @@ CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 
-In recordings outside `choose-*`, asset byte counts can vary with the build of the fixture executables.
+In recordings outside `choose-*` and `operator-prompt-*`, asset byte counts can vary with the build of the fixture executables.

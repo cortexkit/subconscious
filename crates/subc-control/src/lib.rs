@@ -109,6 +109,7 @@ mod permission_setup;
 pub use permission_setup::*;
 
 pub mod disk;
+pub mod operator_prompt;
 
 mod scope_watch;
 pub use scope_watch::*;

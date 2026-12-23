@@ -325,6 +325,10 @@ jobs:
         if: ${{ matrix.os == 'ubuntu' }}
         run: bash scripts/gate.sh fast links
 
+      - name: Check the module documentation pages
+        if: ${{ matrix.os == 'ubuntu' }}
+        run: bash scripts/gate.sh fast module-pages
+
       - name: Check test citations in docs
         if: ${{ matrix.os == 'ubuntu' }}
         run: bash scripts/gate.sh fast citations

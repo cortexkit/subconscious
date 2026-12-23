@@ -14,6 +14,8 @@ mod linux;
 mod macos;
 pub mod polkit;
 mod quick_decline;
+mod readiness;
+pub use readiness::{readiness, Readiness};
 #[cfg(windows)]
 mod windows;
 
@@ -93,6 +95,18 @@ pub trait Withdraw: Send + Sync + 'static {
     fn withdraw(&self);
 }
 
+/// The program on this computer that a question belongs to, proven to be that
+/// process by the caller. It must belong to the account that asks.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct Program {
+    pub pid: u32,
+    /// Field 22 of `/proc/<pid>/stat`.
+    pub start_time: u64,
+    /// The kernel's handle of that process. Not opened here from the pid.
+    pub pidfd: std::os::fd::OwnedFd,
+}
+
 type Publish = Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>;
 
 /// Show the exact sentence and wait for the OS result without an app owner.
@@ -135,6 +149,26 @@ pub fn prompt_with_deadline(
     )
 }
 
+/// Like [`prompt_with_deadline`], for a question that `program` asked for. It
+/// appears where that program runs: in the desktop's window, or in the terminal
+/// for which `pkttyagent` was started. If the program's session can't ask at
+/// all, the question is asked as if this process had it itself.
+#[cfg(target_os = "linux")]
+pub fn prompt_for_program(
+    text: &str,
+    program: &Program,
+    deadline: Option<Instant>,
+    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+) -> Outcome {
+    quick_decline::prompt_again_after_quick_decline(
+        text,
+        deadline,
+        &Instant::now,
+        publish,
+        |text, before_prompt, publish| linux::prompt(text, Some(program), before_prompt, publish),
+    )
+}
+
 /// Show one prompt with the current system's provider.
 fn show_once(
     text: &str,
@@ -149,7 +183,7 @@ fn show_once(
     #[cfg(windows)]
     return windows::prompt(text, owner, before_prompt, publish);
     #[cfg(target_os = "linux")]
-    return linux::prompt(text, before_prompt, publish);
+    return linux::prompt(text, None, before_prompt, publish);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = (text, before_prompt, publish);

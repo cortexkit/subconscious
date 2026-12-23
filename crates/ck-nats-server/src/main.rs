@@ -50,6 +50,8 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
+    // The engine inherits this, so its message store is private, too.
+    subc_os::keep_new_files_private();
     serve();
     ExitCode::SUCCESS
 }

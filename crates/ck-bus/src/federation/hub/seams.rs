@@ -68,8 +68,20 @@ pub trait HubServer: Send + Sync {
         record: &HubRecord,
         streams: &[HubStream],
     ) -> Result<BTreeMap<String, Vec<HubName>>, KeyFailure>;
+    /// Answers requests to delete files (see [`super::file_release`]) until the returned
+    /// service is dropped or no longer usable.
+    async fn serve_releases(
+        &self,
+        record: &HubRecord,
+    ) -> Result<Box<dyn ReleaseConnection>, KeyFailure>;
     /// The leaf connections bound to the hub account.
     async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure>;
+}
+
+/// A connection that answers release requests while this value lives.
+pub trait ReleaseConnection: Send {
+    /// False when another connection has to take over.
+    fn usable(&self) -> bool;
 }
 
 /// This machine's own identity, which its own leaf credential names.

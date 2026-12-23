@@ -72,14 +72,25 @@ Before giving another process ownership, or before iOS suspends the app:
    calls for **every** client sharing the store.
 2. `await client.disconnect()` on **each** client, and stop all caller-owned
    tasks that could call those clients or the store again. Disconnect cancels
-   that client's receive/subscription/background work and closes its transport;
-   it does **not** close a shared store. Merely dropping a client is not a
+   that client's receive/subscription/background work, tells the computer that
+   the app left on purpose, and closes its transport; it does **not** close a
+   shared store. Merely dropping a client is not a
    substitute for disconnect. Tear down every client sharing this store; do not
    reuse those clients when ownership returns.
 3. `try await store.close()`. It closes SQLite first, discards transient sent
    markers, then releases the ownership lock and closes its descriptor. A
    successful close leaves no store-owned descriptor in the directory. It is
    idempotent; if SQLite close throws, ownership is retained, not handed off.
+
+`disconnect()` and `suspend()` end an established session with a goodbye (`bye`
+with the code `fed_shutdown`), so the computer does not treat it as a lost
+connection. Frames whose write has already started go out first and nothing is
+sent after the goodbye. Pending calls are answered at once, with the same errors
+as before. The goodbye takes at most 500 ms; then the transport is closed, even
+if the computer isn't reading. Both calls return only after the transport is
+closed, so keep the app's background time until then. Cancelling the task that
+called them doesn't leave the transport open. A session that was lost, or that
+wasn't ready yet, gets no goodbye.
 
 Do not rely on `deinit` before suspension: clients strongly retain the store,
 and iOS can terminate an App Group owner suspended with a file lock

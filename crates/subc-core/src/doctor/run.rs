@@ -626,6 +626,10 @@ fn pass(
         let host = host.clone();
         move || stack_checks::disk(host.as_ref())
     });
+    let operator_prompt = launch(local_deadline, {
+        let host = host.clone();
+        move || stack_checks::operator_prompt(host.as_ref())
+    });
     let service = launch(start + limits.budget(Budget::Manager), {
         let host = host.clone();
         let use_process = connection_override.is_none();
@@ -732,6 +736,11 @@ fn pass(
     }
     findings.extend(local_findings(install_result, Layer::Install, "install"));
     findings.extend(local_findings(disk.receive(), Layer::Disk, "disk"));
+    findings.extend(local_findings(
+        operator_prompt.receive(),
+        Layer::Service,
+        "operator_prompt",
+    ));
 
     let WindowFindings {
         findings: window_findings,

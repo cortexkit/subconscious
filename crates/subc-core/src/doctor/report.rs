@@ -117,6 +117,9 @@ pub struct ModuleFix {
     pub class: cortexkit_doctor::FixClass,
     pub decision: ModuleFixDecision,
     pub skip_reason: Option<ModuleFixSkip>,
+    /// For a person: why nobody could be asked whether it's them.
+    #[serde(skip)]
+    pub not_asked: Option<&'static str>,
     pub result: Option<ModuleFixResult>,
     pub restart: Option<ModuleRestart>,
 }

@@ -75,16 +75,53 @@ with `ck setup operator-prompt --uninstall`. Missing setup refuses with a distin
 reason and the CLI suggests the setup command. No polkit service restart is needed.
 
 The per-user action names that uid as its owner, allowing the daemon to supply
-details. Its defaults are `allow_any=no`, `allow_inactive=no` and
-`allow_active=auth_self`, **never** `auth_self_keep`: a retained grant would not
-bind the next request's text. An administrator's separate polkit rules can change
-these decisions; setup does not install or alter any rules.
+details. Its three defaults are `auth_self`, **never** `auth_self_keep`: a
+retained grant would not bind the next request's text. Before 0.2.7,
+`allow_any` and `allow_inactive` were `no`, so nobody could confirm anything over
+SSH. The same setup command recognizes such a file and replaces it. An
+administrator's separate polkit rules can change these decisions; setup does not
+install or alter any rules.
 
-The subject is the daemon's process, preferring a D-Bus Unix-FD pidfd and carrying
-pid/start-time/uid for older polkit versions. polkit's systemd session monitor
-can map a session-less user service to its uid's Display session. This avoids
-assuming that the user service itself has a logind session. The daemon never
-accepts a result from an authentication agent's own authorization call.
+### Whom polkit asks about
+
+polkit decides where a question appears by the process it is asked about.
+`prompt_for_program` names the program that the question belongs to, for example
+the `ck` that a person typed: by pid and start time for older polkit versions,
+and by a pidfd. The caller must have proven that this is the process. Without
+such a program, this process names itself, as `prompt` does. polkit then uses the
+session of that process, or the account's display session if it has none. A
+terminal window on GNOME and a user service both have none. So on a desktop both
+reach the same window.
+
+If the program's session can't ask anyone, the question is asked once more about
+this process. That happens over SSH on a computer with a desktop, and in a `tmux`
+that was started over SSH: without the second question, a command that brings no
+terminal agent could no longer reach the desktop's window. It follows only when
+polkit answers that nobody was asked. A wrong password, a closed window, a time
+limit or an error ends the question. On a server the second question finds nobody
+either, and it never lands in a terminal.
+
+### Where the terminal asks
+
+polkit's own `pkttyagent` asks in a terminal. `subc-client-rs` starts it for a
+command (`terminal_confirm`). Over SSH, or when the account has no graphical
+session, it is registered as the command's agent. Otherwise it is registered with
+`--fallback`: polkit then takes the desktop's window if there is one, and the
+terminal only if nothing else can ask, as on a desktop without a polkit agent.
+`--fallback` can't be used everywhere, because polkit ignores such an agent for a
+process without any session.
+
+polkit 0.105 (Ubuntu 22.04) doesn't switch the terminal's echo back on when its
+agent is stopped while it waits for a password. The command does that itself
+whenever it ends normally. Only after `kill -9` of the command is it left to the
+shell there.
+
+### A rule file that is out of date
+
+A rule from before 0.2.7 still works for the desktop's window. So it only counts
+as missing setup when the account has no graphical session. Otherwise every
+person with a Linux desktop would have to type the administrator password again
+for something that already works.
 
 Everything the person needs to see is in `polkit.message`: a fixed
 `$(cortexkit.request)` template whose detail value is the complete daemon sentence.
@@ -115,13 +152,13 @@ Host-neutral unit tests cover the policy defaults/owner, literal template/detail
 split and both result-mapping phases. The root-only `linux_polkit` integration
 test drives real polkitd and pkttyagent through a pty: right/wrong passwords, no
 agent, withdrawal with an observed agent cancellation, literal `$(x)` text,
-missing setup, and a session-less refusal with the unmodified production policy.
+missing setup, the rule of earlier versions, and a question about another program
+while a second question of the same account stays out of its terminal.
 `SUBC_REQUIRE_POLKIT_TEST=1` makes missing prerequisites fail rather than skip;
 CI creates a disposable password user and supplies `SUBC_POLKIT_TEST_USER` and
-`SUBC_POLKIT_TEST_PASSWORD`. Headless CI temporarily installs a rule restricted
-to that exact action and numeric uid, returning only `AUTH_SELF`, to reach the
-password cases without an active desktop. The fixture removes the rule and action
-on exit. This rule is not part of setup or the shipped policy.
+`SUBC_POLKIT_TEST_PASSWORD`. It uses the unmodified policy that setup installs
+and removes it on exit. `scripts/checks/linux-terminal-confirm.sh` checks the
+whole path on a real computer over SSH.
 
 **CI does not verify graphical dialogs, desktop agent rendering, or real logind
 Display-session selection.** A person must separately run the example above on

@@ -400,6 +400,40 @@ See [client connection limits](concurrency-and-time-limits.md#12-client-connecti
 The age follows the writer's current frame (or the frame that made the queue
 non-empty); it can be one frame older than the true head between writes.
 
+### Verify it's you in a command's terminal
+
+On a Linux computer without a screen, the person confirms a module's
+`operator.confirm` with the account's password, typed into the terminal of the
+command that opened the route. A command-line program of a module (`ck-<name>`) has
+to get its terminal ready for that:
+
+```rust
+// On the main thread, before it connects.
+let confirm = subc_client_rs::terminal_confirm::enable();
+// Connect, send the request, wait for the answer.
+drop(confirm); // Before printing the result.
+```
+
+It does nothing on macOS and Windows, on a desktop whose window asks, and without a
+terminal. The command must
+
+- open its route from the same process, because the question is asked about the
+  process that holds the connection;
+- neither read the terminal nor draw on it while a request is open, because the
+  person types a password then;
+- end soon after a refusal, because a question that nobody answered in time stays on
+  the terminal until the command ends.
+
+`ck` hands `ck <name>` over with the terminal ready only for commands on its own list,
+each checked with its owner. A program that calls `enable` itself notices that and
+starts no second agent. Before a command shows a code or starts something that ends
+in this question, it reads
+[`server.describe.operator_prompt`](control-plane.md#can-the-person-confirm-here)
+and shows its `message` if the state isn't `ready`.
+
+Nothing but the daemon's own `confirmed` confirms. Never ask for a typed "yes" when
+the daemon answers that it couldn't ask.
+
 ### First-party mark on an unstamped install
 
 `first_party: true` identifies a ready, supervised spawn whose running image

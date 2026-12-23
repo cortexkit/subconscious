@@ -24,6 +24,7 @@ Findings you are likely to see:
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
 | The daemon is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
+| CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password. See [Approvals](../how-it-works/approvals.md). |
 | This installation is missing a program. | Run `ck setup`. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
@@ -34,7 +35,6 @@ Findings you are likely to see:
 | This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |
 | The Message Bus can't read its saved account, access records, or messages waiting for other computers. | Send a doctor report before changing anything. |
 | The Message Bus Server is missing something it needs to start. | Run `ck setup` to put it back. If doctor says its engine isn't marked as a program, follow the steps it shows instead. |
-| Process Inspector is missing a system tool for recording what a program is doing. | Install the tool shown. |
 | Two sets of MCP Gateway settings are keeping apps from connecting. | Keep the settings you want to use and remove the other set. |
 
 A module's "starting", "restarting" or "finishing work before it stops" is a passing state. Run `ck doctor` again in a minute.

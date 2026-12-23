@@ -13,7 +13,7 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
   fast   Formatting; committed crate versions; offline locked Cargo metadata;
          path-dependency policy and its tests; CortexKit layout (every tracked
          path under .cortexkit is on the allowlist); Markdown links and
-         test citations; source-file size pins; license notices set up for
+         test citations; documentation pages of the modules released here; source-file size pins; license notices set up for
          every release archive; every wire-vector generator and SHA256SUMS;
          installer ShellCheck, Unix installer contract, and shell self-tests
          for release and placement scripts. Fails at the first bad check.
@@ -66,7 +66,7 @@ Version comparisons:
 
 CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
-        citations, file-size, notices, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
+        module-pages, citations, file-size, notices, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
@@ -204,6 +204,9 @@ fast_check() {
       step 'Path dependency checker tests' bash scripts/checks/no-external-path-deps.test.sh ;;
     layout) step 'CortexKit layout and tracked ignored files' bash scripts/check-cortexkit-layout.sh ;;
     links) step 'Markdown links' python3 scripts/checks/check-md-links.py ;;
+    module-pages)
+      step 'Module documentation pages' python3 scripts/checks/check-module-pages.py
+      step 'Module documentation page check tests' python3 scripts/checks/test_module_pages.py ;;
     citations) step 'Documentation test citations' python3 scripts/checks/check-doc-test-citations.py ;;
     file-size)
       step 'Source file size checker tests' python3 scripts/checks/test_file_size.py
@@ -442,7 +445,7 @@ case "$STAGE" in
   fast)
     if [ -n "$CHECK" ]; then fast_check "$CHECK" "${3:-}"; else
       step 'Pinned vector Python prerequisite' require_vector_python
-      for check in fmt versions metadata paths layout links citations file-size notices core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
+      for check in fmt versions metadata paths layout links module-pages citations file-size notices core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
     if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;

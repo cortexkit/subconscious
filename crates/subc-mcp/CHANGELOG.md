@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.48
+
+- On Linux and macOS, everything the MCP Gateway creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.
+- A test compares the documentation page with the settings schema. No runtime change.
+
 ## 0.2.47
 
 - An app sees each tool's own description from its module. Before, it saw only "subc tool" and the name, so a model had to guess what a tool does, and `tools_search` found tools by name only. A description that a person sets still comes first.

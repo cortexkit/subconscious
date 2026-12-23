@@ -235,7 +235,8 @@ final class SubcFedClientCallRaceTests: XCTestCase {
     /// never resumed (hang).
     func testSessionLossBetweenAdmitAndRegisterCompletesAndReleasesPermit() async throws {
         let transport = GatedMgmtTransport()
-        let engine = try makeEngine(transport: transport)
+        let clock = FedFakeClock()
+        let engine = try makeEngine(transport: transport, clock: clock)
         let client = try await makeReadyClient(transport: transport, engine: engine)
         defer { Task { await client.disconnect() } }
 
@@ -252,7 +253,11 @@ final class SubcFedClientCallRaceTests: XCTestCase {
 
         // Hold the request write, then lose the session before releasing it.
         try await waitForCondition { await transport.requestSent }
-        await client.disconnect()
+        // The goodbye waits behind the held write until its time limit.
+        let disconnected = Task { await client.disconnect() }
+        try await waitForCondition { await client.state == .idle }
+        clock.advance(byMilliseconds: 500)
+        await disconnected.value
         await transport.releaseGate()
 
         // The caller must complete with a typed error rather than hang.
@@ -632,11 +637,13 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         XCTAssertEqual(timings?.reply, expected, file: file, line: line)
     }
 
-    private func makeEngine(transport: GatedMgmtTransport) throws -> FedSessionEngine {
+    private func makeEngine(
+        transport: GatedMgmtTransport, clock: any FedMonotonicClock = FedFakeClock()
+    ) throws -> FedSessionEngine {
         FedSessionEngine(deps: .init(
             transport: transport,
             store: FedMemoryStateStore(),
-            clock: FedFakeClock(),
+            clock: clock,
             localPublicKey: localKey,
             responderStaticPublicKey: responderKey,
             helloPolicy: try FedHelloPolicy(),

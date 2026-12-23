@@ -335,6 +335,37 @@ fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
     second.join().unwrap();
 }
 
+/// Rerunning can't help as long as the rule isn't installed.
+#[test]
+fn a_computer_that_cannot_ask_is_told_what_to_set_up() {
+    let root = ScratchDir::new("oc-setup-required");
+    let conn = root.join("connection.json");
+    let server = script(&conn, &root.join("s1.sock"), |mut stream| {
+        Box::pin(async move {
+            exchange(
+                &mut stream,
+                authorize(),
+                FrameType::Error,
+                json!({
+                    "code":"operator_presence_unavailable",
+                    "message":"no",
+                    "detail":{"reason":"operator_prompt_setup_required"},
+                }),
+            )
+            .await;
+            assert!(read_frame(&mut stream).await.unwrap().is_none());
+        })
+    });
+    let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
+    let error = preflight(&control, &root).unwrap_err();
+    assert!(
+        error.contains("run `ck setup operator-prompt`") && !error.contains("to try again"),
+        "{error}"
+    );
+    drop(control);
+    server.join().unwrap();
+}
+
 #[test]
 fn stopped_stack_uses_disk_and_denial_reports_only_the_early_start() {
     let root = ScratchDir::new("oc-start");

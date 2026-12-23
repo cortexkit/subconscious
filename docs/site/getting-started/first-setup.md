@@ -88,7 +88,7 @@ The setup questions only confirm your choices. Some actions also ask you to veri
 
 - On macOS, use Touch ID or your login password.
 - On Windows, use Windows Hello or your password.
-- On Linux, enter your password through polkit. This needs a one-time `ck setup operator-prompt`; see [Install on Linux](./install-linux.md#approval-prompts-on-linux).
+- On Linux, enter your password, in the desktop's window or, on a server, in the terminal. Setup offers to allow that at its end; see [Install on Linux](./install-linux.md#approval-prompts-on-linux).
 
 During setup, this can happen when the first computer becomes the hub, or when a module asks before turning on a feature. If you decline, or Verify it's you can't be shown, setup still finishes the local install and prints the command to run later. Local features work without the hub. Shared rooms, Fonso locations, and memory sharing wait until the hub and shared registry are set up.
 

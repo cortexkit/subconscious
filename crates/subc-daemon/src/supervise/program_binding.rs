@@ -362,17 +362,25 @@ pub(super) fn hidden_image(
     pid: u32,
     start_time: u64,
 ) -> Option<subc_os::FileIdentity> {
-    let (seen, access) = subc_os::Process::open(pid)
-        .ok()
-        .flatten()?
-        .observe_with_executable_access()?;
-    if seen.start_time != start_time || access != subc_os::ExecutableAccess::PermissionDenied {
+    if !hides_image(pid, start_time) {
         return None;
     }
     child
         .inner
         .retained
         .image_at_start(&child.inner.module_id, pid, start_time)
+}
+
+/// Whether this very process runs and Linux hides its program file.
+#[cfg(target_os = "linux")]
+pub(super) fn hides_image(pid: u32, start_time: u64) -> bool {
+    subc_os::Process::open(pid)
+        .ok()
+        .flatten()
+        .and_then(|process| process.observe_with_executable_access())
+        .is_some_and(|(seen, access)| {
+            seen.start_time == start_time && access == subc_os::ExecutableAccess::PermissionDenied
+        })
 }
 
 impl SupervisorHandle {

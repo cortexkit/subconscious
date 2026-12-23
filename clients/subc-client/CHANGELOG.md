@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `DaemonUnavailableError` says "The CortexKit service is not running" instead
+  of "CortexKit's daemon". Its `code`, `recovery` and class are the same.
+
 ## 0.29.6
 
 - Add `SubcClient.catalogSnapshot(moduleId?)`, which returns the module list

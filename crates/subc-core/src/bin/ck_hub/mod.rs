@@ -283,7 +283,7 @@ async fn run_with(
                 out,
                 err,
             };
-            return join::run(calls, &roster, &computer, output).await;
+            return join::run(calls, roster, &computer, output).await;
         }
         action => action,
     };

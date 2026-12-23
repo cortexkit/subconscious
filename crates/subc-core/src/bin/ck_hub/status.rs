@@ -300,10 +300,7 @@ pub(super) async fn discover_setup_hub(calls: &mut impl ModuleCalls, reply: &Val
         verified.contains(current)
             && match read_bus(calls, None).await {
                 Ok(bus) => match bus.linked_id() {
-                    Some(id) => read_registry(calls, None).await.is_ok_and(|registry| {
-                        registry.state == RegistryState::Installed
-                            && registry.installed_hub_id.as_deref() == Some(id)
-                    }),
+                    Some(id) => has_records_of(calls, id).await,
                     None => false,
                 },
                 Err(_) => false,
@@ -437,6 +434,14 @@ pub(super) async fn old_hub_id(
         ))
     })?;
     Ok(status.hub.map(|hub| hub.id))
+}
+
+/// Whether the projects and Fonsos on this computer are the ones of hub `hub_id`.
+pub(super) async fn has_records_of(calls: &mut impl ModuleCalls, hub_id: &str) -> bool {
+    read_registry(calls, None).await.is_ok_and(|registry| {
+        registry.state == RegistryState::Installed
+            && registry.installed_hub_id.as_deref() == Some(hub_id)
+    })
 }
 
 async fn read_registry(

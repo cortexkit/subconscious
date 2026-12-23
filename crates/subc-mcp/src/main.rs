@@ -114,8 +114,8 @@ const SUBC_CONNECTION_LOST_CODE: &str = "subc_connection_lost";
 /// Code carried by an MCP error for a request refused before it was sent
 /// because no daemon connection was available for it.
 const SUBC_CONNECTION_UNAVAILABLE_CODE: &str = "subc_connection_unavailable";
-const DAEMON_UNAVAILABLE_MESSAGE: &str = "CortexKit's daemon is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start the daemon (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
-const GATEWAY_UNAVAILABLE_MESSAGE: &str = "CortexKit's gateway is not running or can't be reached on this computer, so no tool call was sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to run `ck setup` or restart the CortexKit service, then try again after they confirm it is running. The daemon's status is unknown.";
+const DAEMON_UNAVAILABLE_MESSAGE: &str = "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
+const GATEWAY_UNAVAILABLE_MESSAGE: &str = "CortexKit's gateway is not running or can't be reached on this computer, so no tool call was sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to run `ck setup` or restart the CortexKit service, then try again after they confirm it is running. The CortexKit service's status is unknown.";
 /// Reason health.check gives, in its detail and metrics, while the module has
 /// no live relay connection.
 const RELAY_DISCONNECTED_REASON: &str = "relay_disconnected";
@@ -8461,7 +8461,7 @@ mod tests {
             Err(error) => relay_error_to_mcp(error),
         };
         assert!(started.elapsed() >= SUBC_RESPONSE_TIMEOUT);
-        assert_eq!(error.message, "CortexKit's daemon is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start the daemon (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.");
+        assert_eq!(error.message, "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.");
         assert_eq!(
             error.data.unwrap(),
             serde_json::json!({
@@ -8501,36 +8501,47 @@ mod tests {
         let error = connect_authenticated(&path, ConnectionService::Gateway)
             .await
             .unwrap_err();
-        assert!(error.to_string().starts_with(GATEWAY_UNAVAILABLE_MESSAGE));
+        assert!(
+            error.to_string().starts_with(GATEWAY_UNAVAILABLE_MESSAGE),
+            "{error}"
+        );
         assert!(error.to_string().contains("failed to read connection file"));
     }
 
     #[tokio::test]
     async fn refused_gateway_port_explains_user_action() {
-        // The port stays taken but nobody listens on it, so every connect is
-        // refused and no other test can be given it meanwhile.
-        let taken = tokio::net::TcpSocket::new_v4().unwrap();
-        taken.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-        let info = ConnectionInfo {
-            schema: SCHEMA_VERSION,
-            wire_version: None,
-            endpoints: vec![Endpoint {
-                host: "127.0.0.1".to_owned(),
-                port: taken.local_addr().unwrap().port(),
-            }],
-            key: vec![0x42; subc_transport::KEY_LEN],
-            daemon_id: generate_daemon_id().unwrap(),
-            pid: process::id(),
-            daemon_ver: "test".to_owned(),
-        };
-        let path = env::temp_dir().join(format!("subc-mcp-refused-{}.json", hex(&info.daemon_id)));
-        connection_file::write_atomic(&path, &info).unwrap();
-        let error = connect_authenticated(&path, ConnectionService::Gateway)
-            .await
-            .unwrap_err();
-        fs::remove_file(path).unwrap();
-        assert!(error.to_string().starts_with(GATEWAY_UNAVAILABLE_MESSAGE));
-        assert!(error.to_string().contains("failed to connect to"));
+        // Another test can be given the freed port before the connect, so look
+        // for a port that refuses a few times.
+        let mut last = String::new();
+        for _ in 0..10 {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let info = ConnectionInfo {
+                schema: SCHEMA_VERSION,
+                wire_version: None,
+                endpoints: vec![Endpoint {
+                    host: "127.0.0.1".to_owned(),
+                    port: listener.local_addr().unwrap().port(),
+                }],
+                key: vec![0x42; subc_transport::KEY_LEN],
+                daemon_id: generate_daemon_id().unwrap(),
+                pid: process::id(),
+                daemon_ver: "test".to_owned(),
+            };
+            let path =
+                env::temp_dir().join(format!("subc-mcp-refused-{}.json", hex(&info.daemon_id)));
+            connection_file::write_atomic(&path, &info).unwrap();
+            drop(listener);
+            let error = connect_authenticated(&path, ConnectionService::Gateway)
+                .await
+                .unwrap_err();
+            fs::remove_file(path).unwrap();
+            last = error.to_string();
+            if last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE) {
+                break;
+            }
+        }
+        assert!(last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE), "{last}");
+        assert!(last.contains("failed to connect to"));
     }
 
     /// One MCP host that never drains a call's progress must cost only that

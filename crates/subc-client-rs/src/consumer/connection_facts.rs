@@ -1,3 +1,5 @@
+use super::{CallError, TerminalFrame};
+
 /// The daemon's view of this connection at the time of the query.
 /// Recognition may change after revalidation or a reconnect.
 #[non_exhaustive]
@@ -10,12 +12,33 @@ pub struct ConnectionFacts {
 }
 
 impl ConnectionFacts {
-    pub(super) fn from_reply(reply: subc_control::ConnectionDescribeReply) -> Self {
+    fn from_reply(reply: subc_control::ConnectionDescribeReply) -> Self {
         Self {
             local: reply.local,
             operator_app: reply.operator_app,
             dev_build: reply.dev_build,
             check_incomplete: reply.check_incomplete,
+        }
+    }
+
+    /// Read the answer to `connection.describe`. `None` means that the service
+    /// doesn't know the request.
+    pub(super) fn from_terminal(terminal: TerminalFrame) -> Result<Option<Self>, CallError> {
+        match terminal {
+            TerminalFrame::Response { body, .. } => {
+                let reply = serde_json::from_slice(&body).map_err(|err| {
+                    CallError::invalid_response(format!(
+                        "failed to decode connection.describe: {err}"
+                    ))
+                })?;
+                Ok(Some(Self::from_reply(reply)))
+            }
+            // The client-control dispatcher uses this exact code for unknown ops.
+            TerminalFrame::Error { body, .. } if body.code == "unknown_control_op" => Ok(None),
+            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
+                "connection.describe returned StreamEnd",
+            )),
         }
     }
 

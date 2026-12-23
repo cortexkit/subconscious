@@ -3,6 +3,7 @@
 ## 0.52.21
 
 - Add `OperatorConfirmError::PresenceAccountWithoutPassword` for `operator_presence_unavailable` with `detail.reason` `account_without_password`: the account has no password, so nobody can confirm. Its text says how to set one. Before, such a refusal looked like `Declined`.
+- Add `SubcConsumer::app_trust`, with which a development build of an app on macOS can ask the person to trust exactly that build. First call the new `app_trust_connection`: the `AppTrustConnection` it returns has the code hash to show, and `offers_app_trust()` says whether the service can compare it. `app_trust` uses only that connection, sends at most once, and withdraws the question when its future is dropped. It returns the trusted entry or an `AppTrustError`.
 
 ## 0.52.20
 

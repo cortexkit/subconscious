@@ -1640,6 +1640,26 @@ member and approve the build at the path without comparing its hash. Send it
 only when `HELLO_ACK.subc_capabilities` contains
 `app-trust-expected-cdhash/v1`. That capability is advertised on macOS only.
 
+A Rust app asks for this with two calls:
+
+1. `SubcConsumer::app_trust_connection` sends `connection.describe` and
+   `server.describe` over one connection. A client connection gets no HELLO_ACK;
+   `server.describe` returns the same lists as `subc_ops` and `capabilities`.
+   The returned `AppTrustConnection` has the facts with the code hash to show,
+   and `offers_app_trust()` says whether both the operation and the capability
+   are there.
+2. `SubcConsumer::app_trust` takes that value and the path. It sends the hash
+   from that description over that same connection, at most once.
+
+If that connection is gone, nothing is sent (`CallError::NotSent`), and the
+call makes no new connection. If the connection ends after the send, the
+outcome is unknown (`CallError::OutcomeUnknown`): reconnect and ask
+`connection.describe`. Without the capability the call returns
+`AppTrustError::Unsupported` and sends no `app.trust`. It waits up to 300
+seconds, 10 more than the service waits for the person, and dropping the future
+withdraws the question.
+Tests: `crates/subc-client-rs/src/consumer/app_trust_tests.rs`.
+
 Only a new eligible build asks you to verify it's you. Approval pins the cdhash, not
 the path. The build at `path` need not be the caller: the CLI can request
 trust too. An untrusted copy of Alfonso can ask for trust over its owner-local

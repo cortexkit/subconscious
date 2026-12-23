@@ -1807,7 +1807,8 @@ fn bare_ck_hanging_release_source_uses_stale_cache_within_the_refresh_budget() {
     .unwrap();
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let source_base = format!("http://{}", listener.local_addr().unwrap());
+    let source_address = listener.local_addr().unwrap();
+    let source_base = format!("http://{source_address}");
     let (release_done_tx, release_done_rx) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -1826,7 +1827,10 @@ fn bare_ck_hanging_release_source_uses_stale_cache_within_the_refresh_budget() {
         .output()
         .unwrap();
     let elapsed = started.elapsed();
-    release_done_tx.send(()).unwrap();
+    let _ = release_done_tx.send(());
+    // A ck that ends before its downloader has started takes that downloader with
+    // it, and then nobody ever connects. Connect here, so the server can't wait forever.
+    let _ = std::net::TcpStream::connect(source_address);
     server.join().unwrap();
 
     assert_exit(&output, 0);

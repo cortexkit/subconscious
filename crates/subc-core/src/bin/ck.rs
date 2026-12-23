@@ -10607,6 +10607,49 @@ mod tests {
         assert!(entries.iter().all(|entry| entry.lane == "mod"));
     }
 
+    #[test]
+    fn a_line_the_strict_reader_refuses_keeps_its_place_in_time() {
+        let root = ScratchDir::new("mod-logs-refused-order");
+        let dirs = log_dirs(&root);
+        // The bracket at the end is what the strict reader refuses.
+        let refused_old = "2026-09-10T08:00:00.000Z INFO  callosum.rdv: old dial [peer=7f3a]";
+        let dated_old = "2026-09-10T09:00:00.000Z INFO  callosum.rdv: old dial ok";
+        let refused_new = "2026-09-19T08:00:00.000Z INFO  callosum.rdv: new dial [peer=abc0]";
+        let dated_new = "2026-09-19T09:00:00.000Z INFO  callosum.rdv: new dial ok";
+        for (day, first, second) in [
+            ("2026-09-10", refused_old, dated_old),
+            ("2026-09-19", refused_new, dated_new),
+        ] {
+            append(
+                &dirs.module_logs.join(format!("callosum.{day}.log")),
+                &format!("{first}\n{second}\n"),
+            );
+        }
+        let sources = discover_log_sources_in(&dirs, "callosum", true).unwrap();
+        let newest = |lines| {
+            let options = ModuleLogsOptions {
+                lines,
+                follow: false,
+                since: None,
+                tag: None,
+                level: None,
+                lane: None,
+            };
+            let (entries, counts) =
+                log_tail::newest_log_entries("callosum", &sources, &options).unwrap();
+            assert_eq!(counts.unparsed, 2, "both refused lines are still counted");
+            assert!(entries
+                .iter()
+                .all(|entry| entry.timestamp.is_some() && !entry.time_inherited));
+            entries
+                .into_iter()
+                .map(|entry| entry.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(newest(10), [refused_old, dated_old, refused_new, dated_new]);
+        assert_eq!(newest(2), [refused_new, dated_new]);
+    }
+
     fn utc_day_string(time: SystemTime) -> String {
         let secs = time.duration_since(UNIX_EPOCH).unwrap().as_secs();
         let parts = utc_parts_from_epoch_secs(secs);

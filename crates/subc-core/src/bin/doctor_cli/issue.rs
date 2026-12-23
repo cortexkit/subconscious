@@ -54,7 +54,7 @@ mod filing {
 
     use cortexkit_doctor::{
         build_local_report, build_report, redact_secrets, runner, Manifest, ModuleId,
-        ReportContext, ReportInput,
+        ReportContext, ReportInput, Severity,
     };
     #[cfg(unix)]
     use std::os::fd::OwnedFd;
@@ -587,12 +587,17 @@ mod filing {
         save(data, now.as_secs(), "json", &body)
     }
 
+    /// Names the worst finding. An `info` finding is no problem, so a report
+    /// that has nothing worse doesn't name one in its title.
     fn default_title(program: &CheckedProgram) -> String {
-        format!(
-            "{}: {}",
-            program.module_id,
-            program.check.findings()[0].id()
-        )
+        let findings = program.check.findings();
+        let worst = [Severity::Error, Severity::Warning]
+            .into_iter()
+            .find_map(|severity| findings.iter().find(|row| row.severity() == severity));
+        match worst {
+            Some(finding) => format!("{}: {}", program.module_id, finding.id()),
+            None => format!("{}: problem report", program.module_id),
+        }
     }
 
     struct Flow<'a> {

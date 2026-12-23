@@ -151,6 +151,10 @@ struct RosterInner {
     admission_hook: Mutex<Option<AdmissionHook>>,
     #[cfg(test)]
     fail_adoption: AtomicBool,
+    /// Test-only: notified when shutdown starts to wait for a record write
+    /// that is still under way.
+    #[cfg(all(test, unix))]
+    record_wait_started: tokio::sync::Notify,
     #[cfg(all(test, unix))]
     placement_pause: Mutex<HashMap<String, subc_os::admission_gate::PlacementPause>>,
 }
@@ -314,7 +318,8 @@ impl RosterInner {
         let Some(record) = self.record.get() else {
             return Ok(());
         };
-        // A shutdown write may finish after bootstrap returns. Keep the
+        // A shutdown write that outlasts the stop's time limit may finish
+        // after bootstrap returns (see `finish_record_writes`). Keep the
         // lock alive through the rename and directory sync; a queued writer
         // that only starts after ownership ended must not touch the record.
         let _owner = record.write_owner()?;
@@ -391,6 +396,11 @@ impl RosterInner {
                         return match crate::live_children::recheck_container(entry,
                             #[cfg(target_os = "linux")]
                             lock(&self.cgroup_placement).as_ref(),
+                            #[cfg(target_os = "linux")]
+                            self.record.get().map_or(
+                                std::path::Path::new(crate::live_children::LIVE_CHILDREN_FILE_NAME),
+                                |record| &record.path,
+                            ),
                         ) {
                             Some(next) => {
                                 if reason.blocks_fresh_copy() && !next.blocks_fresh_copy() {
@@ -1665,6 +1675,65 @@ impl ChildRoster {
         hook: impl Fn(&HashMap<u64, RosterEntry>) + Send + Sync + 'static,
     ) {
         *lock(&self.inner.record_write_hook) = Some(RecordWriteHook(Arc::new(hook)));
+    }
+
+    /// Wait until every record write already under way has finished: the
+    /// temporary file, the rename and the directory sync. The caller bounds
+    /// the wait.
+    ///
+    /// Releasing a child takes the record-write gate, then removes the child
+    /// from the live roster, then writes the record. So once shutdown has seen
+    /// the roster empty, the last write has finished or its writer holds the
+    /// gate, and taking the gate once waits for it. Without this wait the
+    /// process could end between the temporary file and the rename, and the
+    /// next daemon would find a record that still names stopped modules.
+    ///
+    /// The gate is taken on a thread of its own because a write can hang on a
+    /// stuck disk. Tokio would wait for one of its own blocking tasks when the
+    /// runtime is dropped, but not for this thread.
+    #[cfg(unix)]
+    pub(crate) async fn finish_record_writes(&self) {
+        let Some(record) = self.inner.record.get() else {
+            return;
+        };
+        if !matches!(
+            self.inner.record_write.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            return;
+        }
+        #[cfg(test)]
+        self.inner.record_wait_started.notify_one();
+        let inner = Arc::clone(&self.inner);
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let waiter = std::thread::Builder::new()
+            .name("shutdown-record-wait".into())
+            .spawn(move || {
+                subc_os::protect_current_thread().expect("protect shutdown record wait thread");
+                drop(lock(&inner.record_write));
+                let _ = done.send(());
+            });
+        match waiter {
+            Ok(_) => {
+                let _ = finished.await;
+            }
+            Err(error) => {
+                warn!(path = %record.path.display(), %error,
+                    "could not wait for the last write of the record of running modules")
+            }
+        }
+    }
+
+    /// The record this roster writes, if it has one.
+    #[cfg(unix)]
+    pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
+        self.inner.record.get().map(|record| record.path.as_path())
+    }
+
+    /// Resolves once shutdown waits for a record write still under way.
+    #[cfg(all(test, unix))]
+    pub(crate) async fn record_wait_started_for_test(&self) {
+        self.inner.record_wait_started.notified().await;
     }
 
     /// Mark daemon shutdown as begun. Idempotent.

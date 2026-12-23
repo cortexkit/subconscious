@@ -527,6 +527,103 @@ fn module_finishes_its_eof_teardown_before_the_service_manager_group_kill() {
     }
 }
 
+/// A record the daemon cannot settle keeps its module blocked, and both
+/// commands say why and what to do. The daemon runs without a cgroup folder of
+/// its own here, so it cannot check the recorded one.
+#[cfg(target_os = "linux")]
+#[test]
+fn list_and_status_explain_a_module_blocked_by_an_old_record() {
+    let mut fixture = Fixture::boot(false);
+    fixture.term();
+    fixture.wait_exit(SHUTDOWN_OBSERVATION_TIMEOUT);
+    let record = fixture.root.join("data/cortexkit/run/live-children.json");
+    let folder = "/sys/fs/cgroup/no-such-old.service/subc-modules/m-observer";
+    fs::write(
+        &record,
+        serde_json::to_vec(&json!({
+            "version": 2,
+            "children": [{
+                "module_id": "shutdown-observer",
+                "pid": i32::MAX,
+                "protocol": "subc",
+                "start_time": 1,
+                "executable": null,
+                "cgroup_name": "m-observer",
+                "container": {
+                    "pgid": null,
+                    "created_start_time": null,
+                    "boot_id": subc_os::boot_id::current().unwrap(),
+                    "session_id": 1,
+                    "cgroup_path": folder,
+                },
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fixture.child = spawn_daemon(&fixture.root);
+    let expected = format!(
+        "waiting: an earlier copy of module shutdown-observer can't be checked in {folder}: the service has no cgroup folder of its own (record: {}). Restart the computer; the module then starts by itself.",
+        record.display()
+    );
+    for args in [
+        &["module", "list"][..],
+        &["module", "status", "shutdown-observer"],
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut command = dev_command(common::ckdev_ck());
+            common::kit::isolate_client(&mut command, &fixture.root.join("client"));
+            let output = command
+                .arg("--subc")
+                .arg(fixture.connection())
+                .args(args)
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+            if shown.contains(&expected) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ck {args:?} does not explain the block: {shown}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// The record must be whole when the process has ended: no module is left in
+/// it, and no temporary file waits for a rename that will never come. A file
+/// an earlier daemon left is removed at the next start.
+#[test]
+fn a_planned_stop_leaves_an_empty_record_and_no_temporary_file() {
+    let mut fixture = Fixture::boot_with(false, json!({}), Some(json!({})));
+    let run = fixture.root.join("data/cortexkit/run");
+    let temporary = || -> Vec<String> {
+        fs::read_dir(&run)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".live-children.json.") && name.ends_with(".tmp"))
+            .collect()
+    };
+    for cycle in 0..3 {
+        fixture.term();
+        fixture.wait_exit(SHUTDOWN_OBSERVATION_TIMEOUT);
+        let record: Value =
+            serde_json::from_slice(&fs::read(run.join("live-children.json")).unwrap()).unwrap();
+        assert_eq!(record["children"], json!([]), "cycle {cycle}");
+        assert_eq!(temporary(), Vec::<String>::new(), "cycle {cycle}");
+        fs::write(run.join(".live-children.json.12.0.tmp"), "{}").unwrap();
+        fixture.restart_daemon(true);
+        assert!(
+            !temporary().contains(&".live-children.json.12.0.tmp".to_owned()),
+            "cycle {cycle}: the start must remove an earlier daemon's leftover"
+        );
+    }
+}
+
 /// BROCA's EOF teardown seals in-flight runs and took 12 s at a measured cut.
 /// A module whose teardown outlasts a short fixed bound must be left to finish
 /// it, not signalled while it works.

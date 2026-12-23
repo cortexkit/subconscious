@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- Add `Placement::outside_path_is_gone`, a read-only check whether a recorded cgroup of another unit still exists. Only a missing folder on the same cgroup file system counts as gone. A symlink, a dot component, another file system or any other lookup error is refused.
+
 ## 0.1.10
 
 - Read cumulative cpu.stat usage and recursive live cgroup membership without changing or freezing the cgroup.

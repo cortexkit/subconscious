@@ -123,12 +123,27 @@ whole through a temporary file on each spawn and exit). At start, before
 spawning anything, the daemon reads the previous record and ends each listed
 process that is still the process recorded: same pid, same kernel start time
 and same executable image. A process that fails any check is never signalled.
+On Linux a row can also name the module's cgroup folder, which contains the
+name of the systemd unit. If the service now runs in a unit with another name,
+it only looks whether that folder still exists. A missing folder and a gone
+process mean nothing is left, so the row is dropped. A folder that still exists
+is never written to, signalled or removed, and keeps its module blocked, as
+does any path the service cannot check. `ck module status` then names the
+folder and the record, and says what to do
+(`crates/subc-daemon/src/cgroup_recovery.rs`).
 A record with an unknown version is not swept. On Windows the job object is the
 primary cleanup and the sweep is a fallback (`crates/subc-daemon/src/live_children.rs`).
+
+A planned stop ends only after the last write of the record: the temporary
+file, the rename and the directory sync
+([limits](concurrency-and-time-limits.md#13-modules)). A daemon that ended
+earlier can leave a `.live-children.json.<pid>.<n>.tmp` file; the next start
+removes it once it holds the lock.
 
 Tests:
 `a_second_daemon_over_the_same_data_home_refuses_and_leaves_the_owners_modules_alone` (`crates/subc-core/tests/run_dir_ownership.rs`),
 `a_killed_daemons_lock_does_not_block_the_next_daemon_and_its_orphan_is_swept` (`crates/subc-core/tests/run_dir_ownership.rs`);
+`a_planned_stop_leaves_an_empty_record_and_no_temporary_file` (`crates/subc-core/tests/daemon_shutdown.rs`);
 and `orphan_of_a_killed_daemon_is_ended_by_the_next_daemon_before_it_respawns` (`crates/subc-core/tests/daemon_shutdown.rs`).
 
 ### Development placement records

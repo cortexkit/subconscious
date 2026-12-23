@@ -2232,6 +2232,10 @@ fn lock_snapshot(snapshot: &SharedSnapshot) -> Result<SnapshotGuard<'_>, Supervi
 #[cfg(all(test, unix))]
 mod restart_ordering_tests;
 
+#[cfg(all(test, unix))]
+#[path = "supervise/shutdown_record_tests.rs"]
+mod shutdown_record_tests;
+
 #[cfg(all(test, target_os = "macos"))]
 #[path = "supervise/suspended_spawn_tests.rs"]
 mod suspended_spawn_tests;

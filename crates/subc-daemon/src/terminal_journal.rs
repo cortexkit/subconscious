@@ -69,6 +69,10 @@ impl fmt::Debug for TerminalJournal {
     }
 }
 
+/// How long a daemon shutdown waits for the journal to reach its file.
+#[cfg(unix)]
+pub(crate) const SHUTDOWN_FLUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl TerminalJournal {
     pub(crate) fn open(path: PathBuf, incarnation: String) -> Self {
         let file_gate = Arc::new(Mutex::new(()));
@@ -93,7 +97,7 @@ impl TerminalJournal {
 
     #[cfg(unix)]
     pub(crate) async fn flush_shutdown(&self) {
-        if !self.writer.flush(std::time::Duration::from_secs(2)).await {
+        if !self.writer.flush(SHUTDOWN_FLUSH_BUDGET).await {
             tracing::warn!("terminal journal did not flush within the shutdown budget");
         }
     }

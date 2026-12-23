@@ -136,6 +136,12 @@ The subsequent TERM-to-KILL grace, reaping, pipe drain and terminal journal
 flush can take up to 4.75 s, for a budgeted total of 33.75 s under the 35 s
 stop timeout installed for launchd and systemd.
 
+The daemon also waits for the last write of `live-children.json` before it
+ends. A stop that finished early may use what is left of the 29 s. Otherwise,
+and after a second SIGTERM, the write shares the 2 s of the terminal journal
+flush, so the total stays the same. If the write is still stuck then, the
+daemon logs one warning and ends.
+
 What a module must do:
 - **Exit on EOF of its daemon connection** within its shutdown budget, and re-raise a caught stop
   signal instead of exiting 0.

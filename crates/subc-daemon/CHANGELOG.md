@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.68.36
+
+- On Linux, modules start again after the service's systemd unit gets another name. A record from the old unit blocked each of its modules for ever, because the service refuses to touch a folder outside its own unit. Now it looks whether the recorded folder still exists. When the folder and the recorded process are both gone, the row is dropped. A folder that still exists is left alone and keeps the module blocked. (issue #179)
+- When such a record still blocks a module, `ck module status` and `ck module list` name the module, the record file and the recorded folder, and say what to do.
+- A planned stop waits until the last change to `live-children.json` is on disk. Before, the process could end between writing the new file and putting it in place, so the next start found stopped modules in the record. The wait stays inside the existing time limit for a stop. The next start removes temporary record files left by earlier versions.
+- Built with subc-cgroup 0.1.11.
+
 ## 0.68.35
 
 - `app.open` lets the installed `ck` put a waiting new version of Alfonso in place before it opens the app. While another `ck` does that, or when it takes longer than a minute, the call refuses with `app_updating`.

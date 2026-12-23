@@ -183,3 +183,68 @@ async fn recorded_path_failed_freeze_always_releases_its_request() {
     ));
     assert_eq!(fs::read(module.join("cgroup.freeze")).unwrap(), b"0");
 }
+
+#[test]
+fn outside_path_reports_only_a_missing_folder_as_gone() {
+    let (root, placement, module) = fixture("outside-cgroup-gone");
+    let old_unit = root.join("old.service");
+    let recorded = old_unit.join("subc-modules/m-owned");
+    // Neither the unit's folder nor anything below it exists.
+    assert!(placement.outside_path_is_gone(&recorded).unwrap());
+    fs::create_dir_all(&recorded).unwrap();
+    fs::write(recorded.join("cgroup.kill"), "untouched").unwrap();
+    assert!(!placement.outside_path_is_gone(&recorded).unwrap());
+    assert_eq!(
+        fs::read_to_string(recorded.join("cgroup.kill")).unwrap(),
+        "untouched"
+    );
+    // Only the last folder is missing.
+    assert!(placement
+        .outside_path_is_gone(&old_unit.join("subc-modules/m-other"))
+        .unwrap());
+    // This placement's own folders, and the folders that contain them.
+    let modules = module.parent().unwrap();
+    for path in [&module, &modules.join("m-missing"), modules, &root] {
+        assert!(
+            placement.outside_path_is_gone(path).is_err(),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn outside_path_refuses_every_lookup_that_is_not_a_plain_missing_folder() {
+    let (root, placement, _module) = fixture("outside-cgroup-refused");
+    let real = root.join("real.service");
+    fs::create_dir(&real).unwrap();
+    let link = root.join("link.service");
+    symlink(&real, &link).unwrap();
+    let dangling = root.join("dangling.service");
+    symlink(root.join("nowhere"), &dangling).unwrap();
+    let file = root.join("file.service");
+    fs::write(&file, "").unwrap();
+    let base = root.display();
+    for path in [
+        // A symlink on the way, and as the last part.
+        link.join("m-owned"),
+        dangling.clone(),
+        // Not a folder.
+        file.join("m-owned"),
+        // Not a plain absolute path.
+        PathBuf::from("old.service/m-owned"),
+        PathBuf::from(format!("{base}/old.service/../m-owned")),
+        PathBuf::from(format!("{base}/./old.service/m-owned")),
+        PathBuf::from(format!("{base}//old.service/m-owned")),
+        PathBuf::from(format!("{base}/old.service/")),
+        // Another file system.
+        PathBuf::from("/proc/no-such-unit.service/m-owned"),
+        // Too long to look up, which is not the same as missing.
+        root.join("n".repeat(300)),
+    ] {
+        let error = placement
+            .outside_path_is_gone(&path)
+            .expect_err(&format!("must refuse {}", path.display()));
+        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{}", path.display());
+    }
+}

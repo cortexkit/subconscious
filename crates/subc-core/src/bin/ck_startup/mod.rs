@@ -32,6 +32,27 @@ pub(super) fn print_not_set_up_json() {
     );
 }
 
+/// Whether this command can place or repair an app, the service's own included,
+/// and an app is there already. See `subc_os::answer_for_itself`.
+#[cfg(target_os = "macos")]
+pub(super) fn may_change_apps(argv: &[std::ffi::OsString]) -> bool {
+    let command = argv
+        .iter()
+        .skip(1)
+        .find(|argument| !argument.to_string_lossy().starts_with('-'));
+    // `ck` alone can go on with setup or an update.
+    let changes = command.is_none_or(|command| {
+        ["setup", "upgrade", "app", "daemon", "doctor"]
+            .iter()
+            .any(|name| command == name)
+    });
+    changes
+        && setup::data_directory().is_ok_and(|data| data.join("apps").is_dir())
+        // Under its own identity, a `ck` on another disk would lose the
+        // terminal's permission to read that disk.
+        && env::current_exe().is_ok_and(|program| !program.starts_with("/Volumes"))
+}
+
 fn uses_default_connection(connection: Option<&Path>) -> bool {
     connection.is_none()
         && !env::var_os("SUBC_CONNECTION_FILE").is_some_and(|value| !value.is_empty())

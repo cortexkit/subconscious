@@ -157,6 +157,10 @@ pub mod named_pipe;
 mod named_terminal;
 #[cfg(target_os = "macos")]
 pub use named_terminal::name_the_input_terminal;
+#[cfg(target_os = "macos")]
+mod own_identity;
+#[cfg(target_os = "macos")]
+pub use own_identity::answer_for_itself;
 pub mod privacy_identity;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;

@@ -137,15 +137,27 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
         }
     }
 
-    func dialPairing(
-        hint: FedPairingQR.Hint, qr: FedPairingQR, staticKey: FedNoiseKeyPair,
+    /// The same factory, except that every stream it opens belongs to `socket`,
+    /// which can close the stream before the caller holds a carrier for it.
+    func opening(in socket: FedPairingSocket) -> FedNetworkDialFactory {
+        let connect = self.connect, relayUpgrade = self.relayUpgrade
+        return FedNetworkDialFactory(connect: { host, port in
+            try await socket.open({ try await connect(host, port) }, close: { await $0.close() })
+        }, relayUpgrade: { relay in
+            try await socket.open({ try await relayUpgrade(relay) }, close: { await $0.close() })
+        })
+    }
+
+    /// The handshake of a pairing by code, the same on a direct carrier and on a
+    /// relay pipe. Closes the carrier if it fails.
+    func shakePairingHands(
+        on carrier: any FedNoiseMessageCarrier, qr: FedPairingQR, staticKey: FedNoiseKeyPair,
         clock: any FedMonotonicClock, policy: FedDialPolicy, entropy: any FedNoiseEntropy
     ) async throws -> (session: FedNoiseRecordSession, handshakeHash: Data) {
         let initiator = try FedNoiseIKpsk1Initiator(
             staticKey: staticKey, responderStatic: qr.computerStaticPublicKey,
             psk: FedPairingCrypto.derivePSK(secret: qr.secret, computerStaticPublicKey: qr.computerStaticPublicKey)
         )
-        let carrier = try await openPairingTCP(host: hint.ipv4, port: hint.port, clock: clock, policy: policy)
         let session = try await initiator.establish(
             on: carrier, clock: clock, timeout: policy.noiseHandshake, entropy: entropy
         )

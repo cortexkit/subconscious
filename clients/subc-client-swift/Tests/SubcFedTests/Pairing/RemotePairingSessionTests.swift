@@ -484,16 +484,8 @@ final class RemotePairingSessionTests: XCTestCase {
 
     static func pushGrant(_ fixture: RemotePairingFixture, serverSeq: String, ofSeq: String?,
                            side: FedRelaySide, pipeID: String) async throws {
-        let now = UInt64(Date().timeIntervalSince1970 * 1_000)
-        let token = FedPublicTestSupport.pipeTokenWireText(pipeID: pipeID, side: side,
-            deviceX25519PublicKey: fixture.deviceKey.publicKey, tokenVersion: 1, expiresAtMs: now + 60_000)
-        var fields: [String: RdvJSONValue] = [
-            "type": .string("relay_grant"), "server_seq": .string(serverSeq), "side": .string(side.rawValue),
-            "pipe_id": .string(pipeID), "relay_url": .string("wss://rdv.test.invalid/v1/pipe/\(pipeID)"),
-            "pipe_token": .string(token), "peer": .string(fixture.targetKey.publicKey.lowercaseHex),
-            "issued_at_ms": .string(String(now)), "expires_at_ms": .string(String(now + 60_000)),
-        ]
-        if let ofSeq { fields["of_seq"] = .string(ofSeq) }
-        try await fixture.rendezvousServer.send(.text(try RdvCanonicalJSON.canonicalString(.object(RdvJSONObject(fields)))))
+        try await RelayOpsHarness(client: fixture.rendezvous, server: fixture.rendezvousServer).pushPairingGrant(
+            serverSeq: serverSeq, ofSeq: ofSeq, side: side, pipeID: pipeID,
+            device: fixture.deviceKey.publicKey, peer: fixture.targetKey.publicKey)
     }
 }

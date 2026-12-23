@@ -112,6 +112,7 @@ public actor SubcFedClient {
     private var finishedPairingBatch: FedPairingBatch?
     private var remotePairingStart: UUID?
     private var pairingGeneration: UInt64 = 0
+    private var pairingRace: FedPairingRace?
     private var pendingPairing: FedPendingPairing?
     private var remotePairingAttempt: FedRemotePairAttempt?
     private var remotePairingPending: FedPendingRemotePairing?
@@ -513,10 +514,24 @@ public actor SubcFedClient {
     }
 
     /// Call only after checking the QR key against the account's signed device list.
-    /// This dial uses only the scanned hints, never the profile, rendezvous or relay.
+    /// This dials the addresses in the code, in order, and never the profile. With
+    /// `rendezvous`, the pairing also goes over a relay pipe between the two
+    /// devices of the account, for a computer that those addresses don't reach (a
+    /// rented server, mobile data, Wi-Fi that keeps devices apart). The relay is
+    /// tried 1 second after the first address, or at once when the code has no
+    /// address or all of them have failed. The first completed handshake wins;
+    /// words, grant and errors are the same either way.
+    ///
+    /// There is no relay when `rendezvous` isn't ready at that moment, or when this
+    /// phone's public key sorts higher than the computer's: only the lower key may
+    /// open a pipe. Relay failures have no error of their own. The pairing throws
+    /// `.pairingNotAccepted(reason: .noAnswer)` once nothing is left to try, which
+    /// can take as long as the pipe waits for the computer (up to a minute).
+    ///
     /// A grant is not a saved pin: the app must still ask for acknowledgement.
     /// The result deadline is injectable but cannot shorten the 130-second minimum.
-    public func pair(qr: FedPairingQR, resultTimeout: Duration = .seconds(130)) async throws -> FedPendingPairing {
+    public func pair(qr: FedPairingQR, rendezvous: FedRendezvousClient? = nil,
+                     resultTimeout: Duration = .seconds(130)) async throws -> FedPendingPairing {
         try await checkStateStoreLifetime()
         let resultTimeout = max(resultTimeout, .seconds(130))
         let generation = await supersedePairing()
@@ -525,60 +540,53 @@ public actor SubcFedClient {
         let key = try await keyStore.staticPrivateKey()
         guard pairingGeneration == generation else { throw FedFailure.cancelled }
         let staticKey = try FedNoiseKeyPair(privateKey: key)
-        for hint in qr.hints {
-            try Task.checkCancellation()
-            guard pairingGeneration == generation else { throw FedFailure.cancelled }
-            let connected: (session: FedNoiseRecordSession, handshakeHash: Data)
-            do {
-                connected = try await pairingDialFactory.dialPairing(
-                    hint: hint, qr: qr, staticKey: staticKey, clock: clock, policy: dialPolicy, entropy: entropy
-                )
-            } catch {
-                if Task.isCancelled || pairingGeneration != generation { throw FedFailure.cancelled }
-                continue
-            }
-            guard pairingGeneration == generation, !Task.isCancelled else {
-                await connected.session.close()
-                throw FedFailure.cancelled
-            }
-            // Optional pairing attestation: one frame right after message 2,
-            // before the pairing words are shown. A missing provider or a failure
-            // sends nothing and the pairing completes without a pairing attestation,
-            // unless the provider says that it must not.
-            let settlement: FedPairingAttestationSettlement?
-            do {
-                settlement = try await sendPairingAttestationIfConfigured(
-                    session: connected.session, handshakeHash: connected.handshakeHash, target: qr.computerStaticPublicKey
-                )
-            } catch {
-                await connected.session.close()
-                throw error
-            }
-            guard pairingGeneration == generation, !Task.isCancelled else {
-                settlement?.finish(.unknown)
-                await connected.session.close()
-                throw FedFailure.cancelled
-            }
-            let pending: FedPendingPairing
-            do {
-                pending = try FedPendingPairing(qr: qr, session: connected.session, handshakeHash: connected.handshakeHash,
-                                                clock: clock, resultTimeout: resultTimeout, attestationSettlement: settlement)
-            } catch {
-                // The session was established but nothing owns it yet: close it
-                // here, or the computer's pairing window stays claimed by a
-                // connection the phone has abandoned.
-                settlement?.finish(.unknown)
-                await connected.session.close()
-                throw error
-            }
-            pendingPairing = pending
-            return pending
+        try Task.checkCancellation()
+        let race = FedPairingRace(qr: qr, staticKey: staticKey, factory: pairingDialFactory, rendezvous: rendezvous,
+                                  clock: clock, policy: dialPolicy, entropy: entropy)
+        pairingRace = race
+        defer { if pairingRace === race { pairingRace = nil } }
+        let connected = try await race.run()
+        guard pairingGeneration == generation, !Task.isCancelled else {
+            await connected.session.close()
+            throw FedFailure.cancelled
         }
-        throw FedFailure.pairingNotAccepted(reason: .noAnswer)
+        // Optional pairing attestation: one frame right after message 2,
+        // before the pairing words are shown. A missing provider or a failure
+        // sends nothing and the pairing completes without a pairing attestation,
+        // unless the provider says that it must not.
+        let settlement: FedPairingAttestationSettlement?
+        do {
+            settlement = try await sendPairingAttestationIfConfigured(
+                session: connected.session, handshakeHash: connected.handshakeHash, target: qr.computerStaticPublicKey
+            )
+        } catch {
+            await connected.session.close()
+            throw error
+        }
+        guard pairingGeneration == generation, !Task.isCancelled else {
+            settlement?.finish(.unknown)
+            await connected.session.close()
+            throw FedFailure.cancelled
+        }
+        let pending: FedPendingPairing
+        do {
+            pending = try FedPendingPairing(qr: qr, session: connected.session, handshakeHash: connected.handshakeHash,
+                                            clock: clock, resultTimeout: resultTimeout, attestationSettlement: settlement)
+        } catch {
+            // The session was established but nothing owns it yet: close it
+            // here, or the computer's pairing window stays claimed by a
+            // connection the phone has abandoned.
+            settlement?.finish(.unknown)
+            await connected.session.close()
+            throw error
+        }
+        pendingPairing = pending
+        return pending
     }
 
-    public func pair(qr scan: String, resultTimeout: Duration = .seconds(130)) async throws -> FedPendingPairing {
-        try await pair(qr: FedPairingQR.parse(scan), resultTimeout: resultTimeout)
+    public func pair(qr scan: String, rendezvous: FedRendezvousClient? = nil,
+                     resultTimeout: Duration = .seconds(130)) async throws -> FedPendingPairing {
+        try await pair(qr: FedPairingQR.parse(scan), rendezvous: rendezvous, resultTimeout: resultTimeout)
     }
 
     public func cancelPairing() async {
@@ -588,10 +596,12 @@ public actor SubcFedClient {
     private func supersedePairing() async -> UInt64 {
         pairingGeneration &+= 1
         let generation = pairingGeneration
+        let race = pairingRace
         let pending = pendingPairing
         let remoteAttempt = remotePairingAttempt
         let remotePending = remotePairingPending
         let statusWire = remotePairingStatusWire
+        pairingRace = nil
         pendingPairing = nil
         remotePairingAttempt = nil
         remotePairingPending = nil
@@ -599,6 +609,7 @@ public actor SubcFedClient {
         remotePairingStatusWire = nil
         let previous = pairingRetirement
         let retirement = Task {
+            await race?.cancel()
             await previous?.value
             await remotePending?.cancel()
             await remoteAttempt?.cancel()

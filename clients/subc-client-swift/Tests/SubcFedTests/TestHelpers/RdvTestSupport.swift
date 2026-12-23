@@ -116,7 +116,7 @@ actor LoopbackWebSocketStream: FedWebSocketStream {
     let inbox: RdvMessageQueue
     let outbox: RdvMessageQueue
     private let afterSend: (@Sendable (FedWebSocketMessage) async -> Void)?
-    private var closed = false
+    private(set) var closed = false
     /// Recorded keepalive invocations `(interval, pongDeadline)`. The client is
     /// REQUIRED to start liveness probing on its control stream -- the original
     /// defect was a probe that existed and was never wired, so the wiring

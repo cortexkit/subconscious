@@ -170,7 +170,7 @@ if [[ "${1:-}" == __install-bootstrap ]]; then
 else
   [[ "$0" -ef "$root/cmd/ck" && $# -eq 1 && "$1" == setup ]]
   if [[ -t 0 ]]; then
-    printf 'setup stdin: tty\n'
+    case $(tty) in /dev/tty) printf 'setup stdin: /dev/tty\n';; *) printf 'setup stdin: tty\n';; esac
   else
     printf 'setup stdin: not a tty\n'
   fi >>"$CK_TEST_SETUP_MARKER"
@@ -303,7 +303,7 @@ grep -Fxq 'https://release.fixture.example/ck-linux-x64.zip' "$linux_home/reques
 tty_home="$test_root/tty-home"
 mkdir -p "$tty_home"
 run_installer "$tty_home" "$tty_home/output" CK_TEST_INSTALLER_TTY=1 || fail 'piped terminal install failed'
-grep -Fxq 'setup stdin: tty' "$tty_home/setup-called" || fail 'setup did not receive the controlling terminal as stdin'
+grep -Fxq 'setup stdin: tty' "$tty_home/setup-called" || fail 'setup did not receive the controlling terminal under its own name as stdin'
 
 xdg_home="$test_root/xdg-home"
 xdg_data="$test_root/custom data"

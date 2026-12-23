@@ -156,6 +156,7 @@ pub(super) fn installation(
         root.join("stack.lock"),     // Stack coordination, not installed state.
         root.join("stack-stopped"),  // The service manager could not restart the stack.
         root.join("updates"),        // What each update said while it ran.
+        root.join("setup"),          // Setup's log, which only Windows keeps here.
         root.join("nats"),           // Bus trust written by ck-bus install-apply.
         root.join("claustrum"),      // The vault owns this data.
         root.join("run"),            // The daemon owns runtime state.

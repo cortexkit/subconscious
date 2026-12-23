@@ -361,8 +361,12 @@ impl<W: Write> TerminalRenderer<W> {
             return self.nothing_changed();
         }
         self.freeze();
-        let (healthy, total) = summary_count(&self.parts, &self.states, self.choosing);
-        let line = summary_done_line(healthy, total, self.removing, self.choosing);
+        let line = summary_done_line(
+            summary_count(&self.parts, &self.states, self.choosing),
+            any_failed(self.states.values()),
+            self.removing,
+            self.choosing,
+        );
         write!(self.out, "\n{line}\n")?;
         self.epilogue.push(String::new());
         self.epilogue.push(line);
@@ -735,26 +739,27 @@ fn choice_header(parts: &[SetupPart], dry_run: bool, download_bytes: u64) -> Str
     }
 }
 
-/// The summary's count of healthy parts.
-pub(super) fn done_line(healthy: usize, total: usize, removing: bool) -> String {
-    if removing {
-        format!("Done. {healthy} of {total} parts were removed.")
-    } else {
-        format!("Done. {healthy} of {total} parts are installed and healthy.")
-    }
-}
-
+/// The summary's first line. With a failed part it never starts with "Done.",
+/// however many parts are healthy.
 pub(super) fn summary_done_line(
-    healthy: usize,
-    total: usize,
+    (healthy, total): (usize, usize),
+    failed: bool,
     removing: bool,
     choosing: bool,
 ) -> String {
-    if choosing {
-        format!("Done. {healthy} of {total} changes finished.")
-    } else {
-        done_line(healthy, total, removing)
-    }
+    let outcome = if failed { "Not finished:" } else { "Done." };
+    let what = match (choosing, removing) {
+        (true, _) => "changes finished",
+        (false, true) => "parts were removed",
+        (false, false) => "parts are installed and healthy",
+    };
+    format!("{outcome} {healthy} of {total} {what}.")
+}
+
+pub(super) fn any_failed<'a>(states: impl IntoIterator<Item = &'a PartState>) -> bool {
+    states
+        .into_iter()
+        .any(|state| matches!(state, PartState::Failed { .. }))
 }
 
 pub(super) fn settings_line(settings_path: &Path) -> String {
@@ -1261,7 +1266,7 @@ mod tests {
             renderer.handle(event);
         }
         renderer.check().unwrap();
-        assert!(normalized(&renderer).contains("\nDone. 2 of 3 changes finished.\n"));
+        assert!(normalized(&renderer).contains("\nNot finished: 2 of 3 changes finished.\n"));
     }
 
     #[test]

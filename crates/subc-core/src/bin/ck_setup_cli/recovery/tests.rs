@@ -290,10 +290,12 @@ fn skip_or_dismiss_never_runs_create() {
 fn first_computer_plain_transcripts_match_golden() {
     let (_, transcript) = answer_first_computer("1\n2\n", &mut Fake::default());
     assert_eq!(transcript.len(), 2);
-    for (name, text) in ["vault-intro-plain", "recovery-key-plain"]
-        .iter()
-        .zip(transcript)
-    {
+    let recovery = if cfg!(target_os = "macos") {
+        "recovery-key-plain"
+    } else {
+        "recovery-key-plain-other-systems"
+    };
+    for (name, text) in ["vault-intro-plain", recovery].iter().zip(transcript) {
         check_golden(name, &(text + "\n"));
     }
 }
@@ -308,7 +310,7 @@ fn first_computer_frames_match_golden() {
         ("vault-intro", vault_intro(), &[(100, 30), (160, 40)][..]),
         (
             "recovery-key",
-            recovery_question(),
+            recovery_question(true),
             &[(80, 24), (100, 30), (160, 40)],
         ),
     ] {

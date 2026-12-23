@@ -272,7 +272,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     assert_eq!(
         view(&renderer).summary.unwrap(),
         [
-            ("Done. 1 of 3 parts are installed and healthy.".to_string(), Tone::Bad),
+            ("Not finished: 1 of 3 parts are installed and healthy.".to_string(), Tone::Bad),
             (
                 "Model Runner (broca): The download failed. Check the network connection, then run ck setup again."
                     .into(),
@@ -292,7 +292,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
         [
             "Message-bus hub: join your existing computers:".to_string(),
             String::new(),
-            "Done. 1 of 3 parts are installed and healthy.".into(),
+            "Not finished: 1 of 3 parts are installed and healthy.".into(),
             "  ✗  Model Runner (broca)                   The download failed. Check the network connection, then run ck setup again.".into(),
             "  !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.".into(),
             "Settings were written to /settings/subc.jsonc.".into(),

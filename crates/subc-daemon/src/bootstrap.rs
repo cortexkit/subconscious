@@ -1595,6 +1595,16 @@ async fn serve_bound_daemon(
     let (disk_status, disk_monitor_task) =
         crate::disk_monitor::spawn(daemon_config::default_data_home().join("cortexkit"));
     let _disk_monitor_task = AbortOnDrop::new(disk_monitor_task);
+    // The descriptions of all modules arrive in the first minute, and that is
+    // the peak. Later ones are smaller and rare.
+    #[cfg(target_os = "linux")]
+    let _free_memory_task = AbortOnDrop::new(tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        loop {
+            subc_os::release_free_memory();
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    }));
     #[cfg(feature = "test-support")]
     supervisor_handle.set_shutdown_intent_window(shutdown_intent_window);
     let connected_clients = ConnectedClients::new();

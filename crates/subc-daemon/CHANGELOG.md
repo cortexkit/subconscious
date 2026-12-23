@@ -2,6 +2,7 @@
 
 ## 0.69.2
 
+- Linux: the service gives memory back that it needed only at its start. On an empty computer it held 352 MB, of which 143 MB were free.
 - `updates.status` and `updates.watch` show the newest update run in `apply`: whether it runs, how it ended and why.
 
 ## 0.69.1

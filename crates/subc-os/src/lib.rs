@@ -148,8 +148,10 @@ pub mod terminal_agent;
 pub mod user_scope;
 #[cfg(windows)]
 pub use loopback_connect::connect_loopback;
+mod free_memory;
 pub mod named_pipe;
 pub mod privacy_identity;
+pub use free_memory::release_free_memory;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

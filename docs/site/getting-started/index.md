@@ -14,7 +14,7 @@ You choose the modules during [first-time setup](./first-setup.md). Every instal
 ## The apps
 
 - **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the daemon, modules, Fonsos, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
-- **The desktop app** shows your chats and approval requests and lets you change settings. See [Add the desktop app](./desktop-app.md).
+- **Alfonso** is the app for your computer: you talk to your Fonsos, answer approval requests and change settings there. See [Use Alfonso on your computer](./alfonso.md).
 - **The CortexKit phone app** pairs with a computer so you can reach CortexKit from your phone. See [Add a phone](./phone.md).
 
 ## What runs on each computer

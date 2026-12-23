@@ -79,4 +79,4 @@ The Verify it's you prompt has room for a short summary only. When a settings pl
 
 The request appears in the app with what will change. Approve or decline it there. If nobody answers, or you decline, nothing changes.
 
-If no app that can review the request is available, the command reports `approval_surface_unavailable` and nothing changes. To set up the apps, see [Add the desktop app](../getting-started/desktop-app.md) and [Add a phone](../getting-started/phone.md).
+If no app that can review the request is available, the command reports `approval_surface_unavailable` and nothing changes. To set up the apps, see [Use Alfonso on your computer](../getting-started/alfonso.md) and [Add a phone](../getting-started/phone.md).

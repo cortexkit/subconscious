@@ -1,66 +1,63 @@
 ---
 title: Add a phone
-description: Pairing a phone, using it with CortexKit, and removing it.
+description: Pairing a phone with your computer, what it can do, and how to remove it.
 ---
 
-Pairing connects the CortexKit app on your phone to one of your computers. Pairing is handled by [Connected Devices](https://docs.cortexkit.io/modules/callosum), so that module must be installed on the computer. A plain `ck setup` installs it.
+The Alfonso app on your phone shows the Fonsos that run on your computers. You read and write their chats, answer their questions, approve what they ask for, and get a notification when one needs you. Nothing runs on the phone itself: it talks to your computers over end-to-end encrypted links, through [Connected Devices](https://docs.cortexkit.io/modules/callosum). A plain `ck setup` installs that module.
+
+The phone apps come a little later than the first release of CortexKit for computers.
+
+## Before you start
+
+- The computer must be signed in to your CortexKit account. If you haven't done that yet, run `ck account login --pair` there.
+- On the phone, open Alfonso and sign in **the same way you did on the computer**. Another way of signing in can create a second account, and the phone then doesn't find your computers.
+- Phone and computer must be on the same network while you scan. Afterwards the phone also works from anywhere.
+
+If your account requires new devices to be approved, the phone shows a 12-digit code and waits. Approve it on a device you already use: type the code there, never read it from anywhere but the new phone.
 
 ## Pair the phone
 
-You pair from the computer's terminal view and the phone app at the same time.
+1. On the computer, open a terminal and run:
 
-1. On the computer, open a terminal and type `ck` on its own. The full-screen view opens.
-2. Press `6` to open the **Devices** tab.
-3. Press `a` (**Add a phone**). The computer shows a QR code and the access group the phone will get, under **Access**. If the computer has a group named `phone`, it's chosen for you. To pick another group, press `tab`.
-4. On the phone, open CortexKit, tap **Add a computer**, and scan the code.
-5. The phone shows four words. On the computer, type them and press Enter (**Pair**).
-6. The computer shows `Waiting for you to verify it's you on this computer`. Verify it's you there, for example with Touch ID or your password.
+   ```sh
+   ck callosum pair --qr
+   ```
 
-When it works, the computer shows that the phone `is paired.` and which access group it has. Press Enter to close.
+   It shows a QR code that works for five minutes.
+2. On the phone, tap **Scan or paste its pairing code** and scan it. Without a camera, copy the text that starts with `ckpair:` from the terminal and paste it.
+3. The phone shows four words. Type them on the computer.
+4. The computer asks you to verify it's you, for example with a fingerprint or your password.
+5. On the phone, tap **Yes, it accepted them**.
 
-If the words don't match, the code closes and you see `The words didn't match`. Press Enter for a new code and start again from step 4. A code also expires if you wait too long.
+The Fonsos of that computer appear on the phone's home screen.
 
-If you see `This computer has no access groups`, the computer has no group to give the phone yet. See the next section.
+If the computer never asks for the words, the phone reached some other computer: cancel, and don't add it. If the words didn't match or the code ran out, run the command again.
 
-You can also start pairing from the command line:
-
-```sh
-ck callosum pair --qr --class phone --expose-profile <group>
-```
+To add another computer later, open the menu on the phone, then **Computers**, then **Scan or paste a pairing code**.
 
 ## What the phone can do
 
-The phone can use only the tools and operations in its access group. A new installation starts with empty groups, so a newly paired phone can't do anything until you add access.
+A phone that proved it runs the genuine app gets the actions that your modules offer to phones. There's nothing to switch on for each one.
 
-To see what paired devices can use:
+- **To see them**, open **Computers** on the phone, choose the computer, and tap **What this phone may use**.
+- **To switch one off**, use Alfonso or `ck` on the computer. A phone can't change what it may do itself.
 
-```sh
-ck callosum expose show
-```
+Some approvals count only after you've verified it's you on the phone, with its fingerprint or face check or its passcode. The approval is then signed by a key that never leaves the phone.
 
-To let a group use a tool or an operation from a module:
+## Notifications
 
-```sh
-ck callosum expose add --profile <group> --module <module> --tool <tool>
-ck callosum expose add --profile <group> --module <module> --operation <operation>
-```
-
-To move a paired phone to another group:
-
-```sh
-ck callosum peer set-profile --peer <name> --profile <group>
-```
-
-Giving a device more access asks for your approval. See [Connected Devices](https://docs.cortexkit.io/modules/callosum) for more about access groups. [The message bus and connected computers](../how-it-works/message-bus.md#phones-and-apps) explains how phones connect.
+The phone asks whether it may notify you. If you allow it, your Fonsos' questions, approvals and messages arrive as notifications. They're sealed for your phone before they leave your computer, so neither the CortexKit cloud nor Apple or Google can read them.
 
 ## Remove a phone
 
-The Devices tab in the terminal view can't remove a phone. Its `x` (forget) key works only for computers.
+- **From one computer:** run `ck callosum unpair <phone>` there. It takes the phone's name or its fingerprint.
+- **From the phone:** open **Computers**, choose the computer, and tap **Remove from this phone**.
+- **From your account:** in Alfonso on the phone, open **Settings** and tap **Remove this phone**.
+- **A phone you lost:** remove it from your account on a computer. See [Remove a device](https://docs.cortexkit.io/modules/callosum#remove-a-device). Its links close, and it's refused from then on.
 
-To see the devices this computer knows about, run:
+## If it doesn't work
 
-```sh
-ck callosum roster list
-```
-
-For the commands that remove a device, see [Connected Devices](https://docs.cortexkit.io/modules/callosum).
+- **The phone can't connect while pairing:** check that both are on the same network, and that the computer's firewall allows CortexKit.
+- **The phone shows no computers under your account:** it's probably signed in to another account. Sign in the way you did on the computer.
+- **"The computer isn't answering":** it's asleep, switched off or offline. The phone keeps what it showed last, and your messages wait and go out by themselves.
+- **An approval says this phone can't prove the app:** run `ck callosum pair --qr --attest <fingerprint>` on the computer and scan the code. The phone shows the whole command.

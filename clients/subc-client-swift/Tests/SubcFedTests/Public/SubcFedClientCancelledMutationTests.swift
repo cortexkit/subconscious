@@ -224,7 +224,7 @@ final class SubcFedClientCancelledMutationTests: XCTestCase {
         try await waitUntil { await fixture.store.isHoldingCommit }
         await first.loseConnection()
         await first.releaseWrite()
-        _ = await read.result
+        _ = try await withTimeout { await read.result }
         try await waitUntil { await engine.frameWriterWaiterCount == 0 }
         await fixture.store.releaseHeldCommit()
         try await waitUntil { await fixture.store.committedTerminal(for: effect) != nil }
@@ -477,18 +477,28 @@ private struct Fixture {
 
 private struct TimeoutFailure: Error {}
 
-/// Turns a would-be hang into a test failure.
+/// Turns a would-be hang into a test failure. It doesn't wait for the operation
+/// after the time is up, because waiting for another task's value ignores
+/// cancellation.
 private func withTimeout<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await Task.sleep(nanoseconds: 5_000_000_000)
-            throw TimeoutFailure()
+    let (results, continuation) = AsyncThrowingStream<T, Error>.makeStream()
+    let work = Task {
+        do {
+            continuation.yield(try await operation())
+        } catch {
+            continuation.finish(throwing: error)
         }
-        defer { group.cancelAll() }
-        guard let result = try await group.next() else { throw TimeoutFailure() }
-        return result
     }
+    let timer = Task {
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        continuation.finish(throwing: TimeoutFailure())
+    }
+    defer {
+        work.cancel()
+        timer.cancel()
+    }
+    for try await result in results { return result }
+    throw TimeoutFailure()
 }
 
 private func waitUntil(

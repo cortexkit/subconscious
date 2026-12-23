@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.11
+
+- No change in the library: a test dependency is newer.
+
 ## 0.40.10
 
 - An `operator.confirm` request can say that only a person at this computer may answer: `OperatorConfirmRequest::with_answer_at_this_computer()` sets the new optional member `answer_at`. The reply then has `answered_at` and `interactive`; `interactive` is `true` only when a person confirmed in a prompt that this computer really showed. A service that understands the member advertises `operator-confirm-answer-at/v1` in `HELLO_ACK.subc_capabilities`. An unknown value stays readable as `OperatorConfirmAnswerAt::Unknown`, and `null` doesn't decode. Requests and replies without the members have the same bytes as before.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.31
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.5.30
 
 - The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.

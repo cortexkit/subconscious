@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.22
+
+- No change in the library: its dependencies are newer.
+
 ## 0.52.21
 
 - Add `OperatorConfirmError::PresenceAccountWithoutPassword` for `operator_presence_unavailable` with `detail.reason` `account_without_password`: the account has no password, so nobody can confirm. Its text says how to set one. Before, such a refusal looked like `Declined`.

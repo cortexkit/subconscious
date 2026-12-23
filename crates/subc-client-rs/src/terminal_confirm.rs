@@ -23,6 +23,11 @@
 //!   runs there, but a spawned task doesn't.
 //! * Connect to the service from the **same process**. The question is asked
 //!   about the process that opened the connection, not about its parent.
+//! * Connect with [`SubcConsumer::connect_local`](crate::consumer::SubcConsumer::connect_local)
+//!   if the command hides itself from other programs of the same account
+//!   (`PR_SET_DUMPABLE` 0), as one that holds secrets should. Over TCP, the
+//!   service finds the other end in `/proc`, where Linux then shows it nothing;
+//!   at the local socket, the kernel names it.
 //! * **Not read the terminal, nor draw on it, while a request is open.** Both
 //!   programs would get parts of what the person types.
 //! * Keep the returned value until the answer is there, then drop it before

@@ -424,6 +424,8 @@ terminal. The command must
 
 - open its route from the same process, because the question is asked about the
   process that holds the connection;
+- connect with `SubcConsumer::connect_local` if it hides itself from other programs of
+  the same account (`PR_SET_DUMPABLE` 0): over TCP, the daemon can't find such a process;
 - neither read the terminal nor draw on it while a request is open, because the
   person types a password then;
 - end soon after a refusal, because a question that nobody answered in time stays on

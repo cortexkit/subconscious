@@ -2,6 +2,7 @@
 //! deliveries into the box belongs to the federation account, not to a box user.
 
 use std::{
+    future::Future,
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,7 +18,7 @@ use cortexkit_bus_naming::{
     AccountNames,
 };
 use serde_json::Value;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, watch, Notify};
 
 use super::{
     in_durable,
@@ -29,13 +30,14 @@ use crate::{
     bootstrap::{
         account_jwt::HANDOFF_FAMILIES,
         config::BrokerConfig,
-        federation_account,
+        federation_account::{self, Fedout, SHARING_NOT_SET_UP},
         plane::{NatsBroker, Reconnect},
         store::Store,
         Ready,
     },
     credentials::{
         issue::{sign_user_jwt, UserJwtRequest},
+        refusal::{KeyFailure, RefusalWait},
         renewal::{self, OwnRenewal, RenewalTask},
         roots::RootCredential,
         vault::{ClaustrumRoute, VaultError},
@@ -73,52 +75,94 @@ pub(crate) fn start(
         };
         let store = Store::new(root);
         loop {
-            let pinned = route.borrow_and_update().clone();
-            match connect(&credentials, &store, &plane, pinned.as_ref()).await {
-                Ok(connection) => {
-                    let state_path = journal_path(&store, &connection.machine);
-                    let Some(box_js) = plane.box_plane.handoff_jetstream() else {
-                        report.state("fed.mover_waiting", Some("no box connection for the mover"));
-                        return;
-                    };
+            let Some(box_js) = plane.box_plane.handoff_jetstream() else {
+                report.state("fed.mover_waiting", Some("no box connection for the mover"));
+                return;
+            };
+            let start = |pinned: Option<InboxRoute>| {
+                let (callosum, opener, box_js) = (callosum.clone(), opener.clone(), box_js.clone());
+                let (credentials, store, plane, report) = (&credentials, &store, &plane, &report);
+                async move {
+                    let connection = connect(credentials, store, plane, pinned.as_ref()).await?;
                     let mover = Mover::new(
                         Inputs {
                             machine: connection.machine.clone(),
                             names: connection.names.clone(),
                             box_js,
                             fed_js: connection.js.clone(),
-                            peers: callosum.clone(),
+                            peers: callosum,
                             signing: credentials.vault.clone(),
-                            opener: opener.clone(),
+                            opener,
                             health: report.clone(),
                             hub: pinned.map(|route| route.hub),
                             sources: connection.sources.clone(),
                             inbox_floor: connection.inbox_floor,
                         },
-                        &state_path,
-                    );
-                    match mover {
-                        Ok(mover) => {
-                            report.state("fed.mover_waiting", None);
-                            tokio::select! {
-                                () = mover.run() => return,
-                                () = report_drain(&leaf, &connection), if connection.drain_inbox.is_some() => return,
-                                changed = route.changed() => if changed.is_err() { return; },
-                            }
-                            continue;
-                        }
-                        Err(error) => report.state(
-                            "fed.mover_waiting",
-                            Some(&format!("open hand-off journal: {error}")),
-                        ),
-                    }
+                        &journal_path(store, &connection.machine),
+                    )
+                    .map_err(|error| format!("open hand-off journal: {error}"))?;
+                    Ok((connection, mover))
                 }
-                Err(error) => report.state("fed.mover_waiting", Some(&error)),
+            };
+            let allowed = &credentials.federation_key_allowed;
+            let Some((connection, mover)) =
+                start_when_possible(&mut route, allowed, &report, start).await
+            else {
+                return;
+            };
+            tokio::select! {
+                () = mover.run() => return,
+                () = report_drain(&leaf, &connection), if connection.drain_inbox.is_some() => return,
+                changed = route.changed() => if changed.is_err() { return; },
             }
-            tokio::time::sleep(RETRY).await;
         }
     });
     health
+}
+
+/// Calls `start` until it succeeds, and returns what it made, or `None` once `route` ends.
+///
+/// A key the vault refuses is asked for less and less often: on a computer that shares
+/// nothing with others the refusal never ends. Any other failure is tried again after
+/// `RETRY`, because at a start the vault or the server is often just not ready yet. A new
+/// route, or `allowed` (another request got the key), starts at once and resets the wait.
+pub(super) async fn start_when_possible<T, F>(
+    route: &mut watch::Receiver<Option<InboxRoute>>,
+    allowed: &Notify,
+    report: &Health,
+    mut start: impl FnMut(Option<InboxRoute>) -> F,
+) -> Option<T>
+where
+    F: Future<Output = Result<T, KeyFailure>>,
+{
+    let mut refusals = RefusalWait::default();
+    loop {
+        let pinned = route.borrow_and_update().clone();
+        let error = match start(pinned).await {
+            Ok(started) => {
+                report.state("fed.mover_waiting", None);
+                return Some(started);
+            }
+            Err(error) => error,
+        };
+        let wait = if error.refused {
+            report.state("fed.mover_waiting", Some(SHARING_NOT_SET_UP));
+            refusals.refused()
+        } else {
+            report.state("fed.mover_waiting", Some(&error.message));
+            RETRY
+        };
+        tokio::select! {
+            changed = route.changed() => {
+                if changed.is_err() {
+                    return None;
+                }
+                refusals.reset();
+            }
+            () = allowed.notified() => refusals.reset(),
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
 }
 
 struct Connection {
@@ -148,7 +192,7 @@ async fn connect(
     store: &Store,
     ready: &Ready,
     route: Option<&InboxRoute>,
-) -> Result<Connection, String> {
+) -> Result<Connection, KeyFailure> {
     let machine = BoxId::parse(&ready.account.machine_id).map_err(|error| error.to_string())?;
     let names = AccountNames::derive(&ready.account.acct).map_err(|error| error.to_string())?;
     let broker = NatsBroker::new(BrokerConfig::from_env()?.url, credentials.clone());
@@ -162,8 +206,11 @@ async fn connect(
                 store,
                 machine.as_str(),
             )
-            .await?
-            .ok_or_else(|| "FEDOUT is waiting for the federation signing key".to_owned())
+            .await
+            .and_then(|fedout| match fedout {
+                Fedout::Ready(account) => Ok(account),
+                Fedout::Waiting(error) => Err(error),
+            })
         })
         .await?;
     let root = RootCredential::FederationAccount
@@ -199,8 +246,7 @@ async fn connect(
                 grant: &grant,
             },
         )
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
         // The mover's connection lives as long as the mover and rides out local server
         // restarts; the renewal task below keeps its JWT current.
         let open = broker
@@ -457,7 +503,7 @@ fn classify_open(error: VaultError) -> OpenError {
             OpenError::Unavailable(error.to_string())
         }
         VaultError::Refused { code, .. } if code == "open_failed" => OpenError::Refused(code),
-        VaultError::RootKeyUnreachable { .. } => OpenError::Unavailable("not_found".into()),
+        VaultError::RootKeyUnreachable { .. } => OpenError::KeyRefused("not_found".into()),
         // A bad reply, bad grant or protocol error cannot prove the frame is bad.
         error => OpenError::Unavailable(error.to_string()),
     }

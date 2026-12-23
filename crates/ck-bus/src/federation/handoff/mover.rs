@@ -30,7 +30,11 @@ use super::{
     Address, Health, OpenError, Opener, Peer, Peers, RECEIVE_FAMILIES, SEND_DURABLE,
 };
 use crate::{
-    credentials::{roots::RootCredential, vault::VaultSigning},
+    credentials::{
+        refusal::{KeyFailure, RefusalWait},
+        roots::RootCredential,
+        vault::VaultSigning,
+    },
     federation::leaf::area::log_event,
 };
 
@@ -258,6 +262,7 @@ impl Mover {
             message_id(message),
         );
         let mut backoff = FIRST_BACKOFF;
+        let mut refusals = RefusalWait::default();
         // Once the next hop has stored this message, retry only the ack, not the
         // publish. After a crash the journal and the next hop's dedupe take over.
         let mut settling = None;
@@ -302,7 +307,11 @@ impl Mover {
                         if matches!(lane, Lane::Receive(_)) {
                             self.health.inbound_waits.fetch_add(1, Ordering::Relaxed);
                         }
-                        let delay = redelivery_delay.max(error.minimum_delay);
+                        let delay = if error.refused {
+                            RefusalWait::after(metadata.delivered)
+                        } else {
+                            redelivery_delay.max(error.minimum_delay)
+                        };
                         // Delay just this record. A later frame may be verifiable even
                         // when this one's roster record is stale or ambiguous.
                         if let Err(error) = message.ack_with(AckKind::Nak(Some(delay))).await {
@@ -311,7 +320,11 @@ impl Mover {
                         }
                         return;
                     }
-                    backoff
+                    if error.refused {
+                        refusals.refused()
+                    } else {
+                        backoff
+                    }
                 }
             };
             let remaining = expiry.saturating_sub(unix_secs());
@@ -426,7 +439,7 @@ impl Mover {
             .signing
             .sign(&credential, &transcript)
             .await
-            .map_err(|error| Retry::new(error.to_string()))?;
+            .map_err(KeyFailure::from)?;
         let blob = match wire::seal(&self.machine, &peer, &key, transcript, &signature.signature) {
             Ok(blob) => blob,
             Err(_) => return Ok(Err(Refusal::NoKey)),
@@ -558,6 +571,12 @@ impl Mover {
         {
             Ok(plaintext) => plaintext,
             Err(OpenError::Unavailable(error)) => return Err(Retry::defer(error)),
+            Err(OpenError::KeyRefused(error)) => {
+                return Err(Retry {
+                    refused: true,
+                    ..Retry::defer(error)
+                })
+            }
             Err(OpenError::RateLimited) => {
                 return Err(Retry {
                     minimum_delay: self.open_rate_limit_delay,
@@ -669,6 +688,8 @@ struct Retry {
     detail: String,
     full: bool,
     defer: bool,
+    /// The vault refused the key this needs.
+    refused: bool,
     minimum_delay: Duration,
 }
 
@@ -678,6 +699,7 @@ impl Retry {
             detail: detail.into(),
             full: false,
             defer: false,
+            refused: false,
             minimum_delay: Duration::ZERO,
         }
     }
@@ -694,6 +716,15 @@ async fn keep_pending(message: &Message) {
     loop {
         tokio::time::sleep(ACK_WAIT / 3).await;
         let _ = message.ack_with(AckKind::Progress).await;
+    }
+}
+
+impl From<KeyFailure> for Retry {
+    fn from(error: KeyFailure) -> Self {
+        Retry {
+            refused: error.refused,
+            ..Retry::new(error.message)
+        }
     }
 }
 

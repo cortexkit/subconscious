@@ -107,7 +107,6 @@ async fn handoff_production_routes_classify_vault_and_peer_replies() {
     for (code, class) in [
         ("vault_locked", "transient"),
         ("refresh_failed", "transient"),
-        ("not_found", "permanent"),
         ("kind_not_openable", "permanent"),
         ("open_failed", "transient"),
     ] {
@@ -117,6 +116,9 @@ async fn handoff_production_routes_classify_vault_and_peer_replies() {
             "{code} ({class})"
         );
     }
+    *claustrum.open.lock().unwrap() =
+        json!({"result":{"error":{"code":"not_found","class":"permanent"}}});
+    assert!(matches!(open().await, Err(OpenError::KeyRefused(_))));
     *claustrum.open.lock().unwrap() =
         json!({"result":{"error":{"code":"open_rate_limited","class":"transient"}}});
     assert!(matches!(open().await, Err(OpenError::RateLimited)));

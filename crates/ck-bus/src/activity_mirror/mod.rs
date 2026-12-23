@@ -260,4 +260,4 @@ pub fn wire_with_checkpoints(
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -220,8 +220,9 @@ pub trait HubSource: Send + Sync {
     /// Requires a live hub link and a reachable federation-account signer.
     async fn current(&self) -> Result<HubPlane, Refusal>;
 
-    fn fedout_waiting(&self) -> bool {
-        false
+    /// What health says while the federation account has no FEDOUT stream yet.
+    fn fedout_waiting(&self) -> Option<&'static str> {
+        None
     }
 }
 
@@ -384,10 +385,10 @@ impl Issuance {
         *lock(&self.hub) = Some(hub);
     }
 
-    fn fedout_waiting(&self) -> bool {
+    fn fedout_waiting(&self) -> Option<&'static str> {
         lock(&self.hub)
             .as_ref()
-            .is_some_and(|hub| hub.fedout_waiting())
+            .and_then(|hub| hub.fedout_waiting())
     }
 
     async fn hub(&self, module_id: &str) -> Result<HubPlane, Refusal> {
@@ -725,7 +726,7 @@ impl Issuance {
                 Some(signed.issuer.clone()),
             )
             .await
-            .map_err(Refusal::hub_unreachable)?;
+            .map_err(|error| Refusal::hub_unreachable(error.message))?;
             if actual != *account {
                 return Err(Refusal::hub_unreachable(
                     "the federation account changed while signing",

@@ -15,7 +15,7 @@ use super::seams::{Callosum, FederationAccounts, LeafLinks, LocalHub, PeerIssuer
 use crate::{
     bootstrap::federation_account::ensure_federation_account,
     bootstrap::{plane::LeafLink, store::Store, Ready},
-    credentials::Credentials,
+    credentials::{refusal::KeyFailure, Credentials},
 };
 
 pub const CALLOSUM_MODULE_ID: &str = "callosum";
@@ -232,7 +232,7 @@ pub struct ReadyFederationAccounts {
 
 #[async_trait]
 impl FederationAccounts for ReadyFederationAccounts {
-    async fn ensure(&self) -> Result<String, String> {
+    async fn ensure(&self) -> Result<String, KeyFailure> {
         let ready = ready(&self.ready)?;
         if let Some(account) = ready.fedout_account.get() {
             return Ok(account.clone());

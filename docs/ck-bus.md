@@ -949,6 +949,19 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   `connecting` means the remote is published but no live link is confirmed.
   `connected_via_bridge` means a live link to the current bridge port; `connected`
   applies only to a self hub.
+- A refused key. A computer that shares nothing with others usually has no grant on the
+  federation key, and the vault records every refused request. After a refusal, each part
+  that serves sharing between computers (the hand-off, hub setup and the hub's own
+  connections, the leaf key and leaf credential) waits 5 seconds before it asks again,
+  then twice as long each time, up to 10 minutes. ck-bus gets no notice when a grant
+  changes, so 10 minutes is also the longest a new grant goes unnoticed. The hand-off
+  asks again at once when the leaf's route changes or a module's hub credential request
+  got the key; the hub and the leaf do so when the hub choice changes. Any other failure,
+  such as a locked vault or a server that is still starting, keeps its short interval.
+  Bootstrap and the renewal of ck-bus's own logins keep theirs after a refusal too,
+  because the local bus depends on them. Meanwhile the health metrics `fed.fedout` and
+  `fed.mover_waiting` say that sharing between computers isn't set up; the module's
+  status stays healthy.
 - Changed leaf permissions. The hub's ck-bus signs a leaf JWT for 24 hours, and its build
   decides the grant. The hub server applies the permissions a connection presented when it
   connected, and keeps them until that connection ends.

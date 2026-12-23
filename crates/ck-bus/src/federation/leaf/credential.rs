@@ -6,6 +6,7 @@ use crate::{
     bootstrap::account_jwt::decode_claims,
     credentials::{
         nkey::{encode_public, NkeyRole},
+        refusal::RefusalWait,
         wire::VaultPublicKey,
     },
     grants::permission_digest,
@@ -113,10 +114,12 @@ impl LeafCredential {
     }
 }
 
-/// Retry spacing after a failed issue or vault read: 1 s doubling to 5 min.
+/// Retry spacing after a failed issue or vault read: 1 s doubling to 5 min, or the longer
+/// `RefusalWait` when the vault refused the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backoff {
     next: Duration,
+    refusals: RefusalWait,
 }
 
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
@@ -126,6 +129,7 @@ impl Default for Backoff {
     fn default() -> Self {
         Self {
             next: BACKOFF_FIRST,
+            refusals: RefusalWait::default(),
         }
     }
 }
@@ -138,8 +142,17 @@ impl Backoff {
         wait
     }
 
+    /// The wait after a failure that may be the vault refusing a key.
+    pub fn failed_key(&mut self, refused: bool) -> Duration {
+        if refused {
+            self.refusals.refused()
+        } else {
+            self.failed()
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.next = BACKOFF_FIRST;
+        *self = Self::default();
     }
 }
 

@@ -18,6 +18,7 @@ pub mod issue;
 pub mod jwt;
 pub mod lifetime;
 pub mod nkey;
+pub mod refusal;
 pub mod renewal;
 pub mod roots;
 pub mod vault;
@@ -42,6 +43,9 @@ pub struct Credentials {
     /// the renewal tasks.
     pub own_jwts: renewal::OwnJwts,
     pub federation_account_update: tokio::sync::Mutex<()>,
+    /// Signalled when a module's request got the federation key from the vault, so the
+    /// hand-off mover, which may be waiting after a refusal, tries again at once.
+    pub federation_key_allowed: tokio::sync::Notify,
 }
 
 impl Credentials {
@@ -58,6 +62,7 @@ impl Credentials {
             lifetime,
             own_jwts: renewal::OwnJwts::default(),
             federation_account_update: tokio::sync::Mutex::new(()),
+            federation_key_allowed: tokio::sync::Notify::new(),
         }
     }
 

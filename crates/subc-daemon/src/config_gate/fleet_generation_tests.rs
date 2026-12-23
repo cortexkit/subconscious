@@ -216,7 +216,7 @@ fn fleet_modules_skip_a_module_that_cant_be_read() {
     delivery
         .modules
         .insert("damaged".into(), view("damaged", br#"{}"#));
-    let modules = stamped_modules(&body_with(delivery), &Reserved::default());
+    let modules = stamped_modules(&body_with(delivery));
     assert_eq!(modules.facts.keys().collect::<Vec<_>>(), ["m"]);
     assert_eq!(modules.unreadable.iter().collect::<Vec<_>>(), ["damaged"]);
 }
@@ -379,7 +379,7 @@ fn fleet_status_names_a_damaged_schema_and_the_values_it_still_carries() {
         .insert("/limit".into(), subc_protocol::config::Layer::Fleet);
     delivery.modules.insert("damaged".into(), stale);
     let body = body_with(delivery);
-    let modules = stamped_modules(&body, &Reserved::default());
+    let modules = stamped_modules(&body);
     assert_eq!(modules.damaged.iter().collect::<Vec<_>>(), ["damaged"]);
     let waiting = FleetSettingRow {
         pointer: "/cap".into(),

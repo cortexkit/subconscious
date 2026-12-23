@@ -1255,8 +1255,7 @@ stamped install commits one generation per changed module and delivery with
 approval channel `fleet_record`; its approval id is the id of each changed
 record, joined with commas in subject-key order (or `fleet:<id>` when a new
 fleet's delivery drops an earlier fleet's values). A value that is removed,
-for example because its module became reserved, also commits a generation for
-its module. The generation carries the approved files of the last approved
+for example by a clear, also commits a generation for its module. The generation carries the approved files of the last approved
 generation unchanged, never pending file edits, and the module receives
 `config.changed` as for any approved change. The rows and every generation of
 one delivery are published together: if any module's views can't take its new
@@ -3023,8 +3022,8 @@ only a record the last delivery verified, so a device that delivery removed
 or left out keeps the record from applying.
 
 Setting records never expire. So when the daemon drops a record (a row evicted
-to make room, dropped by a fleet switch or because its module became reserved,
-a pending record dropped to make room, or a record whose own device was
+to make room, dropped by a fleet switch or because its module may take no fleet
+settings, a pending record dropped to make room, or a record whose own device was
 removed, including a held row dropped for that reason),
 it keeps a tombstone with the fleet id and the highest generation and id it
 held, and answers a record of that fleet and subject at or below it
@@ -3053,8 +3052,8 @@ rows that don't apply and that the delivery doesn't name (`waiting` rows of
 modules unknown here, then `refused` rows, then clears), and only then turns
 that record away. Rows stored before
 these limits are trimmed, oldest first, the next time rows are written.
-Subjects of the daemon's own settings and of reserved modules (and ids under
-their reserved prefixes) are never held. When `fleet_id` differs from the held
+Subjects of the daemon's own settings and of `callosum`, the registry of the keys
+that prove the records, are never held. When `fleet_id` differs from the held
 fleet, the earlier fleet's values stop applying, and the daemon logs the
 switch.
 
@@ -3069,7 +3068,7 @@ not answered. States and reasons:
 | `waiting` | `signer_unknown` | No listed device key matches the signer. |
 | `waiting` | `guard_unavailable` | The module isn't installed, hasn't declared its settings yet, or its settings can't be read right now; the record is kept and checked later. When a value already applies for the subject, that value stays and the record waits as pending. Also: a project settings write planned against the subject's record is still running; the subject stays exactly as it is and this record isn't kept, so the registry delivers it again. |
 | `refused` | a record format code, such as `signer_removed`, `signature_invalid`, `payload_digest_mismatch` | Verification failed. |
-| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or the subject names the daemon's own settings or a reserved module. |
+| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or the subject names the daemon's own settings or those of `callosum`. |
 | `refused` | `value_invalid` | The payload isn't `{"set": …}` or `{"clear": true}`, or the value merged over the setting's defaults isn't valid for the setting. A value that applied before stays, and a newer record waits as pending. |
 | `refused` | `payload_too_large` | The detached value is larger than 64 KiB. Not held. |
 | `refused` | `record_too_large` | The container is larger than 8 KiB as delivered. Not held. |

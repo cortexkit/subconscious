@@ -1706,8 +1706,15 @@ The remaining catalog declarations are:
 
 An `image_evidence` object is one of
 `{method:"linux_proc_sha256",digest:string}`,
+`{method:"linux_spawn_inode",device:number,inode:number}`,
 `{method:"macos_spawn_inode",device:number,inode:number}`, and
 `{method:"windows_spawn_file_id",volume_serial_number:number,file_id:[number]}`.
+`linux_spawn_inode` stands for a Linux program that hides its file from other
+processes, as the Credential Vault does. The service then compares the file it
+recorded itself when it started that same process with the file on disk now.
+This says which file runs, not that nobody wrote into that file since, and a
+byte-identical copy put in its place counts as another file. Without such a
+record the image stays `unavailable`.
 The Windows `file_id` has 16 byte values. Unknown agreement statuses and
 evidence methods retain their JSON fields rather than being relabeled.
 

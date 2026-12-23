@@ -139,6 +139,49 @@ impl ExecutableIdentityProbe {
         }
     }
 
+    /// Like [`Self::observe`], for a process this daemon started.
+    /// `seen_at_start` is the file the daemon recorded for exactly this process
+    /// at its start. It counts only while the process hides its file.
+    ///
+    /// That comparison hashes nothing, so it neither waits for the hashes of
+    /// other programs nor gives up when they used the time of a module list:
+    /// `ck upgrade` asks once after a restart and needs the answer then.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn observe_child(
+        &self,
+        pid: Option<u32>,
+        spawned_from: Option<&Path>,
+        spawned_identity: Option<SpawnedFileIdentity>,
+        expected_start_time: Option<u64>,
+        seen_at_start: Option<subc_os::FileIdentity>,
+    ) -> RunningImageAgreement {
+        let hidden = || {
+            hidden_image_agreement(
+                pid,
+                spawned_from,
+                spawned_identity.clone(),
+                expected_start_time,
+                seen_at_start,
+            )
+        };
+        if let Some(answer) = hidden().await {
+            return answer;
+        }
+        let answer = self
+            .observe(
+                pid,
+                spawned_from,
+                spawned_identity.clone(),
+                expected_start_time,
+            )
+            .await;
+        if matches!(answer, RunningImageAgreement::Unavailable { .. }) {
+            // A program can hide its file while it is being read.
+            return hidden().await.unwrap_or(answer);
+        }
+        answer
+    }
+
     fn observe_blocking(
         &self,
         pid: Option<u32>,
@@ -253,6 +296,88 @@ impl ExecutableIdentityProbe {
             unavailable(RunningImageUnavailableReason::UnsupportedPlatform)
         }
     }
+}
+
+/// Runs [`compare_hidden_image`] outside the async loop.
+///
+/// A module list waits for it a little past its shared deadline, which the
+/// hashes of other programs may already have used. That extra time is shared,
+/// too, so a disk that doesn't answer can't hold up the list for long.
+#[cfg(target_os = "linux")]
+async fn hidden_image_agreement(
+    pid: Option<u32>,
+    spawned_from: Option<&Path>,
+    spawned: Option<SpawnedFileIdentity>,
+    start_time: Option<u64>,
+    seen_at_start: Option<subc_os::FileIdentity>,
+) -> Option<RunningImageAgreement> {
+    const PAST_LIST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+    // At most two threads wait for a disk that doesn't answer.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+    let (pid, start_time, running, spawned) = (pid?, start_time?, seen_at_start?, spawned?);
+    let spawned_from = spawned_from?.to_path_buf();
+    let read = async {
+        let permit = SLOTS.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            compare_hidden_image(pid, start_time, running, &spawned, &spawned_from)
+        })
+        .await
+        .ok()?
+    };
+    match crate::control::list_diagnostics::deadline() {
+        Some(deadline) => tokio::time::timeout_at(deadline + PAST_LIST_DEADLINE, read)
+            .await
+            .ok()?,
+        None => read.await,
+    }
+}
+
+/// The answer for a process that hides its program file, as the credential
+/// vault does: which file it runs comes from what the daemon recorded when
+/// it started exactly this process.
+///
+/// Comparing device and inode is enough to notice an update, because the
+/// installers put a new file in place by rename, and the running file's inode
+/// can't be used again while the process lives. It proves which file runs, not
+/// that nobody wrote into that same file since. A byte-identical copy put in
+/// place counts as another file, as on macOS.
+///
+/// `None` if the process doesn't hide its file. The same goes for a program
+/// that started as another file than `spawned_from`, such as a script and its
+/// interpreter: comparing those two would always report a replaced file.
+#[cfg(target_os = "linux")]
+fn compare_hidden_image(
+    pid: u32,
+    start_time: u64,
+    running: subc_os::FileIdentity,
+    spawned: &SpawnedFileIdentity,
+    spawned_from: &Path,
+) -> Option<RunningImageAgreement> {
+    if (spawned.device, spawned.inode) != (running.device, running.inode)
+        || !crate::supervise::hides_image(pid, start_time)
+    {
+        return None;
+    }
+    let Some(disk) = subc_os::file_identity(spawned_from) else {
+        return Some(unavailable(
+            RunningImageUnavailableReason::SpawnedPathUnreadable,
+        ));
+    };
+    let evidence = |file: subc_os::FileIdentity| {
+        RunningImageEvidence::linux_spawn_inode(file.device, file.inode)
+    };
+    Some(if running == disk {
+        RunningImageAgreement::Match {
+            evidence: evidence(running),
+        }
+    } else {
+        RunningImageAgreement::Mismatch {
+            running: evidence(running),
+            disk: evidence(disk),
+        }
+    })
 }
 
 #[cfg(windows)]

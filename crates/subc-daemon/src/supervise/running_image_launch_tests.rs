@@ -216,7 +216,15 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
     sign(&sandbox, &program);
     let (_rig, owner, supervisor) = launch_rig();
     let (go, log) = (sandbox.join("go"), sandbox.join("log"));
-    fs::write(&go, "").unwrap();
+    // Not earlier: where /proc hides such a process completely, the daemon
+    // must read the start time before the program hides.
+    let release = go.clone();
+    supervisor.set_admission_hook_for_test(move |_, stage, _| {
+        if stage == "before_image_binding" {
+            fs::write(&release, "").unwrap();
+        }
+        true
+    });
     let args = [
         "hide-sleep".into(),
         go.display().to_string(),
@@ -257,6 +265,168 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
     );
     let _ = child.start_admission_kill();
     child.wait().await.unwrap();
+}
+
+/// Starts `count` copies of a program that hides its file before the daemon
+/// looks at it, side by side, and returns what each child's start record says.
+#[cfg(target_os = "linux")]
+async fn start_records_of_early_hiders(
+    sandbox: &std::path::Path,
+    count: usize,
+) -> Vec<(Option<subc_os::FileIdentity>, CallerOrigin)> {
+    let (_rig, _owner, supervisor) = launch_rig();
+    let root = sandbox.to_path_buf();
+    // The daemon has read the child's start time here, but not yet its file.
+    supervisor.set_admission_hook_for_test(move |module, stage, _| {
+        if stage == "before_image_binding" {
+            fs::write(root.join(format!("{module}.go")), "").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while !root.join(format!("{module}.log")).exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{module} must hide its file"
+                );
+                std::thread::yield_now();
+            }
+        }
+        true
+    });
+    let starts = (0..count).map(|index| {
+        let module_id = format!("early-hider-{index}");
+        let file = |kind: &str| {
+            sandbox
+                .join(format!("{module_id}.{kind}"))
+                .display()
+                .to_string()
+        };
+        let args = vec!["hide-sleep".into(), file("go"), file("log")];
+        let mut spec = image_spec(sandbox.join("program"), args);
+        spec.module_id = module_id;
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move {
+            // Starts that meet at the settings lock are put off, and the real
+            // caller tries again, too.
+            let child = loop {
+                match spawn_child_in_slot_async(
+                    &spec,
+                    &supervisor.runtime_config(),
+                    SpawnRole::Plain,
+                    false,
+                )
+                .await
+                {
+                    Err(SuperviseError::ConfigDeliveryDeferred { .. }) => {
+                        tokio::task::yield_now().await
+                    }
+                    started => break started.unwrap(),
+                }
+            };
+            let birth = child.process_identity.unwrap();
+            let seen = supervisor.child_roster.retained_view().image_at_start(
+                &spec.module_id,
+                birth.pid,
+                birth.start_time,
+            );
+            (seen, origin_and_stop(child).await)
+        })
+    });
+    let mut records = Vec::new();
+    for start in starts.collect::<Vec<_>>() {
+        records.push(start.await.unwrap());
+    }
+    records
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signed_program_that_hides_first_always_gets_its_start_record() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_signed_program_that_hides_first_always_gets_its_start_record"
+    )) else {
+        return;
+    };
+    let program = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    sign(&sandbox, &program);
+    let own = subc_os::file_identity(&program).unwrap();
+    for record in start_records_of_early_hiders(&sandbox, 24).await {
+        assert_eq!(record, (Some(own), CallerOrigin::Release));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unsigned_program_that_hides_first_gets_no_start_record() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::an_unsigned_program_that_hides_first_gets_no_start_record"
+    )) else {
+        return;
+    };
+    if rustix::process::geteuid().is_root() {
+        return; // Root may read every program file.
+    }
+    let program = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    for record in start_records_of_early_hiders(&sandbox, 4).await {
+        assert_eq!(record, (None, CallerOrigin::Other));
+    }
+}
+
+/// The child replaces itself with another program before the daemon looks. The
+/// record names the program seen then, not the file the daemon started.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_signed_program_seen_running_another_file_is_recorded_with_that_file() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_signed_program_seen_running_another_file_is_recorded_with_that_file"
+    )) else {
+        return;
+    };
+    let (program, other) = (sandbox.join("program"), sandbox.join("other"));
+    fs::copy("/bin/sh", &program).unwrap();
+    copy_distinct_image(
+        &crate::config_gate::program::native_fixture_for_test(),
+        &other,
+    );
+    sign(&sandbox, &program);
+    let (_rig, _owner, supervisor) = launch_rig();
+    let expected = subc_os::file_identity(&other).unwrap();
+    supervisor.set_admission_hook_for_test(move |_, stage, pid| {
+        if stage == "before_image_binding" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while subc_os::opened_process_executable_identity(pid.unwrap()).ok() != Some(expected) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the other program must run"
+                );
+                std::thread::yield_now();
+            }
+        }
+        true
+    });
+    let spec = shell_spec(program, format!("exec '{}' 60", other.display()));
+    let child = launch(&supervisor, &spec).await;
+    let birth = child.process_identity.unwrap();
+    assert_eq!(
+        supervisor.child_roster.retained_view().image_at_start(
+            &spec.module_id,
+            birth.pid,
+            birth.start_time
+        ),
+        Some(expected)
+    );
+    assert_eq!(origin_and_stop(child).await, CallerOrigin::Other);
 }
 
 #[tokio::test]

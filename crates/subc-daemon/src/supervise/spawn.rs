@@ -2946,6 +2946,14 @@ pub(super) fn launch_child_in_slot(
             ),
         });
     }
+    #[cfg(target_os = "linux")]
+    let recorded_image = recorded_image
+        .filter(|image| image.executable.is_some())
+        .or_else(|| {
+            let (exec, _, _) = descriptor_exec.as_ref()?;
+            hidden_at_start(process_identity?, exec.file())
+        })
+        .or(recorded_image);
     #[cfg(not(target_os = "linux"))]
     let _ = expected_image;
     #[cfg(target_os = "macos")]
@@ -3549,6 +3557,28 @@ fn generate_launch_nonce() -> Result<String, SuperviseError> {
         let _ = write!(hex, "{b:02x}");
     }
     Ok(hex)
+}
+
+/// The image of a program that hid its file before [`observe_spawned_image`]
+/// could see it. On a busy computer, a program that does this first, as the
+/// credential vault does, often wins that race.
+///
+/// `executed` is the open file that the kernel was told to run by its
+/// descriptor, and the spawn reported success, so it is what the child started
+/// with, whatever its path names now. `None` unless exactly this child runs
+/// and hides its file.
+#[cfg(target_os = "linux")]
+pub(super) fn hidden_at_start(
+    birth: ProcessIdentity,
+    executed: &std::fs::File,
+) -> Option<subc_os::Observation> {
+    if !program_binding::hides_image(birth.pid, birth.start_time) {
+        return None;
+    }
+    Some(subc_os::Observation {
+        start_time: birth.start_time,
+        executable: Some(subc_os::retained_file_identity(executed).ok()?),
+    })
 }
 
 /// The kernel's image after an acknowledged exec, shared by ordinary launches

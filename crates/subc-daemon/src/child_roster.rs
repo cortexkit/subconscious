@@ -471,7 +471,8 @@ pub(crate) struct ChildRoster {
 pub(crate) struct RetainedView(std::sync::Weak<RosterInner>);
 
 impl RetainedView {
-    /// The program file this daemon saw running when it started the process.
+    /// The program file this daemon recorded when it started the process: the
+    /// one it saw running, or the open file it ran if the process hid that.
     /// `None` unless a live row has exactly this module, pid and start time.
     #[cfg(target_os = "linux")]
     pub(crate) fn image_at_start(
@@ -1642,6 +1643,21 @@ impl ChildRoster {
     #[cfg(all(test, unix))]
     pub(crate) fn live_count_for_test(&self) -> usize {
         self.live().len()
+    }
+
+    /// Change what the roster recorded about a live child, starting with its pid.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn edit_record_for_test(
+        &self,
+        module_id: &str,
+        edit: impl FnOnce(&mut u32, &mut RecordedIdentity),
+    ) {
+        let mut live = lock(&self.inner.live);
+        let entry = live
+            .values_mut()
+            .find(|entry| entry.module_id == module_id)
+            .unwrap();
+        edit(&mut entry.pid, &mut entry.recorded);
     }
 
     #[cfg(all(test, unix))]

@@ -7278,6 +7278,11 @@ mod tests {
         assert_eq!(reload_list_marker(&path), "pending (path)");
         let image = serde_json::json!({"pending_reload": {"path": {"status":"match"}, "image": {"status":"mismatch"}}});
         assert_eq!(reload_list_marker(&image), "pending (image)");
+        let start_record = |inode: u64| serde_json::json!({"method":"linux_spawn_inode", "device":1, "inode":inode});
+        let hidden = serde_json::json!({"pending_reload": {"path": {"status":"match"}, "image": {"status":"match", "evidence":start_record(2)}, "spec": {"status":"match"}}});
+        assert_eq!(reload_list_marker(&hidden), "nothing");
+        let hidden_replaced = serde_json::json!({"pending_reload": {"path": {"status":"match"}, "image": {"status":"mismatch", "running":start_record(2), "disk":start_record(3)}, "spec": {"status":"match"}}});
+        assert_eq!(reload_list_marker(&hidden_replaced), "pending (image)");
         let unknown = serde_json::json!({"pending_reload": {"path": {"status":"unavailable", "reason":"not_running"}, "image": {"status":"unavailable", "reason":"not_running"}}});
         assert_eq!(reload_list_marker(&unknown), "unknown");
         assert_eq!(reload_list_marker(&serde_json::json!({})), "unknown");

@@ -266,6 +266,13 @@ fn read_component_config(path: &Path) -> Result<(String, Value), ConfigConflict>
 /// under this id.
 const DECLARATIONS: [&str; 2] = ["registration_channel", "reserved"];
 
+/// Whether `key` is `modules.<id>.<declaration>`.
+pub(super) fn is_module_declaration(key: &str) -> bool {
+    key.strip_prefix("modules.")
+        .and_then(|key| key.rsplit_once('.'))
+        .is_some_and(|(_, name)| DECLARATIONS.contains(&name))
+}
+
 /// Plan only the missing declarations for a matching managed program's existing entry.
 pub(super) fn plan_registration_channel(
     path: &Path,

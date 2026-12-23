@@ -229,11 +229,11 @@ fn check_choice_prerequisites(
 }
 
 fn configuration_matches(pending_keys: &[String]) -> bool {
-    // A legacy registration channel describes how setup registered the
-    // module, not user settings that must match before it can be removed.
+    // A module that an earlier version installed may lack a declaration. Setup
+    // and upgrades add it, and until then the module counts as installed.
     pending_keys
         .iter()
-        .all(|key| key.ends_with(".registration_channel"))
+        .all(|key| config::is_module_declaration(key))
 }
 
 impl SetupBackend {
@@ -2881,10 +2881,11 @@ mod tests {
         let contents = fs::read_to_string(&backend.paths.config_path).unwrap();
         let mut config: Value =
             serde_json::from_str(&subc_jsonc::jsonc_to_json(&contents).unwrap()).unwrap();
-        config["modules"]["aft"]
-            .as_object_mut()
-            .unwrap()
-            .remove("registration_channel");
+        // As an earlier version wrote the entry.
+        let aft = config["modules"]["aft"].as_object_mut().unwrap();
+        for declaration in ["registration_channel", "reserved"] {
+            aft.remove(declaration).expect("setup writes both now");
+        }
         config["modules"]["cingulate"]["env"] = serde_json::json!({"CUSTOM_SETTING": "keep"});
         fs::write(&backend.paths.config_path, config.to_string()).unwrap();
 

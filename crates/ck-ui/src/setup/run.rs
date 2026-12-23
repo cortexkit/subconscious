@@ -26,6 +26,9 @@ use crate::theme::{detect_theme, Theme};
 /// How long the loop waits for a key before drawing the next spinner frame.
 const TICK: Duration = Duration::from_millis(100);
 
+/// After this many failed reads in a row, the keyboard counts as unreadable.
+const UNREADABLE_TICKS: u32 = 20;
+
 /// Where the screen reads key presses. The real one is [`TerminalInput`];
 /// tests feed events without a terminal.
 pub trait Input: Send + 'static {
@@ -154,6 +157,7 @@ impl SetupScreen {
                     interrupt: Some(interrupt),
                     asked: None,
                     closing: None,
+                    unreadable: 0,
                 }
                 .run()
             })?;
@@ -315,6 +319,8 @@ struct Loop<B: Backend, W: Write, R: RawMode, I: Input> {
     interrupt: Option<Interrupt>,
     asked: Option<Reply>,
     closing: Option<Sender<()>>,
+    /// How often in a row the keyboard couldn't be read.
+    unreadable: u32,
 }
 
 impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
@@ -326,6 +332,7 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             let (columns, rows) = self.draw();
             match self.input.next(TICK) {
                 Ok(Some(Event::Key(key))) => {
+                    self.unreadable = 0;
                     let outcome = lock(&self.view).key_in_viewport(key, columns, rows);
                     if !self.act(outcome) {
                         break;
@@ -333,9 +340,17 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 }
                 // A resize needs nothing more: the next draw fits the new
                 // size and draws every cell.
-                Ok(_) => {}
-                // Without input the loop still draws; it only must not spin.
-                Err(_) => thread::sleep(TICK),
+                Ok(_) => self.unreadable = 0,
+                // Work goes on without input. A screen that waits for a key
+                // nobody can press must not stay.
+                Err(_) => {
+                    self.unreadable += 1;
+                    if self.unreadable > UNREADABLE_TICKS && self.waits_for_a_key() {
+                        self.leave_unreadable_terminal();
+                        break;
+                    }
+                    thread::sleep(TICK);
+                }
             }
             lock(&self.view).tick += 1;
         }
@@ -385,6 +400,22 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return false,
                 Err(TryRecvError::Empty) => return true,
             }
+        }
+    }
+
+    fn waits_for_a_key(&self) -> bool {
+        self.asked.is_some() || self.closing.is_some()
+    }
+
+    fn leave_unreadable_terminal(&mut self) {
+        let _ = self.guard.restore();
+        if let Some(closed) = self.closing.take() {
+            let _ = closed.send(());
+            return;
+        }
+        eprintln!("ck can't read the keyboard in this window. Open a new terminal window and run the command again.");
+        if let Some(interrupt) = self.interrupt.take() {
+            interrupt();
         }
     }
 
@@ -517,6 +548,7 @@ mod tests {
             interrupt: None,
             asked: None,
             closing: None,
+            unreadable: 0,
         }
         .run();
         assert_eq!(waiting.try_recv(), Ok(()));
@@ -524,5 +556,54 @@ mod tests {
             fresh.load(Ordering::Relaxed),
             "the queued Enter closed the summary before a new Enter arrived"
         );
+    }
+
+    struct NoKeyboard;
+
+    impl Input for NoKeyboard {
+        fn next(&mut self, _: Duration) -> io::Result<Option<Event>> {
+            Err(io::Error::other("no keyboard"))
+        }
+    }
+
+    fn without_a_keyboard(command: Command, stopped: Arc<AtomicBool>) {
+        let (commands, receiver) = mpsc::channel();
+        commands.send(command).unwrap();
+        Loop {
+            terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+            guard: TerminalGuard::enter(io::sink(), Raw).unwrap(),
+            input: NoKeyboard,
+            theme: Theme::test(),
+            view: Arc::new(Mutex::new(SetupView::default())),
+            commands: receiver,
+            interrupt: Some(Box::new(move || stopped.store(true, Ordering::Relaxed))),
+            asked: None,
+            closing: None,
+            unreadable: 0,
+        }
+        .run();
+        drop(commands);
+    }
+
+    #[test]
+    fn a_question_that_nobody_can_answer_ends_the_screen() {
+        let (answer, answered) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let question = Question::new("Install CortexKit?", &[], &["Install", "Cancel"]);
+        without_a_keyboard(
+            Command::Ask(question, Reply::Choice(answer)),
+            Arc::clone(&stopped),
+        );
+        assert!(stopped.load(Ordering::Relaxed));
+        assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn a_summary_that_nobody_can_close_closes_by_itself() {
+        let (closed, waiting) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        without_a_keyboard(Command::Close(closed), Arc::clone(&stopped));
+        assert_eq!(waiting.try_recv(), Ok(()));
+        assert!(!stopped.load(Ordering::Relaxed));
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.85
+
+- On macOS, add `name_the_input_terminal()`: a program whose standard input is `/dev/tty` gets the terminal under its own name instead, because macOS can't wait for key presses on `/dev/tty`.
+
 ## 0.1.84
 
 - Add `glibc_version()`: the version of the GNU C library that the program runs with on Linux, such as `2.35`.

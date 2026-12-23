@@ -153,6 +153,10 @@ pub use loopback_connect::connect_loopback;
 mod free_memory;
 mod glibc_version;
 pub mod named_pipe;
+#[cfg(target_os = "macos")]
+mod named_terminal;
+#[cfg(target_os = "macos")]
+pub use named_terminal::name_the_input_terminal;
 pub mod privacy_identity;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;

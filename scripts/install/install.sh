@@ -291,7 +291,10 @@ fi
 if ! (
   # When stdin carries the installer script, ck setup needs the controlling terminal for its UI.
   # Without one, leave stdin unchanged so setup runs noninteractively as before.
-  { exec <>/dev/tty; } 2>/dev/null || true
+  # Open the terminal by its own name: macOS refuses to watch /dev/tty for key
+  # presses, and setup would stand still at its first question.
+  terminal=$(tty <&1 2>/dev/null) || terminal=$(tty <&2 2>/dev/null) || terminal=/dev/tty
+  { exec <>"$terminal"; } 2>/dev/null || true
   CK_BOOTSTRAP_PROFILE="$profile_path" CK_BOOTSTRAP_PROFILE_KIND="$profile_kind" "$destination" setup
 ); then
   refuse "setup-failed" "ck setup did not complete; run $destination setup to retry"

@@ -2,6 +2,7 @@
 
 ## 0.9.48
 
+- When the keyboard can't be read, a setup screen that waits for a key ends with a sentence. It used to stay, and not even Ctrl-C closed it.
 - A module that isn't running shows why.
 
 ## 0.9.47

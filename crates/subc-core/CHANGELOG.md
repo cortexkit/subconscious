@@ -2,6 +2,7 @@
 
 ## 0.25.23
 
+- macOS: the public install command (`curl … | bash`) no longer freezes at Setup's first question. The script handed Setup `/dev/tty`, which macOS can't watch for key presses. Both the script and `ck` now use the terminal under its own name.
 - `ck health`, `ck module list` and `ck module status` say that a module is stopped and why. A stopped module showed "ok Running normally" until now.
 - `ck config status` says in words whether settings approval is on, and what waits for an approval. `ck config status --json` prints everything, as before.
 - `ck upgrade` can take its backup with settings approval on, and `ck upgrade --undo` works there, one version back. An undo that the service wouldn't start afterwards refuses before it stops anything, and says why.

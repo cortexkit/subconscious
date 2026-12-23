@@ -17,7 +17,7 @@ pub const LINUX_APP_ID: &str = "alfonso-desktop";
 pub const RESERVED_LINUX_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
 
 /// The shipped Linux floor. Use the reserved value until a release is enabled.
-pub const LINUX_RELEASE_FLOOR: Version = RESERVED_LINUX_RELEASE_FLOOR;
+pub const LINUX_RELEASE_FLOOR: Version = Version::new(0, 1, 2);
 
 pub fn linux_release_floor() -> Version {
     #[cfg(feature = "test-support")]

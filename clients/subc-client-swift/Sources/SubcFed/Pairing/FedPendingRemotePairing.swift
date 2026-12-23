@@ -222,6 +222,7 @@ public actor FedPendingRemotePairing {
         case .success(.checkStatus): return .resultUnknown
         case .failure(FedRemotePairingError.refused(let code)):
             return code == "fed_pairing_expired" ? .expired : .notGranted(code: code)
+        case .failure(is FedPairingProofUnavailable): return .proofUnavailable
         default: return .notGranted(code: FedRemotePairCodec.failureBye)
         }
     }

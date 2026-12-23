@@ -542,11 +542,18 @@ public actor SubcFedClient {
                 throw FedFailure.cancelled
             }
             // Optional pairing attestation: one frame right after message 2,
-            // before the pairing words are shown. A missing provider or any failure
-            // sends nothing and the pairing completes without a pairing attestation.
-            let settlement = await sendPairingAttestationIfConfigured(
-                session: connected.session, handshakeHash: connected.handshakeHash, target: qr.computerStaticPublicKey
-            )
+            // before the pairing words are shown. A missing provider or a failure
+            // sends nothing and the pairing completes without a pairing attestation,
+            // unless the provider says that it must not.
+            let settlement: FedPairingAttestationSettlement?
+            do {
+                settlement = try await sendPairingAttestationIfConfigured(
+                    session: connected.session, handshakeHash: connected.handshakeHash, target: qr.computerStaticPublicKey
+                )
+            } catch {
+                await connected.session.close()
+                throw error
+            }
             guard pairingGeneration == generation, !Task.isCancelled else {
                 settlement?.finish(.unknown)
                 await connected.session.close()
@@ -1223,13 +1230,14 @@ public actor SubcFedClient {
         await run.subscription.cancel()
     }
 
-    /// Sends one pairing attestation frame when possible, without failing the pairing.
+    /// Sends one pairing attestation frame when possible. Throws only the
+    /// provider's `FedPairingProofUnavailable`, which ends the pairing.
     private func sendPairingAttestationIfConfigured(
         session: FedNoiseRecordSession, handshakeHash: Data, target: Data
-    ) async -> FedPairingAttestationSettlement? {
+    ) async throws -> FedPairingAttestationSettlement? {
         guard let provider = appAttestProvider else { return nil }
         let clientDataHash = FedAppAttestCodec.pairingClientDataHash(handshakeHash: handshakeHash)
-        guard let attestation = try? await provider.attestPairing(clientDataHash: clientDataHash, target: target)
+        guard let attestation = try await provider.pairingAttestation(clientDataHash: clientDataHash, target: target)
         else { return nil }
         let settlement = FedPairingAttestationSettlement(provider: provider, target: target)
         do {

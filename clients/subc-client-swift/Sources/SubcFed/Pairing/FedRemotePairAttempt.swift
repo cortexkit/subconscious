@@ -235,7 +235,7 @@ actor FedRemotePairAttempt {
         try await wire.requireNoBufferedInput()
         var attestationSettlement: FedPairingAttestationSettlement?
         if window.deviceClass == .phone, let provider,
-           let proof = try? await provider.attestPairing(
+           let proof = try await provider.pairingAttestation(
                clientDataHash: FedRemotePairCrypto.attestationHash(link.handshakeHash), target: link.authenticatedTarget
            ) {
             let settlement = FedPairingAttestationSettlement(provider: provider, target: link.authenticatedTarget)

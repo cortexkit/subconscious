@@ -13,6 +13,8 @@ public protocol FedAppAttestProvider: Sendable {
     /// `target` is the 32-byte static public key of the computer being paired,
     /// even when the pairing is routed through another computer.
     /// Returns the raw key identifier and the raw CBOR attestation object.
+    /// Throw `FedPairingProofUnavailable` to end the pairing before its words
+    /// are shown; after any other error it goes on without a proof.
     func attestPairing(clientDataHash: Data, target: Data) async throws -> FedPairingAttestation
 
     /// Notifies the provider once after a pairing attestation is created and
@@ -30,6 +32,14 @@ public protocol FedAppAttestProvider: Sendable {
     func sessionAssertion(clientDataHash: Data) async throws -> Data
 }
 
+/// The app has no proof for this pairing and doesn't want the pairing without
+/// one, for example because Apple's service didn't answer. A computer offers a
+/// phone without a recorded proof none of its modules' operations, so such a
+/// pairing would leave the person with an empty app.
+public struct FedPairingProofUnavailable: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// The result of the pairing attempt that carried an attestation.
 public enum FedPairingAttestationOutcome: Sendable, Equatable {
     /// The target granted the pairing that carried the attestation.
@@ -38,6 +48,20 @@ public enum FedPairingAttestationOutcome: Sendable, Equatable {
     case refused
     /// The attempt ended without a verdict, such as on disconnect, timeout, or cancellation.
     case unknown
+}
+
+extension FedAppAttestProvider {
+    /// The attestation for a pairing, or nil when the pairing goes on without
+    /// one. Throws only when the provider wants the pairing to end.
+    func pairingAttestation(clientDataHash: Data, target: Data) async throws -> FedPairingAttestation? {
+        do {
+            return try await attestPairing(clientDataHash: clientDataHash, target: target)
+        } catch let unavailable as FedPairingProofUnavailable {
+            throw unavailable
+        } catch {
+            return nil
+        }
+    }
 }
 
 // A verdict and cancellation can race. Whichever finishes first takes the

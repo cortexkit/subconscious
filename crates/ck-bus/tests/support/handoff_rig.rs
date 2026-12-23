@@ -8,9 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_nats::{
@@ -27,12 +27,18 @@ use cortexkit_bus_naming::{
 };
 use cortexkit_bus_testkit::{nats_server_bin, signer::HarnessSigner, RigError};
 use fixture::{connect, http_get, Account, Operator, Resolver, Server};
+use futures_util::StreamExt as _;
 use hpke::{kem::X25519HkdfSha256 as Kem, Kem as _, Serializable as _};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
 use crate::{
-    bootstrap::{account_jwt::HandoffService, plane::stream_config},
+    activity_mirror::tests::ready_without_fedout,
+    bootstrap::{
+        account_jwt::HandoffService,
+        plane::{stream_config, NatsSystem},
+        store::Store,
+    },
     credentials::{
         roots::RootCredential,
         vault::{VaultError, VaultSigning},
@@ -44,7 +50,7 @@ use crate::{
         mover::{Inputs, Mover},
         out_durable,
         production::{ensure_inbox, mover_grant},
-        tests::{hpke_open, rig_seal, rig_stamp, A, B},
+        tests::{hpke_open, rig_seal, rig_stamp, start_once_the_key_is_allowed, A, B},
         Health, OpenError, Opener, Peer, PeerKeys, Peers,
     },
     federation::hub::{
@@ -56,6 +62,7 @@ use crate::{
     },
     federation::test_support::KeyVault,
     grants,
+    issuance::{handler::ReadyHub, HubSource, HubStatus},
     runtime::{GrantGeneration, OwnUser},
 };
 use cortexkit_bus_naming::federation::BoxId;
@@ -78,6 +85,10 @@ struct Vault {
     seal: <Kem as hpke::Kem>::PrivateKey,
     signatures: AtomicU64,
     rate_limit: AtomicBool,
+    /// Refuses both keys, as when ck-bus has no permission for them.
+    refuse: AtomicBool,
+    /// When each refused signature was asked for.
+    refused_signatures: Mutex<Vec<Instant>>,
 }
 
 impl Vault {
@@ -87,6 +98,8 @@ impl Vault {
             seal,
             signatures: AtomicU64::new(0),
             rate_limit: AtomicBool::new(false),
+            refuse: AtomicBool::new(false),
+            refused_signatures: Mutex::new(Vec::new()),
         }
     }
 }
@@ -95,6 +108,12 @@ impl Vault {
 impl VaultSigning for Vault {
     async fn sign(&self, id: &str, payload: &[u8]) -> Result<VaultSignature, VaultError> {
         assert_eq!(id, SIGNING_ID);
+        if self.refuse.load(Ordering::Relaxed) {
+            self.refused_signatures.lock().unwrap().push(Instant::now());
+            return Err(VaultError::RootKeyUnreachable {
+                credential_id: id.to_owned(),
+            });
+        }
         self.signatures.fetch_add(1, Ordering::Relaxed);
         let root = self.signing.root(id);
         Ok(VaultSignature {
@@ -112,6 +131,9 @@ impl VaultSigning for Vault {
 impl Opener for Vault {
     async fn open(&self, enc: &[u8], ciphertext: &[u8], info: &[u8]) -> Result<Vec<u8>, OpenError> {
         assert!(info.starts_with(b"ck-bus-seal/v1/ckbus/"));
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(OpenError::KeyRefused("not_found".into()));
+        }
         if self.rate_limit.load(Ordering::Relaxed) {
             return Err(OpenError::RateLimited);
         }
@@ -1459,6 +1481,146 @@ async fn handoff_purge_refusal_preserves_delivery_without_retrying_the_same_cut(
     assert_eq!(peer.cached_info().state.messages, 2);
     assert_eq!(hub.message_count().await, 2);
     stop(mover).await;
+}
+
+/// The server counts the deliveries of a message, so the mover can ask it for a longer
+/// delay each time without remembering the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handoff_message_whose_opening_key_is_refused_comes_back_less_often() {
+    let Some((rig, hub)) = PurgeRig::start(1, false).await else {
+        return;
+    };
+    let mut answers = rig
+        .leaf
+        .fed_admin
+        .client()
+        .subscribe("$JS.ACK.>")
+        .await
+        .unwrap();
+    rig.leaf.fed_admin.client().flush().await.unwrap();
+    rig.vault.refuse.store(true, Ordering::Relaxed);
+    let mover = rig.move_frames();
+    rig.publish(&hub, PEER_TAIL, 1).await;
+    let delays = tokio::time::timeout(2 * DEADLINE, async {
+        let mut delays = Vec::new();
+        while delays.len() < 2 {
+            let answer = answers.next().await.unwrap();
+            if let Some(options) = answer.payload.strip_prefix(b"-NAK ") {
+                let options: Value = serde_json::from_slice(options).unwrap();
+                delays.push(Duration::from_nanos(options["delay"].as_u64().unwrap()));
+            }
+        }
+        delays
+    })
+    .await
+    .expect("the refused message is delivered again");
+    // Any other message that has to wait comes back after 1 second, then after 2.
+    assert_eq!(delays, [Duration::from_secs(5), Duration::from_secs(10)]);
+    stop(mover).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handoff_message_whose_signing_key_is_refused_is_tried_less_often() {
+    let Some((rig, _hub)) = PurgeRig::start(1, false).await else {
+        return;
+    };
+    rig.vault.refuse.store(true, Ordering::Relaxed);
+    let mover = rig.move_frames();
+    publish(
+        &jetstream::new(rig.leaf.publisher.clone()),
+        &format!("ck.box_{B}.fedsend.{A}.{PEER_TAIL}"),
+        FRAME_ID,
+        BODY,
+    )
+    .await;
+    let asked = || rig.vault.refused_signatures.lock().unwrap().clone();
+    fixture::wait_for("three refused signatures", 3 * DEADLINE, || async {
+        asked().len() >= 3
+    })
+    .await;
+    let asked = asked();
+    let waits = [asked[1] - asked[0], asked[2] - asked[1]];
+    // Any other failure is tried again after 1 second, then after 2.
+    assert!(
+        waits[0] >= Duration::from_secs(5) && waits[1] >= Duration::from_secs(10),
+        "{waits:?}"
+    );
+    stop(mover).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_starts_at_once_when_a_hub_credential_request_gets_the_key() {
+    let (bin, _) = match nats_server_bin() {
+        Ok(binary) => binary,
+        Err(RigError::MissingBinary { .. })
+            if std::env::var_os("CK_BUS_TESTKIT_REQUIRE").is_none() =>
+        {
+            eprintln!("handoff start rig skipped: nats-server is missing");
+            return;
+        }
+        Err(error) => panic!("real nats-server: {error}"),
+    };
+    let vault = Arc::new(KeyVault::default());
+    let credentials = Arc::new(Credentials::new(vault.clone()));
+    let starting = tokio::spawn({
+        let credentials = credentials.clone();
+        async move { start_once_the_key_is_allowed(&credentials).await }
+    });
+    // The attempt at second 635 is refused like the ones before it, and the next one is
+    // due 10 minutes later. The real clock runs from here on, so only a wake-up can make
+    // the hand-off start before this test's deadline.
+    tokio::time::sleep(Duration::from_secs(640)).await;
+    tokio::time::resume();
+
+    let root = tempfile::tempdir().unwrap();
+    let operator = Operator::new("operator");
+    let mut server = Server::configure(
+        &bin,
+        root.path(),
+        "box",
+        "",
+        &operator,
+        &[],
+        Resolver::Full,
+        "",
+    );
+    server.start().await;
+    let system = connect(&server.url(), &operator.sys_user).await;
+    let mut ready = Arc::into_inner(ready_without_fedout()).unwrap();
+    ready.account.machine_id = B.into();
+    ready.system = Arc::new(NatsSystem::from_client(system));
+    let (_ready, ready) = tokio::sync::watch::channel(Some(Arc::new(ready)));
+    let hub = ReadyHub {
+        ready,
+        server_url: server.url(),
+        credentials,
+        store: Store::new(root.path().to_owned()),
+        status: Arc::new(|| HubStatus {
+            hub: None,
+            linked: true,
+            state: "ok",
+        }),
+    };
+    for (root, pair) in [
+        (
+            RootCredential::OperatorSigner,
+            nkeys::KeyPair::from_seed(&operator.kp.seed().unwrap()).unwrap(),
+        ),
+        (
+            RootCredential::FederationAccount,
+            nkeys::KeyPair::new_account(),
+        ),
+    ] {
+        vault.mint(&root.credential_id().unwrap(), pair);
+    }
+    assert!(!starting.is_finished());
+    if let Err(refusal) = hub.current().await {
+        panic!("the request gets the key: {refusal:?}");
+    }
+    tokio::time::timeout(DEADLINE, starting)
+        .await
+        .expect("the hand-off starts at once")
+        .unwrap();
 }
 
 fn recorded_seal(path: &Path, source: u64) -> Option<Vec<u8>> {

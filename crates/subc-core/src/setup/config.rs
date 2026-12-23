@@ -1047,9 +1047,14 @@ mod tests {
         let program = root.join(platform_binary("ck-aft"));
         for (fields, expected) in [
             (r#""protocol": "none""#, None),
-            (r#""protocol": "subc", "registration_channel": false"#, None),
-            (r#""registration_channel": true"#, None),
-            (r#""protocol": "subc""#, Some(true)),
+            (r#""registration_channel": false, "reserved": false"#, None),
+            (r#""registration_channel": true, "reserved": true"#, None),
+            (
+                r#""protocol": "subc", "registration_channel": false"#,
+                Some((false, true)),
+            ),
+            (r#""reserved": false"#, Some((true, false))),
+            (r#""protocol": "subc""#, Some((true, true))),
         ] {
             let original = format!(
                 "{{\n  // keep this comment\n  \"modules\": {{\"aft\": {{\"program\": {}, {fields}}}}}\n}}\n",
@@ -1062,10 +1067,10 @@ mod tests {
             if let Some(change) = plan {
                 let document: Value =
                     serde_json::from_str(&jsonc_to_json(&change.after).unwrap()).unwrap();
-                assert_eq!(
-                    document["modules"]["aft"]["registration_channel"].as_bool(),
-                    expected
-                );
+                let aft = &document["modules"]["aft"];
+                let (channel, reserved) = expected.unwrap();
+                assert_eq!(aft["registration_channel"], channel, "{fields}");
+                assert_eq!(aft["reserved"], reserved, "{fields}");
             }
         }
     }
@@ -1746,7 +1751,7 @@ mod tests {
         assert!(restart_required_from_pending_keys(true, &keys).is_empty());
     }
     #[test]
-    fn setup_new_module_configuration_declares_program_and_registration_channel() {
+    fn setup_new_module_configuration_is_reserved_and_registers_over_its_channel() {
         let binary_home = Path::new("bin");
         for (component, id) in [
             (Component::Fusiform, "fusiform"),
@@ -1763,6 +1768,7 @@ mod tests {
                     format!("modules.{id}"),
                     serde_json::json!({
                         "program": binary_home.join(platform_binary(&format!("ck-{id}"))),
+                        "reserved": true,
                         "registration_channel": true,
                     })
                 )])

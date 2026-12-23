@@ -186,6 +186,8 @@ case_no_restart_leaves_the_running_program_its_record() {
     output=$(CK_MODULE_PID=4242 invoke_script "${args[@]}" --place --no-restart 2>&1) || fail "$direction failed: $output" # nonempty-array: args names the module
     assert_contains "$output" "its record stays as it is"
     assert test "$(cat "$record")" = 'record of the running program'
+    # The copies are named by the second, and the next placement comes within the same one.
+    find "$STAGING" -name 'ck-demo.rollback-*' ! -name "*$STAMP*" -delete
     # Nothing runs any more, so the record follows the file: this build has no published commit.
     if [ "$direction" = forward ]; then
       write_image "$STAGING/ck-demo" '{"cli_faces":[]}' SECOND_IMAGE_BYTES

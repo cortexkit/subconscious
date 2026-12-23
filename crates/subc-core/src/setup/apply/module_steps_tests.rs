@@ -720,6 +720,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
             (0, "already granted (no change)"),
             (0, "already granted (no change)"),
             (0, "already granted (no change)"),
+            (0, "already granted (no change)"),
             (4, ""),
         ]),
         ..Default::default()

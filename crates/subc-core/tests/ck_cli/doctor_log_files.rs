@@ -16,6 +16,7 @@ fn live_client_command(kit: &Kit) -> Command {
     command
         .env("XDG_RUNTIME_DIR", kit.root().join("daemon/runtime"))
         .env("XDG_DATA_HOME", kit.data_home())
+        .env("LOCALAPPDATA", kit.data_home())
         .env("XDG_CONFIG_HOME", kit.root().join("daemon/config"))
         .env("APPDATA", kit.root().join("daemon/config"))
         .env_remove("SUBC_CONNECTION_FILE")

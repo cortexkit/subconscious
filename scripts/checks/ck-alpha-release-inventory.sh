@@ -10,6 +10,8 @@ readonly DEFAULT_AFT_RELEASE_URL="https://github.com/cortexkit/aft/releases/late
 readonly SUPPORTED_TUPLES=("darwin-arm64" "linux-x64" "linux-arm64" "windows-x64" "windows-arm64")
 readonly SUBCONSCIOUS_BINARIES=("ck" "ck-subc" "ck-subc-mcp" "ck-script-runner-bun" "ck-script-runner-python" "ck-nats-server" "ck-nats-engine" "ck-bus" "ck-menu" "ck-mcp-stdio-adapter" "ck-sandbox-launch")
 readonly AFT_BINARIES=("ck-aft")
+# Modules whose documentation page (module-<id>.md) ships with the release.
+readonly MODULE_PAGES=("ckbus" "subc-mcp")
 
 subconscious_release_url="${CK_SUBCONSCIOUS_RELEASE_URL:-$DEFAULT_SUBCONSCIOUS_RELEASE_URL}"
 aft_release_url="${CK_AFT_RELEASE_URL:-$DEFAULT_AFT_RELEASE_URL}"
@@ -21,7 +23,7 @@ usage() {
 Usage: ck-alpha-release-inventory.sh [options]
 
 Verify the alpha release inventory before recording any operator-assisted
-installation. The gate downloads every required archive and its matching
+installation. The gate downloads every required archive and module page and its matching
 per-asset SHA-256 sidecar, verifies the sidecar record, and verifies the
 archive digest.
 
@@ -136,11 +138,9 @@ check_asset() {
   local component="$1"
   local lane="$2"
   local release_url="$3"
-  local os="$4"
-  local arch="$5"
-  local archive_name="${component}-${os}-${arch}.zip"
+  local archive_name="$4"
   local sidecar_name="${archive_name}.sha256"
-  local archive_path="${temp_dir}/${component}-${os}-${arch}.zip"
+  local archive_path="${temp_dir}/${archive_name}"
   local sidecar_path="${archive_path}.sha256"
   local archive_downloaded=0
   local sidecar_downloaded=0
@@ -185,19 +185,17 @@ check_lane() {
   local component
   local tuple
   local os
-  local arch
 
   printf 'inventory-lane: name=%s source=%s\n' "$lane" "$release_url"
   for component in "$@"; do
     for tuple in "${SUPPORTED_TUPLES[@]}"; do # nonempty-array: readonly literal tuple list
       os="${tuple%-*}"
-      arch="${tuple#*-}"
       # Limited access for local MCP servers isn't available on Windows, so
       # its launcher is published only for macOS and Linux.
       if [[ "$component" == ck-sandbox-launch && "$os" == windows ]]; then
         continue
       fi
-      check_asset "$component" "$lane" "$release_url" "$os" "$arch"
+      check_asset "$component" "$lane" "$release_url" "${component}-${tuple}.zip"
     done
   done
 }
@@ -259,6 +257,9 @@ trap finish EXIT
 
 printf 'release-inventory: started supported-tuples=darwin-arm64,linux-x64,linux-arm64,windows-x64,windows-arm64\n'
 check_lane "subconscious" "$subconscious_release_url" "${SUBCONSCIOUS_BINARIES[@]}" # nonempty-array: readonly literal binaries
+for page in "${MODULE_PAGES[@]}"; do # nonempty-array: readonly literal page list
+  check_asset "$page" "subconscious" "$subconscious_release_url" "module-${page}.md"
+done
 # AFT publication is owned by cortexkit/aft, not this repository. Keeping its
 # result in a separate lane makes the external dependency visible in the gate.
 check_lane "aft-external-dependency" "$aft_release_url" "${AFT_BINARIES[@]}" # nonempty-array: readonly literal binary

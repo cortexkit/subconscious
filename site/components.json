@@ -14,13 +14,6 @@
     "tagPrefix": "subc-core-v"
   },
   {
-    "id": "inspect",
-    "repository": "cortexkit/subconscious",
-    "name": "Process Inspector",
-    "description": "Shows what each module's processes use, such as CPU and memory.",
-    "tagPrefix": "subc-core-v"
-  },
-  {
     "id": "aft",
     "repository": "cortexkit/aft",
     "name": "Agent Foundational Toolkit",

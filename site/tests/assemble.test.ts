@@ -148,7 +148,7 @@ test('assembly orders, writes and reports every module placeholder', async (t) =
   const components: { id: string; name: string; description: string }[] = JSON.parse(
     readFileSync(join(site, 'components.json'), 'utf8'),
   );
-  const ids = 'ckbus subc-mcp inspect aft insula claustrum engram synapse magic-context fusiform astrocyte striatum broca thalamus-harness cingulate entorhinal prefrontal cerebellum plexus basal callosum occipital colliculus'.split(' ');
+  const ids = 'ckbus subc-mcp aft insula claustrum engram synapse magic-context fusiform astrocyte striatum broca thalamus-harness cingulate entorhinal prefrontal cerebellum plexus basal callosum occipital colliculus'.split(' ');
   assert.deepEqual(components.map(({ id }) => id), ids);
   assert.deepEqual(JSON.parse(readFileSync(join(content, 'meta.json'), 'utf8')).pages, [
     'getting-started', 'using-ck', 'how-it-works', 'modules', 'troubleshooting',

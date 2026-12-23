@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.83
+
+- A test compares the documentation page with the settings schema. No runtime change.
+
 ## 0.13.82
 
 - On a computer that uses only its own message bus, the message bus no longer asks the

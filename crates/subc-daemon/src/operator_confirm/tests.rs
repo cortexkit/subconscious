@@ -2215,7 +2215,7 @@ async fn privileged_log_names_the_caller_on_the_local_endpoint() {
         .await
         .unwrap();
     let logs = crate::router::test_log::captured_logs(&logs);
-    let caller = format!("requested by pid {} (", std::process::id());
+    let caller = format!("requested by process {} (", std::process::id());
     assert!(logs.contains(&caller), "{logs}");
 }
 
@@ -2747,7 +2747,7 @@ async fn privileged_three_person_declines_from_one_executable_start_a_ten_minute
     )
     .await;
     assert!(
-        text.contains(&format!("pid {}", caller.child.id())),
+        text.contains(&format!("process {}", caller.child.id())),
         "{text}"
     );
     assert_eq!(

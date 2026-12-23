@@ -126,7 +126,7 @@ subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.84" }
 subc-presence = { path = "../subc-presence", version = "0.2.8" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.10" }
 subc-transport = { path = "../subc-transport", version = "0.20.1" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }

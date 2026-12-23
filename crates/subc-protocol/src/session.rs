@@ -29,6 +29,12 @@ pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS: &str =
     "catalog.update_role_declarations";
 pub const APP_LAUNCH_SUSPENDED_OP: &str = "app.launch_suspended";
 pub const APP_LAUNCH_SETTLED_OP: &str = "app.launch_settled";
+/// HELLO_ACK capability: this service understands
+/// [`OperatorConfirmRequest::answer_at`] and says in the reply where and how
+/// the question was answered. Check it on the current connection before you
+/// send the member. A service without it may ignore the member and ask
+/// everywhere.
+pub const OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY: &str = "operator-confirm-answer-at/v1";
 /// HELLO_ACK capability for daemon-mediated suspended app launches.
 pub const APP_LAUNCH_SUSPENDED_CAPABILITY: &str = "app-launch-suspended/v1";
 
@@ -816,11 +822,27 @@ pub struct OperatorConfirmRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub review: Option<Value>,
+    /// Where the question must be answered. Absent means wherever the service
+    /// may ask, paired devices included.
+    ///
+    /// With [`OperatorConfirmAnswerAt::ThisComputer`] only this computer's own
+    /// prompt can answer, no confirmation shortcut applies, and the reply
+    /// carries [`OperatorConfirmReply::answered_at`] and
+    /// [`OperatorConfirmReply::interactive`]. The service refuses any other
+    /// value, and this member together with `review`, as
+    /// `invalid_control_body` before anybody is asked. Send it only to a
+    /// service that advertises [`OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY`].
+    #[serde(
+        default,
+        deserialize_with = "present_answer_at",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer_at: Option<OperatorConfirmAnswerAt>,
 }
 
 impl OperatorConfirmRequest {
-    /// A request with neither `kind` nor `operation`, whose bytes match what
-    /// modules sent before those fields existed.
+    /// A request without any optional member, whose bytes match what modules
+    /// sent before those members existed.
     pub fn new(summary: impl Into<String>, route_channel: u16, route_epoch: u32) -> Self {
         Self {
             op: OperatorConfirmOp::Confirm,
@@ -830,6 +852,7 @@ impl OperatorConfirmRequest {
             kind: None,
             operation: None,
             review: None,
+            answer_at: None,
         }
     }
 
@@ -855,10 +878,60 @@ impl OperatorConfirmRequest {
         );
         self
     }
+
+    /// Ask only at this computer. Check
+    /// [`OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY`] on the current connection first.
+    #[must_use]
+    pub fn with_answer_at_this_computer(mut self) -> Self {
+        self.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
+        self
+    }
 }
 
 fn present_review<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
+}
+
+// A JSON null must fail to decode. Read as an absent member, it would let the
+// question go to every paired device.
+fn present_answer_at<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<OperatorConfirmAnswerAt>, D::Error> {
+    OperatorConfirmAnswerAt::deserialize(d).map(Some)
+}
+
+/// Where an [`OperatorConfirmRequest`] must be answered, and where it was
+/// answered in an [`OperatorConfirmReply`].
+///
+/// An unknown value decodes as [`OperatorConfirmAnswerAt::Unknown`] and keeps
+/// its spelling, so that the service can refuse the request instead of asking
+/// somewhere the module didn't mean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OperatorConfirmAnswerAt {
+    /// This computer's own prompt: Touch ID or the password on macOS, Windows
+    /// Hello or the password on Windows, polkit or the password in a terminal
+    /// on Linux.
+    ThisComputer,
+    Unknown(String),
+}
+
+impl Serialize for OperatorConfirmAnswerAt {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::ThisComputer => "this_computer",
+            Self::Unknown(value) => value,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for OperatorConfirmAnswerAt {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "this_computer" => Self::ThisComputer,
+            value => Self::Unknown(value.to_owned()),
+        })
+    }
 }
 
 /// The `kind` of an [`OperatorConfirmRequest`].
@@ -916,6 +989,17 @@ pub struct OperatorConfirmReply {
     pub answered_on: Option<OperatorReviewAnsweredOn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Where the question was answered. Present only when the request had
+    /// `answer_at`. Its absence proves nothing about the person: an older
+    /// service ignores the member and may have asked a paired phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<OperatorConfirmAnswerAt>,
+    /// `true` only when a person confirmed in a prompt that this computer
+    /// really showed. `false` when the yes came from anything else, or when
+    /// the service can't tell. Present only together with `answered_at`; read
+    /// an absent value as `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive: Option<bool>,
 }
 
 impl OperatorConfirmReply {
@@ -927,6 +1011,17 @@ impl OperatorConfirmReply {
             review_digest: None,
             answered_on: None,
             device: None,
+            answered_at: None,
+            interactive: None,
+        }
+    }
+
+    /// Confirm a request that had to be answered at this computer.
+    pub fn confirmed_at_this_computer(interactive: bool) -> Self {
+        Self {
+            answered_at: Some(OperatorConfirmAnswerAt::ThisComputer),
+            interactive: Some(interactive),
+            ..Self::confirmed()
         }
     }
 

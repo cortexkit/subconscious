@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.9"
+version = "0.40.10"
 dependencies = [
  "base64 0.22.1",
  "serde",

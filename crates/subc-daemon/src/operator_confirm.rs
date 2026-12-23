@@ -14,7 +14,7 @@ use subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD;
 use subc_protocol::{
     error_codes,
     manifest::{is_display_safe_char, validate_display_name},
-    session::{OperatorConfirmReply, OperatorConfirmRequest},
+    session::{OperatorConfirmAnswerAt, OperatorConfirmReply, OperatorConfirmRequest},
     ErrorBody, Flags, FrameType, Principal, Priority,
 };
 use tokio::{
@@ -138,6 +138,37 @@ pub trait OperatorProvider: Send + Sync + 'static {
             self.prompt(text, publish)
         }
     }
+
+    /// Like [`Self::prompt_for`], and says whether a person really answered.
+    /// Only a provider that knows that it showed a prompt may override this.
+    /// The default claims nothing, so a yes from a script or a test is never
+    /// taken for a person's.
+    fn ask(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.prompt_for(text, program, gate, publish).into()
+    }
+}
+
+/// A provider's result, with what it knows about how a yes came about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderAnswer {
+    pub result: ProviderResult,
+    /// A person confirmed in a prompt that this computer really showed.
+    pub interactive: bool,
+}
+
+impl From<ProviderResult> for ProviderAnswer {
+    fn from(result: ProviderResult) -> Self {
+        Self {
+            result,
+            interactive: false,
+        }
+    }
 }
 
 /// Called on a blocking thread, never while a daemon lock is held.
@@ -208,57 +239,87 @@ impl OperatorWithdraw for OsWithdraw {
     }
 }
 
+impl OsProvider {
+    fn ask_os(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        {
+            let deadline = std::time::Instant::now().checked_add(self.prompt_timeout);
+            let publish: Box<dyn FnOnce(Arc<dyn subc_presence::Withdraw>) + Send> =
+                Box::new(move |handle| publish(Arc::new(OsWithdraw(handle))));
+            #[cfg(target_os = "linux")]
+            if let Some(program) = program.and_then(LocalProgram::to_presence) {
+                return os_answer(subc_presence::prompt_for_program(
+                    text, &program, deadline, publish,
+                ));
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = program;
+            os_answer(subc_presence::prompt_with_deadline(
+                text, None, deadline, publish,
+            ))
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        {
+            let _ = (text, program, publish, self.prompt_timeout);
+            ProviderResult::Unavailable.into()
+        }
+    }
+}
+
 impl OperatorProvider for OsProvider {
     fn config_gate_ready(&self) -> bool {
         cfg!(any(target_os = "macos", windows, target_os = "linux"))
     }
+
     fn needs_account_password(&self) -> bool {
         // Windows Hello works without a password, and Windows tells only after an
         // attempt that there is none.
         cfg!(target_os = "linux")
     }
+
     fn prompt(
         &self,
         text: &str,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-        {
-            os_outcome(subc_presence::prompt_with_deadline(
-                text,
-                None,
-                std::time::Instant::now().checked_add(self.prompt_timeout),
-                Box::new(move |handle| publish(Arc::new(OsWithdraw(handle)))),
-            ))
-        }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-        {
-            let _ = (text, publish, self.prompt_timeout);
-            ProviderResult::Unavailable
-        }
+        self.ask_os(text, None, publish).result
     }
 
-    #[cfg(target_os = "linux")]
+    // The system's prompt is the same for a settings change and for a module's
+    // question, so `gate` makes no difference here.
     fn prompt_for(
         &self,
         text: &str,
         program: Option<&LocalProgram>,
-        gate: bool,
+        _gate: bool,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
-        let Some(program) = program.and_then(LocalProgram::to_presence) else {
-            return if gate {
-                self.prompt_gate(text, publish)
-            } else {
-                self.prompt(text, publish)
-            };
-        };
-        os_outcome(subc_presence::prompt_for_program(
-            text,
-            &program,
-            std::time::Instant::now().checked_add(self.prompt_timeout),
-            Box::new(move |handle| publish(Arc::new(OsWithdraw(handle)))),
-        ))
+        self.ask_os(text, program, publish).result
+    }
+
+    fn ask(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        _gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.ask_os(text, program, publish)
+    }
+}
+
+/// Only the system's own "approved" means that a person answered its prompt.
+/// It reports a yes from a policy rule as a different outcome.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn os_answer(outcome: subc_presence::Outcome) -> ProviderAnswer {
+    ProviderAnswer {
+        interactive: matches!(outcome, subc_presence::Outcome::Approved),
+        result: os_outcome(outcome),
     }
 }
 
@@ -367,6 +428,22 @@ mod os_outcome_tests {
     }
 
     #[test]
+    fn only_an_os_approval_counts_as_a_person_at_the_prompt() {
+        use subc_presence::Outcome as Os;
+        assert!(os_answer(Os::Approved).interactive);
+        for outcome in [
+            Os::AuthorizedWithoutPrompt,
+            Os::Declined,
+            Os::ProviderError,
+            Os::NoPresence,
+            Os::SetupRequired,
+            Os::UnsupportedPlatform,
+        ] {
+            assert!(!os_answer(outcome.clone()).interactive, "{outcome:?}");
+        }
+    }
+
+    #[test]
     fn policy_authorization_without_a_prompt_never_approves() {
         assert_eq!(
             os_outcome(subc_presence::Outcome::AuthorizedWithoutPrompt),
@@ -434,6 +511,10 @@ pub(crate) struct Outcome {
     os_error_domain: Option<String>,
     os_error_code: Option<isize>,
     service_answered_on: Option<&'static str>,
+    /// Set for a question that only this computer may answer: whether a person
+    /// confirmed in a prompt it showed. `None` for every other question, whose
+    /// reply must stay as it was.
+    confirmed_here: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) staged_expires_at: Option<u64>,
 }
@@ -461,6 +542,7 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            confirmed_here: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_expires_at: None,
         }
@@ -474,6 +556,7 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            confirmed_here: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_expires_at: None,
         }
@@ -491,6 +574,7 @@ impl Outcome {
             os_error_domain: None,
             os_error_code: None,
             service_answered_on: None,
+            confirmed_here: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_expires_at: None,
         }
@@ -505,6 +589,7 @@ impl Outcome {
                 os_error_domain: None,
                 os_error_code: None,
                 service_answered_on: None,
+                confirmed_here: None,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 staged_expires_at: None,
             },
@@ -537,7 +622,13 @@ impl Outcome {
         let (ty, body, daemon_origin) = if self.code == "confirmed" {
             (
                 FrameType::Response,
-                serde_json::to_vec(&OperatorConfirmReply::confirmed()).expect("serializable reply"),
+                serde_json::to_vec(&match self.confirmed_here {
+                    Some(interactive) => {
+                        OperatorConfirmReply::confirmed_at_this_computer(interactive)
+                    }
+                    None => OperatorConfirmReply::confirmed(),
+                })
+                .expect("serializable reply"),
                 false,
             )
         } else {
@@ -659,6 +750,7 @@ fn audit_with_presence(
         any_device, any_device_outcome, any_device_reason,
         decided_by = if presence.winning_device.is_some() || outcome.service_answered_on == Some("paired_device") { "device" } else { "local" },
         answered_on = outcome.service_answered_on,
+        answer_at = outcome.confirmed_here.map(|_| "this_computer"), interactive = outcome.confirmed_here,
         approval_id = outcome.module_control_grant.map(|grant| grant.id),
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
         wait_ms = wait.as_millis() as u64, prompt_ms = prompt.as_millis() as u64,
@@ -786,6 +878,8 @@ struct Request {
     shortcut_audit: bool,
     phone: Option<PhoneContext>,
     any_device: Option<AnyDeviceContext>,
+    /// Only this computer's own prompt may answer.
+    answer_here: bool,
     review: Option<Mutex<Option<review::ServiceReview>>>,
 }
 
@@ -1081,6 +1175,17 @@ impl OperatorConfirms {
         let principal = binding
             .map(|b| principal_label(&b.principal))
             .unwrap_or_default();
+        // The refusal is about requests from a terminal. A paired device's own
+        // route isn't one, wherever its question must be answered.
+        let app_only_refusal = app_only_refusal && phone.is_none();
+        let answer_here = request.answer_at == Some(OperatorConfirmAnswerAt::ThisComputer);
+        // Without these contexts, the question can only join the queue of this
+        // computer's prompt: no shortcut can approve it and no device sees it.
+        let (shortcut, phone, any_device) = if answer_here {
+            (None, None, None)
+        } else {
+            (shortcut, phone, any_device)
+        };
         let mut state = self.lock();
         let now = Instant::now();
         state.backoff.retain(|_, until| *until > now);
@@ -1092,7 +1197,7 @@ impl OperatorConfirms {
             ))
         } else if !valid_summary(&request.summary) {
             Some(Outcome::refusal(error_codes::OPERATOR_SUMMARY_INVALID))
-        } else if phone.is_none() && app_only_refusal {
+        } else if app_only_refusal {
             Some(Outcome::unavailable("app_only"))
         } else if let Some(until) = state
             .backoff
@@ -1111,7 +1216,8 @@ impl OperatorConfirms {
         } else {
             None
         };
-        if let Some(outcome) = refusal {
+        if let Some(mut outcome) = refusal {
+            outcome.confirmed_here = answer_here.then_some(false);
             audit(
                 module_id,
                 &request.summary,
@@ -1165,6 +1271,7 @@ impl OperatorConfirms {
             shortcut_audit: shortcut.is_some(),
             phone,
             any_device,
+            answer_here,
             review: None,
         });
         state.modules.insert(pending.module_id.clone(), pending.id);
@@ -1409,6 +1516,7 @@ impl OperatorConfirms {
                 shortcut_audit: shortcut.is_some(),
                 phone: None,
                 any_device: None,
+                answer_here: false,
                 review: review.map(|review| Mutex::new(Some(review))),
             });
             if let Some(shortcut) = shortcut {
@@ -1470,6 +1578,11 @@ impl OperatorConfirms {
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);
         let prompt = started.map(|at| now.duration_since(at)).unwrap_or_default();
+        if request.answer_here {
+            // Only `returned` knows of a person at the prompt. Whatever else
+            // ends the question says so with `false`.
+            outcome.confirmed_here.get_or_insert(false);
+        }
         let person_declined = outcome.code == error_codes::OPERATOR_DECLINED
             && outcome.reason.as_deref() == Some("person");
         if request.review.is_some() && outcome.service_answered_on.is_none() {
@@ -1720,7 +1833,11 @@ impl OperatorConfirms {
         }
         self.wake.notify_one();
     }
-    fn returned(self: &Arc<Self>, id: u64, result: ProviderResult) {
+    fn returned(self: &Arc<Self>, id: u64, answer: ProviderAnswer) {
+        let ProviderAnswer {
+            result,
+            interactive,
+        } = answer;
         let mut state = self.lock();
         #[cfg(test)]
         self.answer_processed.notify_one();
@@ -1755,6 +1872,9 @@ impl OperatorConfirms {
             } else {
                 Outcome::from_provider(result)
             };
+            if active.request.answer_here {
+                outcome.confirmed_here = Some(interactive && outcome.code == "confirmed");
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if outcome.code == "confirmed" {
                 outcome.staged_expires_at = active.request.staged_expiry();
@@ -1924,11 +2044,11 @@ impl OperatorConfirms {
                         // Paired devices are asked already, and this result is
                         // final only if none of them can answer.
                         if let Some(refused) = this.refused_before_asking(&*provider).await {
-                            this.returned(id, refused);
+                            this.returned(id, refused.into());
                             return;
                         }
                         let publish_to = Arc::clone(&this);
-                        let result = tokio::task::spawn_blocking(move || {
+                        let answer = tokio::task::spawn_blocking(move || {
                             if (request.any_device.is_some()
                                 && publish_to.any_device_prompt_already_ended(id))
                                 || (request.review.is_some()
@@ -1936,7 +2056,7 @@ impl OperatorConfirms {
                                         active.request.id == id && active.committed
                                     }))
                             {
-                                return ProviderResult::Unavailable;
+                                return ProviderResult::Unavailable.into();
                             }
                             let program = publish_to.program(request.program_of);
                             let publish = Box::new(move |handle| publish_to.publish(id, handle));
@@ -1947,16 +2067,11 @@ impl OperatorConfirms {
                             } else {
                                 &request.text
                             };
-                            provider.prompt_for(
-                                reason,
-                                program.as_ref(),
-                                request.gate_presence,
-                                publish,
-                            )
+                            provider.ask(reason, program.as_ref(), request.gate_presence, publish)
                         })
                         .await
-                        .unwrap_or(ProviderResult::Unavailable);
-                        this.returned(id, result);
+                        .unwrap_or(ProviderResult::Unavailable.into());
+                        this.returned(id, answer);
                     });
                 }
                 if state.prompt.is_none() && state.queue.is_empty() {

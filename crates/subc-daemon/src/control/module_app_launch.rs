@@ -57,6 +57,8 @@ impl ControlHandler {
 
     pub(super) fn module_hello_capabilities(&self, advertise_app_launch: bool) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
+        // Only a module can send this request, so clients aren't told about it.
+        capabilities.push(subc_protocol::session::OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY.to_owned());
         if cfg!(windows) && advertise_app_launch {
             capabilities.push(subc_protocol::session::APP_LAUNCH_SUSPENDED_CAPABILITY.to_owned());
         }

@@ -1,0 +1,30 @@
+{
+  "reply": {
+    "body": {
+      "code": "invalid_control_body",
+      "message": "operator confirmation refused"
+    },
+    "type": "ERROR"
+  },
+  "request": {
+    "answer_at": "this_computer",
+    "op": "operator.confirm",
+    "review": {
+      "format": "operator-review/v1",
+      "sections": [
+        {
+          "entries": [
+            {
+              "label": "Workspace"
+            }
+          ],
+          "heading": "Changes"
+        }
+      ],
+      "title": "Apply the workspace changes"
+    },
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Apply the workspace changes"
+  }
+}

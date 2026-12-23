@@ -30,6 +30,12 @@ impl<'a> SensitiveReview<'a> {
         fields.contains_key("review").then_some(Self(fields))
     }
 
+    /// A review has its own rules about where it is answered, so the request
+    /// must not name a place itself. The value doesn't matter.
+    pub(crate) fn names_answer_at(&self) -> bool {
+        self.0.contains_key("answer_at")
+    }
+
     fn field<T: serde::Deserialize<'a>>(&self, key: &str) -> Option<T> {
         serde_json::from_str(self.0.get(key)?.get()).ok()
     }

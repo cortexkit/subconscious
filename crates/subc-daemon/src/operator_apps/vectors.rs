@@ -371,7 +371,11 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         .cloned()
         .collect();
     let mut macos = without_expected.clone();
-    macos.push(subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into());
+    // HELLO_ACK ends with the capability that only modules are told about.
+    macos.insert(
+        macos.len() - 1,
+        subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into(),
+    );
     if cfg!(target_os = "macos") {
         assert_eq!(native, macos);
     } else {

@@ -1060,6 +1060,120 @@ async fn desktop_control_shortcuts_and_privileged_enforce_dispatch_are_audit_gat
     }
 }
 
+/// A module that lists `reset` and `rotate` in `confirm_operations`, and `reset`
+/// as a routine action, asked over the named kind of route.
+async fn safety_route(
+    routine: &str,
+    dangerous: &str,
+    route: &str,
+) -> (Fixture, ScratchDir, Module, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut f = Fixture::new(Arc::new(Prompts(calls.clone())), OperatorLimits::default());
+    let root = settings_fixture(
+        &mut f,
+        &serde_json::json!({"routine_actions":routine,"dangerous_from_terminal":dangerous}),
+    );
+    f.handler = Arc::new(
+        (*f.handler)
+            .clone()
+            .with_activity_ledger(root.path(), "dispatch".into())
+            .with_test_phone_shortcut(true),
+    );
+    Arc::get_mut(&mut f.handler)
+        .unwrap()
+        .operator_app_policy
+        .windows_enabled = true;
+    let module = f
+        .module_with_routine_operations(
+            "target",
+            51,
+            "nonce",
+            None,
+            Some(vec!["reset".into(), "rotate".into()]),
+            Some(vec!["reset".into()]),
+        )
+        .await;
+    f.forwarding
+        .alter_operator_binding_for_test(module.key, |binding| match route {
+            "desktop" => {
+                let stamp = launch_stamp(publish_self(&f.handler.launch_table));
+                f.handler
+                    .operator_apps
+                    .lock()
+                    .unwrap()
+                    .insert(binding.client_connection_id, stamp.clone());
+                binding.operator_app = Some(stamp);
+            }
+            "phone" => {
+                binding.principal = Principal::Reserved {
+                    module_id: "callosum".into(),
+                };
+                binding.build_class = Some("production".into());
+                binding.harness = "fed-phone:0123456789abcdef0123456789abcdef".into();
+            }
+            "module" => {
+                binding.principal = Principal::Reserved {
+                    module_id: "opener".into(),
+                }
+            }
+            "direct" => binding.principal = Principal::Direct,
+            _ => unreachable!(),
+        });
+    (f, root, module, calls)
+}
+
+#[tokio::test]
+async fn answer_at_asks_for_an_operation_that_has_the_shortcut() {
+    for (routine, route, operation) in [
+        ("app_only", "desktop", "rotate"),
+        ("app_only", "phone", "rotate"),
+        ("no_prompt", "direct", "reset"),
+    ] {
+        for answer_here in [false, true] {
+            let (f, root, mut module, calls) = safety_route(routine, "prompt", route).await;
+            let mut request =
+                OperatorConfirmRequest::new("private summary", module.key.channel, module.epoch)
+                    .with_kind(Some(subc_protocol::session::OperatorConfirmKind::Operation))
+                    .with_operation(Some(operation.into()));
+            if answer_here {
+                request = request.with_answer_at_this_computer();
+            }
+            assert!(f
+                .handler
+                .handle_control_frame(
+                    &module.ctx,
+                    frame(
+                        FrameType::Request,
+                        91,
+                        serde_json::to_value(request).unwrap()
+                    )
+                )
+                .await
+                .unwrap()
+                .is_empty());
+            let answer = receive(&mut module.rx).await;
+            let context = (routine, route, operation, answer_here);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                usize::from(answer_here),
+                "{context:?}"
+            );
+            // The shortcut would confirm. The person at the prompt declines.
+            assert_eq!(
+                answer.header.ty == FrameType::Response,
+                !answer_here,
+                "{context:?}"
+            );
+            let ledger = std::fs::read_to_string(root.join("activity.jsonl")).unwrap_or_default();
+            assert_eq!(
+                ledger.contains("operator_shortcut"),
+                !answer_here,
+                "{context:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
     use serde_json::json;
@@ -1220,58 +1334,7 @@ async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
     for (routine, dangerous, route, kind, op, expected) in
         cases.into_iter().chain(enrollment_and_unknown)
     {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut f = Fixture::new(Arc::new(Prompts(calls.clone())), OperatorLimits::default());
-        let root = settings_fixture(
-            &mut f,
-            &json!({"routine_actions":routine,"dangerous_from_terminal":dangerous}),
-        );
-        f.handler = Arc::new(
-            (*f.handler)
-                .clone()
-                .with_activity_ledger(root.path(), "dispatch".into())
-                .with_test_phone_shortcut(true),
-        );
-        Arc::get_mut(&mut f.handler)
-            .unwrap()
-            .operator_app_policy
-            .windows_enabled = true;
-        let mut module = f
-            .module_with_routine_operations(
-                "target",
-                51,
-                "nonce",
-                None,
-                Some(vec!["reset".into(), "rotate".into()]),
-                Some(vec!["reset".into()]),
-            )
-            .await;
-        f.forwarding
-            .alter_operator_binding_for_test(module.key, |binding| match route {
-                "desktop" => {
-                    let stamp = launch_stamp(publish_self(&f.handler.launch_table));
-                    f.handler
-                        .operator_apps
-                        .lock()
-                        .unwrap()
-                        .insert(binding.client_connection_id, stamp.clone());
-                    binding.operator_app = Some(stamp);
-                }
-                "phone" => {
-                    binding.principal = Principal::Reserved {
-                        module_id: "callosum".into(),
-                    };
-                    binding.build_class = Some("production".into());
-                    binding.harness = "fed-phone:0123456789abcdef0123456789abcdef".into();
-                }
-                "module" => {
-                    binding.principal = Principal::Reserved {
-                        module_id: "opener".into(),
-                    }
-                }
-                "direct" => binding.principal = Principal::Direct,
-                _ => unreachable!(),
-            });
+        let (f, root, mut module, calls) = safety_route(routine, dangerous, route).await;
         let mut request = json!({"op":"operator.confirm", "summary":"private summary",
             "route_channel":module.key.channel,"route_epoch":module.epoch});
         if let Some(kind) = kind {

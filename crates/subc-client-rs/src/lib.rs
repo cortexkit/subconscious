@@ -6,9 +6,11 @@ mod agent_commands;
 #[cfg(windows)]
 pub mod app_launch;
 pub mod config;
+mod confirm_at_this_computer;
 mod control_ops;
 mod live_upgrade;
 pub use agent_commands::AgentCommandsError;
+pub use confirm_at_this_computer::{OperatorConfirmAnswerAt, OperatorConfirmation};
 #[cfg(any(test, feature = "test-support"))]
 use live_upgrade::connection_serve_future_with_options;
 use live_upgrade::register_connection;
@@ -1474,22 +1476,35 @@ impl ModuleHandle {
         operation: Option<String>,
         duration: Duration,
     ) -> Result<(), OperatorConfirmError> {
-        let shared = self.shared();
+        let request =
+            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
+                .with_kind(kind)
+                .with_operation(operation);
+        self.send_confirm(&self.shared(), request, caller_route, duration)
+            .await
+            .map(|_| ())
+    }
+
+    /// Send one confirmation on the connection `shared` stands for, so that a
+    /// capability checked on it still holds for the request.
+    async fn send_confirm(
+        &self,
+        shared: &Arc<ModuleHandleShared>,
+        request: OperatorConfirmRequest,
+        caller_route: &RouteHandle,
+        duration: Duration,
+    ) -> Result<OperatorConfirmReply, OperatorConfirmError> {
         if caller_route.connection_token() != shared.connection_token {
             return Err(OperatorConfirmError::NotPermitted);
         }
         if !shared.supports_operator_confirm {
             return Err(OperatorConfirmError::Unsupported);
         }
-        let request =
-            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
-                .with_kind(kind)
-                .with_operation(operation);
         let reply = shared.send_operator_confirm(request, duration).await?;
         match reply.header.ty {
             FrameType::Response => {
                 match serde_json::from_slice::<OperatorConfirmReply>(&reply.body) {
-                    Ok(body) if body.outcome == "confirmed" => Ok(()),
+                    Ok(body) if body.outcome == "confirmed" => Ok(body),
                     _ => Err(OperatorConfirmError::ConnectionLost),
                 }
             }

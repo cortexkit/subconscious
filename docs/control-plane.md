@@ -2233,6 +2233,8 @@ returns `operator_presence_unavailable` and preserves the optional `reason`.
 An error, malformed reply, missing handler or lost connection also fails
 closed (`phone_path_unavailable` if no reason was supplied); deadline expiry
 uses `timeout`. Neither eligible route falls back to the computer prompt.
+A request with [`answer_at`](#asking-only-at-this-computer) is never sent to
+`callosum`; it goes to this computer's prompt on these routes too.
 The daemon withdraws a pending request with an empty channel-0 `CANCEL` on
 the original correlation. Late or duplicate replies do not decide another
 request. Even when the routine shortcut allows trusted phones to confirm
@@ -2261,7 +2263,8 @@ cannot show the review, the module gets `operator_presence_unavailable` with
 
 A summary-only `operator.confirm` raised on a route that did not come from a
 paired device (for example, a command run on this computer) is asked in two
-places at once, and the first final answer decides it:
+places at once, and the first final answer decides it. A request with
+[`answer_at`](#asking-only-at-this-computer) is asked in the first place only.
 
 1. **This computer**, through Verify it's you (Touch ID, Windows
    Hello, polkit), when it has one that can show a prompt. A computer with no
@@ -2830,6 +2833,61 @@ For a settings approval, `approval_surface_unavailable` stands for this reason, 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
 
+#### Asking only at this computer
+
+Some confirmations must come from a person at this computer, for example when
+the module then signs with a key of this computer. Such a request has the
+optional member `answer_at`:
+
+```json
+{"op":"operator.confirm","summary":"Unlock the approval key","route_channel":3,"route_epoch":1,"answer_at":"this_computer"}
+```
+
+`"this_computer"` is the only value. With it:
+
+- Only this computer's own prompt can answer: Touch ID or the password on macOS,
+  Windows Hello or the password on Windows, polkit or the password in a terminal
+  on Linux. No paired phone or paired desktop is asked, and no answer from one
+  is taken, also when a paired device opened the route.
+- No confirmation shortcut applies. The person is asked even for an operation in
+  `confirm_operations` or `routine_operations`, from every route and under every
+  `routine_actions` setting.
+- If this computer can't ask, the refusal is the usual
+  `operator_presence_unavailable` with its reason. `dangerous_from_terminal:
+  "refuse"` applies as without the member.
+
+The reply then has two more members:
+
+```json
+{"op":"operator.confirm","outcome":"confirmed","answered_at":"this_computer","interactive":true}
+```
+
+`interactive` is `true` only when the operating system reported that a person
+confirmed in a prompt that this computer showed. It is `false` when the yes came
+from anything else, for example the test setting that approves without a prompt,
+and whenever the service can't tell. A yes that a polkit rule gives without asking
+is still refused with `provider_error`, as for every `operator.confirm`. A module
+that needs a person must check both members, not only `outcome`.
+
+The service refuses any other value of `answer_at`, `null` included, with
+`invalid_control_body` before it asks anybody. It does the same when the request
+also has `review`, because a review has its own rules about where it is
+answered. It never asks in more places instead.
+
+Send `answer_at` only when the current connection's
+`HELLO_ACK.subc_capabilities` lists `operator-confirm-answer-at/v1`. Check again
+after a reconnect. An older service may ignore the member and ask everywhere; its
+reply has neither `answered_at` nor `interactive`, so never read a reply without
+them as the yes of a person at this computer. Requests without `answer_at`, and
+their replies, are unchanged.
+
+The audit line `operator_confirm_audit` of such a request has
+`answer_at="this_computer"` and `interactive`, which is `false` for every refusal.
+
+In Rust, `ModuleHandle::confirm_at_this_computer` checks the capability, sends the
+request and returns both members. The recorded samples are in
+[`vectors/operator-confirm-answer-at-v1`](../vectors/operator-confirm-answer-at-v1/README.md).
+
 #### Operator review
 
 A module can attach the full list of changes for the person to review:
@@ -3146,6 +3204,7 @@ only in `server.describe`.
 | `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
+| `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 
 A client checks for a capability before sending a field or op that depends on

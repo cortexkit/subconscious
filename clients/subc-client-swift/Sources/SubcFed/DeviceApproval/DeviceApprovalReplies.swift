@@ -9,11 +9,17 @@ import Foundation
 /// - `removal_conflict` for a removal means that it's already stored. Sending the same
 ///   request again finishes it. Never show it as "not removed".
 /// - `enrollment_conflict` means that another device decided the card in the meantime.
+/// - `activation_pending` means that the new device can't become active yet. For an
+///   approval, the account has no room for one more device.
 /// - `merge_already_committed` also comes when the merge was cancelled, so it doesn't
 ///   say that the accounts are merged.
 public struct DeviceApprovalServerRefusal: Equatable, Sendable {
     /// Every route that sends the device's token can answer these.
     private static let deviceToken: Set<String> = ["auth_failed", "revoked", "device_token_expired"]
+    /// The three lists show only what the asking device may decide, so they also answer
+    /// that it may no longer decide (401) or that this changed while they were read (409).
+    private static let listUnauthorized = deviceToken.union(["approver_removed"])
+    private static let listConflict: Set<String> = ["approver_changed"]
 
     public let code: DeviceApprovalError.Code
     public let statusCode: Int
@@ -48,7 +54,9 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
             add(401, "revoked", "device_token_expired")
             add(403, "device_pending", "device_approval_required")
         }
-        if route == .collect && !challenge { add(403, "device_pending"); add(503, "activation_pending") }
+        if route == .selfRevoke { add(403, "device_approval_required") }
+        if [.approve, .collect].contains(route) && !challenge { add(503, "activation_pending") }
+        if route == .collect && !challenge { add(403, "device_pending") }
         return codes
     }
 
@@ -65,18 +73,22 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
             codes[401] = deviceToken
             codes[403, default: []].formUnion(["device_pending", "device_approval_required"])
         }
+        if route == .approvals || route == .removals {
+            codes[401] = listUnauthorized
+            codes[409] = listConflict
+        }
         if route == .enrollmentStatus { codes[404] = ["enrollment_not_found"] }
         if route == .mergeStatus { codes[404] = ["merge_not_found"] }
         return try decode(json, statusCode: statusCode, allowed: codes)
     }
 
     /// Refusals of the held-merge list (`GET /v1/device/merges`): the common closed
-    /// set for an active-device GET plus the two ineligible-credential codes. The
-    /// list names no id, so it has no `merge_not_found`.
+    /// set for an active-device GET, the two ineligible-credential codes, and what
+    /// every list answers. The list names no id, so it has no `merge_not_found`.
     static func decodeMergeList(_ json: Data, statusCode: Int) throws -> Self {
         let codes: [Int: Set<String>] = [400: ["invalid_request"], 413: ["payload_too_large"], 429: ["rate_limited"],
-            401: deviceToken, 403: ["account_not_active", "device_pending", "device_approval_required"],
-            503: ["approval_unavailable"]]
+            401: listUnauthorized, 403: ["account_not_active", "device_pending", "device_approval_required"],
+            409: listConflict, 503: ["approval_unavailable"]]
         return try decode(json, statusCode: statusCode, allowed: codes)
     }
 

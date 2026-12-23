@@ -153,6 +153,34 @@ final class DeviceApprovalRouteTests: XCTestCase {
         }
     }
 
+    func testListsAnApprovalForAFullAccountAndSelfRemovalReadTheirOwnRefusals() throws {
+        for (code, status) in [("approver_removed", 401), ("approver_changed", 409)] {
+            let body = try json(["error": code])
+            for route in [DeviceApprovalReadRoute.approvals, .removals] {
+                XCTAssertEqual(try DeviceApprovalServerRefusal.decodeRead(body, statusCode: status, route: route).code.rawValue, code)
+            }
+            XCTAssertEqual(try DeviceApprovalServerRefusal.decodeMergeList(body, statusCode: status).code.rawValue, code)
+            for route in [DeviceApprovalReadRoute.mergeStatus, .enrollmentStatus] {
+                XCTAssertThrowsError(try DeviceApprovalServerRefusal.decodeRead(body, statusCode: status, route: route))
+            }
+        }
+        let full = try json(["error": "activation_pending", "retry_after_s": 5])
+        for route in DeviceApprovalRoute.allCases {
+            let read = { (challenge: Bool) in
+                try DeviceApprovalServerRefusal.decode(full, statusCode: 503, route: route, challenge: challenge)
+            }
+            XCTAssertThrowsError(try read(true), "\(route)")
+            if route == .approve || route == .collect {
+                XCTAssertEqual(try read(false).code.rawValue, "activation_pending")
+            } else {
+                XCTAssertThrowsError(try read(false), "\(route)")
+            }
+        }
+        let unapproved = try json(["error": "device_approval_required"])
+        XCTAssertEqual(try DeviceApprovalServerRefusal.decode(unapproved, statusCode: 403, route: .selfRevoke).code.rawValue,
+                       "device_approval_required")
+    }
+
     func testRefusalTextIsIgnoredAndOtherMembersAreRefused() throws {
         let read = { (body: [String: Any]) in
             try DeviceApprovalServerRefusal.decode(self.json(body), statusCode: 401, route: .approve)

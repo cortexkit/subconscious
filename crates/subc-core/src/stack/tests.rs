@@ -2112,15 +2112,9 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
             for (outcome, sentence) in [
                 (Outcome::Declined, "You declined"),
                 (local(LocalAuthenticationFailure::Declined), "You declined"),
-                (
-                    local(LocalAuthenticationFailure::NoPresence),
-                    nobody_to_ask,
-                ),
+                (local(LocalAuthenticationFailure::NoPresence), nobody_to_ask),
                 (Outcome::NoPresence, nobody_to_ask),
-                (
-                    Outcome::UnsupportedPlatform,
-                    nobody_to_ask,
-                ),
+                (Outcome::UnsupportedPlatform, nobody_to_ask),
                 (
                     Outcome::AuthorizedWithoutPrompt,
                     "approved without asking anybody",

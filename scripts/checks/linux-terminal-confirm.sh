@@ -92,6 +92,8 @@ class Terminal:
     def __init__(self):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            # Under nohup, ssh would outlive the terminal that `close` takes away.
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)
             os.execvp("ssh", [SSH[0], "-tt", *SSH[1:]])
         self.seen = ""
         # Split, so that the echoed command isn't taken for the prompt itself.

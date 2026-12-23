@@ -807,6 +807,29 @@ mod tests {
     }
 
     #[test]
+    fn module_log_that_was_read_after_the_deadline_is_left_out() {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let (finished, waiting) = mpsc::channel();
+        let reads = LogFileReads::start_with(
+            vec!["late".into()],
+            deadline,
+            Duration::from_millis(50),
+            true,
+            move |module, _| {
+                while Instant::now() <= deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                finished.send(()).unwrap();
+                LogTailRecord::empty(module, TailSource::LogFile, TailStatus::Read)
+            },
+        );
+        waiting.recv().unwrap();
+        // Give the reader's thread time to hand its answer over before it's collected.
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(reads.collect()[0].status, TailStatus::NotRead);
+    }
+
+    #[test]
     fn module_log_reads_run_in_parallel_and_slow_reader_stays_within_budget() {
         // Four readers must all be inside the reader at the same time before
         // any of them can finish: serial workers cannot pass this gate.

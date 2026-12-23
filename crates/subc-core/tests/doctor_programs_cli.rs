@@ -2746,9 +2746,15 @@ fn run_with_open_stdin(command: &mut Command) -> Output {
 }
 
 fn expected_local_day_time(ms: u64, offset_secs: i32) -> String {
-    chrono::DateTime::from_timestamp_millis(ms as i64)
-        .unwrap()
-        .with_timezone(&chrono::FixedOffset::east_opt(offset_secs).unwrap())
+    use chrono::Offset as _;
+    let time = chrono::DateTime::from_timestamp_millis(ms as i64).unwrap();
+    // Windows programs take the zone from the system and ignore `TZ`.
+    let offset = if cfg!(windows) && offset_secs != 0 {
+        time.with_timezone(&chrono::Local).offset().fix()
+    } else {
+        chrono::FixedOffset::east_opt(offset_secs).unwrap()
+    };
+    time.with_timezone(&offset)
         .format("%A, %-d %B, %H:%M")
         .to_string()
 }
@@ -2778,7 +2784,7 @@ fn doctor_account_deletion_pending_is_first_in_plain_json_and_stream() {
     // `TZ=UTC-6` is POSIX time zone notation for UTC+06:00.
     let expected_when = expected_local_day_time(ms, 6 * 3600);
     let utc_when = expected_local_day_time(ms, 0);
-    assert_ne!(expected_when, utc_when);
+    assert!(cfg!(windows) || expected_when != utc_when);
 
     let pending_stdout =
         json!({"deletion": {"state": "pending", "execute_after_ms": ms}}).to_string();
@@ -2818,7 +2824,9 @@ fn doctor_account_deletion_pending_is_first_in_plain_json_and_stream() {
         .as_str()
         .unwrap()
         .contains(&expected_when));
-    assert!(!findings[0]["summary"].as_str().unwrap().contains(&utc_when));
+    assert!(
+        expected_when == utc_when || !findings[0]["summary"].as_str().unwrap().contains(&utc_when)
+    );
     // Warning severity counts as attention without adding an error to `ok` or exit.
     assert_eq!(document["ok"], baseline_doc["ok"]);
     assert_eq!(output.status.code(), baseline_json.status.code());

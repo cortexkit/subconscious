@@ -1057,6 +1057,8 @@ async fn non_ckdev_refuses_test_provider() {
 }
 /// Without the per-user polkit action that `ck setup operator-prompt` installs,
 /// the Linux prompt refuses before reaching polkit, so nothing is shown.
+/// An account that can't log in with a password, as on many build machines, is
+/// told that first, because the action wouldn't help it.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn linux_without_the_polkit_action_reports_setup_required() {
@@ -1073,14 +1075,23 @@ async fn linux_without_the_polkit_action_reports_setup_required() {
     }
     let h = Harness::clocks("approve", 5000, 5000, 1000, false).await;
     assert!(h.logs().contains("operator confirm test provider refused"));
-    assert_eq!(h.confirm("linux write").await["result"], "setup_required");
+    let status = std::process::Command::new("/usr/bin/passwd")
+        .arg("-S")
+        .env("LC_ALL", "C")
+        .output();
+    let status = status.map_or(String::new(), |output| {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    });
+    let without_password = matches!(status.split_whitespace().nth(1), Some("L" | "LK" | "NP"));
+    let (result, reason) = if without_password {
+        ("account_without_password", "account_without_password")
+    } else {
+        ("setup_required", "operator_prompt_setup_required")
+    };
+    assert_eq!(h.confirm("linux write").await["result"], result);
     assert_eq!(
-        h.audit(
-            "operator_presence_unavailable",
-            "operator_prompt_setup_required",
-            Some("linux write")
-        )
-        .await["prompt_shown"],
+        h.audit("operator_presence_unavailable", reason, Some("linux write"))
+            .await["prompt_shown"],
         "false"
     );
     assert!(h.events().is_empty());

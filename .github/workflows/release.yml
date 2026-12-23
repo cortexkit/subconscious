@@ -200,6 +200,23 @@ jobs:
       - name: Check that the built programs answer ck doctor
         run: python3 scripts/release/check_doctor_manifests.py target/${{ matrix.target }}/release
 
+      # A failed leg keeps the release a draft, so nothing reaches an installer.
+      - name: Refuse to publish a service that recognises no released Alfonso
+        run: >-
+          python3 scripts/release/check_recognised_alfonso.py target/${{ matrix.target }}/release/ck-subc
+          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
+
+      # Only a warning: the list may be opened for Alfonso after this release.
+      - name: Say whether the release list offers Alfonso
+        if: matrix.arch == 'x64'
+        run: |
+          bun -e '
+            import { ALFONSO_DESKTOP_RELEASE_PUBLISHED as offered } from "./infra/cortexkit-io-worker/src/components.ts";
+            console.log(offered
+              ? "The release list offers Alfonso."
+              : "::warning::The release list worker does not offer Alfonso yet (ALFONSO_DESKTOP_RELEASE_PUBLISHED is false), so setup installs no app.");
+          '
+
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5
         with:
@@ -352,6 +369,14 @@ jobs:
           }
           python -B scripts/release/check_doctor_manifests.py ${{ matrix.source }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The arm64 programs can't run on this x64 runner. The version floor and
+      # the switches are the same constants for both.
+      - name: Refuse to publish a service that recognises no released Alfonso
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: >-
+          python -B scripts/release/check_recognised_alfonso.py ${{ matrix.source }}/ck-subc.exe
+          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
       - name: Build pinned static Python runner
         shell: bash
         run: |
@@ -470,6 +495,11 @@ jobs:
 
       - name: Check that the built programs answer ck doctor
         run: python3 scripts/release/check_doctor_manifests.py target/release
+
+      - name: Refuse to publish a service that recognises no released Alfonso
+        run: >-
+          python3 scripts/release/check_recognised_alfonso.py target/release/ck-subc
+          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
 
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5

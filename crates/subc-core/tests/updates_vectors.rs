@@ -57,6 +57,9 @@ fn index_bytes(generated_at_ms: u64) -> Vec<u8> {
     );
     let mut aft = release("aft-v2.0.0", "2.0.0", &[("ck-aft", "aa", Some("2.0.0"))]);
     aft["repository"] = json!("cortexkit/aft");
+    let app = "alfonso-desktop";
+    let mut desktop = release("desktop-v1.2.3", "1.2.3", &[(app, "ee", None)]);
+    desktop["assets"][PLATFORM][app]["executable_sha256"] = json!("77".repeat(32));
     serde_json::to_vec(&sorted_keys(json!({
         "schema": 1,
         "channel": "alpha",
@@ -70,7 +73,7 @@ fn index_bytes(generated_at_ms: u64) -> Vec<u8> {
             "basal": release("basal-v2.0.0", "2.0.0", &[
                 ("ck-basal", "55", Some("2.0.0")), ("ck-basal-worker", "66", Some("2.0.0")),
             ]),
-            "alfonso-desktop": release("desktop-v1.2.3", "1.2.3", &[("alfonso-desktop", "ee", None)]),
+            app: desktop,
             "plexus": release("plexus-v2.0.0", "2.0.0", &[
                 ("ck-plexus", "aa", Some("2.0.0")), ("ck-plexus-admin", "bb", None),
                 ("ck-plexus-catalog", "cc", None),

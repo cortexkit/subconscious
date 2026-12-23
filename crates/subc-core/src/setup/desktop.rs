@@ -28,6 +28,8 @@ use super::{
 
 #[cfg(unix)]
 mod bundle;
+#[cfg(test)]
+mod program_tests;
 #[cfg(any(windows, test))]
 mod shortcut;
 #[cfg(all(test, target_os = "linux"))]
@@ -503,6 +505,7 @@ pub(super) fn install(
     let platform = source.target();
     let mut placed = None;
     if !kept {
+        listed_program(source.loaded_index()?, platform)?;
         // Linux adopts an app whose bytes are the release's.
         if !cfg!(target_os = "linux") {
             if let Some(path) = place.occupied(Some(inventory))? {
@@ -624,11 +627,12 @@ pub(super) fn replace(
     inventory: &mut Inventory,
     fetched: &FetchedCandidate,
 ) -> Result<(), String> {
+    let platform = source.target();
+    listed_program(source.loaded_index()?, platform)?;
     place.put(source, inventory, fetched)?;
     #[cfg(feature = "test-support")]
     super::install_journal::crash_hook("app-swapped");
     record(place, source, inventory, fetched)?;
-    let platform = source.target();
     verify_digest(&place.app, source.loaded_index()?, platform)?;
     #[cfg(not(target_os = "macos"))]
     place_menu(place, inventory, Some(&fetched.candidate))?;
@@ -693,23 +697,27 @@ pub(super) fn version(index: &SignedIndex) -> Result<&str, String> {
         .ok_or_else(|| "the signed index has no Alfonso Desktop version".into())
 }
 
-fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Result<(), String> {
-    let expected = index
+/// The checksum of the main program in the release list. Without it the service
+/// refuses to open the app on Windows and Linux, so setup doesn't place such an
+/// app on any system. Callers check this before they change anything.
+pub(super) fn listed_program(
+    index: &cortexkit_release_index::ReleaseIndex,
+    platform: AlphaTarget,
+) -> Result<&str, String> {
+    index
         .components
         .get(APP_ID)
         .and_then(|entry| entry.assets.get(platform.label()))
         .and_then(|assets| assets.get(APP_ID))
-        .and_then(|asset| asset.executable_sha256.as_deref());
-    let Some(expected) = expected else {
-        // The index names a program's digest only when the program sits at the
-        // archive's root under the asset's own name, as it does on Linux. On
-        // the other systems the archive's signed digest covers every file.
-        return if cfg!(target_os = "linux") {
-            Err("the signed Alfonso Desktop asset is missing executable_sha256".into())
-        } else {
-            Ok(())
-        };
-    };
+        .and_then(|asset| asset.executable_sha256.as_deref())
+        .filter(|digest| super::bootstrap_archive::is_sha256(digest))
+        .ok_or_else(|| {
+            "the release list has no usable checksum (executable_sha256) for the Alfonso app".into()
+        })
+}
+
+fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Result<(), String> {
+    let expected = listed_program(index, platform)?;
     let actual = files::digest(app)?.ok_or("the installed Alfonso Desktop app is missing")?;
     if !actual.eq_ignore_ascii_case(expected) {
         return Err("Alfonso Desktop executable_sha256 does not match the installed app".into());

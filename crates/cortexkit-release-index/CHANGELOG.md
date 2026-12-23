@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Released versions of Alfonso from 0.2.0 on are accepted, on every system. The new constant `RELEASE_FLOOR` holds that version for all of them, and `linux::LINUX_RELEASE_FLOOR` is the same value. Before, the Linux floor accepted no release at all.
+- Add `meets_release_floor` and `RESERVED_RELEASE_FLOOR`, the floor that accepts nothing.
+- Built with subc-os 0.1.83.
+
 ## 0.3.1
 
 - Add `ReleaseIndex::admits(component, version)`: whether this list still allows a version of a component, by its listed version and its lowest allowed one.

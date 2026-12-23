@@ -1429,10 +1429,13 @@ omitted when no app would be stamped. If the check did not finish, the reply
 includes `"check_incomplete":true`; ask again after a short pause. If neither
 `operator_app` nor `check_incomplete` is present, the daemon looked and
 recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
-The shared release version floor
-currently admits no release build; a development build can be stamped after
-explicit approval on macOS, Windows and Linux. Linux has its own release floor
-and platform identity checks (see below).
+A released Alfonso is recognised from version 0.2.0 on, on macOS, Windows and
+Linux. The three systems share this one version floor (`RELEASE_FLOOR` in
+`cortexkit-release-index`). Pre-releases of 0.2.0 and an app without a readable
+version stay unrecognised. A development build can be stamped after explicit
+approval. Windows and Linux also need the app to be opened by the daemon, and
+Linux has further identity checks (see below).
+Test: `operator_app_production_recognises_released_apps_from_the_first_public_version` (`crates/subc-daemon/tests/operator_app_defaults.rs`).
 
 When the daemon supports both [review operations](#desktop-review-watch-and-answer)
 and the connection has a current `alfonso-desktop` mark, the reply includes
@@ -1488,13 +1491,13 @@ declarations.
 
 #### Windows and Linux operator apps
 
-Only a daemon-launched `alfonso-desktop` can receive a stamp. When the release
-switch is enabled, `app.open` prefers the installed release if its held bytes
+Only a daemon-launched `alfonso-desktop` can receive a stamp. An app that the
+person starts from its file stays unrecognised, also when it is the installed
+release. `app.open` prefers the installed release if its held bytes
 match `executable_sha256` for this platform in the kept signed release index,
 and the indexed version meets the release floor. Otherwise it tries trusted
 test builds, newest first, until a recorded path still matches its digest.
-The compiled Windows and Linux release switches and floors admit no release
-yet. Explicit test approval does not depend on either release switch or floor.
+Explicit test approval does not depend on the release floor.
 `app.open` takes only the app id, not a path, arguments or environment variables.
 Starting an app grants nothing to the caller. A signed release never asks for
 approval when it opens. A test build needs the launch approval described below.
@@ -1508,9 +1511,9 @@ answer the installed app is opened, whether it is the new or the old version.
 Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
 image with the held file, and only then resumes it. Local named-pipe clients
-are checked against the live process ID and start time. Windows release setup
-does not yet publish an installed app path. Test builds do not need that path
-or the kept index pair.
+are checked against the live process ID and start time. The installed release is
+`%LOCALAPPDATA%\Programs\Alfonso\Alfonso.exe`, where setup puts it. Test builds
+need neither that path nor the kept index pair.
 
 #### Linux operator app
 
@@ -1526,7 +1529,11 @@ signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in
 the shared kept index, subject to the same current admission and app policy.
 The index supplies an `executable_sha256` for a zip only when the zip contains
-exactly the one named executable. This does not cover system packages,
+the named executable exactly once. For Alfonso that name is `Alfonso.exe` on
+Windows, `alfonso-desktop` on Linux and
+`Alfonso.app/Contents/MacOS/alfonso-desktop` on macOS. A release of the app
+without that checksum on any system is not listed, and setup refuses such an
+entry before it changes anything. This does not cover system packages,
 AppImage, Flatpak or Snap.
 
 The daemon hashes a sealed in-memory copy of the selected executable and runs
@@ -2076,7 +2083,7 @@ because they do not recognize desktop builds by local peer code identity.
 
 | Refusal | Meaning |
 | --- | --- |
-| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. |
+| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.0 or was changed after signing; it can't be trusted by hand, so install it again. |
 | `operator_verification_unavailable` | The daemon could not finish checking the build, for example because the verifier is busy or the trusted-build store is unavailable. The opener can retry within its deadline. |
 
 These refusals do not close the connection or disable channel-0 operations.

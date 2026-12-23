@@ -50,7 +50,7 @@ impl FirstInstall {
         let (fixture, ck, digest) = install_with_ck(name, |ck| ck);
         fs::write(fixture.home.join(STARTS), b"").unwrap();
         let archive = app_archive_with(Some(main));
-        let index = index_with_modules(APP_VERSION, &archive, main, &digest, mc);
+        let index = index_with_modules(APP_VERSION, &archive, &digest, mc);
         let install = Self {
             fixture,
             index,
@@ -405,10 +405,9 @@ impl Service {
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", &install.index.public_key)
-            .env("SUBC_TEST_LINUX_APP_ENABLED", "1")
-            .env("SUBC_TEST_LINUX_APP_FLOOR", "1.0.0")
-            .env("SUBC_TEST_WINDOWS_APP_ENABLED", "1")
-            .env("SUBC_TEST_WINDOWS_APP_FLOOR", "1.0.0")
+            // The app in these tests has version 1.0.0, so the service uses the
+            // floor and the switches that customers get.
+            .env("SUBC_TEST_WINDOWS_APP_KEEP_JOB", "1")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("CK_LOG")
             .stdin(Stdio::null())

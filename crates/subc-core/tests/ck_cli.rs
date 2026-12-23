@@ -3563,6 +3563,7 @@ fn daemon_build_info_is_offline_and_reports_the_core_release() {
     assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     let info: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(info["core_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["recognised_alfonso"]["oldest_version"], "0.2.0");
     for (key, length) in [("build_git_sha", 40), ("build_lock_digest", 64)] {
         let value = info.get(key).expect("offline identity field");
         assert!(

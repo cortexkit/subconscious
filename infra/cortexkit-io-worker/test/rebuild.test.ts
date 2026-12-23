@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env, FetchFn } from "../src/env";
 import { canonicalize } from "../src/canonicalize";
 import { sha256Hex } from "../src/assets";
-import { COMPONENTS, type ComponentEntry } from "../src/components";
+import { ALFONSO_DESKTOP_RELEASE, type ComponentEntry } from "../src/components";
+import programs from "../src/programs.json";
 import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
 import { KV_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal, type RebuildOptions, type RebuildResult, type RebuildStorage } from "../src/rebuild";
 import { verifyIndex } from "../src/sign";
@@ -475,34 +476,72 @@ describe("rebuild", () => {
     expect(await verifyIndex(TEST_ED25519_PKCS8_PEM, new TextEncoder().encode(body), sig)).toBe(true);
   });
 
-  it.skipIf(!COMPONENTS.some(({ id }) => id === "alfonso-desktop"))(
-    "indexes the newest non-draft Alfonso Desktop release without version probes",
-    async () => {
-      const repository = "cortexkit/alfonso-desktop";
-      const tag = "v1.2.3";
-      const targets = ["linux-x64", "linux-arm64"];
-      const zips = targets.map((target) => `alfonso-desktop-${target}.zip`);
+  describe("the Alfonso app", () => {
+    const repository = "cortexkit/alfonso-desktop";
+    const app = "alfonso-desktop";
+    const components = [ALFONSO_DESKTOP_RELEASE];
+    const targets = ["darwin-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"];
+    // The archives as the app's own release scripts pack them.
+    const members = (target: string) => target.startsWith("windows")
+      ? ["Alfonso.exe", "alfonso-desktop-pdf.exe", "alfonso-launcher.exe"]
+      : target.startsWith("linux")
+        ? ["alfonso-desktop", "alfonso-desktop-page-view", "alfonso-desktop-pdf"]
+        : ["Alfonso.app/Contents/MacOS/alfonso-desktop", "Alfonso.app/Contents/Helpers/alfonso-desktop-pdf"];
+    const release = (without?: string): ReleaseFixture => {
+      const zips = targets.map((target) => `${app}-${target}.zip`);
+      return {
+        repository, tag: "v1.2.3", zips,
+        zipBodies: Object.fromEntries(targets.map((target, index) => [zips[index], zipFixture(
+          members(target).slice(target === without ? 1 : 0).map((name, at) => ({
+            name,
+            contents: at === 0 && target !== without ? "abc" as const : "xyz" as const,
+            // The macOS packer writes sizes after each file.
+            descriptor: target.startsWith("darwin"),
+          })),
+        )])),
+        manifest: { binaries: { [app]: { reports: "must not run the app" } } },
+      };
+    };
+
+    it("is indexed with the checksum of its main program on every system", async () => {
       const { doc, refusals } = await rebuildFixtures([
         { repository, tag: "v1.2.4", zips: [], draft: true, createdAt: "2026-05-01T00:00:00Z" },
-        {
-          repository, tag, zips,
-          zipBodies: Object.fromEntries(zips.map((zip) => [zip, zipFixture([
-            { name: "alfonso-desktop" }, { name: "alfonso-desktop-page-view", contents: "xyz" },
-          ])])),
-          manifest: { binaries: { "alfonso-desktop": { reports: "must not run the app" } } },
-        },
+        release(),
         { repository, tag: "v1.2.2", zips: [], createdAt: "2026-03-01T00:00:00Z" },
-      ]);
-
+      ], { components });
       expect(refusals).toEqual([]);
-      const app = doc.components["alfonso-desktop"];
-      expect(app).toMatchObject({ repository, release: tag, version: "1.2.3", train: null });
-      expect(Object.keys(app.assets).sort()).toEqual([...targets].sort());
+      const entry = doc.components[app];
+      expect(entry).toMatchObject({ repository, release: "v1.2.3", version: "1.2.3", train: null });
+      expect(Object.keys(entry.assets).sort()).toEqual(targets);
       for (const target of targets) {
-        expect(app.assets[target]["alfonso-desktop"]).toMatchObject({ reports: null, executable_sha256: ABC_SHA256 });
+        expect(entry.assets[target][app], target).toMatchObject({ reports: null, executable_sha256: ABC_SHA256 });
       }
-    },
-  );
+    });
+
+    it.each(targets)("is refused as a whole when the %s archive has no main program", async (target) => {
+      const { doc, refusals } = await rebuildFixtures([release(target)], { components });
+      expect(doc.components[app]).toBeUndefined();
+      expect(refusals).toMatchObject([{
+        component: app, tag: "v1.2.3", asset: `${app}-${target}.zip`, reason: "program_missing",
+      }]);
+    });
+
+    it("reads an archive again that was remembered without its program's checksum", async () => {
+      const storage = new MemoryStorage();
+      await rebuildFixtures([release()], { components, storage });
+      for (const key of storage.keys()) {
+        const { executableSha256: _, ...rest } = await storage.get(key) as Record<string, unknown>;
+        await storage.put(key, rest);
+      }
+      const { doc, refusals } = await rebuildFixtures([release()], { components, storage });
+      expect(refusals).toEqual([]);
+      expect(doc.components[app].assets["windows-x64"][app].executable_sha256).toBe(ABC_SHA256);
+    });
+
+    it("names a program for every system", () => {
+      expect(Object.keys(programs[app]).sort()).toEqual(["darwin", "linux", "windows"]);
+    });
+  });
 
   it("indexes Basal's two binaries with their manifest expectations and no Windows assets", async () => {
     const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];

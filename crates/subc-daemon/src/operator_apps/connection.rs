@@ -108,6 +108,15 @@ pub(super) fn untrusted_desktop_route_body() -> subc_protocol::ErrorBody {
     )
 }
 
+/// A released Alfonso can't be trusted by hand, so `ck app trust` is no help.
+#[cfg(target_os = "macos")]
+fn unverified_release_route_body() -> subc_protocol::ErrorBody {
+    subc_protocol::ErrorBody::new(
+        subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
+        "CortexKit doesn't accept this copy of Alfonso: it is older than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck setup alfonso-desktop`.",
+    )
+}
+
 impl PeerCapture {
     pub(super) fn observed_pid(&self) -> Option<u32> {
         match self.peer.observation() {
@@ -893,7 +902,10 @@ impl ControlHandler {
                 subc_protocol::error_codes::OPERATOR_VERIFICATION_UNAVAILABLE,
                 "Alfonso Desktop build verification isn't available yet. Try again shortly.",
             ),
-            _ => untrusted_desktop_route_body(),
+            DesktopRouteRefusal::ReleaseUnverified => unverified_release_route_body(),
+            DesktopRouteRefusal::Untrusted | DesktopRouteRefusal::Ineligible => {
+                untrusted_desktop_route_body()
+            }
         })
     }
 

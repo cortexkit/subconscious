@@ -3,7 +3,7 @@ use subc_daemon::{daemon_config, operator_apps::*};
 // Integration tests link the library without cfg(test), so these assertions
 // also cover the actual production constants rather than a unit-test override.
 #[test]
-fn operator_app_production_switches_and_identity_are_fail_closed() {
+fn operator_app_production_recognises_released_apps_from_the_first_public_version() {
     assert_eq!(
         [
             MACOS_OPERATOR_APP_ENABLED,
@@ -11,7 +11,8 @@ fn operator_app_production_switches_and_identity_are_fail_closed() {
             LINUX_OPERATOR_APP_ENABLED,
             PHONE_OPERATOR_ENABLED,
         ],
-        [true, false, false, false]
+        [true, true, true, false],
+        "released apps are recognised on all three systems; phones are not"
     );
     let app = COMPILED_APP;
     assert_eq!(app.id, Some("alfonso-desktop"));
@@ -22,22 +23,37 @@ fn operator_app_production_switches_and_identity_are_fail_closed() {
     );
     assert_eq!(app.windows_executable, "Alfonso.exe");
     assert_eq!(app.linux_executable, "alfonso-desktop");
-    // Released Windows and Linux apps cannot launch while their release
-    // switches and floors are closed. Test-build approval is separate.
+    // The install folders depend on the person, so none is compiled in.
     assert_eq!(app.windows_path, None);
     assert_eq!(app.linux_path, None);
     assert_eq!(app.linux_release_index_identity, Some("alfonso-desktop"));
     assert!(MACOS_REQUIREMENT.contains("5R5846NBPW"));
     assert!(MACOS_REQUIREMENT.contains("io.cortexkit.alfonso.desktop"));
-    assert_eq!(RELEASE_FLOOR, RESERVED_RELEASE_FLOOR);
-    for version in [
-        None,
-        Some("1.2.10"),
-        Some("999999.0.0"),
-        Some(RELEASE_FLOOR.to_string().as_str()),
+    // Everything signed with the release certificate before 0.2.0 stays out.
+    assert_eq!(RELEASE_FLOOR.to_string(), "0.2.0");
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        cortexkit_release_index::linux::LINUX_RELEASE_FLOOR,
+        RELEASE_FLOOR
+    );
+    for (version, accepted) in [
+        (None, false),
+        (Some("newest"), false),
+        (Some("0.1.9"), false),
+        (Some("0.2.0-rc.1"), false),
+        (Some("0.2.0"), true),
+        (Some("0.2.1"), true),
+        (Some("1.0.0"), true),
     ] {
-        assert!(!meets_release_floor(version, &RELEASE_FLOOR));
+        assert_eq!(
+            meets_release_floor(version, &RELEASE_FLOOR),
+            accepted,
+            "{version:?}"
+        );
     }
+    let shipped = release_recognition();
+    assert_eq!(shipped.oldest_version, Some(RELEASE_FLOOR));
+    assert!(shipped.macos && shipped.windows && shipped.linux);
 }
 
 #[test]

@@ -103,7 +103,7 @@ impl FirstInstall {
         self.version = version;
         self.archive = app_archive_of(version, Some(&main));
         let digest = sha256_hex(&fs::read(&self.ck).unwrap());
-        self.index = index_with_ck(version, &self.archive, &main, &digest);
+        self.index = index_with_ck(version, &self.archive, &digest);
     }
 
     /// Continue while something may use the app's files: setup ends well, says
@@ -188,14 +188,9 @@ fn continued_setup_says_which_parts_wait_for_an_update() {
     // Setup asks the installed service for its version.
     write_fixture_daemon(&install.root().join("bin"), "0.17.9");
     let archive = install.archive.clone();
-    let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
     install.index = serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, Some(&mc));
         add_app(&mut document, &mut assets, base, &archive);
-        if !cfg!(target_os = "macos") {
-            document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
-                json!(sha256_hex(&main));
-        }
         document["components"]["mc"]["requires_core"] = json!("9000.0.0");
         let core = &mut document["components"]["core"];
         core["version"] = json!("9999.0.0");
@@ -351,14 +346,9 @@ fn continued_setup_finishes_after_it_was_killed_behind_the_app() {
 fn continued_setup_opens_the_app_with_a_ck_that_the_list_no_longer_names() {
     let mut install = FirstInstall::new("continued-newer-list");
     let archive = install.archive.clone();
-    let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
     install.index = serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, None);
         add_app(&mut document, &mut assets, base, &archive);
-        if !cfg!(target_os = "macos") {
-            document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
-                json!(sha256_hex(&main));
-        }
         let core = &mut document["components"]["core"];
         core["version"] = json!("9999.0.0");
         core["release"] = json!("subc-core-v9999.0.0");

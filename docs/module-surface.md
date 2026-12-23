@@ -485,8 +485,8 @@ itself non-dumpable. A later bind on the same connection can lose the stamp
 if a condition no longer holds. The app can see why in `connection.describe`'s
 `linux_app` diagnostic; the module never receives that field. See the
 [Linux launch and stamp reason tables](control-plane.md#linux-operator-app).
-The Linux release switch and floor currently admit no release. The person's
-explicit test-build approval is separate. Revoking it with `ck app untrust`
+Releases are admitted from version 0.2.0 on. The person's explicit test-build
+approval is separate. Revoking it with `ck app untrust`
 closes every daemon connection of the launch it approved, which ends the
 routes bound on them, and a bind that was verified before the revocation does
 not attach the stamp. A `route.bind` already queued to the module when the
@@ -573,8 +573,8 @@ The app gets an environment allowlist, not the daemon's environment.
 `ProgramData` come from the system, not the environment, and `PATH` names only
 the Windows system folders. Later local connections are matched to the live
 process incarnation, by pid and by the process creation time recorded when
-the pipe connection was accepted. The Windows release switch gates release
-launch and delivery, not explicitly approved test builds. A test build never
+the pipe connection was accepted. Releases are admitted from version 0.2.0 on;
+explicitly approved test builds don't depend on that. A test build never
 becomes the trusted desktop reviewer for daemon settings; only a release build
 can. A test build asks you to verify it's you when opened, even if a program
 inserted a trust record by rewriting the daemon's data folder. The approval

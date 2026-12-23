@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use hex_literal::hex;
+use semver::Version;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -20,6 +21,25 @@ pub const RELEASE_INDEX_PUBKEY: [u8; 32] =
 
 /// Key generation expected when verifying `index.json.sig`.
 pub const RELEASE_INDEX_KEY_GENERATION: u32 = 1;
+
+/// A floor that admits no release at all. A build with it recognises no
+/// released Alfonso, so a real CortexKit release must not ship it.
+pub const RESERVED_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+
+/// The oldest Alfonso release that the CortexKit service recognises, on every
+/// system. Everything that was signed with the release certificate before the
+/// first public version is 0.1.x and stays out.
+pub const RELEASE_FLOOR: Version = Version::new(0, 2, 0);
+
+/// Compare SemVer precedence, ignoring build metadata. An absent or unreadable
+/// version does not pass, and [`RESERVED_RELEASE_FLOOR`] admits nothing,
+/// including itself.
+pub fn meets_release_floor(version: Option<&str>, floor: &Version) -> bool {
+    *floor != RESERVED_RELEASE_FLOOR
+        && version
+            .and_then(|version| Version::parse(version).ok())
+            .is_some_and(|version| version.cmp_precedence(floor).is_ge())
+}
 
 /// The signed release document. Unknown fields are ignored so that new fields
 /// can be added without breaking existing readers.
@@ -38,7 +58,7 @@ impl ReleaseIndex {
     /// installed program or a kept download from an older list may be used only
     /// while the current list admits it.
     pub fn admits(&self, component: &str, version: &str) -> bool {
-        let parse = |version: &str| semver::Version::parse(version).ok();
+        let parse = |version: &str| Version::parse(version).ok();
         let Some(version) = parse(version) else {
             return false;
         };

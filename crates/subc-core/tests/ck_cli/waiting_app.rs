@@ -105,12 +105,7 @@ impl Install {
         fs::write(fixture.home.join(STARTS), b"").unwrap();
         let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
         let index = |version: &str| {
-            index_with_ck(
-                version,
-                &app_archive_of(version, Some(&main)),
-                &main,
-                &ck_digest,
-            )
+            index_with_ck(version, &app_archive_of(version, Some(&main)), &ck_digest)
         };
         let (old, new) = (index(APP_VERSION), index(NEW));
         record_as_current(&fixture, &old);
@@ -632,7 +627,7 @@ fn waiting_app_is_replaced_by_a_newer_version() {
     install.keep();
     let next = "1.4.0";
     let archive = app_archive_of(next, Some(&install.main));
-    let newer = index_with_ck(next, &archive, &install.main, &install.ck_digest);
+    let newer = index_with_ck(next, &archive, &install.ck_digest);
     let app = install.open();
     let output = install
         .command_with(&newer, &["upgrade", "--no-backup"])
@@ -644,7 +639,7 @@ fn waiting_app_is_replaced_by_a_newer_version() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(waiting, [sha256_hex(&archive)]);
-    let last = index_with_ck(next, &archive, &install.main, &install.ck_digest);
+    let last = index_with_ck(next, &archive, &install.ck_digest);
     assert_ne!(last.body, newer.body);
     let again = install
         .command_with(&last, &["upgrade", "--no-backup"])

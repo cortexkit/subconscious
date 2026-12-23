@@ -89,7 +89,7 @@ impl Rig {
             "executable_sha256":format!("{:x}", Sha256::digest(image)),
         });
         let index = serde_json::to_vec(&json!({"schema":1,"channel":"test","generated_at_ms":0,
-            "components":{LINUX_APP_ID:{"version":"2.0.0","release":"test","assets":{
+            "components":{LINUX_APP_ID:{"version":"0.2.0","release":"test","assets":{
                 "linux-x64":{LINUX_APP_ID:asset}, "linux-arm64":{LINUX_APP_ID:asset},
             }}}
         }))
@@ -151,11 +151,6 @@ impl Rig {
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SUBC_STAMP_TEST_ROOT", self.0.path())
             .env("RUNE_LINUX_FRAME", probe)
-            .env(
-                "SUBC_TEST_LINUX_APP_ENABLED",
-                if approvals.is_none() { "1" } else { "0" },
-            )
-            .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
             .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
             .env(
                 "CK_TEST_RELEASE_INDEX_PUBKEY",
@@ -746,6 +741,42 @@ async fn stamp_real_daemon() {
             assert!(next_bind.get("operator_app").is_none(), "{next_bind}");
         }
     }
+    a_directly_started_release_is_not_recognised(&image, &key).await;
+}
+
+/// The person starts the installed, signed and listed program without the
+/// daemon. It protects itself as the real app does and still gets no mark.
+async fn a_directly_started_release_is_not_recognised(image: &[u8], key: &SigningKey) {
+    let rig = Rig::new();
+    rig.install(image, key);
+    let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
+    let _daemon = rig.start("1", "", key, None);
+    connection_info(&rig.path("run")).await;
+    let installed = rig.path("data/cortexkit/apps/alfonso-desktop/alfonso-desktop");
+    fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+    let _app = Daemon(
+        Command::new(installed)
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", rig.path("run"))
+            .env("RUNE_LINUX_FRAME", PROBE_PROTECTED)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let (probe, _) = timeout(BUDGET, probe_server.accept())
+        .await
+        .expect("the directly started app never connected")
+        .unwrap();
+    let mut probe = BufStream::new(probe);
+    assert_description(&probe_reply(&mut probe).await, None, None);
+    probe.write_all(b"x").await.unwrap();
+    probe.flush().await.unwrap();
+    assert_eq!(
+        probe_reply(&mut probe).await["code"],
+        "operator_carrier_required"
+    );
 }
 
 struct App(std::os::fd::OwnedFd);

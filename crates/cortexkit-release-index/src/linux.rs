@@ -14,10 +14,10 @@ pub use kept::{current_path, stage_generation, KeptPair};
 pub const LINUX_APP_ID: &str = "alfonso-desktop";
 
 /// A reserved floor that never admits a release.
-pub const RESERVED_LINUX_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+pub const RESERVED_LINUX_RELEASE_FLOOR: Version = crate::RESERVED_RELEASE_FLOOR;
 
-/// The shipped Linux floor. Use the reserved value until a release is enabled.
-pub const LINUX_RELEASE_FLOOR: Version = RESERVED_LINUX_RELEASE_FLOOR;
+/// The shipped Linux floor: the one floor of all systems.
+pub const LINUX_RELEASE_FLOOR: Version = crate::RELEASE_FLOOR;
 
 pub fn linux_release_floor() -> Version {
     #[cfg(feature = "test-support")]
@@ -30,13 +30,9 @@ pub fn linux_release_floor() -> Version {
     LINUX_RELEASE_FLOOR
 }
 
-/// Compare SemVer precedence (ignoring build metadata). An absent or invalid
-/// version does not pass, and the sentinel admits nothing, including itself.
+/// [`crate::meets_release_floor`] under the name that Linux callers use.
 pub fn meets_linux_release_floor(version: Option<&str>, floor: &Version) -> bool {
-    *floor != RESERVED_LINUX_RELEASE_FLOOR
-        && version
-            .and_then(|version| Version::parse(version).ok())
-            .is_some_and(|version| version.cmp_precedence(floor).is_ge())
+    crate::meets_release_floor(version, floor)
 }
 
 /// App paths sharing one snapshot of the user's XDG data home.

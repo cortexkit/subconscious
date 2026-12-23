@@ -390,14 +390,13 @@ fn upgrade_check_json_lists_only_alfonso_desktop_when_it_has_an_update() {
     );
     let index = serve_signed_index(|base| {
         let (mut index, assets) = current_upgrade_index(base);
+        let mut asset = fixture_asset(format!("{base}/desktop.zip"), "bb".repeat(32), 1, None);
+        asset["executable_sha256"] = json!("cc".repeat(32));
         index["components"]["alfonso-desktop"] = index_component(
             "v1.2.4",
             Some("1.2.4"),
             &host_target(),
-            [(
-                "alfonso-desktop",
-                fixture_asset(format!("{base}/desktop.zip"), "bb".repeat(32), 1, None),
-            )],
+            [("alfonso-desktop", asset)],
         );
         (index, assets)
     });

@@ -310,7 +310,7 @@ impl Rig {
     fn install(&self, bytes: &[u8]) -> String {
         fs::write(self.app(), bytes).unwrap();
         let digest = sha256(bytes);
-        self.index(Some("2.0.0"), Some(&digest), true, true);
+        self.index(Some("0.2.0"), Some(&digest), true, true);
         digest
     }
 
@@ -339,8 +339,6 @@ impl Rig {
             .env_clear()
             .envs(keep.iter().map(|(key, value)| (*key, value)))
             .env("SUBC_APP_TEST_ROOT", self.0.path())
-            .env("SUBC_TEST_LINUX_APP_ENABLED", "1")
-            .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
             .env(
                 "CK_TEST_RELEASE_INDEX_PUBKEY",
                 STANDARD.encode(signing_key().verifying_key().to_bytes()),
@@ -650,6 +648,22 @@ async fn launch_inherits_only_the_expected_environment_from_the_daemon() {
     }
 }
 
+/// The daemon in these tests has no setting that opens the switch or lowers the
+/// floor: it accepts what a customer's daemon accepts.
+#[tokio::test]
+async fn launch_accepts_the_first_public_version_and_every_later_one() {
+    let rig = Rig::new();
+    let digest = rig.install(probe());
+    let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
+    let mut client = rig.connect().await;
+    for version in ["0.2.0", "0.2.1", "1.0.0"] {
+        rig.index(Some(version), Some(&digest), true, true);
+        let app = ProcessGuard::new(launched(open(&mut client).await));
+        app.kill();
+        app.wait_for_exit().await;
+    }
+}
+
 #[tokio::test]
 async fn launch_uses_kept_desktop_after_module_only_upgrade() {
     let rig = Rig::new();
@@ -658,7 +672,7 @@ async fn launch_uses_kept_desktop_after_module_only_upgrade() {
     // A module-only upgrade republishes the shared index but leaves the desktop in place.
     rig.publish_index(
         json!({
-            LINUX_APP_ID: desktop_component(Some("2.1.0"), Some(&next_desktop), true),
+            LINUX_APP_ID: desktop_component(Some("0.2.1"), Some(&next_desktop), true),
             "module": {"version":"3.0.0","release":"v3.0.0"},
         }),
         true,
@@ -676,8 +690,8 @@ async fn launch_uses_kept_desktop_after_module_only_upgrade() {
 async fn launch_refuses_kept_desktop_below_policy_floor_without_current_floor() {
     let rig = Rig::new();
     fs::write(rig.app(), probe()).unwrap();
-    rig.index(Some("1.9.9"), Some(&sha256(probe())), true, true);
-    rig.index(Some("2.1.0"), Some(&sha256(b"new desktop")), true, true);
+    rig.index(Some("0.1.9"), Some(&sha256(probe())), true, true);
+    rig.index(Some("0.2.1"), Some(&sha256(b"new desktop")), true, true);
     let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
     let mut client = rig.connect().await;
     assert_refusal(open(&mut client).await, "below_floor");
@@ -710,11 +724,11 @@ async fn launch_refuses_the_first_verification_failure_and_starts_nothing() {
         assert_refusal(open(&mut client).await, "asset_missing");
         rig.index(None, None, true, true);
         assert_refusal(open(&mut client).await, "digest_missing");
-        for version in [None, Some("1.9.9")] {
+        for version in [None, Some("0.1.9"), Some("0.2.0-rc.1"), Some("0.2")] {
             rig.index(version, Some(&digest), true, true);
             assert_refusal(open(&mut client).await, "below_floor");
         }
-        rig.index(Some("2.0.0"), Some(&digest), true, true);
+        rig.index(Some("0.2.0"), Some(&digest), true, true);
         assert_refusal(open(&mut client).await, "install_unreadable");
         fs::remove_file(rig.app()).unwrap();
         symlink(rig.path("probe"), rig.app()).unwrap();

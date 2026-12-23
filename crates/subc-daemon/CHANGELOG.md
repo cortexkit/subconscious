@@ -2,6 +2,9 @@
 
 ## 0.69.3
 
+- The service recognises the released Alfonso app from version 0.2.0 on, on macOS, Windows and Linux. The app can then show approval cards and chats and act for you, without `ck app trust`. Older and pre-release versions stay out. On Windows and Linux the service recognises only an app that it opened itself, from the signed release list: open Alfonso from the menu or with `ck app open alfonso-desktop`. An app whose file was changed isn't opened.
+- macOS: when a released Alfonso isn't accepted, the message says that it is too old or was changed, and how to install it again. Before, it named `ck app trust`, which can't help a released app.
+- `operator_apps::release_recognition()` says which released Alfonso a build recognises.
 - The built-in `daemon` settings group is now titled "CortexKit service" in settings lists, approval cards and safety pages. Refusals, approval prompts, setting descriptions, and machine-id and config errors now call it "the CortexKit service" or "the service" instead of "the daemon".
 - A log line with a time that the strict reader refuses for another reason, such as a bracket at its end, keeps its place in time. It was sorted after all lines with a time.
 - On Macs and Linux computers with an Arm processor, the service reads its programs about nine times faster when it checks them, because it uses the processor's own SHA-256 instructions. A start with all modules reads over two gigabytes.

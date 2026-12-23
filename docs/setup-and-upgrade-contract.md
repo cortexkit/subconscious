@@ -344,7 +344,7 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
 
-The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. `ck upgrade` never changes the app's files itself.
+The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. So does a release list without a checksum for the app's main program: the service recognises the app by that checksum on Windows and Linux. `ck upgrade` never changes the app's files itself.
 
 On Linux, setup reads from the downloaded app's programs which glibc they need, before it puts them in place: the newest `GLIBC_` version they ask for, whether or not it is marked as weak. If this computer's glibc is older, or if it has none, a first install leaves the app out, says so and finishes everything else successfully; there is no app folder and no menu entry. An update leaves the installed version, says so and finishes everything else. The version is noted with the reason `app_needs_newer_system` and isn't downloaded again until this computer has the glibc it needs; another version is looked at again. If a program or the computer's version can't be read, setup goes on and writes that to its log.
 
@@ -549,7 +549,8 @@ CortexKit release or a module's `requires_core` floor.
 Upgrade discovery uses the managed binary's CortexKit release as well. After
 activation, reading the disk version alone is not evidence about the running
 daemon. `ck-subc --build-info` is an offline JSON probe (CortexKit version, build SHA,
-lock digest), evaluated before runtime/configuration or daemon startup. Upgrade
+lock digest, and in `recognised_alfonso` the oldest released Alfonso it accepts and
+on which systems), evaluated before runtime/configuration or daemon startup. Upgrade
 requires its CortexKit version and `--version` to equal the expected release, then
 compares its build SHA and lock digest with the authenticated running daemon's
 `server.describe` response (`ck --json daemon`). A healthy old daemon with a

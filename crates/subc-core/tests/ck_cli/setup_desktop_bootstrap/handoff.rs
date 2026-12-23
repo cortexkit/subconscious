@@ -345,15 +345,35 @@ mod real_chain;
 #[path = "replaced.rs"]
 mod replaced;
 
+/// The installed `ck` would refuse an app without a listed program checksum, so
+/// the bundled one stops before it installs even itself.
+#[test]
+fn an_app_without_a_listed_checksum_stops_the_first_install_before_ck_is_placed() {
+    let probe = fs::read(env!("CARGO_BIN_EXE_setup-handoff-probe")).unwrap();
+    let archive = setup_desktop_app::app_archive();
+    let fixture = HandoffFixture::with_release(&probe, |document, assets, base| {
+        setup_desktop_app::add_app(document, assets, base, &archive);
+        let app = setup_desktop_app::APP;
+        document["components"][app]["assets"][host_target()][app]
+            .as_object_mut()
+            .unwrap()
+            .remove("executable_sha256");
+    });
+    let (_, output) = fixture.run("", &[]);
+    assert_stream_refusal(output, "list_unusable", true, &[]);
+    assert!(!install_root(fixture.root.path()).exists());
+}
+
 /// The bundled `ck` looks for someone else's Alfonso before it installs even
 /// itself, but only when this release would place the app.
 #[test]
 fn an_alfonso_from_elsewhere_stops_the_first_install_before_ck_is_placed() {
     let probe = fs::read(env!("CARGO_BIN_EXE_setup-handoff-probe")).unwrap();
+    let archive = setup_desktop_app::app_archive_of("1.3.0", None);
     for listed in [true, false] {
         let fixture = HandoffFixture::with_release(&probe, |document, assets, base| {
             if listed {
-                setup_desktop_app::add_app(document, assets, base, b"never downloaded");
+                setup_desktop_app::add_app(document, assets, base, &archive);
             }
         });
         let root = fixture.root.path();

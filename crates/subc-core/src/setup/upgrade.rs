@@ -1132,6 +1132,14 @@ pub fn observed_upgrade_targets(
                     .get(platform.label())
                     .is_some_and(|assets| assets.contains_key(target.binary))
                 {
+                    if target.component == Component::AlfonsoDesktop {
+                        if let Err(reason) = super::desktop::listed_program(index, platform) {
+                            observed.releases.insert(
+                                target.label().into(),
+                                ReleaseAvailability::Unresolvable { reason },
+                            );
+                        }
+                    }
                     continue;
                 }
                 observed.releases.insert(
@@ -2162,6 +2170,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     fn keep_app(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
         // Before placing the version, its record is compared with this list.
         let version = super::desktop::version(self.assets.signed_index())?.to_owned();
+        super::desktop::listed_program(self.assets.signed_index(), self.platform)?;
         let prepared = self.prepare_download(target)?;
         if let Some(unmet) = super::app_glibc::unmet_by(&prepared.candidate) {
             let root = self.inventory.manifest().parent();

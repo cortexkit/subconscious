@@ -454,9 +454,32 @@ record_program_placement() {
   printf '%s\n' "$placement_out"
 }
 
+# Whether the daemon runs a process of this module now. An answer that can't be read counts
+# as running: a record left alone costs a mark at the next start, a wrong one costs it now.
+module_runs() {
+  local answer
+  answer=$(ck --json provenance "$MODULE" 2>/dev/null) || return 0
+  [ "$(printf '%s' "$answer" | python3 -c '
+import json,sys
+print((json.load(sys.stdin)["modules"][0].get("daemon_observed") or {}).get("pid") or "none")
+' 2>/dev/null)" != none ]
+}
+
 update_dev_origin_record() {
   if ! python3 "$(dirname "$0")/lib/dev_origin_record.py" "$MODULE" "$1" "$2"; then
     refuse "could not update the development placement record; the new bytes are on disk and no restart was requested"
+  fi
+}
+
+# The daemon checks the record of a running module every few minutes. A record that names other
+# bytes takes the first-party mark from the running module and closes its routes, so a placement
+# without a restart must not touch it.
+settle_dev_origin_record() {
+  if [ "$RESTART" -eq 0 ] && [ "$INSTALL" -eq 0 ] && module_runs; then
+    say "development origin: $MODULE still runs the replaced program, so its record stays as it is."
+    say "  Just before you restart it: scripts/fleet/write-dev-origin-record.sh $MODULE --repo <owner-checkout> --staged $DEST --write"
+  else
+    update_dev_origin_record "$1" "$2"
   fi
 }
 
@@ -862,7 +885,7 @@ rollback_mode() {
   [ -n "$placed_digest" ] && [ "$placed_digest" = "$rollback_digest" ] \
     || refuse "placed bytes differ from the verified rollback snapshot (snapshot $rollback_digest, placed $placed_digest)"
   say "placed sha ${placed_digest:0:8} (equals rollback snapshot)"
-  update_dev_origin_record "" ""
+  settle_dev_origin_record "" ""
   say "development origin: rollback has no verified published commit; the module will run without the development first-party mark"
   record_program_placement
   placed_version=$("$DEST" --version 2>&1 | head -1)
@@ -1853,7 +1876,7 @@ if [ -n "$published_commit" ] && [ "$placed_digest" != "$have_sha_all" ]; then
   published_commit=""
   origin_reason="staged bytes changed after the currency check"
 fi
-update_dev_origin_record "$published_commit" "$placed_digest"
+settle_dev_origin_record "$published_commit" "$placed_digest"
 if [ -z "$published_commit" ]; then
   say "development origin: $origin_reason; the module will run without the development first-party mark"
 fi

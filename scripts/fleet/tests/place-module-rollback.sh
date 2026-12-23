@@ -106,6 +106,10 @@ if [ "${1:-}" = config ] && [ "${2:-}" = place-program ]; then
   [ "${6:-}" = "$("$4" --manifest)" ] || { echo 'placed manifest was not recorded' >&2; exit 1; }
   exit 0
 fi
+if [ "$1 ${2:-}" = '--json provenance' ]; then
+  printf '{"modules":[{"daemon_observed":{"pid":%s}}]}\n' "${CK_MODULE_PID:-null}"
+  exit 0
+fi
 if [ "${1:-}" = module ] && { [ "${2:-}" = stop ] || [ "${2:-}" = start ] || [ "${2:-}" = restart ]; }; then
   printf '%s %s\n' "$2" "${3:-}" >>"$CK_CALLS"
   printf 'module %s %s\n' "$2" "${3:-}"
@@ -162,6 +166,35 @@ invoke_script() {
 
 invoke() {
   invoke_script --module demo --dest "$DEST" --rollback "$STAMP" "$@"
+}
+
+# The daemon takes the mark from a running module whose record names other bytes.
+case_no_restart_leaves_the_running_program_its_record() {
+  local record direction output
+  for direction in forward rollback; do
+    new_sandbox "no-restart-record-$direction"
+    make_binary_rollback
+    write_image "$STAGING/ck-demo" '{"cli_faces":[]}' STAGED_IMAGE_BYTES
+    (cd "$STAGING" && shasum -a 256 ck-demo >ck-demo.sha256)
+    record="$CASE_DIR/data/cortexkit/run/dev-origin/demo.json"
+    mkdir -p "$(dirname "$record")"
+    local args=(--module demo --dest "$DEST" --rollback "$STAMP")
+    if [ "$direction" = forward ]; then
+      args=(--module demo --dest "$DEST" --staged "$STAGING/ck-demo" --marker STAGED_IMAGE_BYTES --control "$CONTROL" --tool-defs none)
+    fi
+    printf 'record of the running program' >"$record"
+    output=$(CK_MODULE_PID=4242 invoke_script "${args[@]}" --place --no-restart 2>&1) || fail "$direction failed: $output" # nonempty-array: args names the module
+    assert_contains "$output" "its record stays as it is"
+    assert test "$(cat "$record")" = 'record of the running program'
+    # Nothing runs any more, so the record follows the file: this build has no published commit.
+    if [ "$direction" = forward ]; then
+      write_image "$STAGING/ck-demo" '{"cli_faces":[]}' SECOND_IMAGE_BYTES
+      (cd "$STAGING" && shasum -a 256 ck-demo >ck-demo.sha256)
+      args=(--module demo --dest "$DEST" --staged "$STAGING/ck-demo" --marker SECOND_IMAGE_BYTES --control "$CONTROL" --tool-defs none)
+    fi
+    output=$(invoke_script "${args[@]}" --place --no-restart 2>&1) || fail "$direction, stopped, failed: $output" # nonempty-array: args names the module
+    assert test ! -e "$record"
+  done
 }
 
 case_rollback_restores_and_saves_current() {
@@ -359,7 +392,7 @@ case_config_gate_forward_and_install() {
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()
 functions=[]
-for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement", "update_dev_origin_record", "invalidate_dev_origin_companions"):
+for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement", "module_runs", "update_dev_origin_record", "settle_dev_origin_record", "invalidate_dev_origin_companions"):
     body=source.split(name+"() {\n",1)[1].split("\n}\n",1)[0]
     functions.append(name+"() {\n"+body+"\n}\n")
 tail=source.split('\nfind_staged_map() {\n',1)[1]
@@ -368,7 +401,7 @@ pathlib.Path(sys.argv[2]).write_text('set -euo pipefail\nsay() { printf "%s\\n" 
 PY
     if [ "$install" -eq 1 ]; then rm "$DEST"; fi
     output=$(CK_CONFIG_STATE=stamped CK_CONFIG_SWITCHES='["dev-placement"]' \
-      CK_CALLS="$CASE_DIR/ck-calls" PATH="$STUBS:$PATH" INSTALL="$install" \
+      CK_CALLS="$CASE_DIR/ck-calls" PATH="$STUBS:$PATH" INSTALL="$install" RESTART=1 \
       MODULE=demo DEST="$DEST" STAGED="$CASE_DIR/staging/staged" STAGING="$STAGING" \
       HOME="$CASE_DIR/home" TMPDIR="$CASE_DIR/tmp" XDG_DATA_HOME="$CASE_DIR/data" \
       XDG_RUNTIME_DIR="$CASE_DIR/run" XDG_CONFIG_HOME="$CASE_DIR/config" \
@@ -567,6 +600,7 @@ run_case() {
     config-gate-placement-order) case_config_gate_placement_order ;;
     config-gate-forward-and-install) case_config_gate_forward_and_install ;;
     rollback-restores-and-saves-current) case_rollback_restores_and_saves_current ;;
+    no-restart-leaves-the-running-program-its-record) case_no_restart_leaves_the_running_program_its_record ;;
     corrupted-sidecar-refused) case_corrupted_sidecar_refused ;;
     missing-stamp-refused) case_missing_stamp_refused ;;
     restart-without-store-uses-daemon) case_restart_without_store_uses_daemon ;;
@@ -588,6 +622,7 @@ if [ "$#" -eq 0 ] || [ "$1" = all ]; then
     config-gate-placement-order \
     config-gate-forward-and-install \
     rollback-restores-and-saves-current \
+    no-restart-leaves-the-running-program-its-record \
     corrupted-sidecar-refused \
     missing-stamp-refused \
     restart-without-store-uses-daemon \

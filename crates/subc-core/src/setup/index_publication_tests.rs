@@ -162,6 +162,43 @@ fn undo_restores_current_and_both_managed_binary_receipts() {
     );
 }
 
+/// The service recognises CortexKit's own modules by the kept list. Undoing the
+/// update that brought the first one must not take their rights away.
+#[test]
+fn undoing_an_update_keeps_the_first_list_and_restores_an_earlier_one() {
+    isolated(
+        concat!(
+            module_path!(),
+            "::undoing_an_update_keeps_the_first_list_and_restores_an_earlier_one"
+        ),
+        || {
+            let scratch = ScratchDir::new("index-publication-undo-update");
+            let install = scratch.join("install");
+            let window = scratch.join("window");
+            fs::create_dir_all(&install).unwrap();
+            fs::create_dir_all(&window).unwrap();
+            let manifest = install.join("installer-manifest.json");
+            let root = root(&manifest);
+            let _hold = InstallHold::take(&manifest, "test", Duration::ZERO).unwrap();
+            let mut inventory = Inventory::load(manifest.clone(), "test").unwrap();
+            let first = signed(1, &[("first", b"first")]);
+            let second = signed(2, &[("first", b"second")]);
+
+            publish(&mut inventory, &first).unwrap();
+            let brought = current(&root).unwrap().unwrap();
+            undo_update(&install, &window, None, &brought, None).unwrap();
+            assert_eq!(kept::read_kept_pair(&root).unwrap().bytes, first.bytes);
+
+            let backup = backup_pair(&root, Some(&brought), &window).unwrap();
+            publish(&mut inventory, &second).unwrap();
+            let after = current(&root).unwrap().unwrap();
+            assert_eq!(kept::read_kept_pair(&root).unwrap().bytes, second.bytes);
+            undo_update(&install, &window, Some(&brought), &after, backup.as_deref()).unwrap();
+            assert_eq!(kept::read_kept_pair(&root).unwrap().bytes, first.bytes);
+        },
+    );
+}
+
 /// Nothing installed names the list of a version that only waits, and placing
 /// that version later needs the list.
 #[test]

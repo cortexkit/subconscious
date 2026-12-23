@@ -47,7 +47,7 @@ impl PreparedPlan {
         };
         let message = match self.kind {
             PlanKind::Stamp => error.detail.clone(),
-            PlanKind::Rollback(id) => format!("Rollback target {id} holds daemon settings this daemon can't read. Change them with an ordinary edit instead."),
+            PlanKind::Rollback(id) => format!("Rollback target {id} holds settings the service can't read. Change them with an ordinary edit instead."),
             _ => return Vec::new(),
         };
         vec![ConfigPlanRefusal {

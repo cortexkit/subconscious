@@ -481,10 +481,10 @@ fn print_daemon_triage(report: &TriageReport) {
         .and_then(Value::as_u64);
     let verdict_line = match (status, pid) {
         ("daemon-appears-live", Some(pid)) => {
-            format!("daemon appears live: connection file present, pid {pid} alive")
+            format!("service appears live: connection file present, pid {pid} alive")
         }
-        ("daemon-appears-down", _) => format!("daemon appears down: {reason}"),
-        ("daemon-state-ambiguous", _) => format!("daemon state ambiguous: {reason}"),
+        ("daemon-appears-down", _) => format!("service appears down: {reason}"),
+        ("daemon-state-ambiguous", _) => format!("service state ambiguous: {reason}"),
         (_, _) => format!("{}: {reason}", humanize_identifier(status)),
     };
     println!("{verdict_line}");

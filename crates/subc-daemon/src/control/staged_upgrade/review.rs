@@ -102,7 +102,7 @@ impl ControlHandler {
         let caller = self.resolve_caller(ctx.connection_id).await;
         let digest = request.executable_sha256();
         let description = format!(
-            "Prepare daemon update. Candidate SHA-256 (requester-supplied, not yet verified): {digest}"
+            "Prepare CortexKit service update. Requester-supplied SHA-256, not yet verified: {digest}"
         );
         let Some(text) = gate_prompt_text(&description, &[digest], &caller) else {
             return Ok(PrepareReview::Refused(
@@ -116,9 +116,9 @@ impl ControlHandler {
             }),
             &caller,
         );
-        review.document.title = "Prepare daemon update".into();
+        review.document.title = "Prepare CortexKit service update".into();
         review.document.sections[0].entries[0].label =
-            "Approve placement before upgrading the daemon".into();
+            "Approve placement before upgrading the service".into();
         review.document.sections.insert(
             1,
             OperatorReviewSection {

@@ -629,7 +629,7 @@ mod tests {
                 .unwrap_err();
         assert!(error.contains("backoff"), "{error}");
         assert!(
-            error.contains("start the daemon, then rerun the installer command"),
+            error.contains("start the service, then rerun the installer command"),
             "{error}"
         );
     }

@@ -366,43 +366,28 @@ fn decision_order_disabled_before_unknown() {
 }
 
 #[test]
-fn decision_order_production_table_keeps_platform_refusals() {
-    // Naming the production app does not enable a launcher. Platform and
-    // switch refusals still precede the identity and install-location checks.
-    let policy = OperatorAppPolicy::default();
+fn decision_order_production_table_opens_only_the_installed_alfonso() {
+    let mut policy = OperatorAppPolicy::default();
+    // The developer's own computer can have the app installed.
+    (policy.windows_path, policy.linux_path) = (None, None);
     assert_eq!(policy.app_id(), Some("alfonso-desktop"));
     assert_eq!(
         decide_code(decide(&policy, AppOpenPlatform::MacOS, "alfonso-desktop")),
         subc_control::APP_OPEN_NOT_USED
     );
     for platform in [AppOpenPlatform::Windows, AppOpenPlatform::Linux] {
-        for app in ["alfonso-desktop", TEST_APP] {
+        assert_eq!(
+            decide_code(decide(&policy, platform, "alfonso-desktop")),
+            subc_control::APP_NOT_INSTALLED,
+            "{platform:?}"
+        );
+        for app in [TEST_APP, "unknown"] {
             assert_eq!(
                 decide_code(decide(&policy, platform, app)),
-                subc_control::APP_OPEN_DISABLED,
-                "{platform:?}: the switch check precedes the table check"
+                subc_control::APP_UNKNOWN,
+                "{platform:?}"
             );
         }
-    }
-    let mut switched = OperatorAppPolicy::default();
-    switched.windows_enabled = true;
-    switched.linux_enabled = true;
-    for platform in [AppOpenPlatform::Windows, AppOpenPlatform::Linux] {
-        assert_eq!(
-            decide_code(decide(&switched, platform, "alfonso-desktop")),
-            subc_control::APP_NOT_INSTALLED,
-            "{platform:?}: the production table has no install location"
-        );
-        assert_eq!(
-            decide_code(decide(&switched, platform, TEST_APP)),
-            subc_control::APP_UNKNOWN,
-            "{platform:?}"
-        );
-        assert_eq!(
-            decide_code(decide(&switched, platform, "unknown")),
-            subc_control::APP_UNKNOWN,
-            "{platform:?}"
-        );
     }
 }
 
@@ -1456,6 +1441,88 @@ mod windows_tests {
         assert!(handler.launch_table.live_entry(TEST_APP).is_none());
         assert!(handler.operator_apps.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(copy.parent().unwrap());
+    }
+
+    /// A customer's first start: the shipped switch and floor, the signed list
+    /// that setup kept and the program that setup installed. No test build is
+    /// approved here.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn windows_released_app_is_recognised_only_as_listed_and_opened_by_the_daemon() {
+        use crate::program_origin::unstamped::tests::{component, publish, release_test_sandbox};
+        let Some(sandbox) = release_test_sandbox(concat!(
+            module_path!(),
+            "::windows_released_app_is_recognised_only_as_listed_and_opened_by_the_daemon"
+        )) else {
+            return;
+        };
+        let installed = copy_test_exe("released");
+        let digest = image_digest(std::fs::File::open(&installed).unwrap()).unwrap();
+        let root = sandbox.join("release-index");
+        let list = |version: &str| {
+            let app = component(json!(version), "alfonso-desktop", &digest);
+            publish(&root, &json!({"alfonso-desktop": app}), true);
+        };
+        let shipped = OperatorAppPolicy::default();
+        let mut policy = windows_policy(installed.clone());
+        policy.windows_enabled = shipped.windows_enabled;
+        policy.floor = shipped.release_floor().clone();
+        let mut handler =
+            with_app_fixture(ControlHandler::default().with_test_operator_app_policy(policy));
+        handler.operator_app_policy.windows_release_index_dir = Some(root.clone());
+
+        for version in ["0.1.9", "0.2.0-rc.1", "0.2"] {
+            list(version);
+            let (code, _) = error_code(&call_app_open(&handler, TEST_APP).await[0]);
+            assert_eq!(code, subc_control::APP_VERIFICATION_FAILED, "{version}");
+            assert_eq!(spawn_attempts(&handler), 0, "{version}");
+        }
+        for version in ["0.2.0", "0.2.1", "1.0.0"] {
+            list(version);
+            let pid = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
+            assert!(
+                !handler
+                    .launch_table
+                    .live_entry(TEST_APP)
+                    .unwrap()
+                    .test_build
+            );
+            let (ctx, _rx) = route_ctx(51);
+            handler.record_captured_peer(ctx.connection_id, pipe_peer(pid));
+            let stamps = || handler.operator_apps.lock().unwrap();
+            assert_eq!(stamps()[&ctx.connection_id].app.pid, pid, "{version}");
+
+            // The same file, started by the person instead of the daemon.
+            let mut direct = std::process::Command::new(&installed)
+                .args(["--exact", APP_FIXTURE])
+                .env(APP_FIXTURE_PARK, "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let (other, _rx) = route_ctx(52);
+            handler.record_captured_peer(other.connection_id, pipe_peer(direct.id()));
+            assert!(!stamps().contains_key(&other.connection_id), "{version}");
+            direct.kill().unwrap();
+            direct.wait().unwrap();
+            stop_windows_process(pid);
+            wait_for_retire(&handler).await;
+        }
+
+        let attempts = spawn_attempts(&handler);
+        list("0.2.0");
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new()
+                .append(true)
+                .open(&installed)
+                .unwrap(),
+            b"changed",
+        )
+        .unwrap();
+        let (code, message) = error_code(&call_app_open(&handler, TEST_APP).await[0]);
+        assert_eq!(code, subc_control::APP_VERIFICATION_FAILED);
+        assert!(message.starts_with("digest_mismatch: "), "{message}");
+        assert_eq!(spawn_attempts(&handler), attempts);
+        let _ = std::fs::remove_dir_all(installed.parent().unwrap());
     }
 
     #[tokio::test]

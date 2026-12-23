@@ -393,7 +393,7 @@ async fn look(
                 tracing::debug!(detail = %stopped.detail, "no plan");
                 summary.review = Some(Err(plan_error(stopped.code)));
             }
-            return Err(stopped.error);
+            return Err(*stopped.error);
         }
     };
     summary.backup_bytes = planned.backup.bytes;
@@ -428,7 +428,7 @@ async fn look(
             Err(CkError::RenderedExit { exit_code: 1 })
         };
     }
-    show_notes_or_refusal(&plan, verbose, out)?;
+    show_notes_or_refusal(&plan, &observed, verbose, out)?;
     let mut updates = plan
         .outcomes
         .iter()
@@ -509,6 +509,7 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
 
 fn show_notes_or_refusal(
     plan: &setup::UpgradePlan,
+    observed: &setup::UpgradeObserved,
     verbose: bool,
     out: Out,
 ) -> Result<(), CkError> {
@@ -516,6 +517,9 @@ fn show_notes_or_refusal(
         if let setup::PlanOutcome::SetupNote { message } = outcome {
             out.line(message);
         }
+    }
+    if let Some(sentence) = &observed.app_needs_newer_system {
+        out.line(sentence);
     }
     if let Some(message) = setup::text::upgrade_plan_refusal(plan) {
         out.line(message);
@@ -586,6 +590,14 @@ fn refuse_unplanned(
     Err(CkError::RenderedExit { exit_code: 2 })
 }
 
+/// Tell the reader of a run that the app stays out of its plan, because the new
+/// version can't run on this computer.
+fn note_app(run: &UpdateRun, planned: &Planned) {
+    if let Some(sentence) = &planned.observed.app_needs_newer_system {
+        run.notice(sentence);
+    }
+}
+
 /// Write down the plan of a run, if it is the approved one and can be done.
 fn settle(
     run: &UpdateRun,
@@ -607,6 +619,9 @@ fn settle(
     );
     let Some(approved) = approved else {
         run.plan(preview);
+        if mutates(&planned.plan) {
+            note_app(run, planned);
+        }
         return Ok(());
     };
     if preview.digest != approved {
@@ -615,9 +630,10 @@ fn settle(
     }
     run.plan(preview);
     if !mutates(&planned.plan) {
-        run.up_to_date();
+        run.up_to_date(planned.observed.app_needs_newer_system.as_deref());
         return Err(CkError::RenderedExit { exit_code: 0 });
     }
+    note_app(run, planned);
     if backup == Some(true) {
         let connection = planned.connection.as_deref();
         let review = tokio::task::block_in_place(|| planned.backup.review(connection));
@@ -727,14 +743,14 @@ async fn apply_command(
             if let Some(run) = run.filter(|_| !introduced && stopped.code != "discovery_failed") {
                 run.stop_unplanned(stopped.code, &stopped.detail);
             }
-            return Err(stopped.error);
+            return Err(*stopped.error);
         }
     };
     let person_stopped = authorization
         .as_ref()
         .is_some_and(|(decision, _)| decision.person_stopped());
     summary.backup_bytes = backup_plan.bytes;
-    show_notes_or_refusal(&plan, verbose, out)?;
+    show_notes_or_refusal(&plan, &observed, verbose, out)?;
     let preview = preview.ok();
     if let (Some(run), Some(approved)) = (run, approved) {
         if preview.as_ref().map(|preview| preview.digest.as_str()) != Some(approved) {
@@ -754,7 +770,7 @@ async fn apply_command(
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
         if let Some(run) = run {
-            run.up_to_date();
+            run.up_to_date(observed.app_needs_newer_system.as_deref());
         }
         return Ok(());
     }
@@ -811,9 +827,10 @@ async fn apply_command(
     } else {
         false
     };
-    let mut recorder = run
-        .zip(preview.as_ref())
-        .map(|(run, preview)| Recorder::new(run.clone(), &plan, preview));
+    let mut recorder = run.zip(preview.as_ref()).map(|(run, preview)| {
+        Recorder::new(run.clone(), &plan, preview)
+            .holds_app(observed.app_needs_newer_system.is_some())
+    });
     let mut backend = setup::SystemUpgradeBackend::new(
         executable,
         connection_path.clone(),
@@ -949,6 +966,9 @@ async fn apply_command(
             let app_failure = report.app_failure().map(setup::wizard::app_download_failed);
             if let Some(failure) = &app_failure {
                 out.line(failure);
+            }
+            if let Some(sentence) = report.app_needs_newer_system() {
+                out.line(sentence);
             }
             if let Some(app) =
                 setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)

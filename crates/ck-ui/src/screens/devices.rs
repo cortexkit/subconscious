@@ -145,7 +145,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &DevicesState) {
         _ => UNKNOWN.into(),
     };
     let has_pairing_id = devices.data.inventory.fingerprint.is_some();
-    field(c, if has_pairing_id { 7 } else { 6 }, "Daemon", &daemon);
+    field(c, if has_pairing_id { 7 } else { 6 }, "Service", &daemon);
     if let Some(id) = &devices.data.inventory.fingerprint {
         field(c, 6, "Pairing id", &crate::computer::short_id(id));
     }
@@ -329,7 +329,7 @@ fn recent(c: &mut Canvas, y: i32) {
         (
             "11:31",
             "CortexKit Box 2",
-            "reconnected after its daemon restarted",
+            "reconnected after its service restarted",
         ),
         (
             "09:36",

@@ -13,6 +13,7 @@ use subc_control::{
 use subc_daemon::waiting_app::{self as records, Waiting};
 
 use super::{
+    app_glibc::{self, Unmet},
     file_modes,
     install_lock::InstallHold,
     inventory::Inventory,
@@ -154,6 +155,47 @@ fn note(root: &Path, outcome: &Outcome, sha256: &str) {
     }
 }
 
+/// The code of [`Failure::NeedsNewerSystem`] where only strings are written.
+pub const APP_NEEDS_NEWER_SYSTEM: &str = "app_needs_newer_system";
+/// The member of a refused version's error that names the glibc it needs.
+const NEEDS_GLIBC: &str = "needs_glibc";
+
+/// Note that `version` can't run on this computer. Returns what the person
+/// reads.
+pub(super) fn refuse(root: &Path, version: &str, archive_sha256: &str, unmet: Unmet) -> String {
+    let sentence = unmet.stays(version);
+    // The sentence has the exact versions, so it is the technical cause too.
+    let outcome = Outcome::Failed(
+        version.into(),
+        Failure::NeedsNewerSystem(unmet),
+        sentence.clone(),
+    );
+    note(root, &outcome, archive_sha256);
+    sentence
+}
+
+/// A version of the app that was refused because this computer's system is too
+/// old for it.
+pub(super) struct Refused {
+    pub(super) archive_sha256: String,
+    pub(super) sentence: String,
+}
+
+/// The version that was refused last, if it still can't run here. After the
+/// person has updated the system there is none, and the version is tried again.
+pub(super) fn refused(root: &Path) -> Option<Refused> {
+    let result: AppPlacement = serde_json::from_value(last_result(root)?).ok()?;
+    let error = result.error?;
+    if error.code != AppPlaceReason::AppNeedsNewerSystem {
+        return None;
+    }
+    let needs = app_glibc::Version::parse(error.extra.get(NEEDS_GLIBC)?.as_str()?)?;
+    Some(Refused {
+        sentence: app_glibc::unmet(needs)?.stays(&result.version),
+        archive_sha256: result.sha256,
+    })
+}
+
 /// What became of the app's new version by now, for the end of an update that
 /// had one.
 pub(super) fn state() -> Option<super::update_run::AppState> {
@@ -230,21 +272,24 @@ impl StillWaiting {
 }
 
 /// Why a version was not put in place, although nothing was in the way.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Failure {
     DownloadChanged,
     Withdrawn,
     NotManaged,
     PlaceFailed,
+    /// The version can't run on this computer.
+    NeedsNewerSystem(Unmet),
 }
 
 impl Failure {
-    pub(super) fn reason(self) -> AppPlaceReason {
+    pub(super) fn reason(&self) -> AppPlaceReason {
         match self {
             Self::DownloadChanged => AppPlaceReason::DownloadChanged,
             Self::Withdrawn => AppPlaceReason::Withdrawn,
             Self::NotManaged => AppPlaceReason::NotManaged,
             Self::PlaceFailed => AppPlaceReason::PlaceFailed,
+            Self::NeedsNewerSystem(_) => AppPlaceReason::AppNeedsNewerSystem,
         }
     }
 }
@@ -290,6 +335,7 @@ impl Outcome {
             Self::Failed(version, Failure::PlaceFailed, _) => format!(
                 "Alfonso {version} could not be installed. The Alfonso you have was not changed."
             ),
+            Self::Failed(version, Failure::NeedsNewerSystem(unmet), _) => unmet.stays(version),
         }
     }
 
@@ -328,7 +374,14 @@ impl Outcome {
             Self::Failed(version, why, cause) => (
                 version,
                 AppPlacementState::Failed,
-                Some(AppPlacementError::new(why.reason(), cause)),
+                Some({
+                    let mut error = AppPlacementError::new(why.reason(), cause);
+                    if let Failure::NeedsNewerSystem(unmet) = why {
+                        let needs = unmet.needs().to_string();
+                        error.extra.insert(NEEDS_GLIBC.into(), needs.into());
+                    }
+                    error
+                }),
             ),
         };
         Some(AppPlacement::new(

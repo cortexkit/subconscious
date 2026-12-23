@@ -878,7 +878,7 @@ async fn setup_stream_full_install_answers_search_and_safety() {
             "op":"config.safety_levels", "stamped":true, "matches":null,
             "nearest":"balanced", "differs":[], "entries":[
                 {
-                    "module_id":"daemon", "display_name":"Daemon", "path":"/settings_changes",
+                    "module_id":"daemon", "display_name":"CortexKit service", "path":"/settings_changes",
                     "current":"prompt_loosening", "matched_levels":["balanced"],
                     "levels":{
                         "open":{"value":"no_prompt", "line":"Settings changes apply without asking"},

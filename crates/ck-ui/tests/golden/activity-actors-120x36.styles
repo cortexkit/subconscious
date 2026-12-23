@@ -35,14 +35,14 @@
 6 2 5 dim sel -
 6 7 2 ink sel -
 6 9 17 ink sel b
-6 26 42 ink sel -
-6 68 6 dim sel -
+6 26 35 ink sel -
+6 61 13 dim sel -
 6 74 1 ink sel -
 6 76 1 faint - -
 6 79 20 dim - -
 7 2 5 dim - -
 7 9 17 - - b
-7 68 6 dim - -
+7 57 17 dim - -
 7 76 1 faint - -
 8 2 5 dim - -
 8 9 17 - - b
@@ -52,7 +52,7 @@
 9 2 5 dim - -
 9 9 17 - - b
 9 27 26 acc - -
-9 68 6 dim - -
+9 57 17 dim - -
 9 76 1 faint - -
 9 79 10 dim - -
 10 76 1 faint - -

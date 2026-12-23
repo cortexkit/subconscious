@@ -249,6 +249,8 @@ async fn config_spawn_macos_unset_path_capture_matches_default_path_execution() 
 #[tokio::test]
 async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_start() {
     use super::program_binding::{hidden_image, hides_image};
+    use super::spawn::hidden_at_start;
+    use crate::provenance::{compare_hidden_image, spawned_file_identity};
 
     let root = Scratch::new("hidden-image");
     let (go, log) = (root.join("go"), root.join("log"));
@@ -273,6 +275,15 @@ async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_st
         None,
         "the image at the start counts only while the file is hidden"
     );
+    // The same goes for the two other places that use what the start recorded.
+    // For a program whose file can be read, only the file that it runs counts.
+    let birth = ProcessIdentity { pid, start_time };
+    let executed = std::fs::File::open(&program).unwrap();
+    let file = subc_os::file_identity(&program).unwrap();
+    let spawned = spawned_file_identity(&program).unwrap();
+    let compared = || compare_hidden_image(pid, start_time, file, &spawned, &program);
+    assert!(hidden_at_start(birth, &executed).is_none());
+    assert!(compared().is_none());
 
     std::fs::write(&go, "").unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -292,6 +303,14 @@ async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_st
         assert_eq!(hidden_image(&module, pid, start_time + 1), None);
     }
     assert!(hides_image(pid, start_time));
+    assert_eq!(
+        hidden_at_start(birth, &executed).unwrap().executable,
+        Some(file)
+    );
+    assert!(matches!(
+        compared(),
+        Some(subc_control::RunningImageAgreement::Match { .. })
+    ));
     assert!(!hides_image(1, start_time), "it isn't this daemon's child");
     handle
         .check_review_running_image("binding-probe", None, false)

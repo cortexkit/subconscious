@@ -147,8 +147,10 @@ pub(super) fn daemon_summary(report: &DoctorReport) -> Option<String> {
             .any(|f| f.id == "daemon.connection_lost" && f.severity != Severity::Info))
     .then(|| {
         daemon_resources(report).map_or_else(
-            || "Daemon running".into(),
-            |(cores, memory)| format!("Daemon running ({cores:.2} cores, {memory:.0} MB)"),
+            || "CortexKit service running".into(),
+            |(cores, memory)| {
+                format!("CortexKit service running ({cores:.2} cores, {memory:.0} MB)")
+            },
         )
     })
 }
@@ -420,16 +422,16 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
                 None => row,
             }
         }
-        (Layer::Daemon, "daemon.not_running") => start("The daemon isn't running", "ck stack start"),
-        (Layer::Daemon, "daemon.unreachable") if !local => P::say("The daemon selected with a connection override didn't answer"),
-        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The daemon is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
-        (Layer::Daemon, "daemon.unreachable") => P::say("The daemon didn't answer").run("ck daemon triage"),
-        (Layer::Daemon, "daemon.connection_lost") => P::say("The daemon disconnected before the checks could finish").run("ck stack status"),
+        (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
+        (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
+        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.unreachable") => P::say("The CortexKit service didn't answer").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.connection_lost") => P::say("The CortexKit service disconnected before the checks could finish").run("ck stack status"),
         (Layer::Daemon, "daemon.resources") => match daemon_resources(report) {
-            Some((cores, memory)) => P::say(format!("The daemon was using {cores:.2} CPU cores and {memory:.0} MB of memory")),
-            None => P::say("This check couldn't measure the daemon's CPU and memory use"),
+            Some((cores, memory)) => P::say(format!("The CortexKit service was using {cores:.2} CPU cores and {memory:.0} MB of memory")),
+            None => P::say("This check couldn't measure CPU and memory use for the CortexKit service"),
         },
-        (Layer::Daemon, "daemon.cpu_high") => P::say("The daemon is using more CPU than expected").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.cpu_high") => P::say("The CortexKit service is using more CPU than expected").run("ck daemon triage"),
         (Layer::Disk, "disk.low_space") => {
             let space = evidence["free_bytes"].as_f64().unwrap_or_default() / 1_000_000_000.0;
             P::say(format!("Only {space:.1} GB is free on the disk holding the stack's data. Free some space before updating"))
@@ -445,10 +447,10 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
                 None => row.run("ck hub status"),
             }
         }
-        (Layer::Module, "module.stopped_by_operator") => P::say(format!("An operator stopped {owner}. Restarting the daemon will start it again")).run(format!("ck module start {id}")),
+        (Layer::Module, "module.stopped_by_operator") => P::say(format!("An operator stopped {owner}. Restarting the CortexKit service will start it again")).run(format!("ck module start {id}")),
         (Layer::Module, "module.crash_loop") => P::say(format!("{owner} has crashed at least three times in ten minutes")).run(module_logs()),
-        (Layer::Module, "module.admission_refused") if text("reason") == Some("registration_channel_unsupported") => P::say(format!("The daemon refused to run {owner} because it doesn't declare support for registration")).run("ck upgrade"),
-        (Layer::Module, "module.admission_refused") => P::say(format!("The daemon refused to admit {owner}")).run(module_status()),
+        (Layer::Module, "module.admission_refused") if text("reason") == Some("registration_channel_unsupported") => P::say(format!("The CortexKit service refused to run {owner} because it doesn't declare support for registration")).run("ck upgrade"),
+        (Layer::Module, "module.admission_refused") => P::say(format!("The CortexKit service refused to admit {owner}")).run(module_status()),
         (Layer::Module, "module.failed") => P::say(format!("{owner} stopped after a failure")).run(module_logs()),
         (Layer::Module, "module.unresponsive") => P::say(format!("{owner} isn't responding")).run(module_status()),
         (Layer::Module, "module.starting") => P::say(format!("{owner} is starting")),
@@ -472,7 +474,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             None => P::say(&finding.summary),
         },
         (Layer::Module, "module.observed_unhealthy") => P::say(&finding.summary).run(module_status()),
-        (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the daemon didn't answer"),
+        (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the CortexKit service didn't answer"),
         (Layer::ModuleProgram, "module_program.connection_override") => P::say("Local module checks were skipped because you selected a different connection"),
         (Layer::ModuleProgram, "module_program.config_unreadable") => P::say("Couldn't read the module settings needed to run local checks").run("ck daemon lint"),
         (Layer::ModuleProgram, "module_program.identity_unreadable") => P::say(format!("Couldn't verify which program ran the check for {owner}, so its results weren't used")).run("ck upgrade"),
@@ -495,7 +497,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
                 Some("disk_space") => "free disk space".into(),
                 Some("folder_permissions") => "file permissions".into(),
                 Some("manager observation") => "the background service".into(),
-                Some("CPU sample") => "the daemon's CPU use".into(),
+                Some("CPU sample") => "the service's CPU use".into(),
                 Some("window read") => "the saved updates".into(),
                 Some("supervisor.list") => "the list of supervised modules".into(),
                 Some("supervisor.health") => "the modules' reported health".into(),

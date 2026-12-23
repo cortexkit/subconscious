@@ -72,12 +72,12 @@ You can name this computer or a paired computer. Your computer asks you to appro
 Older Windows releases kept the message bus store in Roaming. If it is still
 there and you don't already have a store in Local, the message bus stops short
 of opening a new store. Run `ck hub help windows-roaming` to see these steps
-with this computer's folder paths, even if the daemon isn't running.
+with this computer's folder paths, even if the service isn't running.
 
 1. If your Credential Vault also needs to move, move it first. The vault holds
    the hub's signing keys. See [Windows: vault still in the Roaming folder](https://github.com/cortexkit/claustrum/blob/HEAD/docs/operator-runbook.md#windows-vault-still-in-the-roaming-folder)
    in the vault runbook.
-2. With the daemon running, stop the hub server and the message bus. Run
+2. With the service running, stop the hub server and the message bus. Run
    `ck module stop nats-hub --wait`, then `ck module stop ckbus --wait`.
 3. Move the entire `%APPDATA%\cortexkit\ckbus` folder to
    `%LOCALAPPDATA%\cortexkit\ckbus`. If `%APPDATA%\cortexkit\nats-hub` exists,

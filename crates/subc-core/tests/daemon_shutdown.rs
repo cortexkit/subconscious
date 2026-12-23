@@ -184,7 +184,8 @@ impl Fixture {
     }
 
     fn wait_event(&self, kind: &str) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        // Only a guard against hanging: tests that care how fast an event comes measure it themselves.
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(event) = self
                 .events()
@@ -195,8 +196,9 @@ impl Fixture {
             }
             assert!(
                 Instant::now() < deadline,
-                "module never observed {kind}: {:?}",
-                self.events()
+                "module never observed {kind}: {:?}\n{}",
+                self.events(),
+                daemon_log(self)
             );
             thread::sleep(Duration::from_millis(5));
         }

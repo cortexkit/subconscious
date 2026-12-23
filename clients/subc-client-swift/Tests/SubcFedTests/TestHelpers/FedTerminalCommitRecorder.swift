@@ -18,6 +18,10 @@ actor FedTerminalCommitRecorder: FedStateStore {
 
     private let inner: any FedStateStore
     private var committed: [FedEffectID: CommittedTerminal] = [:]
+    /// Codes of every terminal commit per effect, to catch one settled twice.
+    private var codes: [FedEffectID: [String?]] = [:]
+    private var holdsNextCommit = false
+    private var heldCommit: CheckedContinuation<Void, Never>?
 
     init(wrapping inner: any FedStateStore) {
         self.inner = inner
@@ -26,6 +30,16 @@ actor FedTerminalCommitRecorder: FedStateStore {
     /// The last terminal outcome durably committed for `effect`, if any.
     func committedTerminal(for effect: FedEffectID) -> CommittedTerminal? {
         committed[effect]
+    }
+
+    func committedCodes(for effect: FedEffectID) -> [String?] { codes[effect] ?? [] }
+
+    /// Makes the next terminal commit wait until `releaseHeldCommit()`.
+    func holdNextCommit() { holdsNextCommit = true }
+    var isHoldingCommit: Bool { heldCommit != nil }
+    func releaseHeldCommit() {
+        heldCommit?.resume()
+        heldCommit = nil
     }
 
     func open(localPublicKey: Data) async throws -> FedStateOpenResult {
@@ -60,6 +74,10 @@ actor FedTerminalCommitRecorder: FedStateStore {
         terminalKind: String?,
         terminalCode: String?
     ) async throws {
+        if holdsNextCommit {
+            holdsNextCommit = false
+            await withCheckedContinuation { heldCommit = $0 }
+        }
         try await inner.commitTerminal(
             effect: effect,
             responderStaticPublicKey: responderStaticPublicKey,
@@ -73,6 +91,7 @@ actor FedTerminalCommitRecorder: FedStateStore {
             body: terminalBody,
             kind: terminalKind
         )
+        codes[effect, default: []].append(terminalCode)
     }
 
     func commitConfirmedWatermark(

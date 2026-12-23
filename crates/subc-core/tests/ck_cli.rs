@@ -317,7 +317,7 @@ async fn daemon_reports_and_renders_route_counters() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "daemon {} · pid {} · up unknown · 1 clients · no frame drops in the last 10 minutes\nmachine id: not reported by this daemon\n",
+            "service {} · pid {} · up unknown · 1 clients · no frame drops in the last 10 minutes\nmachine id: not reported by this service\n",
             common::TEST_DAEMON_VER,
             std::process::id()
         )
@@ -345,7 +345,7 @@ async fn describe_status_prefers_reply_pid_and_uptime() {
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.starts_with("daemon test-daemon · pid 4294967295 · up 1m · "),
+        stdout.starts_with("service test-daemon · pid 4294967295 · up 1m · "),
         "{stdout}"
     );
 }
@@ -363,7 +363,7 @@ async fn describe_status_labels_connection_file_fallback() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.starts_with(&format!(
-            "daemon test-daemon · pid {} (from connection file) · up unknown · ",
+            "service test-daemon · pid {} (from connection file) · up unknown · ",
             std::process::id(),
         )),
         "{stdout}"
@@ -438,7 +438,7 @@ async fn describe_status_dashboard_uses_reply_pid_and_uptime() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.starts_with(&format!(
-            "ck {} · daemon running (pid 4294967295, up 1m, 1 clients)\n",
+            "ck {} · service running (pid 4294967295, up 1m, 1 clients)\n",
             env!("CARGO_PKG_VERSION"),
         )),
         "{stdout}"
@@ -462,7 +462,7 @@ async fn bare_ck_renders_live_dashboard_and_commands() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.starts_with(&format!(
-            "ck {} · daemon running (pid {}, up ",
+            "ck {} · service running (pid {}, up ",
             env!("CARGO_PKG_VERSION"),
             std::process::id()
         )),
@@ -1762,7 +1762,7 @@ async fn bare_ck_renders_degraded_module_and_no_updates_byte_for_byte() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "ck {} · daemon running (pid {}, up unknown, 2 clients)\nmodules: insula degraded (1 provider failing)\nupdates: none\n\ncommands: setup · upgrade · module · health · routes · quota · daemon · doctor\nrun `ck <command>` for its verbs, `ck --help` for everything\n",
+            "ck {} · service running (pid {}, up unknown, 2 clients)\nmodules: insula degraded (1 provider failing)\nupdates: none\n\ncommands: setup · upgrade · module · health · routes · quota · daemon · doctor\nrun `ck <command>` for its verbs, `ck --help` for everything\n",
             env!("CARGO_PKG_VERSION"),
             std::process::id()
         )
@@ -1785,7 +1785,7 @@ fn bare_ck_degrades_to_domains_when_daemon_is_unreachable() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.starts_with(&format!(
-            "ck {} · daemon stopped",
+            "ck {} · service stopped",
             env!("CARGO_PKG_VERSION")
         )),
         "stdout:\n{stdout}"
@@ -2415,7 +2415,7 @@ fn assert_setup_maintenance_summary(output: &Output) {
         .is_some_and(|line| line.starts_with("Details: ")));
 }
 
-const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\nMessage-plane grants: nothing changed (all already granted)\n";
+const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub: nothing changed\nAllow the message bus to use its keys\nMessage bus keys: nothing changed\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
 fn installed_claustrum_entry(bin: &Path) -> Value {
@@ -3527,7 +3527,7 @@ fn setup_owned_newer_daemon_refuses_even_when_configuration_is_correct() {
     for args in [&["setup", "--dry-run"][..], &["setup"][..]] {
         let output = fixture.command(&index, args).output().unwrap();
         assert_exit(&output, 1);
-        assert_eq!(text(&output.stdout), "This computer runs CortexKit daemon 0.20.98+local, newer than the latest release (0.17.9). ck setup will not downgrade it. Nothing was changed.\n");
+        assert_eq!(text(&output.stdout), "This computer runs CortexKit service 0.20.98+local, newer than the latest release (0.17.9). ck setup will not downgrade it. Nothing was changed.\n");
         assert_eq!(
             (fs::read(&config).unwrap(), fs::read(&inventory).unwrap()),
             before
@@ -3563,6 +3563,7 @@ fn daemon_build_info_is_offline_and_reports_the_core_release() {
     assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     let info: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(info["core_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["recognised_alfonso"]["oldest_version"], "0.2.0");
     for (key, length) in [("build_git_sha", 40), ("build_lock_digest", 64)] {
         let value = info.get(key).expect("offline identity field");
         assert!(
@@ -3636,8 +3637,8 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
         if args.contains(&"--dry-run") {
             let stdout = text(&output.stdout);
             for line in [
-                "  1. would Let the message module use this computer's message-plane keys",
-                "  2. would Install an idle message hub entry",
+                "  1. would Allow the message bus to use its keys",
+                "  2. would Prepare the message hub",
                 "  3. message bus: checked after the vault is live",
             ] {
                 assert!(stdout.contains(line), "missing {line:?}:\n{stdout}");
@@ -4557,8 +4558,8 @@ fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
     let stdout = text(&output.stdout);
     for expected in [
-        "Install an idle message hub entry".to_string(),
-        "  Message hub entry: nothing changed (existing entry kept)".to_string(),
+        "Prepare the message hub".to_string(),
+        "  Message hub: nothing changed".to_string(),
         format!(
             "Installing magic-context (ck-mc-alpha.22464bf2, {})",
             host_target()
@@ -4569,9 +4570,9 @@ fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
             platform_binary("ck-mc")
         ),
         "  configured magic-context in ~/.config/cortexkit/subc.jsonc".to_string(),
-        "Let the message module use this computer's message-plane keys".to_string(),
-        "  Message-plane grants: nothing changed (all already granted)".to_string(),
-        "  registered with the daemon; magic-context ok".to_string(),
+        "Allow the message bus to use its keys".to_string(),
+        "  Message bus keys: nothing changed".to_string(),
+        "  registered with the service; magic-context ok".to_string(),
     ] {
         assert!(
             stdout.contains(&expected),
@@ -4759,13 +4760,13 @@ fn setup_dry_run_shows_owned_service_definition_update_without_writing() {
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.contains("would update the daemon service definition"),
+        stdout.contains("would update the service definition"),
         "{stdout}"
     );
     assert!(stdout.contains("restart after a crash"), "{stdout}");
     if cfg!(target_os = "macos") {
         assert!(
-            stdout.contains("restarts the daemon and every module"),
+            stdout.contains("restarts the service and every module"),
             "{stdout}"
         );
     }
@@ -4938,10 +4939,10 @@ fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
         "  4. would configure magic-context in ~/.config/cortexkit/subc.jsonc".to_string(),
         // Magic Context is placed before the vault, so its grants follow the
         // vault's place in the plan, after its own registration.
-        "  5. would register magic-context with the daemon and check its health".to_string(),
+        "  5. would register magic-context with the service and check its health".to_string(),
         "  6. would ensure mc vault grants".to_string(),
-        "  7. would Let the message module use this computer's message-plane keys".to_string(),
-        "  8. would Install an idle message hub entry".to_string(),
+        "  7. would Allow the message bus to use its keys".to_string(),
+        "  8. would Prepare the message hub".to_string(),
         "proposed configuration diff:".to_string(),
         "+    \"magic-context\": {".to_string(),
         "+      \"registration_channel\": true".to_string(),
@@ -6540,7 +6541,7 @@ fn upgrade_without_a_vault_prints_the_handoff_and_does_not_install_one() {
 
     let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&output, 0);
-    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub entry: nothing changed (existing entry kept)\nNothing changed.\nMessage-bus hub: skipped — the message bus is not installed.\nBackup size: 0 bytes.\n");
+    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub: nothing changed\nNothing changed.\nMessage-bus hub: skipped — the message bus is not installed.\nBackup size: 0 bytes.\n");
     assert!(vault.iter().all(|binary| !binary.exists()));
     assert_eq!(fs::read(&manifest).unwrap(), before);
 
@@ -6618,13 +6619,12 @@ fn upgrade_adds_the_missing_hub_once_and_then_reports_no_changes() {
         .output()
         .unwrap();
     assert_exit(&preview, 0);
-    assert!(text(&preview.stdout).contains("Install an idle message hub entry"));
-    assert!(text(&preview.stdout)
-        .contains("Let the message module use this computer's message-plane keys"));
+    assert!(text(&preview.stdout).contains("Prepare the message hub"));
+    assert!(text(&preview.stdout).contains("Allow the message bus to use its keys"));
     assert_eq!(fs::read_to_string(&config).unwrap(), "{\"modules\":{}}\n");
     let first = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&first, 0);
-    assert!(text(&first.stdout).contains("Installed idle nats-hub entry"));
+    assert!(text(&first.stdout).contains("Prepared the message hub"));
     assert!(text(&first.stdout)
         .ends_with("Done.\nNo backup was taken, so this upgrade can't be undone.\n"));
     let saved = fs::read(&config).unwrap();
@@ -7208,7 +7208,7 @@ fn upgrade_dry_run_exits_nonzero_when_activation_is_refused() {
         .output()
         .unwrap();
     assert_exit(&output, 1);
-    assert!(text(&output.stdout).contains("daemon is unreachable: daemon is down"));
+    assert!(text(&output.stdout).contains("service is unreachable: daemon is down"));
 }
 
 #[test]
@@ -9296,7 +9296,7 @@ async fn module_status_renders_key_value_block_byte_for_byte() {
         format!(
             "0 of 1 in 10m · drain 25 ms · restart backoff 10 ms to 30s\n  launch_nonce_env: {nonce_env}{nonce_source}\n  last exit: none\n  drain gauges: 0 drains with undeclared gauge\n  binary: {binary} ({image})\n  configured program: matches running process\n  running image: {image_verdict}\n  launch spec: matches running process\n",
             nonce_env = !cfg!(any(unix, windows)),
-            nonce_source = if cfg!(windows) { "\n  launch nonce source (daemon): pipe" } else { "" },
+            nonce_source = if cfg!(windows) { "\n  launch nonce source (service): pipe" } else { "" },
         )
     );
 
@@ -9343,7 +9343,7 @@ async fn module_terminals_renders_empty_history_byte_for_byte() {
     // Same two-clock age as the status test: form-checked, not byte-matched.
     let rendered = text(&output.stdout);
     let age = rendered
-        .strip_prefix("no retained exits (current daemon started ")
+        .strip_prefix("no retained exits (current service started ")
         .and_then(|rest| rest.strip_suffix(")\n"))
         .expect("one sentence naming the daemon start age");
     assert!(
@@ -9591,14 +9591,14 @@ async fn module_start_stop_print_exact_drift_lines_and_preserve_matching_bytes()
                         continue;
                     }
                     let notice = match (enabled, configured_enabled.filter(|_| listed)) {
-                    (true, Some(false)) => "started; subc.jsonc has \"enabled\": false, so the next rescan or daemon restart stops it. Set \"enabled\": true to keep it running.\n",
-                    (false, Some(true)) => "stopped; subc.jsonc has \"enabled\": true, so the next rescan or daemon restart starts it again. Set \"enabled\": false to keep it stopped.\n",
+                    (true, Some(false)) => "started; subc.jsonc has \"enabled\": false, so the next rescan or service restart stops it. Set \"enabled\": true to keep it running.\n",
+                    (false, Some(true)) => "stopped; subc.jsonc has \"enabled\": true, so the next rescan or service restart starts it again. Set \"enabled\": false to keep it stopped.\n",
                     _ => "",
                 };
                     assert_eq!(
                         text(&output.stdout),
                         format!(
-                            "module  applied  {}\ndrift   true     {state}\ndaemon: {}\n{notice}",
+                            "module  applied  {}\ndrift   true     {state}\nservice: {}\n{notice}",
                             if !listed {
                                 "state"
                             } else if enabled {
@@ -9817,15 +9817,15 @@ async fn provenance_human_output_keeps_declared_values_under_the_declared_label(
         .find("Module declared")
         .unwrap_or_else(|| panic!("stdout:\n{stdout}"));
     let observed_at = stdout
-        .rfind("Daemon observed")
+        .rfind("CortexKit service observed")
         .unwrap_or_else(|| panic!("stdout:\n{stdout}"));
     assert!(declared_at < observed_at, "stdout:\n{stdout}");
     let module_declared = &stdout[declared_at..observed_at];
     let module_observed = &stdout[observed_at..];
     let expected_observed_start = if cfg!(windows) {
-        "Daemon observed\n  launch nonce source: pipe\n  pid:"
+        "CortexKit service observed\n  launch nonce source: pipe\n  pid:"
     } else {
-        "Daemon observed\n  pid:"
+        "CortexKit service observed\n  pid:"
     };
     assert!(
         module_observed.starts_with(expected_observed_start),
@@ -9872,9 +9872,12 @@ async fn provenance_human_output_keeps_declared_values_under_the_declared_label(
         module_declared.contains(&format!("launch nonce source: {source}")),
         "stdout:\n{stdout}"
     );
-    assert!(stdout.contains("Daemon build"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("CortexKit service build"),
+        "stdout:\n{stdout}"
+    );
     assert_eq!(
-        stdout.matches("Daemon build").count(),
+        stdout.matches("CortexKit service build").count(),
         1,
         "stdout:\n{stdout}"
     );

@@ -516,7 +516,7 @@ impl SetupBackend {
     ) -> Result<&'static str, String> {
         let module = component
             .module_id()
-            .ok_or("Only daemon modules can be repaired.")?;
+            .ok_or("Only supervised modules can be repaired.")?;
         let activation = if let Some(inspection) = repair {
             let primary = inspection
                 .programs
@@ -596,7 +596,7 @@ impl SetupBackend {
             }
             Some(Intent::Module { enabled: true }) => {}
             _ => return Err(
-                "The daemon isn't supervising this module; check its settings before repairing."
+                "The CortexKit service isn't supervising this module; check its settings before repairing."
                     .into(),
             ),
         }

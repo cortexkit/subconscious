@@ -145,6 +145,14 @@ pub(super) enum Artifact {
     Symlink(PathBuf),
 }
 
+fn artifact(path: &Path) -> Artifact {
+    if fs::symlink_metadata(path).unwrap().is_symlink() {
+        Artifact::Symlink(fs::read_link(path).unwrap())
+    } else {
+        Artifact::Bytes(fs::read(path).unwrap())
+    }
+}
+
 pub(super) fn installation(
     fixture: &UpgradeFixture,
     root: &Path,
@@ -178,12 +186,7 @@ pub(super) fn installation(
                 walk(&entry.unwrap().path(), excluded, tree);
             }
         } else {
-            let artifact = if metadata.is_symlink() {
-                Artifact::Symlink(fs::read_link(path).unwrap())
-            } else {
-                Artifact::Bytes(fs::read(path).unwrap())
-            };
-            tree.insert(path.to_owned(), artifact);
+            tree.insert(path.to_owned(), artifact(path));
         }
     }
     let mut tree = BTreeMap::new();
@@ -837,7 +840,12 @@ pub(super) fn expect_kept_history(
     root: &Path,
     index: &SignedIndex,
 ) {
-    // Undo restores `current`; it leaves the newly published pair in history.
+    // Undo restores `current` when the update replaced a list; it leaves the
+    // newly published pair in history. The first list of a computer stays current.
+    let pointer = cortexkit_release_index::kept::current_path(&root.join("release-index"));
+    if !expected.contains_key(&pointer) {
+        expected.insert(pointer.clone(), artifact(&pointer));
+    }
     let [body, signature] = upgrade_backup::kept_index_files(root, index);
     for (path, bytes) in [
         (body, index.body.clone()),
@@ -920,7 +928,7 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
     assert_same_install(&expected_after_undo, &installation(&fixture, &root, None));
     let output = format!("{}\n{}", text(&undone.stdout), text(&undone.stderr));
     assert!(
-        output.contains("Undo put the previous files back, but the daemon didn't start:"),
+        output.contains("Undo put the previous files back, but the service didn't start"),
         "{output}"
     );
     assert!(
@@ -1217,7 +1225,7 @@ async fn upgrade_undo_rediscovers_the_older_daemon_after_the_first_health_attemp
     .expect("undo did not find the daemon published after its first health attempt");
     let output = output.unwrap();
     assert_exit(&output, 0);
-    assert!(text(&output.stdout).contains("Undid "));
+    assert!(text(&output.stdout).contains("Undone: "));
     assert_same_install(&before, &installation(&fixture, &root, None));
     daemon.assert_answering();
 }

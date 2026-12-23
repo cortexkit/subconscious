@@ -174,6 +174,9 @@ public actor SubcFedClient {
     private var handlingRecoverableLoss = false
     private var reconnectScheduled = false
     private weak var timedOutReconciliation: FedSessionEngine?
+    /// The session whose fence last started a recovery, so that one session
+    /// does it at most once.
+    private weak var fenceRecoverySource: FedSessionEngine?
 
     private struct MutationNeedsRecovery: Error {}
 
@@ -299,7 +302,10 @@ public actor SubcFedClient {
         let prepared: FedPreparedManagementCall
         let cancellation: CallCancellation
         let recoveryLifetime: UInt64
-        let continuation: CheckedContinuation<Data, Error>
+        /// Nil once a written mutation's caller was cancelled and answered. The
+        /// call stays here, because only its reply, its deadline or the end of
+        /// the session can settle its row and release its permit and lane.
+        var continuation: CheckedContinuation<Data, Error>?
         let method: String
         let startedAtNs: UInt64
         let admittedAtNs: UInt64
@@ -426,6 +432,8 @@ public actor SubcFedClient {
         reconnectTask?.cancel()
         receiveTask?.cancel()
         timerTask?.cancel()
+        // Calls whose callers were cancelled can outlive every caller.
+        for call in pendingCalls.values { call.deadlineTask.cancel() }
         for continuation in catalogContinuations.values {
             continuation.finish()
         }
@@ -1365,6 +1373,11 @@ public actor SubcFedClient {
     /// "session_lost_before_write")`, or the store's error if the outcome could
     /// not be recorded. A read-only call throws `disconnected` on session loss or
     /// `callTimedOut` after its wire deadline plus five seconds of reply grace.
+    ///
+    /// Cancelling the calling task throws `CancellationError` at once. A
+    /// mutation that was not written yet is then never sent. One that was
+    /// written may still run on the computer; the client keeps waiting for its
+    /// answer, and later mutations queue behind it as behind any other.
     public func callManagement(
         method: String,
         params: FedJSONObject,
@@ -1690,6 +1703,9 @@ public actor SubcFedClient {
         } catch let failure as FedPreparedEffectFailure {
             onEffectAssigned(failure.effect)
             throw failure.underlying
+        } catch let fence as FedOriginEffectLog.MutationFence {
+            await recoverFencingEffects(fence.effects, on: session.engine, lifetime: lifetime)
+            throw FedOriginEffectLog.mutationFenceFailure
         }
         if prepared.isMutation {
             onEffectAssigned(prepared.effect)
@@ -1768,19 +1784,33 @@ public actor SubcFedClient {
             },
             onCancel: { [weak self] in
                 cancellation.cancel()
-                Task { [weak self] in
-                    await self?.resolvePendingCall(effect: effect) { pending in
-                        if pending.isMutation {
-                            await session.engine.originEffectLog?.noteIndeterminateLoss(pending.effect)
-                            await session.engine.admissionController?.retainLedgeredForRecovery(pending.permit)
-                        } else {
-                            await session.engine.releasePermit(pending.permit)
-                        }
-                        return .failure(CancellationError())
-                    }
-                }
+                Task { [weak self] in await self?.cancelPendingCall(effect) }
             }
         )
+    }
+
+    /// Answers a cancelled caller at once. A mutation that was not written yet
+    /// is stopped and settled as not sent. One that was written stays pending
+    /// without a caller: dropping it here would leave its row open with nothing
+    /// to settle it, and that row refuses every later mutation.
+    private func cancelPendingCall(_ effect: FedEffectID) async {
+        guard let call = pendingCalls[effect.seq], call.effect == effect else { return }
+        guard call.isMutation else {
+            await resolvePendingCall(effect: effect) { pending in
+                await pending.engine.releasePermit(pending.permit)
+                return .failure(CancellationError())
+            }
+            return
+        }
+        guard call.prepared.preSendGate?.cancelBeforeWrite() == true else {
+            pendingCalls[effect.seq]?.continuation = nil
+            call.continuation?.resume(throwing: CancellationError())
+            return
+        }
+        pendingCalls.removeValue(forKey: effect.seq)
+        call.deadlineTask.cancel()
+        call.continuation?.resume(throwing: CancellationError())
+        await call.engine.settleCancelledBeforeWrite(call.prepared)
     }
 
     // MARK: - Subscriptions
@@ -1970,9 +2000,13 @@ public actor SubcFedClient {
         automaticRecovery?.removeWaiter(waiterID)?.finish(throwing: FedFailure.callTimedOut)
     }
 
-    private func registerMutationRecovery(for call: PendingCall) -> MutationRecoveryWait? {
-        guard call.recoveryLifetime == recoveryLifetime, !explicitlyDisconnected else { return nil }
-        let source = call.engine
+    /// Starts a recovery of `effects` from the session `source`, or adds them
+    /// to the one already running for it. Returns nil when that session can no
+    /// longer be recovered from. The recovery runs with or without waiters.
+    private func registerMutationRecovery(
+        of effects: [FedEffectID], from source: FedSessionEngine, lifetime: UInt64
+    ) -> MutationRecovery? {
+        guard lifetime == recoveryLifetime, !explicitlyDisconnected else { return nil }
         let recovery: MutationRecovery
         if let running = automaticRecovery {
             guard running.source === source else { return nil }
@@ -1999,8 +2033,26 @@ public actor SubcFedClient {
             startRecoveryDialIfNeeded(recovery)
         }
 
-        if recovery.effects.insert(call.effect).inserted { publishRecovery() }
-        return recovery.addWaiter()
+        let known = recovery.effects.count
+        recovery.effects.formUnion(effects)
+        if recovery.effects.count != known { publishRecovery() }
+        return recovery
+    }
+
+    /// Recovers the open effects that made the fence refuse a mutation, if
+    /// nothing else will settle them on this session.
+    ///
+    /// Effects that this session already asked the computer about don't count.
+    /// Its answer could not settle them, and a new session would only ask the
+    /// same question again, so every retry of a refused mutation would replace
+    /// the session and fail the reads that are open on it.
+    private func recoverFencingEffects(_ effects: [FedEffectID], on engine: FedSessionEngine, lifetime: UInt64) async {
+        let unasked = await engine.effectsNotReconciled(among: effects)
+        guard automaticRecovery == nil, activeSession?.engine === engine, fenceRecoverySource !== engine else { return }
+        let unattended = unasked.filter { pendingCalls[$0.seq]?.effect != $0 }
+        guard !unattended.isEmpty else { return }
+        fenceRecoverySource = engine
+        _ = registerMutationRecovery(of: unattended, from: engine, lifetime: lifetime)
     }
 
     private func recoveredResult(for effect: FedEffectID, wait: MutationRecoveryWait, lifetime: UInt64) async throws -> Data {
@@ -2996,15 +3048,19 @@ public actor SubcFedClient {
 
     private func complete(_ call: PendingCall, with result: Result<Data, Error>) {
         guard case .failure(is MutationNeedsRecovery) = result else {
-            call.continuation.resume(with: result)
+            call.continuation?.resume(with: result)
             return
         }
+        // The effect needs an outcome even if nobody waits for it, because its
+        // open row refuses every later mutation.
+        let recovery = registerMutationRecovery(of: [call.effect], from: call.engine, lifetime: call.recoveryLifetime)
+        guard let continuation = call.continuation else { return }
         if call.cancellation.isCancelled {
-            call.continuation.resume(throwing: CancellationError())
-        } else if let wait = registerMutationRecovery(for: call) {
-            call.continuation.resume(throwing: wait)
+            continuation.resume(throwing: CancellationError())
+        } else if let recovery {
+            continuation.resume(throwing: recovery.addWaiter())
         } else {
-            call.continuation.resume(throwing: FedFailure.indeterminateMutation)
+            continuation.resume(throwing: FedFailure.indeterminateMutation)
         }
     }
 
@@ -3224,7 +3280,7 @@ public actor SubcFedClient {
             if call.isMutation, pendingError == nil {
                 lostMutations.append(call)
             } else {
-                call.continuation.resume(throwing: pendingError ?? reason)
+                call.continuation?.resume(throwing: pendingError ?? reason)
             }
         }
         negotiatedFeatures = []

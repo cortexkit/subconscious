@@ -241,6 +241,13 @@ fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Resul
         Ok(Default::default()),
         Some(&index),
     ));
+    let refused = plan.outcomes.iter().find_map(|outcome| match outcome {
+        crate::setup::PlanOutcome::TargetRefused { reason, .. } => Some(reason.clone()),
+        _ => None,
+    });
+    if let Some(reason) = refused {
+        return Err(reason);
+    }
     assert!(
         plan.operations
             .contains(&UpgradeOperation::KeepApp { target }),
@@ -515,6 +522,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert!(!paths.launcher_path().exists());
         assert!(!icon.exists());
         assert!(!current_path(&root).exists() && !manifest.exists());
+        fs::create_dir_all(app.parent().unwrap()).unwrap();
         fs::write(&app, test_app(&marker, "0.1.0")).unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(setup(&paths, invalid)

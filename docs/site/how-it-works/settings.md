@@ -3,7 +3,7 @@ title: Settings and how they are approved
 description: Where CortexKit settings live and how changes take effect.
 ---
 
-CortexKit keeps its settings in JSONC files: JSON that may contain comments. The daemon's startup configuration and its live approval settings use separate files. Each module that has settings has its own file, and a workspace or project folder can add its own files on top.
+CortexKit keeps its settings in JSONC files: JSON that may contain comments. The service's startup configuration and its live approval settings use separate files. Each module that has settings has its own file, and a workspace or project folder can add its own files on top.
 
 ## Where settings live
 
@@ -11,8 +11,8 @@ The settings folder is `~/.config/cortexkit` on macOS and Linux (or `$XDG_CONFIG
 
 | File | What it holds |
 | --- | --- |
-| `subc.jsonc` in the settings folder | The daemon's startup configuration and the list of modules it runs. `ck setup` writes it. |
-| `daemon.jsonc` in the settings folder | The daemon's live approval settings. You can set them only in this user file, not in a workspace or project. |
+| `subc.jsonc` in the settings folder | The service's startup configuration and the list of modules it runs. `ck setup` writes it. |
+| `daemon.jsonc` in the settings folder | The service's live approval settings. You can set them only in this user file, not in a workspace or project. |
 | `<module id>.jsonc` in the settings folder | Your settings for one module. |
 | `.cortexkit/<module id>.jsonc` in a workspace folder | Settings for every project in that workspace. |
 | `.cortexkit/<module id>.jsonc` in a project folder | Settings for that one project. |
@@ -39,13 +39,13 @@ stored record, the values and their sources are still shown.
 
 ## How settings are checked
 
-Each module tells the daemon which settings it has and what values they accept. The daemon checks your files against that description. If a file can't be read or a value isn't allowed, the daemon reports it with the file's full path and, when it can, the setting at fault. To see the current state, including any file problems:
+Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the file's full path and, when it can, the setting at fault. To see the current state, including any file problems:
 
 ```sh
 ck config status
 ```
 
-To check `subc.jsonc` and the installed modules without contacting the daemon:
+To check `subc.jsonc` and the installed modules without contacting the service:
 
 ```sh
 ck daemon lint
@@ -88,7 +88,7 @@ Rollback and unstamp each need `ck config apply <digest>` and an approval too. T
 
 ## Safety levels
 
-Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. On an unstamped install, a preset does not protect the files from later edits. On a stamped install, the settings in force before the change decide whether applying the preset needs approval. See [Approvals and prompts](./approvals.md#prompts-for-daemon-actions).
+Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. On an unstamped install, a preset does not protect the files from later edits. On a stamped install, the settings in force before the change decide whether applying the preset needs approval. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
 
 ### Declaring a setting for a preset
 
@@ -111,7 +111,7 @@ In a module's settings schema, `x-ck-safety` maps one or more of `open`, `balanc
 - The setting must allow the `user` layer and declare an `x-ck-bound`. From Open through Locked, each declared value must be as strict as or stricter than the earlier ones: at least as high for `raise_only`, at most as high for `lower_only`, or a subset for `subset_only`. Non-numeric `raise_only` and `lower_only` settings need `x-ck-ordering`; booleans use `[false, true]`.
 - Use one plain line of 1–80 Unicode scalar values, with no control characters, line breaks, or disallowed invisible or formatting characters.
 
-`config.schema` returns the mark inside the normalized schema. Older daemons reject unknown `x-ck-*` annotations, so upgrade the daemon wherever the module will run before declaring the mark.
+`config.schema` returns the mark inside the normalized schema. Older versions of the CortexKit service reject unknown `x-ck-*` annotations, so upgrade the service wherever the module will run before declaring the mark.
 
 ### When a missing entry means no limit
 
@@ -125,17 +125,17 @@ Each module setting declares when a change takes effect. A setting may apply:
 
 - at once;
 - to new sessions only: sessions that are already running keep the old value. Apps show this as "Applies to new sessions";
-- when connections to the module are next reopened, or the next time the daemon starts the module;
-- after the module restarts. While settings are read straight from the files, the daemon then lets the module finish its work in progress and restarts it for you;
-- after the daemon restarts.
+- when connections to the module are next reopened, or the next time the service starts the module;
+- after the module restarts. While settings are read straight from the files, the service then lets the module finish its work in progress and restarts it for you;
+- after the service restarts.
 
-The daemon never restarts itself because a settings file changed. For settings in `subc.jsonc`, `ck module rescan` adds new modules, stops modules you removed, and applies health settings at once. A changed launch setting, such as a module's arguments, applies the next time the module starts. A few daemon settings, such as `port` and `privileged_operator_prompt`, wait for the next daemon start; rescan lists them as `restart_required`.
+The CortexKit service never restarts itself because a settings file changed. For settings in `subc.jsonc`, `ck module rescan` adds new modules, stops modules you removed, and applies health settings at once. A changed launch setting, such as a module's arguments, applies the next time the module starts. A few service settings, such as `port` and `privileged_operator_prompt`, wait for the next service start; rescan lists them as `restart_required`.
 
-To restart the whole stack, including the daemon:
+To restart the whole stack, including the service:
 
 ```sh
 ck stack stop
 ck stack start
 ```
 
-Both commands ask before they act. `ck stack start` waits until the daemon and its modules are healthy.
+Both commands ask before they act. `ck stack start` waits until the service and its modules are healthy.

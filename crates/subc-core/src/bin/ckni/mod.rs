@@ -295,7 +295,7 @@ fn error_parts(error: &CkError) -> Option<(&str, String, String)> {
         ),
         CkError::ResponseTimeout { .. } => (
             "timeout",
-            "Run ckni daemon to check whether the daemon is reachable.".into(),
+            "Run ckni daemon to check whether the service is reachable.".into(),
         ),
         CkError::OutcomeUnknown { verify_command, .. } => {
             ("outcome_unknown", format!("verify with: {verify_command}"))

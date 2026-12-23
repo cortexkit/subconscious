@@ -32,8 +32,8 @@ open_string_enum! {
         /// `app_state_unknown`, `busy` or `placing`.
         Waiting => "waiting",
         /// Nothing changed. The reason is `download_changed`, `withdrawn`,
-        /// `not_managed` or `place_failed`. After the first two, the waiting
-        /// version is gone.
+        /// `not_managed`, `place_failed` or `app_needs_newer_system`. After the
+        /// first two and the last, the waiting version is gone.
         Failed => "failed",
     }
 }
@@ -58,6 +58,9 @@ open_string_enum! {
         NotManaged => "not_managed",
         /// The version could not be put in place.
         PlaceFailed => "place_failed",
+        /// The version can't run on this computer, because its system is too
+        /// old.
+        AppNeedsNewerSystem => "app_needs_newer_system",
     }
 }
 

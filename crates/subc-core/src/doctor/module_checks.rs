@@ -326,7 +326,9 @@ pub(super) fn classify(
             vec![finding(
                 "module.stopped_by_operator",
                 Severity::Info,
-                format!("Module {id} was stopped by an operator; a daemon restart undoes the stop"),
+                format!(
+                    "Module {id} was stopped by an operator; a service restart undoes the stop"
+                ),
                 json!({"state": module.state, "enabled": false, "configured_enabled": true}),
             )]
         } else {
@@ -343,7 +345,7 @@ pub(super) fn classify(
         let detail = observed
             .detail
             .as_deref()
-            .unwrap_or("daemon observed calls not working");
+            .unwrap_or("the CortexKit service observed calls not working");
         findings.push(finding(
             "module.observed_unhealthy",
             Severity::Error,
@@ -390,7 +392,7 @@ pub(super) fn classify(
         findings.push(finding(
             "module.admission_refused",
             Severity::Error,
-            format!("Daemon refused to admit module {id}: {reason}{explanation}"),
+            format!("CortexKit service refused to admit module {id}: {reason}{explanation}"),
             json!({"reason": reason}),
         ));
     }
@@ -650,7 +652,7 @@ pub(super) fn offline(logs: Option<OfflineLogs>) -> ModuleFindings {
         "module.daemon_unavailable",
         Layer::Module,
         Severity::Info,
-        "The daemon did not answer; module status is unavailable",
+        "The CortexKit service did not answer; module status is unavailable",
         json!({"tails": previews}),
     )];
     findings.extend(failure);

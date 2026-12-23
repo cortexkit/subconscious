@@ -1,4 +1,4 @@
- ◆ CortexKit                                                                                  daemon not running  20:48 
+ ◆ CortexKit                                                                                 service not running  20:48 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
                                                                                                                         
@@ -8,7 +8,7 @@
                                                                                                                         
                                                            ○                                                            
                                                                                                                         
-                                           The CortexKit daemon isn't running                                           
+                                          The CortexKit service isn't running                                           
                                                                                                                         
                           Nothing is supervising your modules right now, so Fonsos can't reach                          
                                             AFT, Magic Context or the vault.                                            
@@ -23,7 +23,7 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                 ck reconnects by itself as soon as the daemon is back.                                 
+                                ck reconnects by itself as soon as the service is back.                                 
                                                                                                                         
                                                                                                                         
                                                                                                                         

@@ -139,12 +139,17 @@ fn send_receipt<'a>(stdout: &'a str, credential: &str, to: &str) -> Option<(&'a 
     }
 }
 
+fn refusal(credential: &str, transfer: &str, code: &str) -> String {
+    format!("The other computer refused {credential} ({transfer}): {code}.")
+}
+
 fn send(auth: &mut vault::Auth<'_>, credential: &str, to: &str) -> Result<String, String> {
     let fresh = ["transfer", "send", "--id", credential, "--to", to];
-    let mut resume = None::<String>;
+    // The transfer that the other computer refused, with its reason.
+    let mut refused = None::<(String, String)>;
     let mut restarted = false;
     loop {
-        let result = if let Some(transfer) = &resume {
+        let result = if let Some((transfer, _)) = &refused {
             auth.retry_lease(&["transfer", "send", "--resume", transfer])?
         } else {
             auth.retry_lease(&fresh)?
@@ -156,13 +161,17 @@ fn send(auth: &mut vault::Auth<'_>, credential: &str, to: &str) -> Result<String
             // The vault does not return a transfer ID when the outcome is unknown.
             return Err(unknown());
         }
-        let action = match &resume {
-            Some(transfer) => format!("ck auth transfer send --resume {transfer} for {credential}"),
-            None => format!("ck auth transfer send for {credential}"),
+        let stdout = match checked(result, &format!("ck auth transfer send for {credential}")) {
+            // After a refusal that is final, the vault has deleted the transfer
+            // and can't resume it. The reason is the refusal, not the missing one.
+            Err(_) if refused.is_some() => {
+                let (transfer, code) = refused.expect("a refused transfer");
+                return Err(refusal(credential, &transfer, &code));
+            }
+            sent => sent?,
         };
-        let stdout = checked(result, &action)?;
         let (transfer, code) = send_receipt(&stdout, credential, to).ok_or_else(unknown)?;
-        if resume.as_ref().is_some_and(|id| id != transfer) {
+        if refused.as_ref().is_some_and(|(id, _)| id != transfer) {
             return Err(unknown());
         }
         match code {
@@ -171,13 +180,13 @@ fn send(auth: &mut vault::Auth<'_>, credential: &str, to: &str) -> Result<String
             "rejected" => return Ok(format!("The other computer rejected {credential} ({transfer}); it may already hold that ID.")),
             "expired" if !restarted => {
                 restarted = true;
-                resume = None;
+                refused = None;
             }
             "expired" => return Err(format!("The new transfer of {credential} also expired.")),
-            _ if resume.is_none() => {
-                resume = Some(transfer.into());
+            _ if refused.is_none() => {
+                refused = Some((transfer.into(), code.into()));
             }
-            _ => return Err(format!("The other computer refused {credential} ({transfer}): {code}.")),
+            _ => return Err(refusal(credential, transfer, code)),
         }
     }
 }

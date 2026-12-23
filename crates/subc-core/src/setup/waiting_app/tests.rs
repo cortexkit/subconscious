@@ -64,6 +64,11 @@ fn waiting_app_answers_match_the_samples() {
         ("failed-not_managed", failed(Failure::NotManaged), false),
         ("failed-place_failed", failed(Failure::PlaceFailed), false),
         (
+            "failed-app_needs_newer_system",
+            failed(Failure::NeedsNewerSystem(Unmet::sample())),
+            false,
+        ),
+        (
             "failed-place_failed-reopened",
             failed(Failure::PlaceFailed),
             true,

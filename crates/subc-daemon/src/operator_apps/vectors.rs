@@ -214,7 +214,7 @@ fn pin_trust_samples(samples: &mut Samples) {
         (
             "app-trust-store-unavailable.json",
             "app_trust_store_unavailable",
-            "Trusted builds require a signed daemon with access to its macOS keychain group; \
+            "Trusted builds require a signed CortexKit service with access to its macOS keychain group; \
              no file fallback is available.",
         ),
     ] {

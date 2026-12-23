@@ -501,7 +501,7 @@ export class DaemonUnavailableError extends SubcCallError {
   constructor(cause: unknown) {
     super(
       "not_sent",
-      "CortexKit's daemon is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start the daemon (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.",
+      "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.",
       errorCode(cause),
       cause,
     );

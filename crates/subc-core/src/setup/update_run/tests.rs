@@ -94,7 +94,7 @@ fn every_text_for_the_person_is_one_short_line_and_causes_stand_apart() {
         true,
         Some("GET https://user:secret@example.test/a.zip?token=hidden failed"),
     );
-    run.up_to_date();
+    run.up_to_date(None);
     run.notice("after the end");
     let lines = lines(&root, run.id());
     for (at, line) in lines.iter().enumerate() {

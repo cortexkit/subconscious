@@ -17,7 +17,7 @@
   │                                                                │
   ╰────────────────────────────────────────────────────────────────╯
 
-     Daemon
+     CortexKit service
        Restarting or stopping a module doesn't ask
        Undoing an update doesn't ask
      Automations

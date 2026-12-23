@@ -602,7 +602,10 @@ fn activity_names_its_subject_and_actor() {
         module_id: "subc".into(),
     };
     let a = map::activity_entry(&daemon, &names);
-    assert_eq!((a.subject.as_str(), a.who.as_str()), ("Daemon", "Daemon"));
+    assert_eq!(
+        (a.subject.as_str(), a.who.as_str()),
+        ("Service", "CortexKit service")
+    );
 }
 
 #[test]

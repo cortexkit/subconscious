@@ -27,6 +27,13 @@ public struct FedMutationSendCapability: Sendable, Equatable {
 /// before surfacing, and reconcile without blind replay after loss.
 public actor FedOriginEffectLog {
     static let mutationFenceFailure = FedFailure.mutationNotSent(code: "fenced_by_unknown_effect")
+
+    /// The fence as the library sees it, with the open effects that raised it.
+    /// Callers of the public API get `mutationFenceFailure` instead.
+    struct MutationFence: Error {
+        let effects: [FedEffectID]
+    }
+
     public struct CallClassification: Sendable, Equatable {
         public let isMutation: Bool
         public let refusal: FedFailure?
@@ -196,12 +203,16 @@ public actor FedOriginEffectLog {
         peerLedgerEpoch: String?,
         retainingOutcome: Bool = false
     ) async throws -> FedMutationSendCapability {
-        try await claimMutationAndCommitIntent(
-            peerIncarnation: peerIncarnation,
-            peerLedgerEpoch: peerLedgerEpoch,
-            retainingOutcome: retainingOutcome,
-            laneSession: nil
-        )
+        do {
+            return try await claimMutationAndCommitIntent(
+                peerIncarnation: peerIncarnation,
+                peerLedgerEpoch: peerLedgerEpoch,
+                retainingOutcome: retainingOutcome,
+                laneSession: nil
+            )
+        } catch is MutationFence {
+            throw Self.mutationFenceFailure
+        }
     }
 
     func claimMutationAndCommitIntent(
@@ -217,7 +228,7 @@ public actor FedOriginEffectLog {
             )
             try checkLaneAvailability(for: laneSession)
             guard laneClaim == claim else { throw FedFailure.cancelled }
-            guard unsettled.isEmpty else { throw Self.mutationFenceFailure }
+            guard unsettled.isEmpty else { throw MutationFence(effects: unsettled.map(\.effect)) }
 
             // One call, so a store that can reserve and commit the intent in
             // a single durable write does (the SQLite store does).

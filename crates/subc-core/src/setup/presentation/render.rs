@@ -820,7 +820,7 @@ pub(super) fn plain_part_line(
             (spinner.to_string(), working_text(part, phrase))
         }
         PartState::Done { result } => (mark("ok"), result.clone()),
-        PartState::Skipped { reason } => (mark("-"), reason.clone()),
+        PartState::Skipped { reason, .. } => (mark("-"), reason.clone()),
         PartState::Limited { reason } => (mark("!"), reason.clone()),
         PartState::Failed { reason } => (mark("x"), reason.clone()),
     };
@@ -1101,7 +1101,7 @@ mod tests {
 
     fn parts() -> Vec<SetupPart> {
         vec![
-            part(Component::Core, "Daemon (subconscious)", 12_000_000),
+            part(Component::Core, "CortexKit (subconscious)", 12_000_000),
             part(
                 Component::Claustrum,
                 "Credential Vault (claustrum)",
@@ -1181,7 +1181,7 @@ mod tests {
         use ck_ui::setup::ChecklistRow;
 
         let rows = [
-            ("Daemon (subconscious)", "installed", true, true, vec![]),
+            ("CortexKit (subconscious)", "installed", true, true, vec![]),
             (
                 "Credential Vault (claustrum)",
                 "installed",
@@ -1506,7 +1506,7 @@ mod tests {
         let mut limited = renderer(&scratch, false);
         limited.handle(SetupEvent::Started {
             parts: vec![
-                part(Component::Core, "Daemon (subconscious)", 12_000_000),
+                part(Component::Core, "CortexKit (subconscious)", 12_000_000),
                 part(
                     Component::Cerebellum,
                     "Browser and Computer Use (cerebellum)",
@@ -1592,7 +1592,7 @@ mod tests {
         let log = SetupLog::at(scratch.path().join("setup/setup.log")).unwrap();
         let mut renderer = TerminalRenderer::new(Vec::new(), log, false, false, false);
         renderer.handle(SetupEvent::Started {
-            parts: vec![part(Component::Core, "Daemon (subconscious)", 0)],
+            parts: vec![part(Component::Core, "CortexKit (subconscious)", 0)],
             total_download_bytes: 0,
             dry_run: false,
             removing: false,
@@ -1604,7 +1604,7 @@ mod tests {
             },
         });
         let output = String::from_utf8(renderer.output().clone()).unwrap();
-        assert!(output.contains("  ok Daemon (subconscious)"), "{output}");
+        assert!(output.contains("  ok CortexKit (subconscious)"), "{output}");
         assert!(!output.contains('✓'));
         assert!(!output.contains("\x1b"));
     }

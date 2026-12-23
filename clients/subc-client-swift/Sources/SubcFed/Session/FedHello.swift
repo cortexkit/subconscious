@@ -155,7 +155,7 @@ public enum FedHelloCodec {
         )
     }
 
-    /// Negotiates version and feature intersection. Returns a typed bye code on failure.
+    /// Negotiates version and feature intersection, or throws a `FedFailure` that says why it failed.
     public static func negotiate(
         localPolicy: FedHelloPolicy,
         localIncarnation: String,
@@ -168,7 +168,8 @@ public enum FedHelloCodec {
         let parsed = try parseRemoteHello(remote)
         let commonVersions = Set(supportedVersions).intersection(parsed.versions)
         guard let version = commonVersions.max() else {
-            throw FedFailure.protocolViolation(byeCode: "fed_version_unsupported")
+            let ours = supportedVersions.max() ?? 0
+            throw FedFailure.noCommonVersion(older: (parsed.versions.max() ?? 0) > ours ? .us : .them)
         }
 
         let localFeatures = Set(localPolicy.features)
@@ -238,6 +239,11 @@ public struct FedHelloGate: Sendable {
     ) throws {
         guard !remoteHelloReceived else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
+        }
+        // A computer that shares no version with our hello refuses it instead of
+        // sending its own, so nobody knows which side is the older one.
+        if frame.knownType == .bye, frame.byeCode == "fed_version_unsupported" {
+            throw FedFailure.noCommonVersion(older: .unknown)
         }
         // First remote frame must be hello.
         guard frame.knownType == .hello else {

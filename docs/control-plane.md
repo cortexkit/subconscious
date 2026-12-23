@@ -213,7 +213,7 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | --- | --- |
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
-| `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
+| `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null, with `needs_glibc` for the code `app_needs_newer_system`. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
 | `apply`, `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. |
 
@@ -1255,8 +1255,7 @@ stamped install commits one generation per changed module and delivery with
 approval channel `fleet_record`; its approval id is the id of each changed
 record, joined with commas in subject-key order (or `fleet:<id>` when a new
 fleet's delivery drops an earlier fleet's values). A value that is removed,
-for example because its module became reserved, also commits a generation for
-its module. The generation carries the approved files of the last approved
+for example by a clear, also commits a generation for its module. The generation carries the approved files of the last approved
 generation unchanged, never pending file edits, and the module receives
 `config.changed` as for any approved change. The rows and every generation of
 one delivery are published together: if any module's views can't take its new
@@ -1429,10 +1428,13 @@ omitted when no app would be stamped. If the check did not finish, the reply
 includes `"check_incomplete":true`; ask again after a short pause. If neither
 `operator_app` nor `check_incomplete` is present, the daemon looked and
 recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
-The shared release version floor
-currently admits no release build; a development build can be stamped after
-explicit approval on macOS, Windows and Linux. Linux has its own release floor
-and platform identity checks (see below).
+A released Alfonso is recognised from version 0.2.0 on, on macOS, Windows and
+Linux. The three systems share this one version floor (`RELEASE_FLOOR` in
+`cortexkit-release-index`). Pre-releases of 0.2.0 and an app without a readable
+version stay unrecognised. A development build can be stamped after explicit
+approval. Windows and Linux also need the app to be opened by the daemon, and
+Linux has further identity checks (see below).
+Test: `operator_app_production_recognises_released_apps_from_the_first_public_version` (`crates/subc-daemon/tests/operator_app_defaults.rs`).
 
 When the daemon supports both [review operations](#desktop-review-watch-and-answer)
 and the connection has a current `alfonso-desktop` mark, the reply includes
@@ -1488,13 +1490,13 @@ declarations.
 
 #### Windows and Linux operator apps
 
-Only a daemon-launched `alfonso-desktop` can receive a stamp. When the release
-switch is enabled, `app.open` prefers the installed release if its held bytes
+Only a daemon-launched `alfonso-desktop` can receive a stamp. An app that the
+person starts from its file stays unrecognised, also when it is the installed
+release. `app.open` prefers the installed release if its held bytes
 match `executable_sha256` for this platform in the kept signed release index,
 and the indexed version meets the release floor. Otherwise it tries trusted
 test builds, newest first, until a recorded path still matches its digest.
-The compiled Windows and Linux release switches and floors admit no release
-yet. Explicit test approval does not depend on either release switch or floor.
+Explicit test approval does not depend on the release floor.
 `app.open` takes only the app id, not a path, arguments or environment variables.
 Starting an app grants nothing to the caller. A signed release never asks for
 approval when it opens. A test build needs the launch approval described below.
@@ -1508,9 +1510,9 @@ answer the installed app is opened, whether it is the new or the old version.
 Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
 image with the held file, and only then resumes it. Local named-pipe clients
-are checked against the live process ID and start time. Windows release setup
-does not yet publish an installed app path. Test builds do not need that path
-or the kept index pair.
+are checked against the live process ID and start time. The installed release is
+`%LOCALAPPDATA%\Programs\Alfonso\Alfonso.exe`, where setup puts it. Test builds
+need neither that path nor the kept index pair.
 
 #### Linux operator app
 
@@ -1526,7 +1528,11 @@ signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in
 the shared kept index, subject to the same current admission and app policy.
 The index supplies an `executable_sha256` for a zip only when the zip contains
-exactly the one named executable. This does not cover system packages,
+the named executable exactly once. For Alfonso that name is `Alfonso.exe` on
+Windows, `alfonso-desktop` on Linux and
+`Alfonso.app/Contents/MacOS/alfonso-desktop` on macOS. A release of the app
+without that checksum on any system is not listed, and setup refuses such an
+entry before it changes anything. This does not cover system packages,
 AppImage, Flatpak or Snap.
 
 The daemon hashes a sealed in-memory copy of the selected executable and runs
@@ -2076,7 +2082,7 @@ because they do not recognize desktop builds by local peer code identity.
 
 | Refusal | Meaning |
 | --- | --- |
-| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. |
+| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.0 or was changed after signing; it can't be trusted by hand, so install it again. |
 | `operator_verification_unavailable` | The daemon could not finish checking the build, for example because the verifier is busy or the trusted-build store is unavailable. The opener can retry within its deadline. |
 
 These refusals do not close the connection or disable channel-0 operations.
@@ -3016,8 +3022,8 @@ only a record the last delivery verified, so a device that delivery removed
 or left out keeps the record from applying.
 
 Setting records never expire. So when the daemon drops a record (a row evicted
-to make room, dropped by a fleet switch or because its module became reserved,
-a pending record dropped to make room, or a record whose own device was
+to make room, dropped by a fleet switch or because its module may take no fleet
+settings, a pending record dropped to make room, or a record whose own device was
 removed, including a held row dropped for that reason),
 it keeps a tombstone with the fleet id and the highest generation and id it
 held, and answers a record of that fleet and subject at or below it
@@ -3046,8 +3052,8 @@ rows that don't apply and that the delivery doesn't name (`waiting` rows of
 modules unknown here, then `refused` rows, then clears), and only then turns
 that record away. Rows stored before
 these limits are trimmed, oldest first, the next time rows are written.
-Subjects of the daemon's own settings and of reserved modules (and ids under
-their reserved prefixes) are never held. When `fleet_id` differs from the held
+Subjects of the daemon's own settings and of `callosum`, the registry of the keys
+that prove the records, are never held. When `fleet_id` differs from the held
 fleet, the earlier fleet's values stop applying, and the daemon logs the
 switch.
 
@@ -3062,7 +3068,7 @@ not answered. States and reasons:
 | `waiting` | `signer_unknown` | No listed device key matches the signer. |
 | `waiting` | `guard_unavailable` | The module isn't installed, hasn't declared its settings yet, or its settings can't be read right now; the record is kept and checked later. When a value already applies for the subject, that value stays and the record waits as pending. Also: a project settings write planned against the subject's record is still running; the subject stays exactly as it is and this record isn't kept, so the registry delivers it again. |
 | `refused` | a record format code, such as `signer_removed`, `signature_invalid`, `payload_digest_mismatch` | Verification failed. |
-| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or the subject names the daemon's own settings or a reserved module. |
+| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or the subject names the daemon's own settings or those of `callosum`. |
 | `refused` | `value_invalid` | The payload isn't `{"set": …}` or `{"clear": true}`, or the value merged over the setting's defaults isn't valid for the setting. A value that applied before stays, and a newer record waits as pending. |
 | `refused` | `payload_too_large` | The detached value is larger than 64 KiB. Not held. |
 | `refused` | `record_too_large` | The container is larger than 8 KiB as delivered. Not held. |

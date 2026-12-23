@@ -19,6 +19,7 @@ The file name is the `state`, then the `reason` where there is one, then
 | `failed-download_changed.json` | The kept download no longer matches the signed release list. It was deleted. |
 | `failed-withdrawn.json` | The current release list no longer admits the version. It was deleted. |
 | `failed-not_managed.json` | Setup did not install the app that is there. |
+| `failed-app_needs_newer_system.json` | The version can't run on this computer, because its Linux is too old. The version was deleted, and the installed app is unchanged. |
 | `failed-place_failed.json`, `failed-place_failed-reopened.json` | The version could not be put in place, and the installed app is unchanged. With `--reopen` the app is opened after a failure too. |
 
 Regenerate from the repository root, then inspect the diff:

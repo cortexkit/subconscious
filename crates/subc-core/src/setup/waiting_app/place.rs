@@ -6,6 +6,7 @@ use subc_daemon::waiting_app::{self as records, Waiting};
 
 use super::{
     super::{
+        app_glibc,
         components::ReleaseArtifactSource,
         desktop::{self, Managed, Place},
         install_journal::{
@@ -169,7 +170,12 @@ fn place_locked(root: &Path) -> Outcome {
             super::super::presentation::log(format!(
                 "could not place Alfonso {version} ({why:?}): {cause}"
             ));
-            if matches!(why, Failure::DownloadChanged | Failure::Withdrawn) {
+            // A version that can't run here is no longer ready. The next update
+            // offers it again once the system is new enough.
+            if matches!(
+                why,
+                Failure::DownloadChanged | Failure::Withdrawn | Failure::NeedsNewerSystem(_)
+            ) {
                 discard(root);
             }
             Outcome::Failed(version, why, cause)
@@ -223,6 +229,10 @@ fn place_waiting(root: &Path, waiting: &Waiting) -> Attempt {
             &waiting.record.archive_sha256,
         )
         .map_err(broken)?;
+    if let Some(unmet) = app_glibc::unmet_by(&fetched.candidate) {
+        let cause = unmet.stays(&waiting.record.version);
+        return Err((Failure::NeedsNewerSystem(unmet), cause));
+    }
     let paths = runtime_paths(root).map_err(broken)?;
     let mut runner = SystemCommandRunner;
     let mut recovery = SystemRecovery {

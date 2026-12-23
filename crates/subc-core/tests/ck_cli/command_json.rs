@@ -235,7 +235,7 @@ async fn module_stop_json_exits_four_when_the_mutation_times_out() {
     assert_json_error(
         &output,
         None,
-        "outcome unknown: `ck module stop fixture-module` timed out after 3s waiting for the daemon reply; it may have completed\nverify with: ck module status fixture-module",
+        "outcome unknown: `ck module stop fixture-module` timed out after 3s waiting for the service reply; it may have completed\nverify with: ck module status fixture-module",
         4,
     );
 }
@@ -305,7 +305,7 @@ fn app_open_json_reports_an_unreachable_daemon() {
     assert_exit(&plain, 1);
     assert!(plain.stdout.is_empty(), "{plain:?}");
     let stderr = text(&plain.stderr);
-    assert!(stderr.starts_with("Could not reach the local daemon:"));
+    assert!(stderr.starts_with("Could not reach the local CortexKit service:"));
 
     let output = ck_with_subc(&connection, ["--json", "app", "open", "alfonso-desktop"]);
     assert_json_error(&output, None, stderr.trim_end_matches('\n'), 1);

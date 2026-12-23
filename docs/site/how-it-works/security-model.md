@@ -7,14 +7,14 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 ## What CortexKit protects
 
-**Other user accounts on the same computer.** Your user account is the boundary. Another account can't reach your daemon or your modules:
+**Other user accounts on the same computer.** Your user account is the boundary. Another account can't reach your CortexKit service or your modules:
 
-- The daemon listens only on your own computer (`127.0.0.1`), never on the network.
-- A program must prove it holds a secret key before the daemon accepts its connection. The daemon writes that key to a file only your account can read, and refuses to place it in a folder another user could change.
-- The daemon's working folder is private to your account, so other accounts can't even see which modules are running.
-- Connections that haven't proven the key yet have a limited number of places, and your own account's local connection (a Unix socket, or a named pipe on Windows) has places of its own. Connections to `127.0.0.1` can't take those. When all places are taken and another connection waits, the daemon closes the one that has waited longest without proving the key, but never one that is younger than half a second.
+- The service listens only on your own computer (`127.0.0.1`), never on the network.
+- A program must prove it holds a secret key before the service accepts its connection. The service writes that key to a file only your account can read, and refuses to place it in a folder another user could change.
+- The service's working folder is private to your account, so other accounts can't even see which modules are running.
+- Connections that haven't proven the key yet have a limited number of places, and your own account's local connection (a Unix socket, or a named pipe on Windows) has places of its own. Connections to `127.0.0.1` can't take those. When all places are taken and another connection waits, the service closes the one that has waited longest without proving the key, but never one that is younger than half a second.
 
-**Programs pretending to be a module.** When the daemon starts a module, it gives that module a one-time secret. A module proves who it is with that secret, so another program can't register under a module's name or act with a module's rights. On macOS, modules signed with Apple's hardened runtime also refuse to let other programs attach a debugger to them.
+**Programs pretending to be a module.** When the service starts a module, it gives that module a one-time secret. A module proves who it is with that secret, so another program can't register under a module's name or act with a module's rights. On macOS, modules signed with Apple's hardened runtime also refuse to let other programs attach a debugger to them.
 
 **Actions nobody intended.** CortexKit can ask a person to approve important changes with Verify it's you on the computer, in the desktop app or on the phone. See [Approvals and prompts](./approvals.md).
 
@@ -26,7 +26,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 ## What it does not protect
 
-**Other programs running as you.** Every program that runs under your account can do what you can: read your files, including the daemon's key, and look into other programs you run. CortexKit can't defend against them. That includes agents. If you run an agent you don't trust, run it under a separate user account; it then can't connect to your daemon or modules.
+**Other programs running as you.** Every program that runs under your account can do what you can: read your files, including the service's key, and look into other programs you run. CortexKit can't defend against them. That includes agents. If you run an agent you don't trust, run it under a separate user account; it then can't connect to your service or modules.
 
 **Prompts answered by such a program.** An approval stops an action nobody meant to take. It doesn't stop a program running as you that can also answer or hide the prompt.
 

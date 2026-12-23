@@ -195,7 +195,7 @@ pub(super) fn authentication_failure(
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{what}: {error}; another connection file exists at {others}, which ck does not try after a failed identity check; pass --subc <file> to choose the daemon"
+        "{what}: {error}; another connection file exists at {others}, which ck does not try after a failed identity check; pass --subc <file> to choose the CortexKit service"
     )
 }
 

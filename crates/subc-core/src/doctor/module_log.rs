@@ -823,7 +823,9 @@ mod tests {
                 LogTailRecord::empty(module, TailSource::LogFile, TailStatus::Read)
             },
         );
-        waiting.recv().unwrap();
+        // On a busy computer the deadline can pass before the reader's thread
+        // starts. Then it reads nothing, and the answer must be the same.
+        let _ = waiting.recv();
         // Give the reader's thread time to hand its answer over before it's collected.
         thread::sleep(Duration::from_millis(200));
         assert_eq!(reads.collect()[0].status, TailStatus::NotRead);

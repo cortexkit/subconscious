@@ -4,7 +4,7 @@
   Settings            │  Updates can't be checked                                                                       
   ──────────────────  │                                                                                                 
     Modules           │  ck upgrade manages only what ck setup installed. ck setup did not install these, so ck         
-    Daemon            │  upgrade won't replace them:                                                                    
+    Service           │  upgrade won't replace them:                                                                    
   ▸ Updates           │    ~/.local/share/cortexkit/bin/ck-subc                                                         
     About             │    ~/.local/share/cortexkit/bin/ck-subc-mcp                                                     
                       │  Move them aside and run ck setup again. Nothing was changed.                                   

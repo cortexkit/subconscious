@@ -160,6 +160,16 @@ public struct CandidateFailure: Codable, Sendable, Equatable {
     }
 }
 
+/// Which side of a connection is too old, when the two speak no common version.
+public enum FedOlderSide: String, Codable, Sendable, Equatable {
+    /// This app: it has to be updated.
+    case us
+    /// The computer: its CortexKit has to be updated.
+    case them
+    /// The other side refused first and didn't say which versions it speaks.
+    case unknown
+}
+
 public enum FedFailure: Error, Codable, Sendable, Equatable {
     /// Open raw values let callers retain future pairing refusals without a new enum case.
     public struct PairingNotAcceptedReason: RawRepresentable, Codable, Sendable, Equatable, Hashable {
@@ -191,6 +201,9 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
     case noiseAuthenticationFailed
     case framingViolation
     case protocolViolation(byeCode: String)
+    /// The app and the computer speak no common version of the protocol.
+    /// Connecting again can't help before one of them is updated.
+    case noCommonVersion(older: FedOlderSide)
     case catalogTargetUnavailable
     case fedBodyTooLarge
     case fedEffectsUnsupported
@@ -243,7 +256,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
         case notDialOwner, unsupportedEnrollmentClass, storeLossReenrollmentRequired, invalidProfile, candidateRejected,
              candidateTimedOut, relayAuthenticationFailed, responderKeyMismatch,
              accountKeyMismatch, accountDeleted, noiseAuthenticationFailed, framingViolation,
-             protocolViolation, catalogTargetUnavailable, fedBodyTooLarge,
+             protocolViolation, noCommonVersion, catalogTargetUnavailable, fedBodyTooLarge,
              fedEffectsUnsupported, storeCorrupt, storeUnavailable, storeMigrationFailed,
              storeLocked, reservationFailed, persistenceFailed, cancelled, suspended, disconnected, callTimedOut,
              moduleError, mutationNotSent, indeterminateMutation, admissionQueueFull, admissionQueueTimedOut,
@@ -267,6 +280,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
         case .noiseAuthenticationFailed: self = .noiseAuthenticationFailed
         case .framingViolation: self = .framingViolation
         case .protocolViolation: self = .protocolViolation(byeCode: try c.decode(String.self, forKey: .code))
+        case .noCommonVersion: self = .noCommonVersion(older: try c.decode(FedOlderSide.self, forKey: .code))
         case .catalogTargetUnavailable: self = .catalogTargetUnavailable
         case .fedBodyTooLarge: self = .fedBodyTooLarge
         case .fedEffectsUnsupported: self = .fedEffectsUnsupported
@@ -325,6 +339,8 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
         case .framingViolation: try c.encode(Kind.framingViolation, forKey: .kind)
         case .protocolViolation(let code):
             try c.encode(Kind.protocolViolation, forKey: .kind); try c.encode(code, forKey: .code)
+        case .noCommonVersion(let older):
+            try c.encode(Kind.noCommonVersion, forKey: .kind); try c.encode(older, forKey: .code)
         case .catalogTargetUnavailable: try c.encode(Kind.catalogTargetUnavailable, forKey: .kind)
         case .fedBodyTooLarge: try c.encode(Kind.fedBodyTooLarge, forKey: .kind)
         case .fedEffectsUnsupported: try c.encode(Kind.fedEffectsUnsupported, forKey: .kind)
@@ -362,7 +378,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
     public var isTerminalProfileFailure: Bool {
         switch self {
         case .notDialOwner, .unsupportedEnrollmentClass, .storeLossReenrollmentRequired, .invalidProfile, .accountKeyMismatch,
-             .accountDeleted, .protocolViolation, .storeCorrupt, .storeUnavailable, .storeMigrationFailed,
+             .accountDeleted, .protocolViolation, .noCommonVersion, .storeCorrupt, .storeUnavailable, .storeMigrationFailed,
              .reservationFailed, .persistenceFailed, .cancelled, .suspended:
             return true
         case .storeLocked:
@@ -492,6 +508,12 @@ extension FedFailure: CustomStringConvertible {
                 return "The remote peer ended the session because its own account membership was fenced. No action is needed on this device."
             default:
                 return "The connection was closed for a protocol error (\(byeCode))."
+            }
+        case .noCommonVersion(let older):
+            switch older {
+            case .us: return "This app is too old to talk to the computer. Update it."
+            case .them: return "The computer's CortexKit is too old for this app. Update it there."
+            case .unknown: return "This app and the computer have no common version. Update both."
             }
         case .catalogTargetUnavailable:
             return "That service is not currently offered by the remote device."

@@ -8,7 +8,7 @@
                                                                                                                         
   Modules               22 ok · 2 degraded   Usage                       this week   This computer            4f1a9c2e  
   ────────────────────────────────────────   ─────────────────────────────────────   ─────────────────────────────────  
-  ● aft               ● insula               Claude      ███████████████▍██    85%   Daemon       0.36.17 · up 9h 15m   
+  ● aft               ● insula               Claude      ███████████████▍██    85%   Service      0.36.17 · up 9h 15m   
   ● astrocyte         ● magic-context                    resets in 9h 25m            Clients      366 connected         
   ● basal             ● nats-server          Codex       ██████████████████    56%                                      
   ● broca             ● plexus                           resets in 6d 11h            Backups      ▲ last upload 2d ago  

@@ -364,10 +364,16 @@ fn manifest(scenario: &Scenario) {
     } else {
         &scenario.repository
     };
+    let module = ModuleId::new("doctor-fixture").unwrap();
+    let logs = if scenario.manifest == "stderr_log" {
+        LogSource::run(&module)
+    } else {
+        LogSource::new("*.jsonl").unwrap()
+    };
     let manifest = Manifest::new(
-        ModuleId::new("doctor-fixture").unwrap(),
+        module,
         repository,
-        vec![LogSource::new("*.jsonl").unwrap()],
+        vec![logs],
         scenario
             .log_template
             .as_ref()
@@ -377,7 +383,7 @@ fn manifest(scenario: &Scenario) {
     )
     .unwrap();
     match scenario.manifest.as_str() {
-        "valid" => io::stdout()
+        "valid" | "stderr_log" => io::stdout()
             .write_all(&manifest.to_canonical_bytes().unwrap())
             .unwrap(),
         "invalid_repository" => {

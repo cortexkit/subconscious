@@ -33,6 +33,7 @@ use std::{
 use super::{
     model::{Component, ComponentState, PlanOutcome, SetupObserved, SetupOperation, SetupRequest},
     planner::SetupPlan,
+    waiting_app::APP_NEEDS_NEWER_SYSTEM,
 };
 
 /// A part in the setup plan, using the same display names as other ck screens.
@@ -55,12 +56,26 @@ pub struct SetupPart {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PartState {
     Waiting,
-    Working { phrase: String },
-    ModelDownload { phrase: String },
-    Done { result: String },
-    Skipped { reason: String },
-    Limited { reason: String },
-    Failed { reason: String },
+    Working {
+        phrase: String,
+    },
+    ModelDownload {
+        phrase: String,
+    },
+    Done {
+        result: String,
+    },
+    Skipped {
+        reason: String,
+        /// The stream's code for a reason that a reader can act on.
+        code: Option<&'static str>,
+    },
+    Limited {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 fn summary_count(
@@ -349,8 +364,24 @@ pub(super) fn skipped(component: Component, reason: impl Into<String>) {
         component,
         state: PartState::Skipped {
             reason: reason.into(),
+            code: None,
         },
     });
+}
+
+/// Setup leaves the app out, because this computer's system is too old for it.
+pub(super) fn app_needs_newer_system(reason: String) {
+    if is_listening() {
+        emit(SetupEvent::Part {
+            component: Component::AlfonsoDesktop,
+            state: PartState::Skipped {
+                reason,
+                code: Some(APP_NEEDS_NEWER_SYSTEM),
+            },
+        });
+    } else {
+        crate::cli_output::println!("{reason}");
+    }
 }
 
 #[doc(hidden)]
@@ -494,7 +525,7 @@ pub fn parts(
 
 /// The row label for a part: its plain name, then the id the daemon and the
 /// config files use, so a reader can match the screen to `subc.jsonc` and
-/// `ck module` output. The daemon itself is listed as "Daemon (subconscious)".
+/// `ck module` output. The CortexKit service itself is listed as "CortexKit (subconscious)".
 pub fn part_name(component: Component) -> String {
     match part_module_id(component) {
         Some(id) => format!("{} ({id})", part_plain_name(component)),
@@ -505,7 +536,7 @@ pub fn part_name(component: Component) -> String {
 /// A part's plain name alone, as the app shows it ("Credential Vault").
 pub fn part_plain_name(component: Component) -> &'static str {
     if component == Component::Core {
-        return "Daemon";
+        return "CortexKit";
     }
     component
         .display_name()
@@ -655,7 +686,7 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
             SetupOperation::RestartRuntime { .. } | SetupOperation::UpdateRuntimeDefinition { .. }
         )
     }) {
-        return "restarting the daemon".into();
+        return "restarting the service".into();
     }
     if operations
         .iter()

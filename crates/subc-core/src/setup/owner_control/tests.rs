@@ -257,7 +257,7 @@ fn setup_removal_preview_requires_capability_on_the_authorized_socket() {
         } else {
             assert_eq!(
                 result.unwrap_err(),
-                "The daemon cannot safely preview module changes. Upgrade it, then try again."
+                "The CortexKit service cannot safely preview module changes. Upgrade it, then try again."
             );
         }
     }
@@ -401,7 +401,7 @@ fn stopped_stack_uses_disk_and_denial_reports_only_the_early_start() {
         })
         .unwrap_err();
     assert!(error.starts_with(
-        "Only the daemon and its configured modules were started; nothing else was done."
+        "Only the CortexKit service and its configured modules were started; nothing else was done."
     ));
     assert!(error.contains("Rerun `ck setup`"));
     drop(control);
@@ -485,7 +485,7 @@ fn offline_daemon_settings_validate_screen_reader_actions() {
         let layer = json!({"screen_reader_actions":value});
         assert_eq!(
             module_control_in_layer(layer.to_string().as_bytes()),
-            Err("invalid daemon setting screen_reader_actions".into())
+            Err("invalid service setting screen_reader_actions".into())
         );
     }
 }

@@ -14,7 +14,7 @@ use subc_os::local_peer::SignedAppBundle;
 
 pub(crate) const IDENTIFIER: &str = "dev.cortexkit.alfonso";
 const MAX_BUILDS: usize = 64;
-const STORE_UNAVAILABLE: &str = "Trusted builds require a signed daemon with access to its macOS keychain group; no file fallback is available.";
+const STORE_UNAVAILABLE: &str = "Trusted builds require a signed CortexKit service with access to its macOS keychain group; no file fallback is available.";
 const STORE_INVALID: &str = "The trusted-build keychain item is invalid.";
 const STORE_FULL: &str =
     "The trusted-build list is full (64 builds); untrust an older build first.";

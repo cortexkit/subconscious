@@ -3,12 +3,12 @@
                                                                                                                         
   Activity     All   Modules   Fonsos   Approvals   Settings                                                    live ●  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
-  Today                                                                     │  Daemon 20 modules started after settin…  
-  20:47▸ Daemon            20 modules started after settings chang… Local…  │  20:47:51 local · UTC                     
+  Today                                                                     │  Service 20 modules started after setti…  
+  20:47▸ Service           20 modules started after set…     Local program  │  20:47:51 local · UTC                     
                                                                             │                                           
                                                                             │  By        Local program                  
                                                                             │  Principal direct                         
-                                                                            │  Subject   daemon activity                
+                                                                            │  Subject   service activity               
                                                                             │  Entries   22                             
                                                                             │                                           
                                                                             │                                           

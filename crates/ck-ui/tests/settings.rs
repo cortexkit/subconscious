@@ -245,7 +245,7 @@ fn modules_e_opens_the_selected_config_entry_and_sections_are_keyboard_reachable
     press(&mut app, &snap, KeyCode::Down);
     let about = render(&app, &snap, 120, 36).join("\n");
     assert!(about.contains(&format!("ck {}", ck_ui::ck_version())));
-    assert!(about.contains("Daemon 0."));
+    assert!(about.contains("Service 0."));
     assert!(about.contains(&config_path("non-default")));
     assert!(!about.contains("Credentials"));
     assert!(!about.contains("Permissions"));
@@ -567,8 +567,8 @@ fn recorded_describe_requires_both_absolute_path_and_preview_capability_and_neve
         if editable {
             assert!(frame.contains("reported-file-entry"));
         } else {
-            assert!(frame.contains("This daemon is older than ck"));
-            assert_eq!(OLDER, "This daemon is older than ck, so ck won't edit its settings. Update it from Settings → Updates.");
+            assert!(frame.contains("This service is older than ck"));
+            assert_eq!(OLDER, "This service is older than ck, so ck won't edit its settings. Update it from Settings → Updates.");
         }
         to_values(&mut app, &snap);
         press(&mut app, &snap, KeyCode::Char('e'));

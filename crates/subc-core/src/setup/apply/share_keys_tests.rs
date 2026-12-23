@@ -242,7 +242,9 @@ fn refusal_with_a_receipt_resumes_once_and_exit_one_is_final() {
             assert!(fake.report[0].contains("accepted"));
             assert!(outcome.is_ok());
         } else {
-            assert!(outcome.unwrap_err().contains("--resume out1"));
+            // The resumed send fails only because the refusal was final.
+            let error = outcome.unwrap_err();
+            assert!(error.contains("(out1): peer_unavailable"), "{error}");
         }
     }
 }

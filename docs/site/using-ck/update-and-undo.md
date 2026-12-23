@@ -20,9 +20,9 @@ Then update:
 ck upgrade
 ```
 
-`ck upgrade` updates the daemon, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
+`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
 
-`ck module stop` lasts until a rescan or daemon restart, including a daemon restart during upgrade or undo. Set `"enabled": false` in `subc.jsonc` to keep a module stopped through both.
+`ck module stop` lasts until a rescan or service restart, including a service restart during upgrade or undo. Set `"enabled": false` in `subc.jsonc` to keep a module stopped through both.
 
 ## The backup before an update
 

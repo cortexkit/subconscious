@@ -202,7 +202,7 @@ fn shim_logs_without_daemon_environment_or_protocol_stdout() {
             && stderr.contains("Retrying won't start it.")
             && stderr.contains("Stop calling CortexKit tools")
             && stderr.contains("run `ck setup`")
-            && stderr.contains("The daemon's status is unknown."),
+            && stderr.contains("The CortexKit service's status is unknown."),
         "{stderr}"
     );
     let entries: Vec<_> = fs::read_dir(home.join("cortexkit/ck-subc-mcp/logs"))

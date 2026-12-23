@@ -48,12 +48,21 @@ fn print_build_info() {
 }
 
 fn build_info() -> serde_json::Value {
+    let alfonso = subc_daemon::operator_apps::release_recognition();
     serde_json::json!({
         "core_version": env!("CARGO_PKG_VERSION"),
         "daemon_version": subc_daemon::VERSION,
         "build_git_sha": embedded_build_identity(option_env!("SUBC_BUILD_GIT_SHA"), 40),
         "build_lock_digest": embedded_build_identity(option_env!("SUBC_BUILD_LOCK_DIGEST"), 64),
         "handover_versions": subc_daemon::bootstrap::HANDOVER_VERSIONS,
+        // Which released Alfonso this build recognises. The release workflow
+        // reads it from every program that it is about to publish.
+        "recognised_alfonso": {
+            "oldest_version": alfonso.oldest_version.map(|version| version.to_string()),
+            "macos": alfonso.macos,
+            "windows": alfonso.windows,
+            "linux": alfonso.linux,
+        },
     })
 }
 
@@ -62,6 +71,17 @@ fn build_info() -> serde_json::Value {
 fn offline_build_info_reports_daemon_library_version() {
     assert_eq!(build_info()["daemon_version"], subc_daemon::VERSION);
     assert!(semver::Version::parse(subc_daemon::VERSION).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn offline_build_info_names_the_released_alfonso_it_recognises() {
+    assert_eq!(
+        build_info()["recognised_alfonso"],
+        serde_json::json!({
+            "oldest_version": "0.2.0", "macos": true, "windows": true, "linux": true,
+        })
+    );
 }
 
 #[cfg(all(
@@ -137,7 +157,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
             .any(|arg| arg == "--help" || arg == "-h" || arg == "help")
     {
         println!(
-            "ck-subc {} — the CortexKit subc daemon\n\n\
+            "ck-subc {} — CortexKit service\n\n\
              Started by the service manager; reads its configuration\n\
              from subc.jsonc under the XDG config directory.\n\n\
               flags:\n  \
@@ -145,8 +165,8 @@ fn startup(args: &[OsString], resume_requested: bool) {
                 --build-info print offline CortexKit version and build identity as JSON\n  \
                 --config-store-root <absolute path> service-pinned configuration authority store\n  \
                 --help      print this and exit\n\n\
-             To inspect or control a running daemon use `ck` (`ck module list`,\n\
-             `ck health`, `ck daemon`). Running this binary directly starts a daemon.",
+             To inspect or control a running service use `ck` (`ck module list`,\n\
+             `ck health`, `ck daemon`). Running this binary directly starts a service.",
             env!("CARGO_PKG_VERSION")
         );
         return;

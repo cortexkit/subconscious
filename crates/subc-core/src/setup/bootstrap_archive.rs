@@ -101,6 +101,11 @@ fn fetch_for_target(
         .get(app)
         .and_then(|component| component.assets.get(target.label()))
         .is_some_and(|assets| assets.contains_key(app));
+    // The installed `ck` would refuse this app. Stop before anything is placed.
+    if lists_app {
+        super::desktop::listed_program(&index, target)
+            .map_err(|reason| BootstrapError::new(BootstrapErrorClass::ListUnusable, reason))?;
+    }
     let mut response = source.get(&selected.url).map_err(|error| {
         error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}"))
     })?;

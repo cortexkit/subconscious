@@ -1,3 +1,5 @@
+use std::io::{BufRead, Write};
+
 use serde::Deserialize;
 
 use super::{
@@ -15,7 +17,7 @@ pub(super) enum Login {
 }
 
 impl Login {
-    pub fn menu() -> &'static str {
+    fn menu() -> &'static str {
         "  1. Claude subscription\n  2. Anthropic API key\n  3. ChatGPT sign-in\n  4. OpenAI API key\n  5. Copilot"
     }
 
@@ -39,6 +41,37 @@ impl Login {
         }
     }
 
+    /// Asks which sign-in to use; `None` cancels. With `warn`, a Claude plan is only used after the person has read
+    /// what it can cost them: Anthropic forbids its plans in other companies' apps and blocks accounts for it.
+    pub fn ask(
+        input: &mut impl BufRead,
+        output: &mut impl Write,
+        warn: bool,
+    ) -> Result<Option<Self>, String> {
+        let Some(login) = question(
+            input,
+            output,
+            &format!(
+                "Sign in to Pi for this rescue profile:\n{}\nChoose 1–5, or press Enter to cancel: ",
+                Self::menu()
+            ),
+        )?
+        .parse()
+        .ok()
+        .and_then(Self::choose) else {
+            return Ok(None);
+        };
+        if !warn || !matches!(login, Self::Claude) {
+            return Ok(Some(login));
+        }
+        let answer = question(input, output, CLAUDE_PLAN_WARNING)?;
+        Ok(Some(if answer.eq_ignore_ascii_case("yes") {
+            login
+        } else {
+            Self::AnthropicKey
+        }))
+    }
+
     fn argv(self) -> Vec<&'static str> {
         let mut args = vec!["auth", "login", self.provider()];
         if matches!(self, Self::AnthropicKey | Self::OpenAiKey) {
@@ -46,6 +79,32 @@ impl Login {
         }
         args
     }
+}
+
+/// Off for the alpha release, where the sign-in stays as it is. The vault, the apps and the Claude plugin have the same
+/// warning behind switches of their own; they all go on together.
+pub(super) const WARN_BEFORE_CLAUDE_PLAN: bool = false;
+
+/// The first paragraph is the text that the vault and Alfonso show before the same sign-in.
+const CLAUDE_PLAN_WARNING: &str = "
+Anthropic doesn't allow using a Claude plan in other companies' apps, and it can block your Claude account without notice. This also counts for reading your usage limits. With an API key you're on the safe side.
+Anthropic's rules: https://code.claude.com/docs/en/legal-and-compliance
+
+Press Enter to use an API key instead, or type yes to sign in anyway: ";
+
+fn question(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    text: &str,
+) -> Result<String, String> {
+    write!(output, "{text}")
+        .and_then(|()| output.flush())
+        .map_err(|error| format!("could not show Pi login choices: {error}"))?;
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .map_err(|error| format!("could not read Pi login choice: {error}"))?;
+    Ok(answer.trim().to_owned())
 }
 
 pub const TALK_PROVIDERS: &[&str] = &["anthropic", "openai-codex", "openai", "github-copilot"];

@@ -70,13 +70,13 @@ impl SystemHost<'_> {
                     .map_err(|error| error.to_string())
             })
             .await
-            .map_err(|_| "daemon did not answer supervisor.list".to_string())?
+            .map_err(|_| "service did not answer supervisor.list".to_string())?
         })
     }
 }
 
 pub(in crate::window) const PROTECTION_TIMEOUT: &str =
-    "daemon did not answer config.status within 2 s";
+    "service did not answer config.status within 2 s";
 
 impl Host for SystemHost<'_> {
     fn stamped(&mut self) -> Result<Option<bool>, String> {
@@ -89,7 +89,7 @@ impl Host for SystemHost<'_> {
                 SubcConsumer::connect_local(&found.path, ConsumerOptions::default()),
             )
             .await
-            .map_err(|_| "timed out connecting to the daemon's local endpoint".to_owned())
+            .map_err(|_| "timed out connecting to the service's local endpoint".to_owned())
             .and_then(|result| result.map_err(|error| error.to_string()));
             let client = match local {
                 Ok(client) => client,
@@ -157,7 +157,7 @@ impl Host for SystemHost<'_> {
             || identity.liveness() != Liveness::Alive
         {
             return Err(format!(
-                "daemon identity is unreadable or changed: {}",
+                "service identity is unreadable or changed: {}",
                 identity.describe()
             ));
         }

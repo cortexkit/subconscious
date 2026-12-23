@@ -348,7 +348,7 @@ async fn hidden_image_agreement(
 /// that started as another file than `spawned_from`, such as a script and its
 /// interpreter: comparing those two would always report a replaced file.
 #[cfg(target_os = "linux")]
-fn compare_hidden_image(
+pub(crate) fn compare_hidden_image(
     pid: u32,
     start_time: u64,
     running: subc_os::FileIdentity,

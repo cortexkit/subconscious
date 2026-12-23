@@ -23,7 +23,7 @@ fn renderer(scratch: &ScratchDir, verbose: bool) -> ScreenRenderer {
 fn started(renderer: &mut ScreenRenderer, dry_run: bool) {
     renderer.handle(SetupEvent::Started {
         parts: vec![
-            part(Component::Core, "Daemon (subconscious)", 12_000_000),
+            part(Component::Core, "CortexKit (subconscious)", 12_000_000),
             part(Component::Broca, "Model Runner (broca)", 8_000_000),
             part(
                 Component::Cerebellum,
@@ -381,7 +381,7 @@ fn ctrl_c_leaves_each_rows_last_state_and_the_log() {
     assert_eq!(
         renderer.interrupted_lines(false),
         [
-            "  ok Daemon (subconscious)                  installed, running".to_string(),
+            "  ok CortexKit (subconscious)               installed, running".to_string(),
             "  -  Model Runner (broca)                   waiting".into(),
             "  -  Browser and Computer Use (cerebellum)  waiting".into(),
             String::new(),

@@ -835,7 +835,7 @@ impl ConfigStore {
             if channel == ApprovalChannel::Unrecognized {
                 return Err(StoreError::new(
                     StoreErrorCode::InvalidState,
-                    "the settings history was written by a newer daemon",
+                    "the settings history was written by a newer CortexKit service",
                 ));
             }
         }
@@ -860,7 +860,7 @@ impl ConfigStore {
                 let mut warnings = self.warnings.clone();
                 warnings.extend(self.degraded_key.clone());
                 if self.envelope.integrity == IntegrityMode::DigestOnly {
-                    warnings.push("Digest-only: while the daemon is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected".into());
+                    warnings.push("Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected".into());
                 }
                 warnings.push("Deleting the sealed key and rewriting the store as digest-only bypasses sealing; pre-gate binaries ignore the store".into());
                 warnings
@@ -1617,7 +1617,7 @@ impl ConfigStore {
     pub(crate) fn enter_recovery(&mut self, detail: &str) {
         self.state = StoreState::StoreUnverified;
         self.warnings
-            .push(format!("Recovery required at daemon start: {detail}"));
+            .push(format!("Recovery required at service start: {detail}"));
     }
 
     /// The generation this daemon booted from, once bootstrap selected one.
@@ -1652,7 +1652,7 @@ impl ConfigStore {
                 }
                 body.fail_projects_on_rejected_bases();
                 self.warnings.push(format!(
-                    "Daemon restart into generation {} never became ready; it is marked failed",
+                    "Service restart into generation {} never became ready; it is marked failed",
                     intent.generation
                 ));
                 body.daemon.restart = None;

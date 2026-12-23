@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│                                                                                                      │        
   Pairin│                                                                                                      │        
-  Daemon│                                                                                                      │        
+  Servic│                                                                                                      │        
   Accoun│   Waiting for approval on one of your other computers.                                               │        
   Vault │   On that computer, open the Alfonso app's Approvals screen,                                         │        
         │   or run `ck callosum devices approve`.                                                              │        

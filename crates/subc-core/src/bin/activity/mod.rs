@@ -14,8 +14,8 @@ pub(super) const HELP: &str = "ck activity — consequential Fonso and module ev
 usage: ck [--json] activity [<filters>] [--follow]
 
 filters (exact matches, combined):
-  --agent <id>          daemon-stamped Fonso id
-  --project <path>      daemon-stamped project root
+  --agent <id>          service-stamped Fonso id
+  --project <path>      service-stamped project root
   --module <id>         recording module
   --kind <kind>         event kind, such as subc.module_restarted
   --since-ms <ms>       inclusive Unix epoch milliseconds

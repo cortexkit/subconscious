@@ -57,8 +57,8 @@ pub(super) async fn run(
         .await?;
     if !daemon_offers_op(&described, SupervisorStopForUpdateRequest::OP) {
         return Err(CkError::rejected(format!(
-            "this daemon cannot stop a module for an update (it has no supervisor.stop_for_update); \
-             upgrade the daemon, or run `ck module stop {module_id}`, which callers see as the module being gone"
+            "the CortexKit service cannot stop a module for an update (it has no supervisor.stop_for_update); \
+             upgrade the service, or run `ck module stop {module_id}`, which callers see as the module being gone"
         )));
     }
     let response_timeout = module_drain_response_timeout(client, module_id).await?;

@@ -20,7 +20,7 @@
 {"schema":"ck.doctor.event/v1","seq":20,"type":"group_start","command_id":"repair-1","group":"module:vault","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":21,"type":"group_end","command_id":"repair-1","group":"install","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":22,"type":"group_end","command_id":"repair-1","group":"service","outcome":"checked","phase":"after"}
-{"schema":"ck.doctor.event/v1","seq":23,"type":"summary","command_id":"repair-1","group":"daemon","phase":"after","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":23,"type":"summary","command_id":"repair-1","group":"daemon","phase":"after","sentence":"CortexKit service running"}
 {"schema":"ck.doctor.event/v1","seq":24,"type":"group_end","command_id":"repair-1","group":"daemon","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":25,"type":"group_end","command_id":"repair-1","group":"disk","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":26,"type":"group_end","command_id":"repair-1","group":"update","outcome":"checked","phase":"after"}

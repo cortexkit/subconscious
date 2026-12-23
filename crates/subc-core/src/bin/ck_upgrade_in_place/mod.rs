@@ -17,7 +17,7 @@ use super::{parse_daemon_lint, CkClient, CkError, Command, JsonOutput, ResolvedC
 
 pub(super) mod staged;
 
-pub(super) const DAEMON_HELP: &str = "ck daemon — inspect or upgrade the running daemon\n\nusage:\n  ck [--json] [--verbose] daemon\n  ck [--json] daemon upgrade --in-place\n  ck [--json] daemon triage\n  ck daemon lint [<config>] [--verbose]\n\n  upgrade --in-place replaces the daemon with the executable at its startup path (Linux and macOS).\n  triage reads only the local run directory; it never contacts the daemon.\n  lint reads module manifests without connecting to the daemon.";
+pub(super) const DAEMON_HELP: &str = "ck daemon — inspect or upgrade the running CortexKit service\n\nusage:\n  ck [--json] [--verbose] daemon\n  ck [--json] daemon upgrade --in-place\n  ck [--json] daemon triage\n  ck daemon lint [<config>] [--verbose]\n\n  upgrade --in-place replaces the service with the executable at its startup path (Linux and macOS).\n  triage reads only the local run directory; it never contacts the service.\n  lint reads module manifests without connecting to the service.";
 
 pub(super) fn parse_daemon(tail: &[OsString]) -> Result<Command, CkError> {
     if tail
@@ -198,13 +198,13 @@ impl Report {
         if json.enabled {
             json.print(&serde_json::to_value(&self)?)?;
         } else {
-            println!("daemon upgrade: {label}");
+            println!("service upgrade: {label}");
             if let Some(reason) = self.reason {
                 println!("reason: {reason}");
             }
             if let Some(pid) = self.restarted_daemon_pid {
                 println!(
-                    "daemon restarted cold: pid {} -> {pid}; carried modules were not resumed",
+                    "service restarted cold: pid {} -> {pid}; carried modules were not resumed",
                     self.daemon_pid
                 );
             }
@@ -224,14 +224,14 @@ impl Report {
             if matches!(self.outcome, Outcome::Unknown) {
                 match self.last_seen {
                     Some(seen) => println!(
-                        "last seen {} ms after the call: daemon pid {}, last_upgrade {}",
+                        "last seen {} ms after the call: service pid {}, last_upgrade {}",
                         seen.elapsed_ms,
                         seen.daemon_pid
                             .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string()),
                         seen.last_upgrade
                             .map_or_else(|| "none".to_owned(), |value| value.to_string()),
                     ),
-                    None => println!("last seen: no daemon answered after the call"),
+                    None => println!("last seen: no service answered after the call"),
                 }
             }
         }

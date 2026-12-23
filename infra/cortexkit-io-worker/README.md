@@ -89,7 +89,10 @@ withholding, manifest validation and core-floor checks still run every time.
 
 Archive bytes are hashed as a stream. The ZIP directory and executable member
 use authenticated HTTP range requests, so the whole ZIP is never buffered; a
-missing or unsupported member only omits the optional executable digest.
+missing or unsupported member only omits the optional executable digest. The
+programs in `src/programs.json` are the exception: the CortexKit service
+recognises the Alfonso app by that digest alone, so a release whose archive lacks
+it, on any system, is refused as `program_missing` or `program_unreadable`.
 Independent sidecar reads within one component run at most six at a time, the
 runtime's documented simultaneous connection limit; archives stay sequential.
 

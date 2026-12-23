@@ -8,7 +8,7 @@
                                                                                                                                                                 
   Modules                     23 ok · 2 degraded · CPU now   Usage                                  this week   This computer                         4f1a9c2e  
   ────────────────────────────────────────────────────────   ────────────────────────────────────────────────   ──────────────────────────────────────────────  
-  ● aft                  9.4%  ● insula               0.5%   Claude      █████████████████████████▌████   85%   Daemon       0.36.17 · up 9h 15m                
+  ● aft                  9.4%  ● insula               0.5%   Claude      █████████████████████████▌████   85%   Service      0.36.17 · up 9h 15m                
   ● astrocyte            0.6%  ● magic-context        2.1%               4.3 of 5 accounts   resets in 9h 25m   Clients      366 connected                      
   ● basal                1.1%  ● motor                0.9%   Codex       ████████████████▊█████████████   56%                                                   
   ● broca                 14%  ● nats-server          0.4%               1.7 of 3 accounts   resets in 6d 11h   Build server 80 of 80 busy · 21 queued          
@@ -39,7 +39,7 @@
   12:36  plexus            restarted on build b40bd6b1                                     module          ck                                                   
   11:50  cerebellum        restarted on build f91eb1cf                                     module          ck                                                   
   10:27  aft               restarted on build 2e04b432                                     module          ck                                                   
-  09:30  daemon            restarted on 0.36.17 · all 25 modules back in 31 s              module          ck                                                   
+  09:30  Service           restarted on 0.36.17 · all 25 modules back in 31 s              module          ck                                                   
   Yesterday                                                                                                                                                     
   23:41  magic-context     restarted on 0.49.13 · cache formats unchanged                  module          ck                                                   
   22:10  engram            restarted on build b5e1730d                                     module          ck                                                   

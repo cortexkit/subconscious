@@ -38,7 +38,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
         let data = tempfile::tempdir().unwrap();
         let public_key = base64::engine::general_purpose::STANDARD
             .encode(fixture_key().verifying_key().to_bytes());
-        for mode in ["reserved", "test-floor"] {
+        for mode in ["shipped-floor", "test-floor"] {
             let mut command = Command::new(std::env::current_exe().unwrap());
             command
                 .args([
@@ -48,7 +48,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
                 .env(CHILD, mode)
                 .env("XDG_DATA_HOME", data.path().join(mode))
                 .env("CK_TEST_RELEASE_INDEX_PUBKEY", &public_key);
-            if mode == "reserved" {
+            if mode == "shipped-floor" {
                 command.env_remove("SUBC_TEST_LINUX_APP_FLOOR");
             } else {
                 command.env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0");
@@ -80,7 +80,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     );
     let mut index = json!({
         "schema": 1, "channel": "stable", "generated_at_ms": 0,
-        "components": {"alfonso-desktop": {"release": "v1.2.3", "version": "1.2.3"}}
+        "components": {"alfonso-desktop": {"release": "v1.2.3", "version": "0.1.9"}}
     });
     publish(&root, &index, true);
     assert_eq!(
@@ -105,19 +105,17 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
         ["executable_sha256"] =
         json!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     publish(&root, &index, false);
-    if mode == "reserved" {
-        assert_eq!(
-            linux_app_host_line(),
-            line("no Linux release is admitted yet.")
-        );
-        assert_eq!(linux_app_host_advice(), None);
-        return;
-    }
+    assert_eq!(linux_app_host_advice(), None);
     assert_eq!(
         linux_app_host_line(),
         line("the indexed app version does not meet the Linux release floor.")
     );
-    index["components"]["alfonso-desktop"]["version"] = json!("2.0.0");
+    let accepted = if mode == "shipped-floor" {
+        "0.2.0"
+    } else {
+        "2.0.0"
+    };
+    index["components"]["alfonso-desktop"]["version"] = json!(accepted);
     publish(&root, &index, false);
     assert_eq!(
         linux_app_host_line(),
@@ -155,4 +153,27 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     assert!(advice(status(|| true, || false))
         .unwrap()
         .contains("Linux 6.5"));
+
+    // A newer version was downloaded and waits until the app is closed. The
+    // installed one is in an older list and wasn't changed.
+    let current = &mut index["components"]["alfonso-desktop"];
+    current["version"] = json!("3.0.0");
+    current["assets"][target]["alfonso-desktop"]["executable_sha256"] = json!("0".repeat(64));
+    publish(&root, &index, false);
+    let ready = status(|| true, || true);
+    assert_eq!(ready, "the app is ready to be verified at launch.");
+    assert_eq!(advice(ready), None);
+
+    // The newest list withdrew the installed version.
+    index["components"]["alfonso-desktop"]["min_version"] = json!("3.0.0");
+    publish(&root, &index, false);
+    assert!(linux_app_host_advice()
+        .unwrap()
+        .ends_with("Run: ck upgrade"));
+
+    // A program in none of the lists is still a changed one.
+    fs::write(&app, b"xyz").unwrap();
+    assert!(linux_app_host_advice()
+        .unwrap()
+        .contains("was changed after CortexKit installed it"));
 }

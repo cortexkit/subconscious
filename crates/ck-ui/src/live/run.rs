@@ -224,7 +224,7 @@ async fn supervise(shared: Arc<Shared>, file: Option<PathBuf>) {
                         s.last_result = Some(ActionResult {
                             at: now(),
                             text: format!(
-                                "{id}: lost the daemon during the {}; outcome unknown",
+                                "{id}: lost the service during the {}; outcome unknown",
                                 a.kind.verb()
                             ),
                             ok: false,
@@ -272,7 +272,7 @@ fn control_fault(e: &CallError) -> Fault {
         CallError::Module(body) => Fault::code(body.code.clone()),
         _ => match e.code() {
             Some(code) => Fault::code(code),
-            None => Fault::sentence("daemon unreachable · retrying"),
+            None => Fault::sentence("service unreachable · retrying"),
         },
     }
 }
@@ -663,7 +663,7 @@ async fn open_log(
             let lines = map::merged_log_lines(&opened.lines);
             sh.update(|s| {
                 s.log.set((module.clone(), lines), now());
-                s.log_source = "{module}'s log files, captured stderr and daemon lines".into();
+                s.log_source = "{module}'s log files, captured stderr and service lines".into();
             });
             Some((module, opened.follow))
         }
@@ -684,7 +684,7 @@ async fn open_log(
                     let lines = map::log_lines(&t.tail.entries);
                     sh.update(|s| {
                         s.log.set((module, lines), now());
-                        s.log_source = "{module}'s stderr, as the daemon keeps it".into();
+                        s.log_source = "{module}'s stderr, as the service keeps it".into();
                     });
                 }
                 Err(e) => sh.update(|s| {
@@ -1632,7 +1632,7 @@ async fn read_groups(shared: Arc<Shared>) {
             )
             .await
         }
-        None => Err(Fault::sentence("daemon unreachable · retrying")),
+        None => Err(Fault::sentence("service unreachable · retrying")),
     };
     shared.update(|s| {
         s.record_module_reply(Source::Devices, reply, now());
@@ -1948,7 +1948,7 @@ impl super::actions::ActionSource for AppAction {
     ) -> BoxFuture<'_, Result<bool, String>> {
         let module = module.to_string();
         Box::pin(async move {
-            let conn = self.0.conn().ok_or("the daemon isn't connected")?;
+            let conn = self.0.conn().ok_or("the service isn't connected")?;
             let result = match kind {
                 ActionKind::Restart => {
                     conn.consumer

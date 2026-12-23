@@ -35,7 +35,7 @@ const DAEMON_ID = Uint8Array.from(Array(16).fill(0x7d));
 const SERVER_NONCE = Uint8Array.from(Array.from({ length: 32 }, (_, i) => 0xa0 + i));
 const IDENTITY: BindIdentity = { project_root: "/tmp/subc-client-test", harness: "bun", session: "managed" };
 const BACKOFF = { baseMs: 5, capMs: 10, maxAttempts: 4 };
-const DAEMON_UNAVAILABLE_MESSAGE = "CortexKit's daemon is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start the daemon (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
+const DAEMON_UNAVAILABLE_MESSAGE = "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
 
 const tempDirs: string[] = [];
 const daemons: FakeDaemon[] = [];

@@ -13,8 +13,8 @@ use crate::theme::{Bg, St};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
 
-pub const OLDER: &str = "This daemon is older than ck, so ck won't edit its settings. Update it from Settings → Updates.";
-pub const SECTIONS: [&str; 4] = ["Modules", "Daemon", "Updates", "About"];
+pub const OLDER: &str = "This service is older than ck, so ck won't edit its settings. Update it from Settings → Updates.";
+pub const SECTIONS: [&str; 4] = ["Modules", "Service", "Updates", "About"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -208,7 +208,7 @@ impl SettingsState {
         if changed_path {
             if self.changes() > 0 {
                 self.notice =
-                    Some("The daemon's config path changed; unsaved edits were dropped.".into());
+                    Some("The service's config path changed; unsaved edits were dropped.".into());
             }
             self.undo.clear();
             self.field = None;
@@ -1108,7 +1108,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &SettingsState) {
             Daemon::Running(d) => d.version.as_str(),
             _ => "unknown",
         };
-        c.put(sx, 8, &format!("Daemon {daemon}"), St::NONE);
+        c.put(sx, 8, &format!("Service {daemon}"), St::NONE);
         let path = state.reading.config_path.as_deref().unwrap_or("unknown");
         c.put(
             sx,
@@ -1140,7 +1140,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &SettingsState) {
         }
         c.put(sx, y, &line, St::D);
     } else if state.section == 1 {
-        c.put(sx, 3, "Daemon · read-only", St::B);
+        c.put(sx, 3, "Service · read-only", St::B);
         let doc = state.document();
         let details = daemon_details(&doc, snap.host.data.home.as_deref());
         let view = details_view(&details, (c.w - sx - 3) as usize);

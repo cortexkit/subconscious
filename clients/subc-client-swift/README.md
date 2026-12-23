@@ -160,9 +160,25 @@ not ready. Once it is ready, queries can run, but writes still wait for
 reconciliation. If an earlier effect is still unresolved, a new write refused
 by the local fence throws
 `FedFailure.mutationNotSent(code: "fenced_by_unknown_effect")` with no effect id:
-the new write never went out. Cancelling the calling task does not start
-recovery, and an explicit `disconnect()` ends the
-recovery wait with an indeterminate outcome.
+the new write never went out. If this session hasn't asked the computer about
+that earlier effect yet, the refusal also starts the recovery described above,
+so a later write can go through. An explicit `disconnect()` ends the recovery
+wait with an indeterminate outcome.
+
+### Cancelling a mutation
+
+Cancelling the calling task throws `CancellationError` at once and doesn't
+replace the session. What happens to the mutation depends on its request:
+
+- Not handed to the transport yet: it is never sent and is settled as not sent.
+  `settledOutcome(of:)` reports `mutationNotSent(code: "fed_pre_send_vetoed")`.
+- Handed to the transport: the computer may still run it. The client keeps
+  waiting for the answer without a caller and records it when it arrives. Until
+  then later mutations wait their turn, as behind any mutation still running.
+  If no answer arrives by the call's deadline, the usual recovery starts.
+
+So `CancellationError` doesn't say whether the mutation ran. Use a tracked call
+and `settledOutcome(of:)` if the app needs to know.
 
 ### Keep the recovering client
 

@@ -65,7 +65,7 @@ pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
 pub const NO_PRESENCE_REFUSAL: &str = "this computer can't show the Verify it's you prompt";
 /// The same for a service that runs as root.
 pub const ROOT_USER_REFUSAL: &str =
-    "Verify it's you can't work while the daemon runs as root; run the daemon as your own user";
+    "Verify it's you can't work while the CortexKit service runs as root; run the service as your own user";
 /// The same when Linux had neither a desktop window nor a terminal to ask in.
 pub const NOWHERE_TO_ASK_REFUSAL: &str =
     "nothing here could ask whether it's you; type the command yourself in a terminal, or at this computer's desktop";

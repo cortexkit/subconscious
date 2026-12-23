@@ -3,7 +3,7 @@ title: First-time setup with ck setup
 description: The setup choices, what they install, and what to do next.
 ---
 
-`ck setup` installs the daemon and the modules, registers the daemon to start when you log in, and starts it. The installer runs `ck setup` for you, so you've usually seen it once already. You can run it again at any time. It installs only what's missing, and when everything is in place it prints `CortexKit is set up: daemon running.` To update programs that are already installed, use `ck upgrade` instead.
+`ck setup` installs the CortexKit service and the modules, registers the service to start when you log in, and starts it. The installer runs `ck setup` for you, so you've usually seen it once already. You can run it again at any time. It installs only what's missing, and when everything is in place it prints `CortexKit is set up: service running.` To update programs that are already installed, use `ck upgrade` instead.
 
 ## Before you start
 
@@ -15,7 +15,7 @@ To see what setup would do without changing anything, run:
 ck setup --dry-run
 ```
 
-The plan lists each program to install and numbers the steps, such as downloading and checking each program, placing it, and registering and starting the daemon. If a module is left out on your system, the plan says why.
+The plan lists each program to install and numbers the steps, such as downloading and checking each program, placing it, and registering and starting the CortexKit service. If a module is left out on your system, the plan says why.
 
 ## What ck setup asks
 
@@ -39,7 +39,7 @@ ck setup --yes --add-computer
 
 Every installation includes these parts of CortexKit:
 
-- the daemon, which starts and watches the modules
+- the CortexKit service, which starts and watches the modules
 - [Message Bus](https://docs.cortexkit.io/modules/ckbus), which carries messages between modules and between your computers
 - [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), which lets your Fonsos (your long-lived AI partners) use the modules' tools
 - [Credential Vault](https://docs.cortexkit.io/modules/claustrum), which keeps your secrets

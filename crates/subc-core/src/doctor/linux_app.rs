@@ -5,9 +5,8 @@ use std::path::Path;
 
 use cortexkit_release_index::linux::{
     linux_release_floor, meets_linux_release_floor, read_kept_pair, LinuxPaths, LINUX_APP_ID,
-    RESERVED_LINUX_RELEASE_FLOOR,
 };
-use cortexkit_release_index::verify_and_parse;
+use cortexkit_release_index::{kept, verify_and_parse};
 use rustix::fs::{open, Mode, OFlags};
 use sha2::{Digest, Sha256};
 use subc_os::local_peer::{observe_unix_peer, ObservedPeer};
@@ -16,6 +15,8 @@ use crate::setup::AlphaTarget;
 
 const REPLACED_APP: &str =
     "the installed app does not match the signed executable digest; run `ck setup alfonso-desktop`.";
+const OLD_APP: &str =
+    "the installed app is an older release that is no longer accepted; run `ck upgrade`.";
 const YAMA_OPEN: &str = "set `kernel.yama.ptrace_scope=1` with sysctl.";
 const OLD_KERNEL: &str = "app verification needs Linux 6.5 or later (SO_PEERPIDFD).";
 
@@ -35,6 +36,9 @@ fn advice(status: &str) -> Option<&'static str> {
     match status {
         REPLACED_APP => Some(
             "Alfonso was changed after CortexKit installed it, so CortexKit doesn't trust it. Run: ck setup alfonso-desktop",
+        ),
+        OLD_APP => Some(
+            "CortexKit no longer accepts this version of Alfonso, because it is too old. Run: ck upgrade",
         ),
         YAMA_OPEN => Some(
             "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: sudo sysctl kernel.yama.ptrace_scope=1",
@@ -86,11 +90,7 @@ fn host_status(
     };
     let floor = linux_release_floor();
     if !meets_linux_release_floor(component.version.as_deref(), &floor) {
-        return if floor == RESERVED_LINUX_RELEASE_FLOOR {
-            "no Linux release is admitted yet."
-        } else {
-            "the indexed app version does not meet the Linux release floor."
-        };
+        return "the indexed app version does not meet the Linux release floor.";
     }
     let file = match open(
         install_path,
@@ -107,7 +107,17 @@ fn host_status(
         return "the installed app could not be read as a regular file.";
     };
     if &digest != expected_digest {
-        return REPLACED_APP;
+        // While a new version waits for the app to be closed, the newest list
+        // names that version and the installed one comes from an older list.
+        let versions = kept_versions(index_root, target, &digest);
+        if versions.is_empty() {
+            return REPLACED_APP;
+        }
+        if !versions.iter().any(|version| {
+            meets_linux_release_floor(Some(version), &floor) && index.admits(LINUX_APP_ID, version)
+        }) {
+            return OLD_APP;
+        }
     }
     if !yama_restricted() {
         return YAMA_OPEN;
@@ -116,6 +126,23 @@ fn host_status(
         return OLD_KERNEL;
     }
     "the app is ready to be verified at launch."
+}
+
+/// The versions under which the verified lists on this computer name `digest` as
+/// the app's program.
+fn kept_versions(index_root: &Path, target: Option<&str>, digest: &str) -> Vec<String> {
+    kept::generation_names(index_root)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| kept::read_generation(index_root, name).ok())
+        .filter_map(|pair| {
+            let component = pair.index.components.get(LINUX_APP_ID)?;
+            let asset = component.assets.get(target?)?.get(LINUX_APP_ID)?;
+            (asset.executable_sha256.as_deref() == Some(digest))
+                .then(|| component.version.clone())
+                .flatten()
+        })
+        .collect()
 }
 
 fn invalid_index() -> &'static str {

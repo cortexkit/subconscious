@@ -93,6 +93,11 @@ impl Calls {
         );
     }
 
+    fn join_records(&mut self, id: Option<&str>) {
+        let registry = registry(id, "installed");
+        self.expect("entorhinal", "hub.move_status", json!({}), Ok(registry));
+    }
+
     fn join_switch(&mut self, reply: Result<Value, CallFailure>) {
         let mut devices = roster(self_hub(), "established");
         devices["devices"][0]["hub_conflict"] = json!({"their_hub_fingerprint":PEER});
@@ -322,6 +327,7 @@ async fn join_refuses_an_already_selected_hub_without_a_join_to_resume() {
         calls.roster(self_hub(), "established");
         calls.join_bus(bus(Some(OLD), "ok"));
         calls.join_status(state, (state == "done").then_some(OLD), json!([]));
+        calls.join_records(Some(OLD));
         let (result, _, _) = calls.run(join_target("Studio"), false).await;
         assert_eq!(
             result.unwrap_err().to_string(),
@@ -364,6 +370,9 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
             1 => Err(refusal("no_join_pending", None)),
             _ => Ok(json!({"state":"none"})),
         });
+        if index % 3 != 0 {
+            calls.join_records(None);
+        }
     }
     let (result, out, err) = calls.run(join_target("Studio"), true).await;
     assert!(matches!(
@@ -388,6 +397,60 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
     let (result, out, err) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
     assert!(out.ends_with("done\n") && err.is_empty());
+}
+
+/// A computer without projects or Fonsos never gets a report: its records
+/// arrive by themselves, also when the hub was selected without this command.
+#[tokio::test(start_paused = true)]
+async fn join_of_an_empty_computer_ends_when_the_records_are_here() {
+    for selected in [false, true] {
+        let mut calls = Calls::default();
+        if selected {
+            calls.roster(peer_hub(), "established");
+            calls.join_bus(bus(Some(NEW), "ok"));
+            calls.join_status("none", None, json!([]));
+            calls.join_records(None);
+        } else {
+            calls.join_linked();
+        }
+        calls.join_report(Err(refusal("no_join_pending", None)));
+        calls.join_records(None);
+        calls.join_report(Ok(json!({"state":"none"})));
+        // Records of another hub are not these.
+        calls.join_records(Some(OLD));
+        calls.join_report(Ok(json!({"state":"none"})));
+        calls.join_records(Some(NEW));
+        let (result, out, err) = calls.run(join_target("Studio"), false).await;
+        result.unwrap();
+        assert_eq!(out, "Joined the hub on Studio. The projects and Fonsos of your other computers are here now.\n");
+        assert!(err.is_empty(), "{err}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_right_after_a_pairing_waits_until_the_other_computer_names_its_hub() {
+    let unnamed = || roster(Value::Null, "established");
+    let mut calls = Calls::default();
+    calls.inventory(unnamed());
+    calls.inventory(unnamed());
+    calls.roster(peer_hub(), "established");
+    calls.join_bus(bus(Some(NEW), "ok"));
+    calls.join_status("none", None, json!([]));
+    calls.join_records(None);
+    calls.join_report(Ok(json!({"state":"none"})));
+    calls.join_records(Some(NEW));
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(out.starts_with("Joined the hub on Studio."), "{out}");
+    assert_eq!(err, "Waiting for Studio…\n");
+
+    let mut calls = Calls::default();
+    for _ in 0..30 {
+        calls.inventory(unnamed());
+    }
+    let (result, _, _) = calls.run(join_target("Studio"), false).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("hasn't named its hub yet"), "{error}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1052,6 +1115,7 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
         let entry = join_sample("join-status.json", state);
         let mut calls = Calls::default();
         calls.join_resume_sample(JOIN_HUB, &entry);
+        calls.join_records(Some(JOIN_HUB));
         let (result, out, _) = calls.run(join_target("Studio"), false).await;
         assert_eq!(
             result.unwrap_err().to_string(),

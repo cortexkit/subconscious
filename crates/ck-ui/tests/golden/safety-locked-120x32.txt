@@ -6,7 +6,7 @@
    ╭─ Level ──────────────╮  ╭─ Locked ─────────────────────────────────────────────────────────────────────────────╮
    │                      │  │ Fonsos stay inside the project folder. Almost every change asks you.                 │
    │    Open              │  │                                                                                      │
-   │    Balanced          │  │ Daemon                                                                               │
+   │    Balanced          │  │ CortexKit service                                                                    │
    │    Careful           │  │   · Restarting or stopping a module asks you first                                   │
    │  ❯ Locked  current   │  │ Automations                                                                          │
    │                      │  │   · You approve every new automation                                                 │

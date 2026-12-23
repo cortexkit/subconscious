@@ -826,7 +826,7 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
         .iter()
         .find(|row| row["module_id"] == "daemon")
         .unwrap();
-    assert_eq!(daemon["display_name"], "Daemon");
+    assert_eq!(daemon["display_name"], "CortexKit service");
     assert_eq!(user_only["modules"], json!(users));
     assert_eq!(projects[0]["project_id"], "A");
     assert_eq!(projects[1]["project_id"], "B");

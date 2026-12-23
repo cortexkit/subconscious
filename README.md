@@ -6,7 +6,7 @@
 > stored data and interfaces. Pin an exact version if you depend on it.
 
 subconscious is the local router and supervisor every
-[CortexKit](https://github.com/cortexkit) module runs under. One daemon,
+[CortexKit](https://github.com/cortexkit) module runs under. One background service,
 `ck-subc`, runs per user account: it starts and supervises the modules, checks
 their health, restarts them when they fail, and routes calls between them and
 the agents, apps and tools that use them over an authenticated loopback
@@ -18,8 +18,8 @@ channel 0. The `ck` CLI installs, upgrades and operates it.
 
 | Path | What it is |
 | --- | --- |
-| `crates/subc-core` | The `ck-subc` daemon binary and the `ck` operator CLI, including setup and upgrade. |
-| `crates/subc-daemon` | The daemon as a library: bootstrap, supervision, routing, control plane. |
+| `crates/subc-core` | The `ck-subc` service binary and the `ck` operator CLI, including setup and upgrade. |
+| `crates/subc-daemon` | The CortexKit service as a library: bootstrap, supervision, routing, control plane. |
 | `crates/subc-protocol` | The wire contract: envelope, frames, module control bodies, manifest, scopes. |
 | `crates/subc-control` | Client-facing control-plane bodies. |
 | `crates/subc-transport` | Loopback TCP, the HMAC handshake, the connection file, frame I/O. |
@@ -56,7 +56,7 @@ irm https://cortexkit.io/install/win | iex
 ck setup
 ```
 
-The install script places only `ck`. `ck setup` installs the daemon, registers
+The install script places only `ck`. `ck setup` installs the CortexKit service, registers
 it with your login session's service manager (launchd, `systemd --user`, or a
 logon task), starts it, and offers optional modules. `ck` on its own shows what
 is running; `ck upgrade` updates everything that has a newer release. To

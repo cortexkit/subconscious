@@ -73,7 +73,7 @@ impl<'a> PrivilegedOperation<'a> {
 
     fn description_with(self, display_name: Option<&str>) -> String {
         let (verb, target) = match self {
-            Self::UpgradeInPlace { .. } => return "Upgrade the daemon in place".into(),
+            Self::UpgradeInPlace { .. } => return "Upgrade the CortexKit service in place".into(),
             Self::Restart { module_id } => ("Restart module", module_id),
             Self::Swap { module_id } => ("Swap module", module_id),
             Self::Reload { module_id } => ("Reload module", module_id),
@@ -89,7 +89,7 @@ impl<'a> PrivilegedOperation<'a> {
             Self::Rescan => {
                 // Approval covers the config read after approval, not a preview
                 // whose contents might have changed while the prompt was open.
-                return "Apply the daemon config file as it reads when approved (rescan)".into();
+                return "Apply the service config file as it reads when approved (rescan)".into();
             }
         };
         format!(
@@ -379,7 +379,7 @@ mod tests {
         };
         assert_eq!(
             resolved(upgrade(&digest)),
-            format!("Upgrade the daemon in place to the program with SHA-256 {digest} — requested by pid 4121 (/bin/node)")
+            format!("Upgrade the CortexKit service in place to the program with SHA-256 {digest} — requested by pid 4121 (/bin/node)")
         );
         for wrong in ["", "abc", &"g".repeat(64), &"a".repeat(65)] {
             let text = resolved(upgrade(wrong));
@@ -394,7 +394,7 @@ mod tests {
     fn rescan_covers_the_config_read_after_approval_without_a_module_count() {
         assert_eq!(
             resolved(PrivilegedOperation::Rescan),
-            "Apply the daemon config file as it reads when approved (rescan) — requested by pid 4121 (/bin/node)"
+            "Apply the service config file as it reads when approved (rescan) — requested by pid 4121 (/bin/node)"
         );
     }
 

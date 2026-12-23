@@ -1,5 +1,5 @@
 Choose modules
-  1. [x] Daemon (subconscious) — installed (locked)
+  1. [x] CortexKit (subconscious) — installed (locked)
   2. [x] Credential Vault (claustrum) — installed (locked)
   3. [x] CortexKit account — installed (locked)
   4. [x] Search Index (entorhinal) — 8 MB

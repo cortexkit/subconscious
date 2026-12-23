@@ -5,4 +5,4 @@ place bin/ck-plexus-admin
 configure plexus in subc.jsonc
 verify and replace the Plexus catalog at cortexkit/plexus/catalog
 ensure plexus vault grants
-register plexus with the daemon and check its health
+register plexus with the service and check its health

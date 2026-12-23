@@ -258,7 +258,7 @@ fn out_of_order_previews_with_the_current_one_refused_write_nothing() {
     // The newest request is refused first; older revisions' ready replies
     // arrive after it.
     let message =
-        "supervisor rescan rejected daemon config: modules.broca: unknown field `enabeld`";
+        "supervisor rescan rejected service config: modules.broca: unknown field `enabeld`";
     reply(&mut snap, current, PreviewOutcome::Refused(message.into()));
     reply(&mut snap, sent[1].0, ready(json!([]), &[], &[], &[]));
     reply(&mut snap, sent[0].0, ready(json!([]), &[], &[], &[]));
@@ -387,7 +387,7 @@ fn after_saving_follows_each_actions_wording_and_the_buttons_count_restarts() {
                 "○ plexus  stops. Its runs in flight are unknown;",
                 "stopping waits up to 5 s for them to finish.",
                 "Also waiting for a restart from an earlier change: wernicke, insula",
-                "storage changed; it applies only when the daemon restarts",
+                "storage changed; it applies only when the service restarts",
                 "memory.read is required by engram and no enabled module provides it",
             ],
             vec![],
@@ -396,7 +396,7 @@ fn after_saving_follows_each_actions_wording_and_the_buttons_count_restarts() {
         (
             ready(json!([]), &[], &["storage"], &["a warning, verbatim"]),
             vec![
-                "storage changed; it applies only when the daemon restarts",
+                "storage changed; it applies only when the service restarts",
                 "a warning, verbatim",
             ],
             vec!["Saving changes no running module."],

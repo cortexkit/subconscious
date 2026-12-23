@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.9.45
+## 0.9.46
+
+- The full-screen app now calls the background program "CortexKit service" or "Service" instead of "Daemon": in Activity (who did something), on Home and Devices, in Settings tabs and details, and on safety pages.
+
 
 - `SetupScreen::release_terminal` takes the setup screen off the terminal until its result is dropped, for a question that comes while setup waits for the service.
 - Linux without a screen: when you pair a phone or a computer in the full-screen app, or turn on sharing, the app leaves the screen for your password and comes back after it.

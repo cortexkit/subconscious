@@ -3,10 +3,10 @@
     {
       "active_generation": 0,
       "approved_generation": 0,
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "gated": true,
       "module_id": "daemon",
-      "schema_digest": "sha256:4e28f9643d0d35ff35538ae2627c9ad87d0f8b67d86a71a8debfc1dfe74a057a",
+      "schema_digest": "sha256:1186e57fafd88bd67807e17a5d51a146c56270e08416eb96695e2563f015e927",
       "status": "adopted"
     },
     {

@@ -300,10 +300,7 @@ pub(super) async fn discover_setup_hub(calls: &mut impl ModuleCalls, reply: &Val
         verified.contains(current)
             && match read_bus(calls, None).await {
                 Ok(bus) => match bus.linked_id() {
-                    Some(id) => read_registry(calls, None).await.is_ok_and(|registry| {
-                        registry.state == RegistryState::Installed
-                            && registry.installed_hub_id.as_deref() == Some(id)
-                    }),
+                    Some(id) => has_records_of(calls, id).await,
                     None => false,
                 },
                 Err(_) => false,
@@ -416,7 +413,7 @@ pub(super) async fn read_bus(
     calls: &mut impl ModuleCalls,
     peer: Option<&str>,
 ) -> Result<BusStatus, CallFailure> {
-    let value = read_status(calls, peer, BUS, HUB_STATUS).await?;
+    let value = result(read_status(calls, peer, BUS, HUB_STATUS).await?)?;
     if value.get("hub").is_none() {
         return Err(CallFailure::NoReply);
     }
@@ -439,15 +436,24 @@ pub(super) async fn old_hub_id(
     Ok(status.hub.map(|hub| hub.id))
 }
 
+/// Whether the projects and Fonsos on this computer are the ones of hub `hub_id`.
+pub(super) async fn has_records_of(calls: &mut impl ModuleCalls, hub_id: &str) -> bool {
+    read_registry(calls, None).await.is_ok_and(|registry| {
+        registry.state == RegistryState::Installed
+            && registry.installed_hub_id.as_deref() == Some(hub_id)
+    })
+}
+
 async fn read_registry(
     calls: &mut impl ModuleCalls,
     peer: Option<&str>,
 ) -> Result<RegistryStatus, CallFailure> {
     let value = read_status(calls, peer, REGISTRY, MOVE_STATUS).await?;
-    serde_json::from_value(registry_result(value)?).map_err(|_| CallFailure::NoReply)
+    serde_json::from_value(result(value)?).map_err(|_| CallFailure::NoReply)
 }
 
-pub(super) fn registry_result(mut value: Value) -> Result<Value, CallFailure> {
+/// The bus and Agents and Projects both answer inside `{"result": …}`.
+pub(super) fn result(mut value: Value) -> Result<Value, CallFailure> {
     value
         .get_mut("result")
         .map(Value::take)

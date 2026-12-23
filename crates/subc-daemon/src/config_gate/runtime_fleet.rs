@@ -41,41 +41,17 @@ fn now_ms() -> u64 {
         })
 }
 
-/// Module ids that never take fleet settings: the daemon's own settings, and
-/// every reserved module of the daemon configuration with the ids under its
-/// reserved prefixes. Reserved modules hold authority (the credential vault,
-/// the key registry), so no fleet record may configure them.
-#[derive(Clone, Debug, Default)]
-struct Reserved {
-    ids: BTreeSet<String>,
-    prefixes: Vec<String>,
-}
-
-impl Reserved {
-    fn from_config(config: &crate::daemon_config::DaemonConfig) -> Self {
-        let mut reserved = Self::default();
-        for module in config.modules.iter().filter(|module| module.reserved) {
-            reserved.ids.insert(module.module_id.clone());
-            reserved.prefixes.extend(
-                module
-                    .reserved_prefixes
-                    .iter()
-                    .filter(|prefix| !prefix.is_empty())
-                    .cloned(),
-            );
-        }
-        reserved
-    }
-
-    fn contains(&self, module: &str) -> bool {
-        module == crate::config_gate::daemon_settings::DAEMON_SETTINGS_MODULE
-            || module == crate::config_store::DAEMON_MODULE
-            || self.ids.contains(module)
-            || self
-                .prefixes
-                .iter()
-                .any(|prefix| module.starts_with(prefix.as_str()))
-    }
+/// Modules that take no fleet settings, whatever their schema marks: the
+/// service's own settings, and Connected Devices, because it is the registry of
+/// the device keys that prove every fleet record. Any other module decides by
+/// itself with `x-ck-fleet` which of its settings a fleet record may set.
+fn takes_no_fleet_settings(module: &str) -> bool {
+    [
+        crate::config_gate::daemon_settings::DAEMON_SETTINGS_MODULE,
+        crate::config_store::DAEMON_MODULE,
+        "callosum",
+    ]
+    .contains(&module)
 }
 
 /// What module facts read outside the owner lock depend on: the store's
@@ -224,7 +200,7 @@ fn stamped_facts(module: &str, delivery: &DeliverySnapshot) -> Result<ModuleFact
     })
 }
 
-fn stamped_modules(body: &StoreBody, reserved: &Reserved) -> Modules {
+fn stamped_modules(body: &StoreBody) -> Modules {
     let mut modules = Modules::default();
     let Some((_, _, delivery)) = approved_delivery(body) else {
         return modules;
@@ -232,7 +208,7 @@ fn stamped_modules(body: &StoreBody, reserved: &Reserved) -> Modules {
     for module in delivery
         .modules
         .keys()
-        .filter(|module| !reserved.contains(module))
+        .filter(|module| !takes_no_fleet_settings(module))
     {
         match stamped_facts(module, delivery) {
             Ok(facts) => {
@@ -257,28 +233,6 @@ fn stamped_modules(body: &StoreBody, reserved: &Reserved) -> Modules {
 }
 
 impl RuntimeOwner {
-    /// The reserved modules of the daemon configuration in force: the approved
-    /// one on a stamped store, the live file otherwise.
-    fn reserved_modules(&self, state: &OwnerState) -> Result<Reserved> {
-        let (store_state, body) = state.store.loaded_admission_state();
-        if store_state == StoreState::Stamped {
-            return match approved_delivery(body) {
-                Some((_, _, delivery)) => Ok(Reserved::from_config(&daemon_readers::parse_daemon(
-                    delivery,
-                )?)),
-                None => Ok(Reserved::default()),
-            };
-        }
-        let path = &self.capturer.daemon_path;
-        match std::fs::read_to_string(path) {
-            Ok(text) => crate::daemon_config::parse_with_activity(&text, path)
-                .map(|(config, _)| Reserved::from_config(&config))
-                .map_err(|error| GateError::new("config_unavailable", error.to_string())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Reserved::default()),
-            Err(error) => Err(GateError::new("config_unavailable", error.to_string())),
-        }
-    }
-
     /// A connected module's facts: its declared schema and its live user
     /// settings file, read as the person wrote it, without any fleet value.
     fn live_facts(&self, module: &str, declaration: &ConfigDeclareRequest) -> Result<ModuleFacts> {
@@ -294,12 +248,12 @@ impl RuntimeOwner {
     }
 
     /// The owner lock, with the facts of the modules a fleet setting can apply
-    /// to and the reserved modules: the approved modules of a stamped store,
-    /// or the connected ones of an unstamped store. Unstamped facts read live
-    /// user files without holding the owner. If the store or a declaration
+    /// to: the approved modules of a stamped store, or the connected ones of an
+    /// unstamped store. Unstamped facts read live user files without holding the
+    /// owner. If the store or a declaration
     /// changed meanwhile they are read once more, and a second change answers
     /// `config_busy` rather than deciding on a schema that is out of date.
-    fn fleet_facts_locked(&self) -> Result<(OwnerGuard<'_>, Modules, Reserved)> {
+    fn fleet_facts_locked(&self) -> Result<(OwnerGuard<'_>, Modules)> {
         let mut retried = false;
         loop {
             let (witness, declarations) = {
@@ -307,10 +261,8 @@ impl RuntimeOwner {
                 state.check_authority_for_read()?;
                 match state.store.loaded_admission_state().0 {
                     StoreState::Stamped => {
-                        let reserved = self.reserved_modules(&state)?;
-                        let modules =
-                            stamped_modules(state.store.loaded_admission_state().1, &reserved);
-                        return Ok((state, modules, reserved));
+                        let modules = stamped_modules(state.store.loaded_admission_state().1);
+                        return Ok((state, modules));
                     }
                     StoreState::Unstamped => {}
                     _ => {
@@ -363,12 +315,13 @@ impl RuntimeOwner {
                     "the configuration store changed while fleet settings were checked",
                 ));
             }
-            let reserved = self.reserved_modules(&state)?;
-            modules.facts.retain(|module, _| !reserved.contains(module));
+            modules
+                .facts
+                .retain(|module, _| !takes_no_fleet_settings(module));
             modules
                 .unreadable
-                .retain(|module| !reserved.contains(module));
-            return Ok((state, modules, reserved));
+                .retain(|module| !takes_no_fleet_settings(module));
+            return Ok((state, modules));
         }
     }
 
@@ -401,7 +354,7 @@ impl RuntimeOwner {
         }
         let module = edit.module_id.as_str();
         let pointer = edit.path.as_str();
-        let (state, mut modules, reserved) = self.fleet_facts_locked()?;
+        let (state, mut modules) = self.fleet_facts_locked()?;
         let held = state.store.loaded_fleet_settings().cloned();
         drop(state);
         if modules.unreadable.contains(module) {
@@ -413,7 +366,7 @@ impl RuntimeOwner {
         let Some(current) = modules
             .facts
             .remove(module)
-            .filter(|_| !reserved.contains(module))
+            .filter(|_| !takes_no_fleet_settings(module))
         else {
             return Err(GateError::new(
                 "unknown_module",
@@ -466,9 +419,8 @@ impl RuntimeOwner {
             GateError::new("config_unavailable", "this computer has no machine id")
         })?;
         let now = now_ms();
-        let (state, modules, reserved) = self.fleet_facts_locked()?;
+        let (state, modules) = self.fleet_facts_locked()?;
         let held = state.store.loaded_fleet_settings().cloned();
-        let is_reserved = |module: &str| reserved.contains(module);
         // A project write in flight was checked against these subjects'
         // records: they keep them until it ends. A fleet switch would change
         // every record, so it waits as a whole.
@@ -488,7 +440,7 @@ impl RuntimeOwner {
             machine_id,
             now,
             &modules,
-            &is_reserved,
+            &takes_no_fleet_settings,
             &frozen,
         )?;
 
@@ -579,20 +531,15 @@ impl RuntimeOwner {
         if !has_rows {
             return Ok(false);
         }
-        let (state, modules, reserved) = self.fleet_facts_locked()?;
+        let (state, modules) = self.fleet_facts_locked()?;
         let Some(held) = state.store.loaded_fleet_settings().cloned() else {
             return Ok(false);
         };
         // Subjects a project write in flight was checked against keep their
         // rows until it ends; its end checks the module again.
         let frozen = self.fleet_bound_writes.subjects();
-        let rows = decide::recheck_module(
-            &held,
-            module,
-            &modules,
-            &|module: &str| reserved.contains(module),
-            &frozen,
-        );
+        let rows =
+            decide::recheck_module(&held, module, &modules, &takes_no_fleet_settings, &frozen);
         if rows == held {
             return Ok(false);
         }
@@ -680,7 +627,7 @@ impl RuntimeOwner {
     /// `config.fleet_status`: every held subject, or those of one module; see
     /// [`status_subjects`].
     pub(crate) fn fleet_status(&self, module: Option<String>) -> Result<Vec<ConfigFleetSubject>> {
-        let (state, modules, _) = self.fleet_facts_locked()?;
+        let (state, modules) = self.fleet_facts_locked()?;
         let held = state.store.loaded_fleet_settings().cloned();
         let subjects = status_subjects(
             state.store.loaded_admission_state().1,

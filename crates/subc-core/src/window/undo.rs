@@ -494,7 +494,7 @@ impl UndoReport {
             }
             UndoAction::Undo => {
                 let item = &self.updates[0];
-                text.push_str(&format!("Undid {}.", item.title.escape_debug()));
+                text.push_str(&format!("Undone: {}.", item.title.escape_debug()));
                 for path in &self.restored {
                     if !item.stores.iter().any(|store| store.path == *path) {
                         text.push_str(&format!("\nRestored {}", path.display()));
@@ -511,7 +511,7 @@ impl UndoReport {
             }
             UndoAction::Forget => {
                 text.push_str(&format!(
-                    "Forgot {}. Older open updates were also closed.",
+                    "Kept as it is: {}. Older open updates were also closed.",
                     self.updates[0].title.escape_debug()
                 ));
                 if self.abandoned {

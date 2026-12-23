@@ -15,7 +15,7 @@
 {"schema":"ck.doctor.event/v1","seq":15,"type":"group_start","group":"module:vault","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","group":"install","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":17,"type":"group_end","group":"service","outcome":"checked","phase":"after"}
-{"schema":"ck.doctor.event/v1","seq":18,"type":"summary","group":"daemon","phase":"after","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":18,"type":"summary","group":"daemon","phase":"after","sentence":"CortexKit service running"}
 {"schema":"ck.doctor.event/v1","seq":19,"type":"group_end","group":"daemon","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":20,"type":"group_end","group":"disk","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":21,"type":"group_end","group":"update","outcome":"checked","phase":"after"}

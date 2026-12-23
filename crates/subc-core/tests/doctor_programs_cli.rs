@@ -1221,6 +1221,42 @@ fn doctor_issue_refuses_non_public_api_responses_without_gh() {
     }
 }
 
+/// A module may write its log only to stderr. Its manifest then names the
+/// service's capture of it, under the run folder.
+#[test]
+fn doctor_issue_preview_reports_a_module_that_logs_to_stderr() {
+    const KNOWN: &str = "The fixture index was rebuilt";
+    let mut rig = Rig::new();
+    rig.program(
+        "doctor-fixture",
+        json!({"manifest": "stderr_log", "log_template": KNOWN}),
+    );
+    #[cfg(target_os = "linux")]
+    rig.seed_install();
+    let run_logs = rig.root.join("data/cortexkit/run/logs");
+    fs::create_dir_all(&run_logs).unwrap();
+    fs::write(
+        run_logs.join("doctor-fixture.stderr.log"),
+        format!(
+            "2026-09-05T10:00:01.001Z 2026-09-05T10:00:01.000Z INFO  doctor-fixture.fixture: {KNOWN}\n"
+        ),
+    )
+    .unwrap();
+    let _daemon = WireDaemon::start(&rig, None, StartReply::Ack);
+    let api = FakeApi::public();
+    let output = rig
+        .command(&["doctor", "--issue", "--json", "--preview"])
+        .env("CK_DOCTOR_TEST_GITHUB_API", &api.base)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = shown["targets"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{shown:#}"));
+    assert!(report.contains(KNOWN), "{report}");
+}
+
 #[test]
 fn doctor_issue_preview_reads_words_only_from_stdin() {
     let mut rig = Rig::new();
@@ -2069,7 +2105,7 @@ fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
     );
     assert!(other.get("evidence").is_some());
     for (group, sentence) in [
-        ("daemon", "Daemon running"),
+        ("daemon", "CortexKit service running"),
         ("modules", "0 modules running"),
         ("module:claustrum", "Credential Vault checked: 1 note"),
     ] {

@@ -94,7 +94,7 @@ fn upgrade_undo_version_floor_uses_the_saved_daemon_and_needs_no_store_key() {
                 "{}",
                 result.human()
             );
-            assert_eq!(result.report.message.as_deref(), Some("Settings were changed at the Open level; this computer can't go back to a daemon older than 0.59.0"));
+            assert_eq!(result.report.message.as_deref(), Some("Settings were changed at the Open level; this computer can't go back to a version of the service older than 0.59.0"));
             assert_eq!(fs::read(daemon).unwrap(), installed);
             assert!(!rig.env.happened("prompt"));
             assert!(!rig.env.happened("lock"));
@@ -126,7 +126,7 @@ fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {
     );
     assert!(result
         .human()
-        .contains("can't go back to a daemon older than 0.59.0"));
+        .contains("can't go back to a version of the service older than 0.59.0"));
     assert!(!rig.env.happened("prompt"));
     assert!(rig.env.happened("stop/restart"));
     assert!(!rig.env.happened("start"));
@@ -154,7 +154,7 @@ fn upgrade_undo_refuses_an_unreadable_settings_store_but_not_an_absent_floor() {
             assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
             assert_eq!(
                 result.report.message.as_deref(),
-                Some("Can't read the settings store to check which daemon versions can read it")
+                Some("Can't read the settings store to check which versions of the service can read it")
             );
             assert!(!rig.env.happened("prompt"));
         }

@@ -93,6 +93,8 @@ struct Install {
     ck_digest: String,
     main: Vec<u8>,
     before: BTreeMap<PathBuf, Vec<u8>>,
+    /// The glibc that this computer seems to have, if a test cares.
+    glibc: Option<&'static str>,
 }
 
 impl Install {
@@ -103,12 +105,7 @@ impl Install {
         fs::write(fixture.home.join(STARTS), b"").unwrap();
         let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
         let index = |version: &str| {
-            index_with_ck(
-                version,
-                &app_archive_of(version, Some(&main)),
-                &main,
-                &ck_digest,
-            )
+            index_with_ck(version, &app_archive_of(version, Some(&main)), &ck_digest)
         };
         let (old, new) = (index(APP_VERSION), index(NEW));
         record_as_current(&fixture, &old);
@@ -120,6 +117,7 @@ impl Install {
             ck_digest,
             main,
             before: BTreeMap::new(),
+            glibc: None,
         };
         for args in [&["setup"][..], &["setup", APP]] {
             assert_exit(
@@ -140,6 +138,9 @@ impl Install {
             // On Linux the app has its lock below the home folder, wherever
             // this variable points.
             .env("XDG_CONFIG_HOME", &self.fixture.config_home);
+        if let Some(glibc) = self.glibc {
+            command.env("CK_TEST_GLIBC_VERSION", glibc);
+        }
         #[cfg(target_os = "macos")]
         command.env("CK_TEST_MACOS_OPEN", self.recorder());
         command
@@ -511,6 +512,101 @@ fn waiting_app_is_deleted_when_it_no_longer_matches_a_release_list() {
     assert!(!install.root().join("setup/app-next").exists());
 }
 
+/// An update to a version that can't run here leaves the installed one, is
+/// downloaded once, and is installed after the person has updated the system.
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_app_that_needs_a_newer_system_is_refused_until_the_system_is_new_enough() {
+    let mut install = Install::new("wa-glibc");
+    // The first upgrade also finishes other settings, which counts as a change.
+    let upgrade = ["upgrade", "--no-backup"];
+    let settled = install.command_with(&install.old, &upgrade).output();
+    assert_exit(&settled.unwrap(), 0);
+    let main = elf_needing::elf_needing(&[("GLIBC_2.34", false), ("GLIBC_2.38", true)]);
+    let archive = app_archive_of(NEW, Some(&main));
+    install.new = index_with_ck(NEW, &archive, &install.ck_digest);
+    install.glibc = Some("2.35");
+    let sentence = format!("Alfonso {NEW} needs a newer Linux than this one (glibc 2.38 or newer, this computer has 2.35), so the Alfonso you have stays installed.");
+    let last = |install: &Install| -> Value {
+        let output = install
+            .command(&["--json", "upgrade", "--last"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["run"].clone()
+    };
+    let assert_refused = |install: &Install| {
+        install.assert_old();
+        assert_placed(&install.fixture);
+        assert!(!install.waits());
+        assert!(!install.root().join("setup/app-next").exists());
+        let report = install.report();
+        let placement = &report["app_placement"];
+        assert_eq!(placement["state"], "failed");
+        assert_eq!(placement["version"], NEW);
+        assert_eq!(placement["error"]["code"], "app_needs_newer_system");
+        assert_eq!(placement["error"]["message"], sentence);
+        assert_eq!(placement["error"]["needs_glibc"], "2.38");
+        assert_eq!(report["app"]["installed"], APP_VERSION);
+        assert_eq!(report["app"]["staged"], Value::Null);
+        // It isn't offered again on this system.
+        assert_eq!(report["updates"], json!([]));
+        let held = report["held"].as_array().unwrap();
+        let app = held.iter().find(|part| part["id"] == APP).unwrap();
+        assert_eq!(app["code"], "app_needs_newer_system");
+    };
+
+    // The first update downloads the version to look at it, the second doesn't.
+    for lines in [
+        &["part", "nothing_changed"][..],
+        &["notice", "nothing_changed"],
+    ] {
+        let output = install.upgrade();
+        let said = text(&output.stdout);
+        assert_eq!(said.matches(&sentence).count(), 1, "{said}");
+        assert_eq!(downloads(&install.new), 1);
+        assert_refused(&install);
+        let run = last(&install);
+        assert_eq!(run["state"], "succeeded");
+        assert_eq!(run["result"], "nothing_changed");
+        assert_eq!(run["reason"], "app_needs_newer_system");
+        let id = run["run_id"].as_str().unwrap();
+        let output = install
+            .command(&["upgrade", "--follow", id])
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let stream = text(&output.stdout)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| lines.contains(&line["type"].as_str().unwrap()))
+            .filter(|line| line["state"] != "working")
+            .collect::<Vec<_>>();
+        assert_eq!(stream.len(), 2, "{stream:?}");
+        assert_eq!(stream[0]["type"], lines[0]);
+        assert_eq!(stream[0]["text"], sentence);
+        if lines[0] == "part" {
+            assert_eq!(stream[0]["state"], "skipped");
+            assert_eq!(stream[0]["reason"], "app_needs_newer_system");
+        }
+        assert_eq!(stream[1]["reason"], "app_needs_newer_system");
+    }
+    assert_eq!(outcome(&install.place()), ("nothing", ""));
+
+    // A version that waits already isn't installed either.
+    install.glibc = Some("2.38");
+    install.keep();
+    install.glibc = Some("2.35");
+    let answer = install.place();
+    assert_eq!(outcome(&answer), ("failed", "app_needs_newer_system"));
+    assert_eq!(answer["sentence"], sentence);
+    assert_refused(&install);
+
+    install.glibc = Some("2.38");
+    install.upgrade();
+    install.assert_new();
+    assert_eq!(install.report()["app_placement"]["state"], "placed");
+}
+
 /// Make a changed copy of the new release list the current one.
 fn publish(install: &Install, change: impl FnOnce(&mut Value)) {
     use cortexkit_release_index::kept;
@@ -531,7 +627,7 @@ fn waiting_app_is_replaced_by_a_newer_version() {
     install.keep();
     let next = "1.4.0";
     let archive = app_archive_of(next, Some(&install.main));
-    let newer = index_with_ck(next, &archive, &install.main, &install.ck_digest);
+    let newer = index_with_ck(next, &archive, &install.ck_digest);
     let app = install.open();
     let output = install
         .command_with(&newer, &["upgrade", "--no-backup"])
@@ -543,7 +639,7 @@ fn waiting_app_is_replaced_by_a_newer_version() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(waiting, [sha256_hex(&archive)]);
-    let last = index_with_ck(next, &archive, &install.main, &install.ck_digest);
+    let last = index_with_ck(next, &archive, &install.ck_digest);
     assert_ne!(last.body, newer.body);
     let again = install
         .command_with(&last, &["upgrade", "--no-backup"])

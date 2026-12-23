@@ -257,7 +257,7 @@ pub(in crate::setup) fn daemon_build(value: &serde_json::Value) -> Result<Build,
                 text.len() == length && text.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
             .map(str::to_owned)
-            .ok_or_else(|| format!("daemon build does not report {name}"))
+            .ok_or_else(|| format!("service build does not report {name}"))
     };
     Ok(Build::Declared {
         git_sha: field("build_git_sha", 40)?,
@@ -368,7 +368,7 @@ pub(in crate::setup) fn undo(
             return if phase == Undo::Quiesce {
                 Ok(())
             } else {
-                Err(daemon_needed(step, "daemon is not running"))
+                Err(daemon_needed(step, "service is not running"))
             };
         }
     }
@@ -538,7 +538,7 @@ pub(super) fn undo_with_store_fallback(
 fn daemon_needed(step: &Step, reason: &str) -> String {
     refusal(
         step,
-        &format!("{reason}; start the daemon, then rerun the installer command"),
+        &format!("{reason}; start the service, then rerun the installer command"),
     )
 }
 

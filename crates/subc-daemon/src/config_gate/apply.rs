@@ -29,7 +29,7 @@ impl Transition {
             ApplyKind::DaemonRestart => Ok(Self::DaemonRestart),
             _ => Err(GateError::new(
                 "apply_kind_unsupported",
-                "the daemon cannot enforce this field's apply policy",
+                "the service cannot enforce this field's apply policy",
             )),
         }
     }
@@ -147,7 +147,7 @@ pub(super) fn bind_plan(changeset: &mut Changeset) -> Result<()> {
                 "waits_for_daemon_restart":kind == Transition::DaemonRestart,
                 "deferred_live_fields":deferred_live_fields,
                 "explanation":if kind == Transition::DaemonRestart {
-                    "The complete generation takes effect when the daemon next restarts. Approval does not restart the daemon or interrupt running modules."
+                    "The complete generation takes effect when the service next restarts. Approval does not restart the service or interrupt running modules."
                 } else if waits_for_next_start {
                     "The complete generation waits for the module's next start; fields that would apply live alone do not activate early."
                 } else {

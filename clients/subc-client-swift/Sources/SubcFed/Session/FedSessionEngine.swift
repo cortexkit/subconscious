@@ -164,7 +164,9 @@ public struct FedPreparedManagementCall: Sendable {
         self.permit = permit
         self.isMutation = isMutation
         self.frame = frame
-        self.preSendGate = preSendCheck != nil || requiredCatalog != nil
+        // Every mutation has a gate, because cancelling one must be able to
+        // stop its write even if the caller asked for no check of its own.
+        self.preSendGate = isMutation || preSendCheck != nil || requiredCatalog != nil
             ? FedManagementPreSendGate(check: preSendCheck, requiredCatalog: requiredCatalog) : nil
     }
 }
@@ -172,6 +174,9 @@ public struct FedPreparedManagementCall: Sendable {
 private struct FedPreSendRejection: Error {
     let mayHaveArrived: Bool
     let catalogChange: FedCatalogChanged?
+    /// The caller was cancelled. Whoever cancelled the write also settles the
+    /// mutation, because the write itself may be stuck behind another frame.
+    var isCancellation = false
 }
 
 /// Whether a prepared call's request frame ever reached `transport.send`.
@@ -224,6 +229,19 @@ final class FedManagementPreSendGate: @unchecked Sendable {
         }
         attemptedWrite = true
     }
+
+    /// Stops a write that has not been attempted yet. The lock makes this and
+    /// the write attempt exclude each other: after `true` the request is never
+    /// written, and `false` means that it was already written or refused.
+    func cancelBeforeWrite() -> Bool {
+        lock.withLock {
+            guard !attemptedWrite, rejection == nil else { return false }
+            rejection = FedPreSendRejection(mayHaveArrived: false, catalogChange: nil, isCancellation: true)
+            return true
+        }
+    }
+
+    var wasCancelledBeforeWrite: Bool { lock.withLock { rejection?.isCancellation == true } }
 }
 
 /// Established-session state machine: hello-first negotiation, empty local
@@ -345,6 +363,8 @@ public actor FedSessionEngine {
     /// In-flight origin-side reconciliation for this reconnect, if any. Present
     /// between sending the effect_status queries and collecting every answer.
     private var reconciliation: FedPendingReconciliation?
+    /// The open effects this session asked the peer about when it was established.
+    private var reconciledEffects: Set<FedEffectID> = []
     /// Local incarnation read when the session was established.
     private var localIncarnation: String?
     /// Next effects-v2 list `query_id` of this session. Starts at 1, only
@@ -637,11 +657,17 @@ public actor FedSessionEngine {
         retainingOutcome: Bool = false,
         preSendCheck: (@Sendable () -> Bool)? = nil
     ) async throws -> FedPreparedManagementCall {
-        try await prepareManagementCall(moduleID: moduleID, method: method, params: params, policy: policy,
-                                        payload: payload, retainingOutcome: retainingOutcome,
-                                        preSendCheck: preSendCheck, requiringMutation: false)
+        do {
+            return try await prepareManagementCall(moduleID: moduleID, method: method, params: params, policy: policy,
+                                                   payload: payload, retainingOutcome: retainingOutcome,
+                                                   preSendCheck: preSendCheck, requiringMutation: false)
+        } catch is FedOriginEffectLog.MutationFence {
+            throw FedOriginEffectLog.mutationFenceFailure
+        }
     }
 
+    /// Like the public form, but a mutation refused by the durable fence
+    /// throws `FedOriginEffectLog.MutationFence`, which names the open effects.
     func prepareManagementCall(
         moduleID: String,
         method: String,
@@ -788,6 +814,8 @@ public actor FedSessionEngine {
     /// `resolveMutationLostWithSession` decides instead of the transport error.
     /// A pre-send veto instead commits a terminal not-sent or ambiguous outcome
     /// before releasing the permit and throwing the corresponding caller error.
+    /// A mutation cancelled before its write throws `CancellationError` and is
+    /// settled by `settleCancelledBeforeWrite` instead.
     public func dispatchPreparedCall(_ prepared: FedPreparedManagementCall) async throws {
         guard let admission, let effectLog else {
             throw FedFailure.disconnected
@@ -798,13 +826,13 @@ public actor FedSessionEngine {
                 preSendGate: prepared.preSendGate,
                 writeRecord: prepared.writeRecord
             )
-        } catch let veto as FedPreSendRejection {
+        } catch let veto as FedPreSendRejection where !veto.isCancellation {
             if prepared.isMutation {
                 do {
                     try await effectLog.commitTerminal(
                         prepared.effect,
                         disposition: veto.mayHaveArrived ? .ambiguous : .notSent,
-                        code: veto.catalogChange == nil ? "fed_pre_send_vetoed" : "fed_catalog_changed"
+                        code: veto.catalogChange == nil ? Self.preSendVetoedCode : "fed_catalog_changed"
                     )
                 } catch {
                     await effectLog.noteIndeterminateLoss(prepared.effect)
@@ -820,6 +848,7 @@ public actor FedSessionEngine {
             if let catalogChange = veto.catalogChange { throw catalogChange }
             throw FedPreSendVetoed()
         } catch {
+            if prepared.preSendGate?.wasCancelledBeforeWrite == true { throw CancellationError() }
             if prepared.isMutation {
                 if cancelledActivities || transportWriteFailed || prepared.writeRecord.reachedTransport {
                     // This session can no longer write (it is disconnected, or
@@ -868,6 +897,9 @@ public actor FedSessionEngine {
     /// its request reached the transport. It is local to this library and
     /// never appears on the wire.
     static let sessionLostBeforeWriteCode = "session_lost_before_write"
+    /// The recorded code of a mutation stopped at the pre-send gate, by the
+    /// app's check or because its caller was cancelled.
+    private static let preSendVetoedCode = "fed_pre_send_vetoed"
 
     /// The error for a mutation whose session ended (or whose write failed)
     /// with no answer. Asking twice for one call returns the same error.
@@ -911,20 +943,48 @@ public actor FedSessionEngine {
         permit: FedAdmissionPermit,
         mayHaveArrived: Bool
     ) async -> any Error {
-        guard let effectLog, let admission else { return FedFailure.indeterminateMutation }
+        guard effectLog != nil, admission != nil else { return FedFailure.indeterminateMutation }
         if mayHaveArrived {
             await retainMutationForRecovery(effect, permit: permit)
             return FedFailure.indeterminateMutation
         }
         do {
-            try await effectLog.commitTerminal(effect, disposition: .notSent, code: Self.sessionLostBeforeWriteCode)
+            try await settleNotSent(effect, permit: permit, code: Self.sessionLostBeforeWriteCode)
         } catch {
-            await retainMutationForRecovery(effect, permit: permit)
             return error
         }
-        noteEffectSettledOnDrain(effect.seq)
-        await admission.release(permit)
         return FedFailure.mutationNotSent(code: Self.sessionLostBeforeWriteCode)
+    }
+
+    /// Settles a mutation that provably never reached the transport and frees
+    /// its permit and lane. If the store cannot record it, the row is left for
+    /// reconciliation and the store's error is thrown.
+    private func settleNotSent(_ effect: FedEffectID, permit: FedAdmissionPermit, code: String) async throws {
+        do {
+            try await effectLog?.commitTerminal(effect, disposition: .notSent, code: code)
+        } catch {
+            await retainMutationForRecovery(effect, permit: permit)
+            throw error
+        }
+        noteEffectSettledOnDrain(effect.seq)
+        await admission?.release(permit)
+    }
+
+    /// Settles a mutation whose write `cancelBeforeWrite` stopped. Its caller
+    /// is already answered, so a store error has nobody to report to; the row
+    /// is then left for reconciliation.
+    func settleCancelledBeforeWrite(_ prepared: FedPreparedManagementCall) async {
+        // The dispatch may have failed and settled the call just before the
+        // write was stopped. Settling it again would change its recorded code.
+        if let decided = lostMutationOutcomes[prepared.effect.seq] {
+            _ = await decided.value
+            return
+        }
+        try? await settleNotSent(prepared.effect, permit: prepared.permit, code: Self.preSendVetoedCode)
+    }
+
+    func effectsNotReconciled(among effects: [FedEffectID]) -> [FedEffectID] {
+        effects.filter { !reconciledEffects.contains($0) }
     }
 
     private func retainMutationForRecovery(_ effect: FedEffectID, permit: FedAdmissionPermit) async {
@@ -1067,6 +1127,7 @@ public actor FedSessionEngine {
             sentinel: sentinel
         )
         var effects = unsettled.map(\.effect)
+        reconciledEffects = Set(effects)
         if let sentinel, !effects.contains(sentinel) {
             effects.append(sentinel)
         }

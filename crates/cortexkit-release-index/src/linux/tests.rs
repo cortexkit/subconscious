@@ -57,9 +57,10 @@ fn paths_follow_xdg_data_home() {
 }
 
 #[test]
-fn floor_is_reserved_and_the_environment_obeys_test_support() {
+fn floor_is_the_shared_one_and_the_environment_obeys_test_support() {
     const CHILD: &str = "RELEASE_INDEX_FLOOR_CHILD";
     let floor = Version::new(1, 2, 3);
+    assert_eq!(LINUX_RELEASE_FLOOR, crate::RELEASE_FLOOR);
     assert_eq!(
         RESERVED_LINUX_RELEASE_FLOOR,
         Version::new(u64::MAX, u64::MAX, u64::MAX)
@@ -85,7 +86,7 @@ fn floor_is_reserved_and_the_environment_obeys_test_support() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "linux::tests::floor_is_reserved_and_the_environment_obeys_test_support",
+                "linux::tests::floor_is_the_shared_one_and_the_environment_obeys_test_support",
             ])
             .env(CHILD, case)
             .env("SUBC_TEST_LINUX_APP_FLOOR", value)

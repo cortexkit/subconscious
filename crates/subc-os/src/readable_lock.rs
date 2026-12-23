@@ -121,7 +121,13 @@ mod tests {
         assert!(is_readable_lock_held(&reader).unwrap());
         assert!(is_readable_lock_held(&reader).unwrap());
         drop(writer);
-        assert!(!is_readable_lock_held(&reader).unwrap());
+        // A program that another test starts at this moment holds a copy of
+        // every open file until it runs its own image.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while is_readable_lock_held(&reader).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "the lock stayed held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!is_readable_lock_held(&reader).unwrap());
     }
 }

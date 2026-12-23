@@ -27,9 +27,9 @@ use super::{
         app_state, discover_snapshot_with_catalog, inventory_string, load_current_inventory,
         ownership_outcomes,
     },
-    waiting_app, Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome,
-    PlatformObservation, UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan,
-    UpgradeState,
+    waiting_app::{self, APP_NEEDS_NEWER_SYSTEM},
+    Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome, PlatformObservation,
+    UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan, UpgradeState,
 };
 
 /// Observe the managed install and run the apply planner without executing its
@@ -342,7 +342,14 @@ fn held(plan: &UpgradePlan, observed: &UpgradeObserved) -> Vec<UpgradeCheckHeld>
     }
     for outcome in &plan.outcomes {
         if let PlanOutcome::TargetRefused { component, .. } = outcome {
-            components.insert(*component, "target_refused");
+            let code = if *component == Component::AlfonsoDesktop
+                && observed.app_needs_newer_system.is_some()
+            {
+                APP_NEEDS_NEWER_SYSTEM
+            } else {
+                "target_refused"
+            };
+            components.insert(*component, code);
         }
     }
     let mut held: Vec<_> = components

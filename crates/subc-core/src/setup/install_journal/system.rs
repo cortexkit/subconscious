@@ -231,7 +231,7 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
         for (step, module) in missing {
             if !self.step_control(step).module_supervised(module)? {
                 return Err(format!(
-                    "refusal: the daemon did not restore supervision of {module}; rerun ck setup"
+                    "refusal: the service did not restore supervision of {module}; rerun ck setup"
                 ));
             }
         }
@@ -244,9 +244,11 @@ fn check_removal_undo_preview(
     removals: &BTreeSet<&str>,
 ) -> Result<(), String> {
     let preview: subc_control::SupervisorRescanResult = serde_json::from_value(value)
-        .map_err(|error| format!("Invalid daemon rescan preview: {error}"))?;
+        .map_err(|error| format!("Invalid service rescan preview: {error}"))?;
     if !preview.preview {
-        return Err("The daemon did not confirm the module rescan was a preview.".into());
+        return Err(
+            "The CortexKit service did not confirm the module rescan was a preview.".into(),
+        );
     }
     // A partially applied rescan can leave some removal targets supervised
     // but disabled by setup's stop. Reactivation restores their recorded intent.
@@ -260,7 +262,7 @@ fn check_removal_undo_preview(
             .chain(&preview.enabled_changes)
             .any(|id| !removals.contains(id.as_str()))
     {
-        return Err("Other module changes are waiting for the daemon. Resolve them, then rerun ck setup to undo the removals.".into());
+        return Err("Other module changes are waiting for the CortexKit service. Resolve them, then rerun ck setup to undo the removals.".into());
     }
     Ok(())
 }

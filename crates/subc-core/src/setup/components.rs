@@ -238,6 +238,12 @@ impl ReleaseArtifactSource {
                 release_tag: entry.release.clone(),
                 missing_asset: format!("{binary}-{}.zip", target.label()),
             },
+            None if component == Component::AlfonsoDesktop => {
+                super::desktop::listed_program(index, target).map_or_else(
+                    |reason| ReleaseAvailability::Unresolvable { reason },
+                    |_| ReleaseAvailability::Available,
+                )
+            }
             None => ReleaseAvailability::Available,
         })
     }
@@ -3736,6 +3742,13 @@ mod tests {
                 .components
                 .insert(component.label().to_string(), entry);
         }
+        let app = Component::AlfonsoDesktop.label();
+        index
+            .components
+            .get_mut(app)
+            .and_then(|entry| entry.assets.get_mut("linux-x64")?.get_mut(app))
+            .unwrap()
+            .executable_sha256 = Some("ab".repeat(32));
         index
     }
 

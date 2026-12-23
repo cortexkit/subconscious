@@ -28,7 +28,7 @@ pub const FRAMES: [&str; 19] = [
 ];
 
 const NAMES: [&str; 6] = [
-    "Daemon (subconscious)",
+    "CortexKit (subconscious)",
     "Credential Vault (claustrum)",
     "Model Runner (broca)",
     "Browser and Computer Use (cerebellum)",

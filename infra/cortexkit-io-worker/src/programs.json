@@ -1,0 +1,7 @@
+{
+  "alfonso-desktop": {
+    "darwin": "Alfonso.app/Contents/MacOS/alfonso-desktop",
+    "linux": "alfonso-desktop",
+    "windows": "Alfonso.exe"
+  }
+}

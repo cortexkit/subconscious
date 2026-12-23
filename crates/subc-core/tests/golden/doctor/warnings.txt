@@ -9,7 +9,7 @@ ck doctor · this computer · 10:24
       Run: ck upgrade
 
 Fine
-  Daemon running (0.17 cores, 145 MB)
+  CortexKit service running (0.17 cores, 145 MB)
   23 modules running
   1 note
 

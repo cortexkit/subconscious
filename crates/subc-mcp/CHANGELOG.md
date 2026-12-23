@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.49
+
+- When the CortexKit service can't be reached, the refusal for the model says "The CortexKit service is not running" instead of "CortexKit's daemon", and asks the person to start it with `ck setup`.
+
 ## 0.2.48
 
 - On Linux and macOS, everything the MCP Gateway creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.

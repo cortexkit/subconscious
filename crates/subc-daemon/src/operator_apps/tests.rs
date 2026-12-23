@@ -2,14 +2,14 @@ use super::*;
 
 #[cfg(not(feature = "dev-desktop-approval"))]
 #[test]
-fn release_effective_floor_is_always_sentinel() {
+fn release_effective_floor_is_always_the_compiled_one() {
     assert_eq!(effective_release_floor(), RELEASE_FLOOR);
     assert_eq!(OperatorAppPolicy::default().floor, RELEASE_FLOOR);
 }
 
 #[cfg(feature = "dev-desktop-approval")]
 #[test]
-fn development_effective_floor_uses_compiled_semver_or_sentinel() {
+fn development_effective_floor_uses_its_own_semver_or_the_compiled_one() {
     let floor = OperatorAppPolicy::default().floor;
     match option_env!("SUBC_DEV_OPERATOR_APP_FLOOR") {
         Some("0.1.0") => assert_eq!(floor, Version::new(0, 1, 0)),
@@ -247,6 +247,7 @@ mod macos {
         ));
         let release = OperatorAppPolicy {
             requirement: REQUIREMENT,
+            floor: RESERVED_RELEASE_FLOOR,
             ..Default::default()
         };
         assert!(release.macos_enabled);
@@ -281,6 +282,49 @@ mod macos {
         };
         let stamp = production.stamp(peer).expect("signed peer at floor");
         assert_eq!(stamp.app.app, "alfonso-desktop");
+    }
+
+    /// The running program and the installed bundle that setup opens go by the
+    /// version in the bundle.
+    #[cfg(not(feature = "dev-desktop-approval"))]
+    #[test]
+    fn the_shipped_floor_recognises_public_versions_and_keeps_older_ones_out() {
+        let root = cortexkit_test_support::ScratchDir::new("operator-app-shipped-floor");
+        let shipped = OperatorAppPolicy {
+            requirement: REQUIREMENT,
+            ..Default::default()
+        };
+        for (label, version, accepted) in [
+            ("old", Some("0.1.9"), false),
+            ("candidate", Some("0.2.0-rc.1"), false),
+            ("first", Some("0.2.0"), true),
+            ("next", Some("0.2.1"), true),
+            ("later", Some("1.0.0"), true),
+            ("unreadable", Some("0.2"), false),
+            ("missing", None, false),
+        ] {
+            let mut fixture = SignedPeerFixture::app(
+                &root.join(label),
+                "io.cortexkit.alfonso.fixture",
+                version,
+                true,
+                None,
+            );
+            let (_stream, peer) = fixture.connect();
+            assert_eq!(shipped.stamp(peer).is_some(), accepted, "{label}");
+        }
+        for (version, accepted) in [("0.1.9", false), ("0.2.0-rc.1", false), ("0.2.0", true)] {
+            let app = subc_os::local_peer::fixture::SignedAppFixture::new(
+                &root.join(format!("installed-{version}")),
+                "io.cortexkit.alfonso.fixture",
+                Some(version),
+                true,
+                None,
+            );
+            let checked =
+                check_installed_bundle(app.bundle(), REQUIREMENT, &effective_release_floor());
+            assert_eq!(checked.is_ok(), accepted, "{version}: {checked:?}");
+        }
     }
 
     #[test]

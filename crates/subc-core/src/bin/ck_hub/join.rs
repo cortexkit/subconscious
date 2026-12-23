@@ -14,6 +14,8 @@ pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const CANCEL: &str = "hub.join_cancel";
 const STATUS: &str = "hub.join_status";
 const REPORT_WAIT: Duration = Duration::from_secs(60);
+/// How long a computer that was paired a moment ago may take to name its hub.
+const HUB_CLAIM_WAIT: Duration = Duration::from_secs(60);
 const STILL_CONNECTING: &str = "This computer is still connecting to the hub. Try again shortly.";
 const SAME_HUB: &str = "Not joined: already on the same hub.";
 const REPORT_TIMEOUT: &str = "A computer that's already in the fleet must be awake and connected. Run `ck hub join` again then.";
@@ -106,20 +108,39 @@ struct ResultSnapshot {
     state: JoinState,
 }
 
+/// The hub that joining `computer` leads to, once one of the two named it.
+fn fleet_hub<'a>(roster: &'a status::Roster, computer: &str) -> Result<Option<&'a str>, CkError> {
+    let claimed = roster.find(computer, false)?.conflicting_hub()?;
+    let unpaired = roster.unpaired_hub.as_ref();
+    Ok(claimed
+        .or(roster.hub_fingerprint()?)
+        .or_else(|| unpaired.and_then(|hub| hub["fingerprint"].as_str())))
+}
+
 pub(super) async fn run(
     calls: &mut impl ModuleCalls,
-    roster: &status::Roster,
+    mut roster: status::Roster,
     computer: &str,
     mut output: Output<'_, impl Write, impl Write>,
 ) -> Result<(), CkError> {
-    let selected = roster.find(computer, false)?;
+    // Right after a pairing, the other computer hasn't said yet which hub it uses.
+    let mut poll = Poll::new(HUB_CLAIM_WAIT);
+    let mut told = false;
+    while fleet_hub(&roster, computer)?.is_none() && poll.tick().await {
+        if !told {
+            told = true;
+            let name = roster.find(computer, false)?.display_name();
+            output_line(output.err, format_args!("Waiting for {name}…"))?;
+        } else if let Ok(read) = status::read_roster(calls).await {
+            roster = read;
+        }
+    }
+    let roster = &roster;
     let current = roster.hub_fingerprint()?;
     let unpaired = roster.unpaired_hub.as_ref();
-    let fleet = selected
-        .conflicting_hub()?
-        .or(current)
-        .or_else(|| unpaired.and_then(|hub| hub["fingerprint"].as_str()))
-        .ok_or_else(|| message("Not joined: no fleet hub was reported."))?;
+    let fleet = fleet_hub(roster, computer)?.ok_or_else(|| {
+        message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again.")
+    })?;
     let hub = roster.computer_by_fingerprint(fleet).ok_or_else(|| {
         let name = unpaired
             .filter(|hub| hub["fingerprint"] == fleet)
@@ -135,8 +156,9 @@ pub(super) async fn run(
         state: JoinState::Connecting,
     };
     let result = if current == Some(fleet) {
-        // A declined or timed-out join leaves the hub selected. Resume only
-        // if the pending join belongs to the link we have now.
+        // A declined or timed-out join leaves the hub selected, and Connected
+        // Devices can select it by itself after a pairing. A pending join is
+        // resumed only if it belongs to the link we have now.
         let (id, state) = resume(calls).await?;
         snapshot.hub_id = Some(id);
         snapshot.state = state;
@@ -243,7 +265,13 @@ async fn resume(calls: &mut impl ModuleCalls) -> Result<(String, JoinState), CkE
         .await
         .map_err(|_| message("Could not check whether a join is waiting. Try again shortly."))?;
     match status.state {
-        JoinState::None | JoinState::Done => Err(message(SAME_HUB)),
+        JoinState::None | JoinState::Done => {
+            if status::has_records_of(calls, id).await {
+                Err(message(SAME_HUB))
+            } else {
+                Ok((id.to_owned(), JoinState::Connecting))
+            }
+        }
         JoinState::JoinPending | JoinState::Applying if status.hub_id.as_deref() == Some(id) => {
             Ok((id.to_owned(), status.state))
         }
@@ -256,7 +284,7 @@ async fn registry_call(
     method: &str,
     params: Value,
 ) -> Result<Value, CallFailure> {
-    status::registry_result(calls.call(REGISTRY, method, params).await?)
+    status::result(calls.call(REGISTRY, method, params).await?)
 }
 
 async fn read_join_status(calls: &mut impl ModuleCalls) -> Result<JoinStatus, CallFailure> {
@@ -311,11 +339,21 @@ fn timed_out(err: &mut impl Write, text: &str) -> Result<(), CkError> {
     })
 }
 
+/// How the wait for a join report ended.
+enum Awaited {
+    Report(Box<Report>, Value),
+    /// This computer had no projects or Fonsos of its own, so there was nothing
+    /// to merge: Agents and Projects took over the fleet's records by itself and
+    /// never writes a report.
+    Arrived,
+    TimedOut,
+}
+
 async fn await_report(
     calls: &mut impl ModuleCalls,
     hub_id: &str,
     previous: Option<&str>,
-) -> Result<Option<(Report, Value)>, CkError> {
+) -> Result<Awaited, CkError> {
     let unreadable = || message("Could not read the join report. Try again shortly.");
     let mut poll = Poll::new(REPORT_WAIT);
     while poll.tick().await {
@@ -325,16 +363,17 @@ async fn await_report(
             break;
         };
         match reply {
-            Ok(value) if value["state"] == "none" => continue,
+            Ok(value) if value["state"] == "none" => {}
             Ok(value) => {
                 let report = Report::deserialize(&value).map_err(|_| unreadable())?;
                 if report.hub_id != hub_id {
                     return Err(message("The join report is for a different hub. Check `ck hub status` before retrying."));
                 }
-                return Ok(Some((report, value)));
+                return Ok(Awaited::Report(Box::new(report), value));
             }
             Err(CallFailure::Refused(refusal)) => match refusal.code.as_str() {
-                "join_keys_pending" | "no_join_pending" => continue,
+                "join_keys_pending" => continue,
+                "no_join_pending" => {}
                 "pending_writes" => return Err(pending_writes(&refusal, previous)),
                 "hub_unavailable" => {
                     return Err(message(
@@ -345,8 +384,12 @@ async fn await_report(
             },
             Err(_) => return Err(unreadable()),
         }
+        if time::timeout_at(poll.deadline, status::has_records_of(calls, hub_id)).await == Ok(true)
+        {
+            return Ok(Awaited::Arrived);
+        }
     }
-    Ok(None)
+    Ok(Awaited::TimedOut)
 }
 
 async fn join(
@@ -358,9 +401,20 @@ async fn join(
 ) -> Result<(), CkError> {
     let hub_id = snapshot.hub_id.as_deref().expect("linked hub");
     for refreshed in [false, true] {
-        let Some((report, value)) = await_report(calls, hub_id, previous).await? else {
-            output_line(output.err, format_args!("{REPORT_TIMEOUT}"))?;
-            return timed_out(output.err, "This computer stays on the fleet's hub.");
+        let (report, value) = match await_report(calls, hub_id, previous).await? {
+            Awaited::Report(report, value) => (*report, value),
+            Awaited::Arrived => {
+                snapshot.state = JoinState::Done;
+                if !output.json_output.enabled {
+                    let text = "The projects and Fonsos of your other computers are here now.";
+                    output_line(output.out, format_args!("Joined the hub on {name}. {text}"))?;
+                }
+                return Ok(());
+            }
+            Awaited::TimedOut => {
+                output_line(output.err, format_args!("{REPORT_TIMEOUT}"))?;
+                return timed_out(output.err, "This computer stays on the fleet's hub.");
+            }
         };
         snapshot.report = Some(value);
         if !output.json_output.enabled {

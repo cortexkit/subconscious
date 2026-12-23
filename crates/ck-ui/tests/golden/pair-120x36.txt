@@ -5,7 +5,7 @@
   ──────│                                                                                                      │──────  
   Machin│                                                                                                      │        
   Pairin│    █▀▀▀▀▀█ ██▀▀█ ▀ ▀▀▀█  █  ▄█ ▀▄ █▄ █▀▀▀▀▀█      1 Open CortexKit on your phone.                    │        
-  Daemon│    █ ███ █ █ ▀ ▀▀▄█▄██▄ █▀▄ ▄▄ █▀█▀█ █ ███ █                                                         │        
+  Servic│    █ ███ █ █ ▀ ▀▀▄█▄██▄ █▀▄ ▄▄ █▀█▀█ █ ███ █                                                         │        
   Accoun│    █ ▀▀▀ █ ▄▄▀▄█ ▀  ███ ▄█▀▄▄ ▀▀▀▄█  █ ▀▀▀ █      2 Tap Add a computer and scan this code.           │        
   Vault │    ▀▀▀▀▀▀▀ ▀ ▀▄▀ █▄█▄█▄█▄▀▄▀ ▀▄▀▄█ ▀ ▀▀▀▀▀▀▀                                                         │        
         │    ██  █▀▀▄▄▀▄▄▀█▄█▀▀▄▀▄▀▀ ▀█  ██▄▄▀ ▄█▄████      3 Type the four words your phone shows.            │        

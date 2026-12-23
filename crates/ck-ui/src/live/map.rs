@@ -1279,7 +1279,9 @@ fn tally<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, u32)> {
 pub fn actor(e: &WireActivity, names: &HashMap<String, String>) -> String {
     match (&e.actor.agent_id, &e.actor.principal) {
         (Some(id), _) => names.get(id).cloned().unwrap_or_else(|| id.clone()),
-        (None, Principal::Reserved { module_id }) if module_id == "subc" => "Daemon".into(),
+        (None, Principal::Reserved { module_id }) if module_id == "subc" => {
+            "CortexKit service".into()
+        }
         (None, Principal::Reserved { module_id }) => module_id.clone(),
         (None, Principal::Direct) => "Local program".into(),
         (None, Principal::Unverified) => "Unverified caller".into(),
@@ -1295,7 +1297,7 @@ pub fn activity_entry(e: &WireActivity, names: &HashMap<String, String>) -> Acti
         _ => e.module.clone(),
     };
     let subject = if subject == "subc" {
-        "Daemon".into()
+        "Service".into()
     } else {
         subject
     };

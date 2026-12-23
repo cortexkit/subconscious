@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.25.21
+
+- Linux: `ck setup operator-prompt` without a terminal ends with an error after it has printed the commands for the administrator, because nothing is set up until somebody runs them. When it's set up already, it says so.
+- Linux: on a computer without a screen, `ck packages`, `ck agents`, `ck projects`, `ck workspaces`, `ck roles` and `ck plexus-admin` ask for your password in the terminal, as `ck auth` and `ck callosum` do. Before, they ended with "Verifying it's you didn't complete".
+- A second computer without projects or Fonsos of its own joins the first one's hub to the end. `ck hub join` and `ck setup join` waited for a report that never comes for such a computer. Right after a pairing they also wait up to a minute until the other computer has named its hub; before, they gave up with "no fleet hub was reported".
+- `ck setup share-keys` shows why the other computer refused a key. It showed `transfer_gone`, the failure of its own second try.
+- `ck hub status` and `ck hub join` read the message bus's answer again. They always said "hub link unknown" and "This computer is still connecting to the hub", however well it was connected.
+- `ck upgrade --undo` after the first update from version 0.24.99 no longer takes the rights of CortexKit's own modules away for up to a day. It removed the release list by which the service recognises them. Its sentence now starts with "Undone:".
+- `ck upgrade` and `ck setup` say in one plain sentence that the message bus may use its keys, instead of listing every permission of the vault. When nothing changed, they say so again: they had counted the vault's longer answer as a change.
+- CortexKit works with the released Alfonso app, version 0.2.0 and newer, on macOS, Windows and Linux. The first start of Alfonso after setup shows your chats and approval cards, and you don't have to trust the app by hand.
+- Linux: `ck doctor` no longer says that Alfonso was changed after its installation while a downloaded update waits for the app to be closed. When the installed version is too old to be accepted, it says so and names `ck upgrade`.
+- Setup and upgrades don't install an Alfonso that the service couldn't recognise afterwards, because the release list lacks the checksum of its program. They say so before they change anything.
+- `ck-subc --build-info` names the oldest released Alfonso that this version accepts, and on which systems.
+- Messages, help texts, `ck doctor` findings and stream labels, safety pages, and Setup part names now call the daemon the CortexKit service (or "Service" in short labels); Setup lists its own part as `CortexKit (subconscious)`. Command names such as `ck daemon` and file names are unchanged.
+- Linux: on a computer that is too old for the Alfonso app, `ck setup` says so and which glibc the app needs, leaves the app out and installs everything else. Before, it installed an app that never opened. `ck upgrade` keeps the Alfonso you have when a new version needs a newer Linux, and says so. Once you have updated the computer, the next `ck upgrade` installs the new version.
+- `ck module logs` and the reports of `ck doctor` show the newest lines again for a module whose log has lines that `ck` can't read completely. Such a line has a time, but it was sorted as if it had none, so the last lines shown could be weeks old.
+- `ck doctor --issue` can report a problem of a module that writes its log only to its error output, such as AI Model Routing. It left such a module out with "The module did not provide a valid manifest".
+- The title of a public problem report names the worst finding. It named the first one, which could be a mere note such as `store.in_use`. Without an error or a warning, the title is "problem report" with the module's name.
+
 ## 0.25.20
 
 - After an update from the public version 0.24.99, `ck doctor` no longer warns for good that CortexKit's own modules aren't the installed version. That version kept no signed release list, so the service couldn't recognise them. The check for updates that the service runs by itself now keeps the first list if there is none. `ck upgrade --check` still changes nothing.

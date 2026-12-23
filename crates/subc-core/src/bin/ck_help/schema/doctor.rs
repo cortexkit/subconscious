@@ -37,7 +37,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!(
         "doctor",
         "",
-        "diagnose the stack, even when the daemon is down",
+        "diagnose the stack, even when the CortexKit service is down",
         true,
         [
             VERBOSE,
@@ -46,7 +46,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
             value(
                 "--subc",
                 "file",
-                "check a specific daemon instead of the default"
+                "check a specific CortexKit service instead of the default"
             ),
         ],
         detail = "Without a mode, run checks and print a report without applying fixes."

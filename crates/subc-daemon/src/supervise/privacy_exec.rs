@@ -1,5 +1,14 @@
 use super::*;
 
+/// How long a started program may take to become the module before the launch is
+/// ended and tried again. macOS can hold the first start of a program while it
+/// checks the file, and a busy test machine has taken longer than a product
+/// launch may, so this crate's own tests wait longer.
+#[cfg(all(target_os = "macos", not(test)))]
+const EXEC_DEADLINE: Duration = Duration::from_secs(5);
+#[cfg(all(target_os = "macos", test))]
+pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(30);
+
 #[cfg(target_os = "macos")]
 pub(super) struct PrivacyExec {
     content_check: Option<tokio::task::JoinHandle<ContentCheck>>,
@@ -276,7 +285,7 @@ pub(super) fn privacy_command(
             admission_binding: None,
             content_check: None,
             reader,
-            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+            deadline: tokio::time::Instant::now() + EXEC_DEADLINE,
             expected,
             trampoline: trampoline_image,
             signature,
@@ -483,7 +492,7 @@ impl SupervisedChild {
             result
         };
         // Keep the reader in self across await: select cancellation must not
-        // discard the handshake or reset its original five-second deadline.
+        // discard the handshake or reset its original deadline.
         // Use try_wait so a child reaped during confirmation has its program
         // binding retired before another command can use its nonce.
         let waited = if matches!(&result, Ok(Ok(record)) if record.is_empty()) {
@@ -501,7 +510,10 @@ impl SupervisedChild {
             return;
         }
         let cause = match result {
-            Err(_) => Some("privacy identity trampoline did not exec within 5s".to_string()),
+            Err(_) => Some(format!(
+                "privacy identity trampoline did not exec within {}s",
+                EXEC_DEADLINE.as_secs()
+            )),
             Ok(Err(error)) => Some(format!(
                 "privacy identity exec acknowledgement failed: {error}"
             )),
@@ -551,7 +563,7 @@ impl SupervisedChild {
                                 }
                                 result.err().map(|error| format!("privacy identity trampoline wait failed: {error}"))
                             }
-                            Err(_) => Some("privacy identity module executable remained unreadable until the 5s exec deadline".to_string()),
+                            Err(_) => Some(format!("privacy identity module executable remained unreadable until the {}s exec deadline", EXEC_DEADLINE.as_secs())),
                         }
                     } else {
                         Some("privacy identity trampoline did not exec the module".to_string())
@@ -578,9 +590,10 @@ impl SupervisedChild {
                     })
                     .await;
                     match stopped {
-                        Err(_) => {
-                            Some("privacy identity target was not suspended within 5s".to_string())
-                        }
+                        Err(_) => Some(format!(
+                            "privacy identity target was not suspended within {}s",
+                            EXEC_DEADLINE.as_secs()
+                        )),
                         Ok(Err(error)) => Some(format!(
                             "privacy identity suspended target unavailable: {error}"
                         )),

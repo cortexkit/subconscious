@@ -29,7 +29,7 @@ use report_file::ReportTarget;
 // Keep triage in its own source file without widening the helpers' visibility.
 include!("triage.rs");
 
-pub(super) const HELP: &str = "ck doctor — diagnose the stack, even when the daemon is down
+pub(super) const HELP: &str = "ck doctor — diagnose the stack, even when the CortexKit service is down
 
 usage:
   ck doctor [--verbose] [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]
@@ -52,7 +52,7 @@ usage:
   --submit         ask for approval and file a saved send set by digest
   --agent          open the standalone Pi rescue agent for the local stack
   --forget         with --agent, remove only the local rescue login and exit
-  --subc <file>    check a specific daemon; cannot be used with --fix or an interactive rescue
+  --subc <file>    check a specific CortexKit service; cannot be used with --fix or an interactive rescue
   --stream         write live JSON events instead of one report
   --from <file>    check the module named in a failure file first
   --evidence       include structured evidence in stream findings
@@ -455,11 +455,11 @@ async fn app_launch_line(connection: Option<&Path>) -> String {
     .flatten();
     match check {
         Some(check) => format!(
-            "Alfonso Desktop (daemon): {} — {}",
+            "Alfonso Desktop (service): {} — {}",
             check.reason.escape_debug(),
             check.message.escape_debug()
         ),
-        None => "Alfonso Desktop (daemon): could not determine app launch trust from this daemon."
+        None => "Alfonso Desktop (service): could not determine app launch trust from the service."
             .into(),
     }
 }

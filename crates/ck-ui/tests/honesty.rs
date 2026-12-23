@@ -457,7 +457,7 @@ fn the_log_on_screen_is_the_selected_modules_while_modules_shows() {
 fn the_down_screen_starts_the_service_shows_the_log_and_says_how_it_waits() {
     let mut s = Snapshot::fixture_daemon_down();
     if let Daemon::Down(d) = &mut s.daemon.data {
-        d.note = Some("Checking for the daemon every 2 s.".into());
+        d.note = Some("Checking for the service every 2 s.".into());
         d.log_tail = vec![ck_ui::model::LogLine {
             at: None,
             level: ck_ui::model::LogLevel::Info,
@@ -466,12 +466,12 @@ fn the_down_screen_starts_the_service_shows_the_log_and_says_how_it_waits() {
     }
     let mut app = App::new(Theme::test());
     let buf = render(&app, &s, 120, 36);
-    assert!((0..36).any(|y| row(&buf, y).contains("Checking for the daemon every 2 s.")));
+    assert!((0..36).any(|y| row(&buf, y).contains("Checking for the service every 2 s.")));
     press(&mut app, &s, KeyCode::Enter);
     assert_eq!(app.requests, [Request::StartDaemon]);
     press(&mut app, &s, KeyCode::Char('l'));
     let buf = render(&app, &s, 120, 36);
-    assert!(row(&buf, 3).contains("← daemon · log"));
+    assert!(row(&buf, 3).contains("← Service · log"));
     assert!(row(&buf, 5).contains("subc daemon stopping: SIGTERM"));
     press(&mut app, &s, KeyCode::Esc);
     assert!(!app.down_log);

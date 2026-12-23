@@ -464,7 +464,9 @@ impl Fixture {
         registry.publish_registration(PHONE).unwrap();
         // Manual registration can precede confirmation that macOS has started
         // the module. Its reportable pid is published after that confirmation.
-        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        // The wait is longer than the launch limit, so a slow start shows up as
+        // the supervisor's own refusal and not as this fixture giving up.
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
         loop {
             let status = module.status().unwrap();
             if status.enabled

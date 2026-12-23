@@ -1914,7 +1914,7 @@ async fn present_invalid_config_fails_loud_before_daemon_starts() {
     .unwrap_err();
     let message = err.to_string();
     assert!(message.contains(&config_path.display().to_string()));
-    assert!(message.contains("invalid daemon config"));
+    assert!(message.contains("invalid service config"));
     assert!(!connection_file_path.exists());
 }
 

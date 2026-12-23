@@ -274,6 +274,14 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.succeed("waiting", true, true);
     samples.insert("partly-app-download-failed", rig.stream());
 
+    let mut rig = Rig::approved();
+    rig.all_parts();
+    rig.recorder.app_refused = Some(crate::setup::app_glibc::Unmet::sample().stays("0.2.0"));
+    let result = rig.recorder.succeeded(None, false);
+    assert_eq!(result, UpdateRunResult::Updated);
+    rig.end(result, None, true);
+    samples.insert("updated-app-needs-newer-system", rig.stream());
+
     // On a computer that asks before a part stops, the approval ends with the
     // old service.
     for (name, answer) in [
@@ -332,7 +340,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     };
     rig.run.start(Some(DIGEST), nothing.version.as_deref());
     rig.run.plan(&nothing);
-    rig.run.up_to_date();
+    rig.run.up_to_date(None);
     samples.insert("up-to-date", rig.stream());
 
     for (name, answer) in [
@@ -595,7 +603,7 @@ fn last_runs() -> BTreeMap<&'static str, String> {
     samples.insert("last-partly", rig.last());
 
     let rig = Rig::planned();
-    rig.run.up_to_date();
+    rig.run.up_to_date(None);
     samples.insert("last-up-to-date", rig.last());
 
     let rig = Rig::planned();

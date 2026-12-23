@@ -1,4 +1,4 @@
-{"schema":"ck.doctor.event/v1","seq":1,"type":"start","computer":"Example computer","from":null,"groups":[{"id":"install","title":"Installation"},{"id":"service","title":"Background service"},{"id":"daemon","title":"Daemon"},{"id":"disk","title":"Disk"},{"id":"update","title":"Updates"},{"id":"modules","title":"Modules"},{"id":"module:crashed","title":"crashed"},{"id":"module:interrupted","title":"interrupted"},{"id":"module:timeout","title":"timeout"},{"id":"module:vault","title":"vault"}],"mode":"check","run_id":"0123456789abcdef0123456789abcdef","started_ms":1784000000000}
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","computer":"Example computer","from":null,"groups":[{"id":"install","title":"Installation"},{"id":"service","title":"Background service"},{"id":"daemon","title":"CortexKit service"},{"id":"disk","title":"Disk"},{"id":"update","title":"Updates"},{"id":"modules","title":"Modules"},{"id":"module:crashed","title":"crashed"},{"id":"module:interrupted","title":"interrupted"},{"id":"module:timeout","title":"timeout"},{"id":"module:vault","title":"vault"}],"mode":"check","run_id":"0123456789abcdef0123456789abcdef","started_ms":1784000000000}
 {"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"install"}
 {"schema":"ck.doctor.event/v1","seq":3,"type":"group_start","group":"service"}
 {"schema":"ck.doctor.event/v1","seq":4,"type":"group_start","group":"daemon"}
@@ -12,7 +12,7 @@
 {"schema":"ck.doctor.event/v1","seq":12,"type":"finding","finding":{"evidence":{"binaries":{"ck":"1.0.0"}},"explains_from":false,"fix":null,"id":"install.versions","key":"ck/install.versions","next":[],"owner":"ck","section":"fine","sentence":"You have ck 1.0.0 installed.","severity":"info"},"group":"install"}
 {"schema":"ck.doctor.event/v1","seq":13,"type":"group_end","group":"install","outcome":"checked"}
 {"schema":"ck.doctor.event/v1","seq":14,"type":"group_end","group":"service","outcome":"checked"}
-{"schema":"ck.doctor.event/v1","seq":15,"type":"summary","group":"daemon","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"summary","group":"daemon","sentence":"CortexKit service running"}
 {"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","group":"daemon","outcome":"checked"}
 {"schema":"ck.doctor.event/v1","seq":17,"type":"finding","finding":{"evidence":{"free_bytes":1000,"total_bytes":1000000},"explains_from":false,"fix":null,"id":"disk.low_space","key":"ck/disk.low_space","next":[],"owner":"ck","section":"attention","sentence":"Only 0.0 GB is free on the disk holding the stack's data. Free some space before updating.","severity":"warning"},"group":"disk"}
 {"schema":"ck.doctor.event/v1","seq":18,"type":"group_end","group":"disk","outcome":"checked"}

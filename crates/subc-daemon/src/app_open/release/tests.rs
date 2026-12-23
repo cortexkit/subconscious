@@ -83,6 +83,51 @@ fn kept_app_release_current_wins_but_a_bad_current_never_falls_back() {
     ));
 }
 
+#[cfg(not(feature = "dev-desktop-approval"))]
+#[test]
+fn kept_app_release_shipped_floor_starts_at_the_first_public_version() {
+    let Some(mut fixture) = Fixture::new(concat!(
+        module_path!(),
+        "::kept_app_release_shipped_floor_starts_at_the_first_public_version"
+    )) else {
+        return;
+    };
+    fixture.policy = OperatorAppPolicy::default();
+    #[cfg(target_os = "linux")]
+    {
+        fixture.policy.linux_release_index_dir = Some(fixture.root.clone());
+    }
+    #[cfg(windows)]
+    {
+        fixture.policy.windows_release_index_dir = Some(fixture.root.clone());
+    }
+    let digest = "a".repeat(64);
+    for (version, accepted) in [
+        ("0.1.9", false),
+        ("0.2.0-rc.1", false),
+        ("0.2.0", true),
+        ("0.2.1", true),
+        ("1.0.0", true),
+    ] {
+        fixture.set_current(&fixture.generation(version, &digest, None, true));
+        match fixture.verify(&digest) {
+            Ok(()) => assert!(accepted, "{version}"),
+            Err(BelowFloor) => assert!(!accepted, "{version}"),
+            Err(other) => panic!("{version}: {other:?}"),
+        }
+        assert!(
+            matches!(fixture.verify(&"0".repeat(64)), Err(DigestMismatch)),
+            "{version}: a changed file"
+        );
+    }
+    let id = fixture.policy.release_index_identity().unwrap();
+    for version in [json!(null), json!("0.2"), json!("newest")] {
+        let list = json!({(id): component(version.clone(), id, &digest)});
+        fixture.set_current(&write_generation(&fixture.root, &list, true).0);
+        assert!(fixture.verify(&digest).is_err(), "{version}");
+    }
+}
+
 #[test]
 fn kept_app_release_history_requires_agreement_and_current_admission() {
     let Some(fixture) = Fixture::new(concat!(

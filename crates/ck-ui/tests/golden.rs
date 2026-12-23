@@ -398,7 +398,7 @@ fn settings_120x36() {
         serde_json::json!({
             "program": "/Users/alex/.local/share/cortexkit/bin/ck-broca",
             "env": {"BROCA_STATE_ROOT": "/Users/alex/.local/share/cortexkit/broca"},
-            "reserved": "yes · only a daemon-launched broca may register",
+            "reserved": "yes · only a service-launched broca may register",
             "restart": "drains up to 30 s · backoff 100 ms to 30 s",
             "health": "checked every 30 s"
         }),
@@ -438,7 +438,7 @@ fn diff_120x36() {
         [
             "    \"broca\": {",
             "      \"program\": \"/Users/alex/.local/share/cortexkit/bin/ck-broca\",",
-            "      \"reserved\": \"yes · only a daemon-launched broca may register\",",
+            "      \"reserved\": \"yes · only a service-launched broca may register\",",
             "      \"restart\": \"drains up to 30 s · backoff 100 ms to 30 s\",",
         ]
         .map(String::from),

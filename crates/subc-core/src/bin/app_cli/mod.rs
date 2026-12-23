@@ -133,9 +133,9 @@ pub(super) async fn run(
         }
         .await
         .map_err(|error| match error {
-            CkError::Discovery { .. } | CkError::Connection { .. } => {
-                CkError::Message(format!("Could not reach the local daemon: {error}"))
-            }
+            CkError::Discovery { .. } | CkError::Connection { .. } => CkError::Message(format!(
+                "Could not reach the local CortexKit service: {error}"
+            )),
             other => other,
         })
         .inspect_err(|error| {
@@ -237,7 +237,7 @@ async fn request_open(client: &mut CkClient, app: &str, limit: Duration) -> Resu
         .await
     {
         Err(CkError::ResponseTimeout { timeout }) => Err(CkError::Message(format!(
-            "App open outcome unknown: the daemon did not reply within {} seconds.",
+            "App open outcome unknown: the CortexKit service did not reply within {} seconds.",
             timeout.as_secs()
         ))),
         result => result,
@@ -268,7 +268,7 @@ fn write_open_reply(reply: Frame, json: bool, out: &mut impl io::Write) -> Resul
                 CkError::RenderedExit { exit_code: 1 }
             } else {
                 CkError::Message(format!(
-                    "The daemon reported an unknown app open status: {other}."
+                    "The CortexKit service reported an unknown app open status: {other}."
                 ))
             });
         }
@@ -353,8 +353,8 @@ mod tests {
             ),
             (
                 FrameType::Error,
-                r#"{"code":"app_open_disabled","message":"Operator apps are disabled on this daemon."}"#,
-                "Operator apps are disabled on this daemon.",
+                r#"{"code":"app_open_disabled","message":"Operator apps are disabled on this service."}"#,
+                "Operator apps are disabled on this service.",
                 1,
             ),
         ];
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(error.exit_code(), 1);
         assert!(error
             .to_string()
-            .starts_with("Could not reach the local daemon:"));
+            .starts_with("Could not reach the local CortexKit service:"));
     }
 
     #[test]

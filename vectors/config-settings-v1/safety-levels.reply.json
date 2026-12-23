@@ -3,7 +3,7 @@
   "entries": [
     {
       "current": false,
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
           "line": "Restarting or stopping a module doesn't ask",
@@ -32,7 +32,7 @@
     },
     {
       "current": false,
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
           "line": "Undoing an update doesn't ask",
@@ -60,7 +60,7 @@
     },
     {
       "current": "prompt",
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
           "line": "Dangerous actions ask you, from the app or from ck",
@@ -89,7 +89,7 @@
     },
     {
       "current": "app_only",
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
           "line": "Routine actions like renaming a Fonso ask only outside the Alfonso app",
@@ -117,22 +117,22 @@
     },
     {
       "current": "one_check_per_window",
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
-          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
           "value": "one_check_per_window"
         },
         "careful": {
-          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
           "value": "one_check_per_window"
         },
         "locked": {
-          "line": "Every screen-reader action in Alfonso Desktop asks you",
+          "line": "Every screen-reader action in the Alfonso app on this computer asks you",
           "value": "check_each_action"
         },
         "open": {
-          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "line": "Screen-reader actions: one check per 15 min in the Alfonso app on this computer",
           "value": "one_check_per_window"
         }
       },
@@ -146,7 +146,7 @@
     },
     {
       "current": "prompt_loosening",
-      "display_name": "Daemon",
+      "display_name": "CortexKit service",
       "levels": {
         "balanced": {
           "line": "A settings change that loosens a rule asks you",

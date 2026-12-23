@@ -18,6 +18,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `updated.jsonl` | Everything is updated, and the app's new version waits until the app is closed. |
 | `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
 | `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
+| `updated-app-needs-newer-system.jsonl` | Everything but the app is updated. Its new version can't run on this computer, because its Linux is too old, and the installed one stays. |
 | `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |
 | `locked-second-no.jsonl` | The same, and the person says no the second time. |
 | `part-put-back.jsonl` | A new version didn't work, so the old one runs again. |

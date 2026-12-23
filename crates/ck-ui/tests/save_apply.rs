@@ -688,8 +688,8 @@ fn sequence_progress_names_the_active_module_and_keeps_rescan_diagnostics() {
     let line = apply::progress_line(
         "engram",
         &action,
-        "storage changed; it applies only when the daemon restarts",
+        "storage changed; it applies only when the service restarts",
     );
     assert!(line.starts_with("engram restart · draining"), "{line}");
-    assert!(line.contains("storage changed; it applies only when the daemon restarts"));
+    assert!(line.contains("storage changed; it applies only when the service restarts"));
 }

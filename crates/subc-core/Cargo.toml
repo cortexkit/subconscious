@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.20"
+version = "0.25.21"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -94,12 +94,12 @@ required-features = ["bench-harness"]
 [dependencies]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
-ck-ui = { path = "../ck-ui", version = "0.9.45" }
-subc-daemon = { path = "../subc-daemon", version = "0.69.2" }
-cortexkit-doctor = "0.4.0"
+ck-ui = { path = "../ck-ui", version = "0.9.46" }
+subc-daemon = { path = "../subc-daemon", version = "0.69.3" }
+cortexkit-doctor = { version = "0.6.1", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.1" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.2" }
 cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -119,12 +119,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.52.12" }
+subc-control = { path = "../subc-control", version = "0.52.13" }
 subc-config = { path = "../subc-config", version = "0.2.14" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.20" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
-subc-os = { path = "../subc-os", version = "0.1.83" }
+subc-os = { path = "../subc-os", version = "0.1.84" }
 subc-presence = { path = "../subc-presence", version = "0.2.7" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.9" }
 subc-transport = { path = "../subc-transport", version = "0.20.1" }
@@ -135,6 +135,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Reads from the app's programs which glibc they need.
+object = { version = "0.40", default-features = false, features = ["elf", "read_core", "std"] }
 subc-cgroup = { path = "../subc-cgroup", version = "0.1.12" }
 tempfile = "3"
 
@@ -149,15 +151,15 @@ winreg = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1"
-cortexkit-doctor-conformance = "0.4.0"
+cortexkit-doctor-conformance = "=0.6.1"
 cortexkit-test-support = "0.1.3"
 portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.69.2", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.69.3", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.25.20", features = ["test-support"] }
+subc-core = { path = ".", version = "0.25.21", features = ["test-support"] }
 vt100 = "0.15"
 
 [lints.rust]

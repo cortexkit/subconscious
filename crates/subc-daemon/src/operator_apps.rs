@@ -30,28 +30,50 @@ mod seal_verdicts;
 pub(crate) mod checksum_builds;
 
 pub const MACOS_OPERATOR_APP_ENABLED: bool = true;
-pub const WINDOWS_OPERATOR_APP_ENABLED: bool = false;
-pub const LINUX_OPERATOR_APP_ENABLED: bool = false;
+/// On Windows and Linux only an app that the daemon opened itself is recognised.
+pub const WINDOWS_OPERATOR_APP_ENABLED: bool = true;
+pub const LINUX_OPERATOR_APP_ENABLED: bool = true;
 pub const PHONE_OPERATOR_ENABLED: bool = false;
 pub(crate) const EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) const BIND_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// This floor admits no release at all.
-pub const RESERVED_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
+pub const RESERVED_RELEASE_FLOOR: Version = cortexkit_release_index::RESERVED_RELEASE_FLOOR;
 
-/// The oldest Alfonso release this daemon trusts on macOS and Windows. The
-/// first release that opens to the public sets a version here.
-pub const RELEASE_FLOOR: Version = RESERVED_RELEASE_FLOOR;
+/// The oldest Alfonso release this daemon trusts, on every system. The value
+/// lives in the release index crate, which Linux setup checks also read.
+pub const RELEASE_FLOOR: Version = cortexkit_release_index::RELEASE_FLOOR;
+
+/// What this build recognises, for `ck-subc --build-info`. The release workflow
+/// refuses to publish a build that recognises no released Alfonso.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReleaseRecognition {
+    /// The oldest accepted version on the system this program is built for.
+    /// `None` is the reserved floor, which accepts nothing.
+    pub oldest_version: Option<Version>,
+    pub macos: bool,
+    pub windows: bool,
+    pub linux: bool,
+}
+
+pub fn release_recognition() -> ReleaseRecognition {
+    #[cfg(target_os = "linux")]
+    let floor = cortexkit_release_index::linux::linux_release_floor();
+    #[cfg(any(target_os = "macos", windows))]
+    let floor = effective_release_floor();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let floor = RELEASE_FLOOR;
+    ReleaseRecognition {
+        oldest_version: (floor != RESERVED_RELEASE_FLOOR).then_some(floor),
+        macos: MACOS_OPERATOR_APP_ENABLED,
+        windows: WINDOWS_OPERATOR_APP_ENABLED,
+        linux: LINUX_OPERATOR_APP_ENABLED,
+    }
+}
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {
-    #[cfg(all(windows, feature = "test-support"))]
-    if let Some(floor) = std::env::var("SUBC_TEST_WINDOWS_APP_FLOOR")
-        .ok()
-        .and_then(|floor| Version::parse(&floor).ok())
-    {
-        return floor;
-    }
     #[cfg(feature = "dev-desktop-approval")]
     {
         option_env!("SUBC_DEV_OPERATOR_APP_FLOOR")
@@ -109,11 +131,7 @@ pub const COMPILED_APP: CompiledApp = CompiledApp {
 };
 
 pub fn meets_release_floor(version: Option<&str>, floor: &Version) -> bool {
-    // The reserved floor admits nothing, including its own numeric spelling.
-    *floor != RESERVED_RELEASE_FLOOR
-        && version
-            .and_then(|version| Version::parse(version).ok())
-            .is_some_and(|version| version.cmp_precedence(floor).is_ge())
+    cortexkit_release_index::meets_release_floor(version, floor)
 }
 
 /// Checks an installed Alfonso bundle that isn't running, with the rule a
@@ -802,18 +820,15 @@ impl Default for OperatorAppPolicy {
     fn default() -> Self {
         #[cfg(target_os = "linux")]
         let paths = cortexkit_release_index::linux::LinuxPaths::from_env().ok();
-        let linux_enabled = LINUX_OPERATOR_APP_ENABLED;
-        #[cfg(all(target_os = "linux", feature = "test-support"))]
-        let linux_enabled = linux_enabled
-            || std::env::var_os("SUBC_TEST_LINUX_APP_ENABLED").is_some_and(|value| value == "1");
-        let windows_enabled = WINDOWS_OPERATOR_APP_ENABLED;
+        // A test can run in a job that forbids breaking away.
         #[cfg(all(windows, feature = "test-support"))]
-        let windows_enabled = windows_enabled
-            || std::env::var_os("SUBC_TEST_WINDOWS_APP_ENABLED").is_some_and(|value| value == "1");
+        let windows_breakaway = std::env::var_os("SUBC_TEST_WINDOWS_APP_KEEP_JOB").is_none();
+        #[cfg(not(all(windows, feature = "test-support")))]
+        let windows_breakaway = true;
         Self {
             macos_enabled: MACOS_OPERATOR_APP_ENABLED,
-            windows_enabled,
-            linux_enabled,
+            windows_enabled: WINDOWS_OPERATOR_APP_ENABLED,
+            linux_enabled: LINUX_OPERATOR_APP_ENABLED,
             phone_enabled: PHONE_OPERATOR_ENABLED,
             app: COMPILED_APP,
             #[cfg(target_os = "macos")]
@@ -858,10 +873,7 @@ impl Default for OperatorAppPolicy {
             release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,
-            // These differ only while the switch is closed and a test opened it
-            // through its environment. A test can run in a job that forbids
-            // breaking away.
-            windows_breakaway: windows_enabled == WINDOWS_OPERATOR_APP_ENABLED,
+            windows_breakaway,
             linux_force_direct: false,
         }
     }

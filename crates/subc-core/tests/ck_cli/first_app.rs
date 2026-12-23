@@ -22,6 +22,8 @@ struct FirstInstall {
     version: &'static str,
     archive: Vec<u8>,
     ck: PathBuf,
+    /// The glibc that this computer seems to have, if a test cares.
+    glibc: Option<&'static str>,
 }
 
 /// Kills the process it holds, so a failed test leaves nothing running.
@@ -40,17 +42,22 @@ impl FirstInstall {
     }
 
     fn with_modules(name: &str, mc: Option<&[u8]>) -> Self {
+        let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
+        Self::with_app(name, &main, mc)
+    }
+
+    fn with_app(name: &str, main: &[u8], mc: Option<&[u8]>) -> Self {
         let (fixture, ck, digest) = install_with_ck(name, |ck| ck);
         fs::write(fixture.home.join(STARTS), b"").unwrap();
-        let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
-        let archive = app_archive_with(Some(&main));
-        let index = index_with_modules(APP_VERSION, &archive, &main, &digest, mc);
+        let archive = app_archive_with(Some(main));
+        let index = index_with_modules(APP_VERSION, &archive, &digest, mc);
         let install = Self {
             fixture,
             index,
             version: APP_VERSION,
             archive,
             ck,
+            glibc: None,
         };
         // Finish the ordinary parts, so that only the app is left to do.
         assert_exit(&install.command(&["setup"]).output().unwrap(), 0);
@@ -62,12 +69,20 @@ impl FirstInstall {
             .fixture
             .command_from(Command::new(&self.ck), &self.index, args);
         command.env("CK_TEST_MACOS_APP_FLOOR", "1.0.0");
+        if let Some(glibc) = self.glibc {
+            command.env("CK_TEST_GLIBC_VERSION", glibc);
+        }
         command
     }
 
     /// The setup that a first install runs, answering its one question. With a
     /// crash point it is killed there; otherwise this returns its last line.
     fn setup(&self, crash: Option<&str>) -> Value {
+        self.setup_lines(crash).pop().unwrap_or_default()
+    }
+
+    /// All lines of [`Self::setup`], and none after a crash.
+    fn setup_lines(&self, crash: Option<&str>) -> Vec<Value> {
         let mut command =
             self.command(&["setup", "--stream", "--expect-bootstrap-archive", ARCHIVE]);
         let marker = crash.map(|point| self.fixture._root.path().join(point));
@@ -106,7 +121,8 @@ impl FirstInstall {
             assert_eq!(end["type"], "end", "{events:?}");
             assert_eq!(end["exit_code"], 0, "{events:?}");
             assert!(events.iter().all(|event| event["installed_app"].is_null()));
-            return end;
+            events.push(end);
+            return events;
         };
         // Keep reading, so a full pipe can't stop setup before the point.
         let reader = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
@@ -120,7 +136,7 @@ impl FirstInstall {
         drop(child);
         reader.join().unwrap();
         fs::remove_file(marker).unwrap();
-        Value::Null
+        Vec::new()
     }
 
     fn pair(&self) -> String {
@@ -277,6 +293,53 @@ fn first_app_is_reported_kept_and_forgotten_by_later_commands() {
     install.assert_nothing_kept();
 }
 
+/// A first install on a computer that is too old for the app installs the rest
+/// and leaves nothing of the app behind.
+#[cfg(target_os = "linux")]
+#[test]
+fn first_app_that_needs_a_newer_system_is_left_out() {
+    let main = elf_needing::elf_needing(&[("GLIBC_2.34", false), ("GLIBC_2.38", true)]);
+    let mut install = FirstInstall::with_app("fa-glibc", &main, None);
+    let assert_left_out = |install: &FirstInstall| {
+        assert_absent(&install.fixture);
+        assert!(!app_folder(&install.fixture).exists());
+        assert!(!icon_path(&install.fixture).exists());
+        assert!(manifest_rows(&install.fixture, "desktop-launcher").is_empty());
+        assert!(manifest_rows(&install.fixture, "managed-binary")
+            .iter()
+            .all(|row| row["component"] != APP));
+        install.assert_nothing_kept();
+    };
+    for (glibc, sentence) in [
+        ("2.35", "Alfonso needs a newer Linux than this one (glibc 2.38 or newer, this computer has 2.35). CortexKit itself works here, and you can use Alfonso on another computer."),
+        ("none", "Alfonso needs a Linux with glibc 2.38 or newer, and this computer has no glibc. CortexKit itself works here, and you can use Alfonso on another computer."),
+    ] {
+        install.glibc = Some(glibc);
+        // The exit code is 0 here, and the last line has the same.
+        let lines = install.setup_lines(None);
+        let last = |kind: &str| lines.iter().rfind(|line| line["type"] == kind).unwrap();
+        assert!(last("end")["installed_app"].is_null());
+        let part = lines
+            .iter()
+            .rfind(|line| line["type"] == "part" && line["component"] == APP)
+            .unwrap();
+        assert_eq!(part["state"], "skipped");
+        assert_eq!(part["reason"], "app_needs_newer_system");
+        assert_eq!(part["text"], sentence);
+        assert_left_out(&install);
+
+        let output = install.command(&["setup", APP]).output().unwrap();
+        assert_exit(&output, 0);
+        let said = text(&output.stdout);
+        assert!(said.contains(sentence), "{said}");
+        assert_left_out(&install);
+    }
+    // The same app on a system that is just new enough.
+    install.glibc = Some("2.38");
+    assert_eq!(install.setup(None)["installed_app"]["app"], APP);
+    assert_placed(&install.fixture);
+}
+
 #[test]
 fn first_app_is_kept_completely_or_not_at_all_after_a_crash() {
     for (point, complete) in [
@@ -342,10 +405,9 @@ impl Service {
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", &install.index.public_key)
-            .env("SUBC_TEST_LINUX_APP_ENABLED", "1")
-            .env("SUBC_TEST_LINUX_APP_FLOOR", "1.0.0")
-            .env("SUBC_TEST_WINDOWS_APP_ENABLED", "1")
-            .env("SUBC_TEST_WINDOWS_APP_FLOOR", "1.0.0")
+            // The app in these tests has version 1.0.0, so the service uses the
+            // floor and the switches that customers get.
+            .env("SUBC_TEST_WINDOWS_APP_KEEP_JOB", "1")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("CK_LOG")
             .stdin(Stdio::null())

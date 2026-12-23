@@ -3,16 +3,18 @@ title: Trust an app
 description: Trusting and managing app builds with ck.
 ---
 
-The daemon lets only a trusted desktop app act for you. Use `ck app trust` for development builds on macOS, Windows, and Linux. A supported release does not need manual approval.
+The CortexKit service lets only a trusted desktop app act for you. Use `ck app trust` for development builds on macOS, Windows, and Linux. A supported release does not need manual approval.
 
 ## When an app needs trust
 
-When the desktop app connects, the daemon checks which build it is.
+When the desktop app connects, the service checks which build it is.
 
-- A **released build** is recognized by its Apple signature on macOS. On Windows and Linux, the daemon checks the executable against the signed release index when release launch is enabled.
+- A **released build**, version 0.2.0 or newer, is recognized by its Apple signature on macOS. On Windows and Linux, the service opens the app itself and checks the program against the signed release list. Open it from the menu or with `ck app open alfonso-desktop`. The service doesn't recognize an app that you start from its program file.
 - A **development build** is not recognized until you trust it. On macOS, reconnect the app after approving it. On Windows and Linux, start it with `ck app open alfonso-desktop`; starting the executable directly does not grant the mark.
 
 Trust belongs to one exact build, identified by its code hash on macOS or its SHA-256 checksum on Windows and Linux. When you rebuild the app, trust the new build again. Putting a different build at the same path doesn't carry the trust over.
+
+On Linux, CortexKit can recognize the app only with Linux 6.5 or newer, and only when other programs aren't allowed to change a running one (`kernel.yama.ptrace_scope` is 1 or higher). `ck doctor` tells you if one of these is missing and what to do.
 
 ## ck app trust
 
@@ -22,7 +24,7 @@ On macOS, give the path to the app bundle:
 ck app trust /path/to/YourBuild.app
 ```
 
-The daemon first checks the bundle. It must be signed (an ad-hoc signature is fine), use the hardened runtime, and have a sealed bundle. It refuses a build with entitlements that weaken that protection: `get-task-allow`, `disable-library-validation`, or `allow-dyld-environment-variables`, even when they're set to false.
+The service first checks the bundle. It must be signed (an ad-hoc signature is fine), use the hardened runtime, and have a sealed bundle. It refuses a build with entitlements that weaken that protection: `get-task-allow`, `disable-library-validation`, or `allow-dyld-environment-variables`, even when they're set to false.
 
 Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, the build time, and the start of the build's code hash. It says `Only approve a build you just built or installed.` Check the details before you approve.
 
@@ -50,4 +52,4 @@ ck app untrust <cdhash>
 
 On Windows and Linux, use the same command with an unambiguous checksum prefix or the executable path. The app loses its mark at the next revalidation, even if it is still running. Removing trust does not prompt.
 
-Add `--json` to any `ck app` command to get the daemon's reply as JSON.
+Add `--json` to any `ck app` command to get the service's reply as JSON.

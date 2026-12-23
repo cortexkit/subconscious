@@ -19,6 +19,7 @@ import {
   type GitHubRelease,
 } from "./github";
 import { compareSemVer, parseSemVer } from "./semver";
+import { mainProgram } from "./programs";
 import { signIndex, verifyIndex } from "./sign";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
@@ -32,6 +33,8 @@ export interface RebuildStorage {
 }
 
 export interface RebuildOptions {
+  /** Defaults to every published component. */
+  components?: readonly ComponentSpec[];
   storage?: RebuildStorage;
   maxRunMs?: number;
   maxNewArchiveBytes?: number;
@@ -89,7 +92,7 @@ export async function rebuild(
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
 
-  for (const spec of COMPONENTS) {
+  for (const spec of options.components ?? COMPONENTS) {
     const loggedTags = new Set<string>();
     const previousEntry = previousDoc?.components[spec.id];
     // An explicitly withheld release cannot serve as last-known-good fallback.
@@ -363,8 +366,11 @@ async function buildEntry(
     const cacheKey = options.storage
       ? await verifiedAssetKey(spec, release, asset, sidecar, sidecarRead.text)
       : null;
+    const program = mainProgram(parsed);
     let verified = await readVerifiedAsset(options.storage, cacheKey, expected);
-    if (!verified) {
+    // A remembered archive without the required checksum was read under another
+    // program name, so it is read again.
+    if (!verified || (program.required && verified.executableSha256 === undefined)) {
       if (asset.size > MAX_ARCHIVE_BYTES) {
         // Streaming bounds memory; this separate cap bounds one attempt's work.
         refuse(refusals, spec.id, release.tag_name, asset.name, "asset_too_large");
@@ -385,12 +391,16 @@ async function buildEntry(
         refuse(refusals, spec.id, release.tag_name, asset.name, "sha256_mismatch");
         return null;
       }
-      const executableName = parsed.os === "windows" ? `${parsed.binary}.exe` : parsed.binary;
       const member = await zipMemberDigestFromSource(
         rangedZipSource(env, fetchFn, asset, hashed.bytes),
-        executableName,
+        program.path,
       );
       const executableSha256 = member.sha256;
+      if (program.required && executableSha256 === undefined) {
+        refuse(refusals, spec.id, release.tag_name, asset.name,
+          member.complete ? "program_missing" : "program_unreadable");
+        return null;
+      }
       verified = {
         schema: 1,
         sha256: hashed.sha256,

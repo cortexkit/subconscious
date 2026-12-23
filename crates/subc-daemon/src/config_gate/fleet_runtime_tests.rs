@@ -588,43 +588,54 @@ fn held_state(owner: &RuntimeOwner) -> FleetRecordState {
         .state
 }
 
+/// Setup reserves the name of every module it installs, so a reserved module
+/// must take the settings that it marks itself.
 #[test]
-fn config_fleet_reserved_module_subjects_are_refused_and_not_held() {
-    use crate::config_gate::fleet::{subject::FleetValue, test_support};
+fn config_fleet_a_reserved_module_takes_the_settings_it_marks() {
     let rig = rig();
     let program = rig.path.join("program");
     std::fs::write(
         rig.path.join("subc.jsonc"),
         serde_json::to_vec(&json!({"version":1,"modules":{
-            "a":{"program":program,"registration_channel":true},
-            "vault":{"program":program,"registration_channel":true,"reserved":true}
+            "a":{"program":program,"registration_channel":true,"reserved":true}
         }}))
         .unwrap(),
     )
     .unwrap();
-    let owner = rig.owner("fleet-reserved");
+    std::fs::write(user_file(&rig), b"{}").unwrap();
+    let owner = rig.owner("fleet-reserved-marked");
+    rig.declare(&owner, 10);
     let device = TestDevice::new(1);
-    let (record, payload) = test_support::setting(
-        "vault",
-        "/limit",
-        &FleetValue::Set(json!(9)),
-        1,
-        None,
-        &test_support::id('a'),
-    );
-    let response = owner
-        .fleet_deliver(
-            Some(MACHINE),
-            request(
-                vec![device.row(1, None)],
-                vec![device.sign(&record, &payload)],
-            ),
-        )
-        .unwrap();
     assert_eq!(
-        state(&response),
-        (FleetRecordState::Refused, Some("not_fleet_setting".into()))
+        state(&deliver_fixed(&owner, &device)),
+        (FleetRecordState::Applied, None)
     );
+    fleet_plan(&owner, json!({"set": 7}));
+    rig.stamp(&owner);
+    assert_eq!(status_state(&owner), (FleetRecordState::Applied, None));
+}
+
+#[test]
+fn config_fleet_connected_devices_and_the_service_take_no_fleet_settings() {
+    use crate::config_gate::fleet::{subject::FleetValue, test_support};
+    let rig = rig();
+    let owner = rig.owner("fleet-excluded");
+    for module in ["callosum", "daemon", "subc"] {
+        let device = TestDevice::new(1);
+        let value = FleetValue::Set(json!(9));
+        let id = test_support::id('a');
+        let (record, payload) = test_support::setting(module, "/limit", &value, 1, None, &id);
+        let delivered = request(
+            vec![device.row(1, None)],
+            vec![device.sign(&record, &payload)],
+        );
+        let response = owner.fleet_deliver(Some(MACHINE), delivered).unwrap();
+        assert_eq!(
+            state(&response),
+            (FleetRecordState::Refused, Some("not_fleet_setting".into())),
+            "{module}"
+        );
+    }
     assert!(owner.fleet_status(None).unwrap().is_empty());
 }
 

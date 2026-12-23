@@ -84,7 +84,7 @@ impl Client {
         let endpoint = publication
             .local_endpoint
             .as_ref()
-            .ok_or("the daemon published no local endpoint")?;
+            .ok_or("the service published no local endpoint")?;
         let mut stream: Box<dyn Stream> = time::timeout(CONNECT_TIMEOUT, async {
             match endpoint {
                 #[cfg(unix)]
@@ -374,13 +374,13 @@ impl ModuleControl {
             return Ok(());
         }
         if let Err(error) = start() {
-            tracing::debug!(%error, "could not start the installed daemon before authorization");
+            tracing::debug!(%error, "could not start the installed service before authorization");
             return Ok(());
         }
         if self.try_connect(Some(CONTROL_RESPONSE_TIMEOUT)).is_err() {
             return Ok(());
         }
-        self.authorize().map_err(|error| format!("Only the daemon and its configured modules were started; nothing else was done.\n{error}"))
+        self.authorize().map_err(|error| format!("Only the CortexKit service and its configured modules were started; nothing else was done.\n{error}"))
     }
 
     fn try_connect(&self, wait: Option<Duration>) -> Result<(), String> {
@@ -495,8 +495,10 @@ impl Session {
                     match Client::connect(&path).await {
                         Ok(client) => return Ok((path, client)),
                         Err(error) => {
-                            last_error =
-                                format!("subc daemon at {} did not answer: {error}", path.display())
+                            last_error = format!(
+                                "CortexKit service at {} did not answer: {error}",
+                                path.display()
+                            )
                         }
                     }
                 }
@@ -509,7 +511,7 @@ impl Session {
         let (path, client) = if let Some(wait) = wait {
             time::timeout(wait, attempt)
                 .await
-                .map_err(|_| format!("no owner-local daemon answered within {wait:?}"))??
+                .map_err(|_| format!("no owner-local service answered within {wait:?}"))??
         } else {
             attempt.await?
         };
@@ -670,7 +672,7 @@ impl Session {
                 .any(|cap| cap.as_str() == Some(subc_control::RESCAN_CANDIDATE_PREVIEW_CAPABILITY))
         }) {
             return Err(
-                "The daemon cannot safely preview module changes. Upgrade it, then try again."
+                "The CortexKit service cannot safely preview module changes. Upgrade it, then try again."
                     .into(),
             );
         }
@@ -721,7 +723,7 @@ impl Session {
             .map_err(|error| match error {
                 RpcError::Timeout(timeout) => {
                     let (operation, verify) = module.map_or_else(|| ("ck module rescan".into(), "ck module list".into()), |id| (format!("ck module {verb} {id}"), format!("ck module status {id}")));
-                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the daemon reply; it may have completed\nverify with: {verify}"), code: None }
+                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify}"), code: None }
                 }
                 other => other.into(),
             })?;
@@ -866,7 +868,7 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
             _ => false,
         };
         if !valid {
-            return Err(format!("invalid daemon setting {key}"));
+            return Err(format!("invalid service setting {key}"));
         }
     }
     Ok(layer

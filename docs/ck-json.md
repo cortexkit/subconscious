@@ -863,7 +863,7 @@ older `ck` without the stream.
 |---|---|
 | `start` | `mode` (`install`, `remove`, or `upgrade` for [an update](#updates)), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
-| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
+| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code: `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
@@ -1071,9 +1071,9 @@ codes and phases can come later; ignore what you don't know.
 | `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
-| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts. |
-| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. |
-| `nothing_changed` | New: `reason`, which is `up_to_date` or `not_approved`. A "no" from the person is no error, so there is no `error` line. |
+| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. |
+| `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup. `upgrade` is null when there was no run or when it was cut off. |
 
@@ -1174,6 +1174,7 @@ answer is one line. The exit code is 1 for `failed` and 0 for every other
 | `failed` | `withdrawn` | The current release list no longer admits the version. It was deleted. |
 | `failed` | `not_managed` | The Alfonso that is there isn't the one that setup installed. |
 | `failed` | `place_failed` | The version couldn't be put in place. The installed Alfonso didn't change. |
+| `failed` | `app_needs_newer_system` | Linux: the version can't run on this computer, because it needs a newer glibc. The installed Alfonso didn't change, and the kept version was deleted. The next update looks again. |
 
 `reopened` says whether this command opened Alfonso. With `--reopen` it does that
 after every outcome, unless Alfonso runs. With `--wait` that process waits up to
@@ -1454,7 +1455,9 @@ including null, hide the release notes button.
 
 `held` names components with skipped targets, with the same `id` and `name` as
 update rows. Each component appears at most once, with the first applicable
-code: `target_refused`, `declared_unavailable`, or `version_unknown`. A held
+code: `target_refused`, `declared_unavailable`, or `version_unknown`. The app has
+`app_needs_newer_system` when an earlier update found that this version can't run
+on this computer. A held
 component can still have an update row if another target can be updated.
 
 `plan_digest` is the lowercase hex SHA-256 of RFC 8785 canonical JSON for
@@ -1474,7 +1477,10 @@ that waits until the app is closed, or null. It has the `version`, the archive's
 `sha256` and the time it was verified. `restart_needed` is true exactly while one
 waits, and `updates` has no row for that version. `app_placement` is the last
 result of keeping or placing a version, with the codes of
-[`ck.app.place/v1`](#ckappplacev1) in `error` for `failed`. Its `reason` says why
+[`ck.app.place/v1`](#ckappplacev1) in `error` for `failed`. With the code
+`app_needs_newer_system`, `error` also has `needs_glibc`, the version that the app
+needs, and `ck upgrade` doesn't download the same file again until this computer
+has that version. Its `reason` says why
 a version waits at the moment of this report: `app_running`,
 `app_state_unknown`, `busy` or `placing`. It is null when nothing is in the way
 and for the other states. `app_placement` is absent if there is none.
@@ -1484,7 +1490,7 @@ is none. Look at `result` and `reason` first: `state` is `failed` also when the
 person said no (`result: "nothing_changed"`, `reason: "not_approved"`,
 `error: null`). `result` has the values of the stream's last line and is null
 while the run goes on and when it was interrupted. `reason` is `up_to_date`,
-`not_approved` or null. `error` is the run's last `error` line, with `recovered`
+`not_approved`, `app_needs_newer_system` or null. `error` is the run's last `error` line, with `recovered`
 where that has it. `ck` asks the service for a fresh check at the start and at the
 end of every run, so `updates.status` shows both at once.
 

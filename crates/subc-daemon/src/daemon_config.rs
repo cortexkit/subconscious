@@ -826,7 +826,7 @@ pub fn load_logging(path: impl AsRef<Path>) -> Result<Option<LoggingConfig>, Dae
         });
     }
     raw.log
-        .map(|log| parse_logging_config(log, path, "daemon log"))
+        .map(|log| parse_logging_config(log, path, "service log"))
         .transpose()
 }
 
@@ -933,7 +933,7 @@ impl fmt::Display for DaemonRunDirError {
         match self {
             Self::RelativeDataHome { data_home } => write!(
                 f,
-                "cannot resolve the daemon run directory: the data home `{}` is relative, \
+                "cannot resolve the service run directory: the data home `{}` is relative, \
                  so it would land under the current working directory; {}",
                 data_home.display(),
                 DATA_HOME_REMEDY
@@ -989,7 +989,7 @@ fn parse_doc_with_activity(
 
     let daemon_logging = raw
         .log
-        .map(|log| parse_logging_config(log, path, "daemon log"))
+        .map(|log| parse_logging_config(log, path, "service log"))
         .transpose()?;
     let default_drain_timeout_ms = raw.drain_timeout_ms;
     // `0` here would turn every bind to a slow module into an instant failure;
@@ -1014,7 +1014,7 @@ fn parse_doc_with_activity(
             if module_id == "subc" {
                 return Err(DaemonConfigError::InvalidValue {
                     path: path.to_path_buf(),
-                    message: "module id 'subc' is reserved for the daemon".to_owned(),
+                    message: "module id 'subc' is reserved for the service".to_owned(),
                 });
             }
             let (program, script) = match (module.program, module.script) {
@@ -1049,7 +1049,7 @@ fn parse_doc_with_activity(
                     path: path.to_path_buf(),
                     message: format!(
                         "module id '{}' is not usable as a path component ({reason}): \
-                         the daemon derives each module's store path from its id",
+                         the service derives each module's store path from its id",
                         module_id.escape_debug()
                     ),
                 });
@@ -1233,7 +1233,7 @@ fn parse_doc_with_activity(
                         message: format!(
                             "storage data home resolved to the relative path {} \
                              (no absolute XDG_DATA_HOME, LOCALAPPDATA, USERPROFILE, or HOME \
-                             in the daemon's environment); refusing to serve a \
+                             in the service's environment); refusing to serve a \
                              cwd-relative storage descriptor to modules. Set \
                              XDG_DATA_HOME or HOME to an absolute path, or set \
                              storage.data_home in this file.",
@@ -1756,21 +1756,21 @@ impl fmt::Display for DaemonConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read { path, source } => {
-                write!(f, "failed to read daemon config {}: {source}", path.display())
+                write!(f, "failed to read service config {}: {source}", path.display())
             }
             Self::InvalidJsonc { path, message } => {
-                write!(f, "invalid JSONC in daemon config {}: {message}", path.display())
+                write!(f, "invalid JSONC in service config {}: {message}", path.display())
             }
             Self::InvalidJson { path, source } => {
-                write!(f, "invalid daemon config {}: {source}", path.display())
+                write!(f, "invalid service config {}: {source}", path.display())
             }
             Self::UnsupportedVersion { path, version } => write!(
                 f,
-                "invalid daemon config {}: version {version} is unsupported (expected {SUPPORTED_CONFIG_VERSION})",
+                "invalid service config {}: version {version} is unsupported (expected {SUPPORTED_CONFIG_VERSION})",
                 path.display()
             ),
             Self::InvalidValue { path, message } => {
-                write!(f, "invalid daemon config {}: {message}", path.display())
+                write!(f, "invalid service config {}: {message}", path.display())
             }
         }
     }
@@ -2369,7 +2369,7 @@ mod tests {
         .expect_err("a configured module must not take the daemon's id");
         assert!(
             matches!(err, DaemonConfigError::InvalidValue { message, .. }
-            if message == "module id 'subc' is reserved for the daemon")
+            if message == "module id 'subc' is reserved for the service")
         );
 
         parse_doc(

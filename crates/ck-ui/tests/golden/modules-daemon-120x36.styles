@@ -23,7 +23,7 @@
 3 10 2 dim - -
 3 61 11 faint - -
 3 74 1 faint - -
-3 77 11 - - b
+3 77 17 - - b
 4 74 1 faint - -
 4 77 12 dim - -
 5 4 6 dim - -
@@ -199,8 +199,8 @@
 30 1 1 ink sel -
 30 2 1 ok sel -
 30 3 1 ink sel -
-30 4 11 dim sel -
-30 15 9 ink sel -
+30 4 17 dim sel -
+30 21 3 ink sel -
 30 24 2 dim sel -
 30 26 9 ink sel -
 30 35 4 dim sel -

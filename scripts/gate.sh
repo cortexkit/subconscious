@@ -213,7 +213,8 @@ fast_check() {
       step 'Source file size pins' python3 scripts/checks/check-file-size.py ;;
     notices)
       step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
-      step 'License notices script tests' python3 scripts/checks/test_release_notices.py ;;
+      step 'License notices script tests' python3 scripts/checks/test_release_notices.py
+      step 'Recognised Alfonso release guard' python3 -B scripts/release/test_recognised_alfonso.py ;;
     core-unsafe) step 'Single subc-core unsafe exception' python3 scripts/checks/check-core-unsafe.py ;;
     unbound)
       step 'Unbound-variable fail-open hazards' bash scripts/checks/no-unbound-fail-open.sh

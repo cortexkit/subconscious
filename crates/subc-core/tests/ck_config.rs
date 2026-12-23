@@ -182,14 +182,14 @@ fn ck_config_missing_or_failed_local_endpoint_never_tries_tcp() {
         assert_eq!(output.status.code(), Some(3), "{stderr}");
         assert!(
             stderr.contains(if missing {
-                "daemon published no local endpoint"
+                "service published no local endpoint"
             } else {
                 "local connect"
             }),
             "{stderr}"
         );
         assert!(
-            stderr.contains("check `ck daemon` and the daemon log, then retry"),
+            stderr.contains("check `ck daemon` and the service log, then retry"),
             "{stderr}"
         );
         assert!(

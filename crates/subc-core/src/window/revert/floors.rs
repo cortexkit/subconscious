@@ -33,7 +33,7 @@ pub(super) fn check_daemon_version(
     platform: RuntimePlatform,
 ) -> Result<(), String> {
     const UNREADABLE: &str =
-        "Can't read the settings store to check which daemon versions can read it";
+        "Can't read the settings store to check which versions of the service can read it";
     let home = root.join("bin");
     let paths = runtime::runtime_paths(platform, &home, root);
     let body = owner_control::read_store_body(&paths.config_store_root).map_err(|_| UNREADABLE)?;
@@ -47,7 +47,7 @@ pub(super) fn check_daemon_version(
     let minimum = semver::Version::parse(floor).map_err(|_| UNREADABLE)?;
     let target = restored_daemon_version(dir, snapshot, metadata, platform, &home, &paths.daemon);
     if target.is_none_or(|target| target.cmp_precedence(&minimum).is_lt()) {
-        return Err(format!("Settings were changed at the Open level; this computer can't go back to a daemon older than {floor}"));
+        return Err(format!("Settings were changed at the Open level; this computer can't go back to a version of the service older than {floor}"));
     }
     Ok(())
 }

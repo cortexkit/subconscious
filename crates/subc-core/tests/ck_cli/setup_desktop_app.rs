@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "../fixtures/elf_needing.rs"]
+mod elf_needing;
 #[path = "first_app.rs"]
 mod first_app;
 #[path = "waiting_app.rs"]
@@ -153,6 +156,22 @@ pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
     fs::read(archive).unwrap()
 }
 
+/// The checksum of the main program in an app archive, which every release list
+/// names.
+pub(super) fn program_digest(archive: &[u8]) -> String {
+    let path = if cfg!(target_os = "macos") {
+        "Alfonso.app/Contents/MacOS/alfonso-desktop"
+    } else if cfg!(windows) {
+        "Alfonso.exe"
+    } else {
+        APP
+    };
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let mut program = Vec::new();
+    std::io::Read::read_to_end(&mut archive.by_name(path).unwrap(), &mut program).unwrap();
+    sha256_hex(&program)
+}
+
 /// Lists the app in a signed release list fixture.
 pub(super) fn add_app(
     document: &mut Value,
@@ -176,10 +195,7 @@ pub(super) fn add_app_version(
         archive.len() as u64,
         None,
     );
-    if cfg!(target_os = "linux") {
-        let main = format!("{APP} {version}");
-        asset["executable_sha256"] = json!(sha256_hex(main.as_bytes()));
-    }
+    asset["executable_sha256"] = json!(program_digest(archive));
     document["components"][APP] = index_component(
         &format!("v{version}"),
         Some(version),
@@ -249,25 +265,20 @@ fn record_as_current(fixture: &SetupFixture, index: &SignedIndex) {
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 }
 
-/// A release list with that `ck` and an app whose main program is `main`.
-fn index_with_ck(version: &str, archive: &[u8], main: &[u8], ck_digest: &str) -> SignedIndex {
-    index_with_modules(version, archive, main, ck_digest, None)
+/// A release list with that `ck` and the app in `archive`.
+fn index_with_ck(version: &str, archive: &[u8], ck_digest: &str) -> SignedIndex {
+    index_with_modules(version, archive, ck_digest, None)
 }
 
 fn index_with_modules(
     version: &str,
     archive: &[u8],
-    main: &[u8],
     ck_digest: &str,
     mc: Option<&[u8]>,
 ) -> SignedIndex {
     serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, mc);
         add_app_version(&mut document, &mut assets, base, archive, version);
-        if !cfg!(target_os = "macos") {
-            document["components"][APP]["assets"][host_target()][APP]["executable_sha256"] =
-                json!(sha256_hex(main));
-        }
         let core = &mut document["components"]["core"];
         core["version"] = json!(CORE_VERSION);
         core["release"] = json!(format!("subc-core-v{CORE_VERSION}"));
@@ -413,6 +424,37 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     assert_absent(&fixture);
     #[cfg(not(target_os = "macos"))]
     assert!(!icon_path(&fixture).parent().unwrap().exists());
+}
+
+/// The service recognises the app by its program's checksum. A release list
+/// without one would install an app that nobody can open.
+#[test]
+fn setup_desktop_app_without_a_listed_program_checksum_changes_nothing() {
+    let archive = app_archive();
+    let index = serve_signed_index(|base| {
+        let (mut document, mut assets) = setup_index(base, None);
+        add_app(&mut document, &mut assets, base, &archive);
+        document["components"][APP]["assets"][host_target()][APP]
+            .as_object_mut()
+            .unwrap()
+            .remove("executable_sha256");
+        (document, assets)
+    });
+    let fixture = SetupFixture::installed("desktop-app-no-checksum");
+    let before = snapshot(&fixture.home);
+    let output = run(&fixture, &index, &["setup", APP]);
+    assert_ne!(output.status.code(), Some(0));
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        said.contains("no usable checksum") && said.contains("nothing was installed"),
+        "{said}"
+    );
+    assert_absent(&fixture);
+    let mut after = snapshot(&fixture.home);
+    after.retain(|path, _| before.contains_key(path));
+    assert_eq!(after, before);
+    let requests = index.requests.lock().unwrap();
+    assert!(!requests.iter().any(|path| path == "/alfonso.zip"));
 }
 
 #[test]

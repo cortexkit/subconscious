@@ -35,6 +35,12 @@ impl KeyVault {
         public
     }
 
+    /// Refuses every key from now on, as after their grants are removed.
+    #[allow(dead_code)] // The hub module rig mounts this file and removes no grant.
+    pub fn forget(&self) {
+        self.keys.lock().unwrap().clear();
+    }
+
     pub fn raw_public(&self, credential_id: &str) -> [u8; 32] {
         let keys = self.keys.lock().unwrap();
         nkeys::from_public_key(&keys[credential_id].public_key())

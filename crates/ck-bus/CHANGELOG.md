@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.82
+
+- On a computer that uses only its own message bus, the message bus no longer asks the
+  vault every 5 seconds for the key for sharing messages between computers (issue #180).
+  The vault recorded every refusal, about 17,000 a day. After a refusal the message bus
+  now waits longer each time, from 5 seconds up to 10 minutes, and asks again at once when
+  the link to the hub changes or another request gets the key. A permission given later
+  works within 10 minutes without a restart. Any other failure is still tried again after
+  5 seconds.
+- The other parts that share messages between computers wait the same way when the vault
+  refuses one of their keys: setting up and running a hub, reading the leaf key, and
+  signing and opening messages.
+- Health says in plain words that sharing between computers isn't set up, instead of
+  naming a stream that waits for a key.
+
 ## 0.13.81
 
 - Server settings, operator tokens and the records that name accounts, users and issued grants are written through a new temporary file with a random name, readable only by you from the start. A file or link left at the old, guessable name is no longer used, and a failed write leaves nothing behind. On Linux and macOS the finished files are readable only by you too, unless an existing file's permissions are kept. Suggested in issue #177.

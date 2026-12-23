@@ -8,6 +8,7 @@ use cortexkit_bus_naming::federation::HubName;
 use tokio::sync::mpsc;
 
 use super::record::HubRecord;
+use crate::credentials::refusal::KeyFailure;
 
 /// Callosum's paired-device ops, which it serves to `reserved:ckbus`.
 #[async_trait]
@@ -59,16 +60,16 @@ pub trait HubServer: Send + Sync {
         record: &HubRecord,
         account_public: &str,
         jwt: &str,
-    ) -> Result<(), String>;
+    ) -> Result<(), KeyFailure>;
     /// Reconciles streams in place. For an inbox, returns the previous hub names
     /// that still hold messages and must be included in the box's leaf grant.
     async fn ensure_streams(
         &self,
         record: &HubRecord,
         streams: &[HubStream],
-    ) -> Result<BTreeMap<String, Vec<HubName>>, String>;
+    ) -> Result<BTreeMap<String, Vec<HubName>>, KeyFailure>;
     /// The leaf connections bound to the hub account.
-    async fn leaf_count(&self, record: &HubRecord) -> Result<usize, String>;
+    async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure>;
 }
 
 /// This machine's own identity, which its own leaf credential names.

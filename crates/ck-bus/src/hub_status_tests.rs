@@ -6,7 +6,8 @@ use subc_client_rs::{HandlerOutcome, ModuleHandler, RequestCtx};
 use subc_protocol::{session::HealthStatus, Principal};
 
 use crate::{
-    bootstrap::store::Store,
+    activity_mirror::tests::ready_without_fedout,
+    bootstrap::{federation_account::SHARING_NOT_SET_UP, store::Store},
     credentials::Credentials,
     federation::{
         leaf::{
@@ -47,7 +48,7 @@ async fn assert_hub_unavailable_after(linked_before: Option<&str>, rows: &[&[u8]
     }
     let dir = tempfile::tempdir().unwrap();
     let credentials = Arc::new(Credentials::new(Arc::new(KeyVault::default())));
-    let (_ready, ready) = tokio::sync::watch::channel(None);
+    let (_ready, ready) = tokio::sync::watch::channel(Some(ready_without_fedout()));
     let issuance = Arc::new(Issuance::new(
         credentials.clone(),
         dir.path(),
@@ -92,7 +93,14 @@ async fn assert_hub_unavailable_after(linked_before: Option<&str>, rows: &[&[u8]
         .health()
         .await;
     assert_eq!(health.status, HealthStatus::Ok);
-    assert_eq!(health.metrics.unwrap()["fed.hub_state"], reason);
+    let metrics = health.metrics.unwrap();
+    assert_eq!(metrics["fed.hub_state"], reason);
+    // A computer without a hub is an ordinary one, so its health names no waiting key.
+    if reason == "not_set_up" {
+        assert_eq!(metrics["fed.fedout"], SHARING_NOT_SET_UP);
+    } else {
+        assert_ne!(metrics["fed.fedout"], SHARING_NOT_SET_UP);
+    }
 }
 
 #[tokio::test]

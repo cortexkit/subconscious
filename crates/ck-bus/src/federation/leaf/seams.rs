@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::bootstrap::plane::LeafLink;
+use crate::{bootstrap::plane::LeafLink, credentials::refusal::KeyFailure};
 
 /// Callosum's hub row and its relay bridge.
 #[async_trait]
@@ -50,7 +50,7 @@ pub struct LocalHubIdentity {
 pub trait LocalHub: Send + Sync {
     async fn identity(&self) -> Result<LocalHubIdentity, String>;
     /// Issues this machine's own leaf user JWT, as `hub_leaf_issue` does for a peer.
-    async fn issue(&self, leaf_nkey: &str) -> Result<String, String>;
+    async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure>;
     /// The digest of the grant `issue` would give now, or `None` while it isn't known.
     fn leaf_grant_digest(&self) -> Option<String>;
 }
@@ -67,8 +67,8 @@ impl LocalHub for NoLocalHub {
         Err(NO_LOCAL_HUB.to_string())
     }
 
-    async fn issue(&self, _leaf_nkey: &str) -> Result<String, String> {
-        Err(NO_LOCAL_HUB.to_string())
+    async fn issue(&self, _leaf_nkey: &str) -> Result<String, KeyFailure> {
+        Err(NO_LOCAL_HUB.into())
     }
 
     fn leaf_grant_digest(&self) -> Option<String> {
@@ -105,5 +105,5 @@ impl OutboundQuiet for AlwaysQuiet {
 #[async_trait]
 pub trait FederationAccounts: Send + Sync {
     /// Finds or creates the account and returns its public key.
-    async fn ensure(&self) -> Result<String, String>;
+    async fn ensure(&self) -> Result<String, KeyFailure>;
 }

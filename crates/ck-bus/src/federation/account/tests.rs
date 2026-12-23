@@ -139,7 +139,10 @@ async fn a_damaged_record_is_named_and_left_alone() {
     let refusal = ensure_federation_account(&Resolver::default(), &credentials, &store, MACHINE)
         .await
         .unwrap_err();
-    assert!(refusal.contains("fed_account.json is damaged"), "{refusal}");
+    assert!(
+        refusal.message.contains("fed_account.json is damaged"),
+        "{refusal}"
+    );
     assert_eq!(
         std::fs::read(store.federation_account_path()).unwrap(),
         b"{not json"
@@ -248,4 +251,28 @@ fn the_rebuilt_claims_keep_the_servers_name_keys_and_import_and_date_after_it() 
     assert!(rebuilt.signing_keys.is_empty());
     assert_eq!(rebuilt.handoff, None);
     assert_eq!(rebuilt.issued_at, now);
+}
+
+/// Whether the vault refused the key decides how soon the hand-off asks again.
+#[tokio::test]
+async fn a_refused_federation_key_is_told_apart_from_a_vault_that_is_not_ready() {
+    for down in [false, true] {
+        let vault = KeyVault::default();
+        vault.down.store(down, std::sync::atomic::Ordering::SeqCst);
+        let credentials = std::sync::Arc::new(Credentials::new(std::sync::Arc::new(vault)));
+        let broker = crate::bootstrap::plane::NatsBroker::new(String::new(), credentials.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = provision_fedout(
+            &Resolver::default(),
+            &broker,
+            &credentials,
+            &Store::new(dir.path().to_path_buf()),
+            MACHINE,
+        )
+        .await;
+        let Ok(Fedout::Waiting(error)) = outcome else {
+            panic!("the account needs its signing key");
+        };
+        assert_eq!(error.refused, !down, "{error}");
+    }
 }

@@ -34,7 +34,9 @@ use crate::{
     bootstrap::account_jwt::{decode_claims, verify_self_named_issuer},
     credentials::{
         nkey::{encode_public, NkeyRole},
+        refusal::KeyFailure,
         roots::RootCredential,
+        vault::VaultError,
     },
     federation::{
         leaf::{
@@ -116,6 +118,9 @@ struct FakeServer {
     applied: Mutex<Vec<(String, String)>>,
     streams: Mutex<Vec<HubStream>>,
     leafs: AtomicUsize,
+    /// The vault refuses the key a connection to the instance is signed with.
+    key_refused: AtomicBool,
+    leaf_reads: AtomicUsize,
 }
 
 #[async_trait]
@@ -125,7 +130,7 @@ impl HubServer for FakeServer {
         _record: &HubRecord,
         account_public: &str,
         jwt: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), KeyFailure> {
         if self.down.load(Ordering::SeqCst) {
             return Err("the hub instance is not up".into());
         }
@@ -140,7 +145,7 @@ impl HubServer for FakeServer {
         &self,
         _record: &HubRecord,
         streams: &[HubStream],
-    ) -> Result<std::collections::BTreeMap<String, Vec<HubName>>, String> {
+    ) -> Result<std::collections::BTreeMap<String, Vec<HubName>>, KeyFailure> {
         if self.down.load(Ordering::SeqCst) {
             return Err("the hub instance is not up".into());
         }
@@ -153,9 +158,20 @@ impl HubServer for FakeServer {
         Ok(Default::default())
     }
 
-    async fn leaf_count(&self, _record: &HubRecord) -> Result<usize, String> {
+    async fn leaf_count(&self, _record: &HubRecord) -> Result<usize, KeyFailure> {
+        self.leaf_reads.fetch_add(1, Ordering::SeqCst);
+        if self.key_refused.load(Ordering::SeqCst) {
+            return Err(refusal());
+        }
         Ok(self.leafs.load(Ordering::SeqCst))
     }
+}
+
+fn refusal() -> KeyFailure {
+    VaultError::RootKeyUnreachable {
+        credential_id: key(RootCredential::BusHubOperator),
+    }
+    .into()
 }
 
 struct FakeOwn;
@@ -180,20 +196,29 @@ fn key(root: RootCredential) -> String {
     root.credential_id().unwrap()
 }
 
+fn mint_hub_keys(vault: &KeyVault) {
+    vault.mint(
+        &key(RootCredential::BusHubOperator),
+        KeyPair::new_operator(),
+    );
+    vault.mint(&key(RootCredential::BusHubAccount), KeyPair::new_account());
+    vault.mint(&key(RootCredential::BusHubTls), KeyPair::new_user());
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::with(HubTiming::default(), None)
     }
 
     fn with(timing: HubTiming, local_server_url: Option<&str>) -> Self {
+        let vault = KeyVault::default();
+        mint_hub_keys(&vault);
+        Self::with_vault(timing, local_server_url, vault)
+    }
+
+    fn with_vault(timing: HubTiming, local_server_url: Option<&str>, vault: KeyVault) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(KeyVault::default());
-        vault.mint(
-            &key(RootCredential::BusHubOperator),
-            KeyPair::new_operator(),
-        );
-        vault.mint(&key(RootCredential::BusHubAccount), KeyPair::new_account());
-        vault.mint(&key(RootCredential::BusHubTls), KeyPair::new_user());
+        let vault = Arc::new(vault);
         let server = Arc::new(FakeServer::default());
         let devices = Arc::new(FakeDevices::new());
         let files = HubFiles {
@@ -1116,4 +1141,64 @@ fn the_share_and_the_watch_are_declared() {
         hub_share()["operations"],
         json!(["ckbus.hub_leaf_issue", "ckbus.hub_status"])
     );
+}
+
+/// The seconds up to `last` at which `count` went up.
+async fn seconds_asked(
+    fixture: &Fixture,
+    began: Instant,
+    seconds: std::ops::RangeInclusive<u64>,
+    count: impl Fn() -> usize,
+) -> Vec<u64> {
+    let mut asked = Vec::new();
+    for second in seconds {
+        let before = count();
+        fixture.area.step(began + Duration::from_secs(second)).await;
+        if count() > before {
+            asked.push(second);
+        }
+    }
+    asked
+}
+
+fn hub_view() -> HubView {
+    HubView::SelfHub {
+        fingerprint: HUB_FP.to_string(),
+        generation: None,
+    }
+}
+
+#[tokio::test]
+async fn hub_setup_with_a_refused_key_is_tried_less_often_until_the_role_changes() {
+    let fixture = Fixture::with_vault(HubTiming::default(), None, KeyVault::default());
+    fixture.area.apply_hub(hub_view());
+    let began = Instant::now();
+    let reads = || fixture.vault.calls.lock().unwrap().len();
+    assert_eq!(
+        seconds_asked(&fixture, began, 0..=1_300, reads).await,
+        [0, 5, 15, 35, 75, 155, 315, 635, 1_235]
+    );
+    mint_hub_keys(&fixture.vault);
+    fixture.area.apply_hub(HubView::None);
+    fixture.area.apply_hub(hub_view());
+    fixture.area.step(began + Duration::from_secs(1_301)).await;
+    assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));
+}
+
+#[tokio::test]
+async fn a_running_hub_asks_less_often_for_keys_it_may_no_longer_use() {
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let began = Instant::now();
+    fixture.vault.forget();
+    fixture.server.key_refused.store(true, Ordering::SeqCst);
+    let reads = || fixture.vault.calls.lock().unwrap().len();
+    let polls = seconds_asked(&fixture, began, 1..=1_800, reads).await;
+    // Every minute, until the growing wait is longer than that.
+    let gaps: Vec<u64> = polls.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(gaps, [60, 60, 60, 60, 80, 160, 320, 600]);
+
+    let leafs = || fixture.server.leaf_reads.load(Ordering::SeqCst);
+    let polls = seconds_asked(&fixture, began, 3_000..=5_000, leafs).await;
+    assert!(polls.len() <= 4, "{polls:?}");
 }

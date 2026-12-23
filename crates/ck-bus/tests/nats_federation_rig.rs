@@ -1213,7 +1213,7 @@ mod leaf_link {
             plane::{LeafLink, NatsSystem, SystemPlane},
             store::Store,
         },
-        credentials::{nkey::NkeyRole, roots::RootCredential, Credentials},
+        credentials::{nkey::NkeyRole, refusal::KeyFailure, roots::RootCredential, Credentials},
         federation::{
             hub::{
                 area::{HubArea, HubDeps, HubFiles, HubTiming},
@@ -1822,7 +1822,7 @@ mod leaf_link {
 
     #[async_trait]
     impl FederationAccounts for FixedAccount {
-        async fn ensure(&self) -> Result<String, String> {
+        async fn ensure(&self) -> Result<String, KeyFailure> {
             Ok(self.0.clone())
         }
     }
@@ -3050,7 +3050,7 @@ mod leaf_link {
             })
         }
 
-        async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {
+        async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
             Ok(self.issue_now(leaf_nkey))
         }
 

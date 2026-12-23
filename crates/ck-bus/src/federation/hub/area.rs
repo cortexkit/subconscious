@@ -42,7 +42,11 @@ use super::{
 };
 use crate::{
     credentials::{
-        nkey::NkeyRole, roots::RootCredential, vault::VaultSigning, wire::VaultPublicKey,
+        nkey::NkeyRole,
+        refusal::{KeyFailure, RefusalWait},
+        roots::RootCredential,
+        vault::VaultSigning,
+        wire::VaultPublicKey,
     },
     federation::leaf::{
         area::{follow_hub, log_event},
@@ -168,6 +172,8 @@ impl HubServerState {
 pub struct Refusal {
     pub code: &'static str,
     pub message: String,
+    /// The vault refused ck-bus the key this op needs.
+    pub key_refused: bool,
 }
 
 impl Refusal {
@@ -175,6 +181,14 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            key_refused: false,
+        }
+    }
+
+    fn from_key(code: &'static str, error: KeyFailure) -> Self {
+        Self {
+            key_refused: error.refused,
+            ..Self::new(code, error.message)
         }
     }
 }
@@ -214,6 +228,11 @@ impl Retry {
         self.at = Some(now + self.backoff.failed());
     }
 
+    /// A failure that may be the vault refusing a key.
+    fn failed_key(&mut self, now: Instant, error: &KeyFailure) {
+        self.at = Some(now + self.backoff.failed_key(error.refused));
+    }
+
     fn succeeded(&mut self) {
         self.at = None;
         self.backoff.reset();
@@ -234,6 +253,7 @@ struct Inner {
     last_error: Option<String>,
     setup_retry: Retry,
     key_next_poll: Option<Instant>,
+    key_refusals: RefusalWait,
     /// The hub instance has the current accounts and the account-wide streams.
     online: bool,
     online_retry: Retry,
@@ -244,6 +264,7 @@ struct Inner {
     following_devices: bool,
     leafs_connected: Option<usize>,
     leaf_next_poll: Option<Instant>,
+    leaf_refusals: RefusalWait,
     tls_bucket: TokenBucket,
 }
 
@@ -302,6 +323,7 @@ impl HubArea {
                 last_error: None,
                 setup_retry: Retry::default(),
                 key_next_poll: None,
+                key_refusals: RefusalWait::default(),
                 online: false,
                 online_retry: Retry::default(),
                 revocation_retry: Retry::default(),
@@ -310,6 +332,7 @@ impl HubArea {
                 following_devices: false,
                 leafs_connected: None,
                 leaf_next_poll: None,
+                leaf_refusals: RefusalWait::default(),
                 tls_bucket: TokenBucket::hub_tls(Instant::now()),
             }),
             published,
@@ -431,6 +454,7 @@ impl HubArea {
                 inner.online_retry = Retry::default();
                 inner.setup_retry = Retry::default();
                 inner.key_next_poll = None;
+                inner.key_refusals.reset();
             }
         }
         inner.view = view;
@@ -583,13 +607,18 @@ impl HubArea {
                 Err(error) => {
                     if inner.record.is_some() {
                         // The record stays in force; the next poll tries again.
-                        inner.key_next_poll = Some(now + self.timing.key_poll);
+                        let mut wait = self.timing.key_poll;
+                        if error.refused {
+                            wait = wait.max(inner.key_refusals.refused());
+                        }
+                        inner.key_next_poll = Some(now + wait);
                     } else {
                         self.fail(&mut inner, now, error);
                     }
                     return;
                 }
             };
+            inner.key_refusals.reset();
             let current = inner.record.as_ref().is_some_and(|record| {
                 record.operator_key_id == keys.operator.key_id
                     && record.account_key_id == keys.account.key_id
@@ -631,17 +660,17 @@ impl HubArea {
         }
     }
 
-    fn fail(&self, inner: &mut Inner, now: Instant, error: String) {
+    fn fail(&self, inner: &mut Inner, now: Instant, error: KeyFailure) {
         log_event(
             "ckbus.federation.hub_setup_failed",
-            json!({ "reason": error }),
+            json!({ "reason": error.message }),
         );
         inner.setup = SetupState::Failed;
-        inner.last_error = Some(error);
-        inner.setup_retry.failed(now);
+        inner.setup_retry.failed_key(now, &error);
+        inner.last_error = Some(error.message);
     }
 
-    async fn read_keys(&self) -> Result<HubKeys, String> {
+    async fn read_keys(&self) -> Result<HubKeys, KeyFailure> {
         let read = |id: &str| {
             let id = id.to_string();
             async move {
@@ -649,7 +678,7 @@ impl HubArea {
                     .vault
                     .public_key(&id)
                     .await
-                    .map_err(|error| format!("{id}: {error}"))
+                    .map_err(|error| KeyFailure::for_key(&id, &error))
             }
         };
         Ok(HubKeys {
@@ -667,13 +696,14 @@ impl HubArea {
         previous: Option<&HubRecord>,
         keys: &HubKeys,
         account_iat: i64,
-    ) -> Result<(HubRecord, i64), String> {
+    ) -> Result<(HubRecord, i64), KeyFailure> {
         if let Some(port) = self.deps.local_server_url.as_deref().and_then(url_port) {
             if port == HUB_ADMIN_PORT {
                 return Err(format!(
                     "the local server listens on {port}, the hub's admin port; hub setup \
                      writes nothing"
-                ));
+                )
+                .into());
             }
         }
         let system_account = previous
@@ -792,20 +822,20 @@ impl HubArea {
                 }
             }
             Err(error) => {
-                if inner.last_error.as_deref() != Some(error.as_str()) {
+                if inner.last_error.as_deref() != Some(error.message.as_str()) {
                     log_event(
                         "ckbus.federation.hub_instance_unavailable",
-                        json!({ "reason": error }),
+                        json!({ "reason": error.message }),
                     );
                 }
                 inner.setup = SetupState::SettingUp;
-                inner.last_error = Some(error);
-                inner.online_retry.failed(now);
+                inner.online_retry.failed_key(now, &error);
+                inner.last_error = Some(error.message);
             }
         }
     }
 
-    async fn bring_online(&self, record: &HubRecord) -> Result<i64, String> {
+    async fn bring_online(&self, record: &HubRecord) -> Result<i64, KeyFailure> {
         let iat = self.push_hub_account(record).await?;
         let mut streams = vec![
             HubStream::IdLog,
@@ -836,13 +866,13 @@ impl HubArea {
     }
 
     /// Re-signs the hub account JWT with the record's revocations and pushes it.
-    async fn push_hub_account(&self, record: &HubRecord) -> Result<i64, String> {
+    async fn push_hub_account(&self, record: &HubRecord) -> Result<i64, KeyFailure> {
         let account = self
             .deps
             .vault
             .public_key(&self.account_key)
             .await
-            .map_err(|error| format!("{}: {error}", self.account_key))?;
+            .map_err(|error| KeyFailure::for_key(&self.account_key, &error))?;
         let account_signing_key = as_account_key(&account);
         let iat = unix_secs().max(self.inner().account_iat + 1);
         let signed = sign_claims(
@@ -973,9 +1003,9 @@ impl HubArea {
             Err(error) => {
                 log_event(
                     "ckbus.federation.hub_revocations_unpushed",
-                    json!({ "reason": error }),
+                    json!({ "reason": error.message }),
                 );
-                inner.revocation_retry.failed(now);
+                inner.revocation_retry.failed_key(now, &error);
             }
         }
     }
@@ -989,10 +1019,17 @@ impl HubArea {
             inner.record.clone()
         };
         let Some(record) = record else { return };
-        let count = self.deps.server.leaf_count(&record).await.ok();
+        let count = self.deps.server.leaf_count(&record).await;
         let mut inner = self.inner();
-        inner.leafs_connected = count;
-        inner.leaf_next_poll = Some(now + self.timing.leaf_poll);
+        let mut wait = self.timing.leaf_poll;
+        match &count {
+            Ok(_) => inner.leaf_refusals.reset(),
+            // Reading the count opens a connection, which needs a vault signature.
+            Err(error) if error.refused => wait = wait.max(inner.leaf_refusals.refused()),
+            Err(_) => {}
+        }
+        inner.leafs_connected = count.ok();
+        inner.leaf_next_poll = Some(now + wait);
     }
 
     /// `ckbus.hub_identity_read`: `{spki_sha256, leaf_port}` while this computer is the
@@ -1206,7 +1243,7 @@ impl HubArea {
                 }],
             )
             .await
-            .map_err(|error| Refusal::new(issue_code::HUB_UNAVAILABLE, error))?;
+            .map_err(|error| Refusal::from_key(issue_code::HUB_UNAVAILABLE, error))?;
         let draining = draining.remove(box_id).unwrap_or_default();
         let (publish, subscribe) = leaf_permissions(&machine, &hub, &draining);
         // A key revoked at second `t` refuses every JWT issued at or before `t`, so a
@@ -1233,7 +1270,7 @@ impl HubArea {
             |issuer| user.claims(issuer),
         )
         .await
-        .map_err(|error| Refusal::new(issue_code::VAULT_UNAVAILABLE, error))?;
+        .map_err(|error| Refusal::from_key(issue_code::VAULT_UNAVAILABLE, error))?;
         if signed.signer.key_id != record.account_key_id {
             // The hub account lists the old signing key, so the server would refuse this
             // JWT. Setup runs again now and re-signs the account.
@@ -1330,8 +1367,11 @@ impl LocalHub for HubArea {
         .into())
     }
 
-    async fn issue(&self, leaf_nkey: &str) -> Result<String, String> {
-        let describe = |refusal: Refusal| format!("{}: {}", refusal.code, refusal.message);
+    async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
+        let describe = |refusal: Refusal| KeyFailure {
+            refused: refusal.key_refused,
+            message: format!("{}: {}", refusal.code, refusal.message),
+        };
         self.ready_to_issue().map_err(describe)?;
         check_leaf_nkey(leaf_nkey).map_err(describe)?;
         let fingerprint = self

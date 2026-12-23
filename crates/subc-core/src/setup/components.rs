@@ -407,6 +407,11 @@ impl ReleaseArtifactSource {
         self.target
     }
 
+    /// The app's row in the release list for this computer.
+    pub(super) fn lookup_app_asset(&mut self) -> Result<IndexAsset, String> {
+        self.lookup_asset(Component::AlfonsoDesktop, Component::AlfonsoDesktop.label())
+    }
+
     pub(super) fn prefetch_program(
         &mut self,
         component: Component,

@@ -119,7 +119,9 @@ impl RealChain {
         command
             .env("CK_TEST_NO_DESKTOP_SESSION", "1")
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
-            .env("CK_TEST_SETUP_RUNTIME_MISSING", "1");
+            .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+            // A continued setup reads the release list with the system's curl.
+            .env("PATH", std::env::var_os("PATH").unwrap());
         SetupRun::new(&mut command)
     }
 
@@ -175,6 +177,51 @@ fn same_release_reexecutes_the_real_installed_ck_with_one_setup_stream() {
         1
     );
     fixture.assert_only_adopted_ck();
+}
+
+/// The person closed the small app before anything but `ck` was installed. The
+/// second run used to refuse the folder that the first one had made.
+#[test]
+fn a_run_that_stopped_after_ck_is_continued_by_the_next_one() {
+    let fixture = RealChain::new(false);
+    let mut first = fixture.run();
+    let question = first.question("confirm_plan");
+    first.answer(&question, None);
+    first.finish(0, None);
+
+    let mut second = fixture.run();
+    let question = second.question("confirm_plan");
+    second.answer(&question, None);
+    let events = second.finish(0, None);
+    assert!(events[0]["log_path"].is_string(), "{events:?}");
+    assert_eq!(
+        *fixture.handoff.index.requests.lock().unwrap(),
+        ["/index.json", "/ck.zip", "/index.json", "/index.json"]
+    );
+}
+
+/// Killed between placing `ck` and closing its transaction. Whatever is
+/// recorded at that moment, the next run finishes or repeats the placement.
+#[test]
+fn a_run_killed_while_it_placed_ck_is_continued_by_the_next_one() {
+    for point in ["bootstrap-act", "bootstrap-before-commit"] {
+        let fixture = RealChain::new(false);
+        install_crashes::kill_at(
+            fixture.handoff.command(&fixture.bootstrap),
+            &fixture.handoff.root.path().join(point),
+            point,
+        );
+        let mut run = fixture.run();
+        let question = run.question("confirm_plan");
+        run.answer(&question, None);
+        run.finish(0, None);
+        let install = install_root(fixture.handoff.root.path());
+        assert!(!install.join("installer.journal").exists(), "{point}");
+        fixture.handoff.assert_committed(
+            &serde_json::from_slice(&fs::read(install.join("installer-manifest.json")).unwrap())
+                .unwrap(),
+        );
+    }
 }
 
 #[test]

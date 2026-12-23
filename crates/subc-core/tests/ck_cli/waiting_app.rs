@@ -31,12 +31,19 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The app as far as `ck` is concerned: a process that holds its lock.
-struct OpenApp {
+pub(super) struct OpenApp {
     process: Process,
     input: Option<std::process::ChildStdin>,
 }
 
 impl OpenApp {
+    /// Open the app of the person whose home folder this is.
+    pub(super) fn of(home: &Path) -> Self {
+        let lock = app_lock(home);
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        Self::start(&lock)
+    }
+
     fn start(lock: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_parked-app-fixture"))
             .env("CK_TEST_HOLD_APP_LOCK", lock)
@@ -55,7 +62,7 @@ impl OpenApp {
     }
 
     /// The person closes the app.
-    fn close(mut self) {
+    pub(super) fn close(mut self) {
         drop(self.input.take());
         assert!(self.process.0.wait().unwrap().success());
     }
@@ -63,6 +70,17 @@ impl OpenApp {
     /// The app ends without a chance to clean up.
     fn kill(self) {
         drop(self.process);
+    }
+}
+
+/// Where the released app has its lock.
+pub(super) fn app_lock(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Alfonso/io.cortexkit.alfonso.desktop.lock")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Roaming\Alfonso\running.lock")
+    } else {
+        home.join(".config/Alfonso/running.lock")
     }
 }
 
@@ -167,21 +185,12 @@ impl Install {
         app.close();
     }
 
-    /// Where the released app has its lock.
     fn lock(&self) -> PathBuf {
-        let home = &self.fixture.home;
-        if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Alfonso/io.cortexkit.alfonso.desktop.lock")
-        } else if cfg!(windows) {
-            home.join(r"AppData\Roaming\Alfonso\running.lock")
-        } else {
-            home.join(".config/Alfonso/running.lock")
-        }
+        app_lock(&self.fixture.home)
     }
 
     fn open(&self) -> OpenApp {
-        fs::create_dir_all(self.lock().parent().unwrap()).unwrap();
-        OpenApp::start(&self.lock())
+        OpenApp::of(&self.fixture.home)
     }
 
     fn app(&self) -> BTreeMap<PathBuf, Vec<u8>> {

@@ -226,7 +226,7 @@ fn signed_but_unlaunchable_ck_is_committed_and_reports_installed_setup_guidance(
     assert_eq!(events[1]["code"], "setup_unavailable");
     assert_eq!(
         events[1]["sentence"],
-        "Setup couldn't start on this computer."
+        "Setup couldn't start on this computer. Restart the computer, then open Alfonso Setup again."
     );
     let detail = events[1]["detail"].as_str().unwrap();
     assert!(
@@ -341,6 +341,9 @@ fn closing_windows_stdout_does_not_cancel_or_complete_the_child() {
 #[cfg(unix)]
 #[path = "real_chain.rs"]
 mod real_chain;
+
+#[path = "replaced.rs"]
+mod replaced;
 
 /// The bundled `ck` looks for someone else's Alfonso before it installs even
 /// itself, but only when this release would place the app.

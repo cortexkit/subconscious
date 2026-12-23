@@ -8,6 +8,9 @@
 - After you choose a safety level in setup, its last page says what the level means and no longer lists the settings behind it by their technical names. They are in the setup log.
 - `ck doctor` no longer ends with two technical lines about Alfonso on Linux and Windows. They are in `ck doctor --verbose`. When you can do something so that CortexKit recognises Alfonso on Linux, one sentence says what.
 - After `su` or `sudo -u` on Linux, `ck` finds the running service of that user. It looks in the user's own runtime folder when `XDG_RUNTIME_DIR` isn't set.
+- "Try again" in Alfonso Setup continues a first install that stopped halfway. Before, it refused the folder that the first run had made, for ever. It also adds the Alfonso app to a CortexKit that was installed in the terminal. If the installed `ck` is older, missing or changed, it is first replaced with the listed one; a changed one is kept beside setup's logs. If Alfonso is open and works, but isn't the current version, it stays as it is and the current version waits until Alfonso is closed.
+- When Alfonso Setup finds a folder it doesn't know, or another installer at work, it says so in plain words. When a program named `ck` of somebody else is in the way, it says to move it aside and offers "Try again".
+- When setup in Alfonso leaves out a part that needs a newer CortexKit, it names the part and says what to do. The first setup after the download now names its log also when it fails in its first checks.
 
 ## 0.25.17
 

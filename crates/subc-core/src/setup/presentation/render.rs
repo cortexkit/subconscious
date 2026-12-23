@@ -28,15 +28,20 @@ pub struct SetupLog {
 }
 
 impl SetupLog {
-    pub fn create() -> Result<Self, String> {
+    /// The folder that holds setup's logs.
+    pub(in crate::setup) fn directory() -> Result<PathBuf, String> {
         #[cfg(windows)]
-        let directory = super::super::data_directory()?.join("setup");
+        return Ok(super::super::data_directory()?.join("setup"));
         #[cfg(not(windows))]
-        let directory = std::env::var_os("XDG_STATE_HOME")
+        Ok(std::env::var_os("XDG_STATE_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or(super::super::user_home()?.join(".local/state"))
-            .join("cortexkit/setup");
+            .join("cortexkit/setup"))
+    }
+
+    pub fn create() -> Result<Self, String> {
+        let directory = Self::directory()?;
         super::super::file_modes::create_private_directory(&directory)?;
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
         for sequence in 0..100 {

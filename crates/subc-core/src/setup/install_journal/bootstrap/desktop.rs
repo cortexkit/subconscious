@@ -127,7 +127,7 @@ pub(super) fn place_locked(
     outcome
 }
 
-fn verify_adopted(
+pub(super) fn verify_adopted(
     manifest: &Path,
     target: &Path,
     metadata: &ArchiveMetadata,
@@ -191,7 +191,7 @@ fn classify_failure_with_class(
     }
 }
 
-fn published_recoverable(
+pub(super) fn published_recoverable(
     manifest: &Path,
     target: &Path,
     metadata: &ArchiveMetadata,

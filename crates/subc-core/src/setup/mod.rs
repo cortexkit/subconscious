@@ -27,7 +27,7 @@ pub(crate) mod install_journal;
 pub(crate) mod install_lock;
 mod local_mcp;
 mod messages;
-pub use install_lock::InstallHold;
+pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
 mod inventory;
 mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
@@ -101,7 +101,7 @@ pub use apply::{
     default_claustrum_key_path, installed_service_facts, start_installed_service, SetupBackend,
 };
 #[doc(hidden)]
-pub use bootstrap_error::{BootstrapError, BootstrapErrorClass};
+pub use bootstrap_error::{BootstrapError, BootstrapErrorClass, SETUP_RUNNING};
 #[doc(hidden)]
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub(crate) use components::digest_file;
@@ -113,6 +113,8 @@ pub use install_journal::bootstrap::freshness::{
     preflight as desktop_bootstrap_preflight, FreshInstall, FreshInstallError,
 };
 #[doc(hidden)]
+pub use install_journal::bootstrap::installed::replaced_ck_note;
+#[doc(hidden)]
 pub use install_journal::bootstrap_entry;
 #[doc(hidden)]
 pub use local_mcp::{damaged_programs, DamagedProgram};
@@ -122,7 +124,7 @@ pub use model::{
     UpgradeTarget,
 };
 #[doc(hidden)]
-pub use planner::plan_setup_for_stream;
+pub use planner::{parts_waiting_for_update, plan_setup_for_stream};
 pub use planner::{
     plan_setup, plan_upgrade, SetupChecklist, SetupChecklistRow, SetupChoiceError, SetupPlan,
     UpgradePlan,

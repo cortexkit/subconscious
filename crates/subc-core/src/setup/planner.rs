@@ -1134,6 +1134,33 @@ fn downgrade_refusal(name: &str, installed: &str, release: &str, stream: bool) -
     )
 }
 
+/// How the app's sentence about a part that needs a newer service ends.
+const UPDATE_FIRST: &str = "Update CortexKit first.";
+
+/// The parts that a bare setup leaves out because the installed service is too
+/// old for them, said for a person in the app. Setup doesn't update the service.
+pub fn parts_waiting_for_update(
+    observed: &SetupObserved,
+    request: &SetupRequest,
+) -> Option<String> {
+    let parts = plan_setup_for_stream(observed, request)
+        .outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            PlanOutcome::LeftOut { component, reason } if reason.ends_with(UPDATE_FIRST) => {
+                Some(super::presentation::part_plain_name(*component))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "Left out because they need a newer CortexKit: {}. Update CortexKit, then try setup again.",
+            parts.join(", ")
+        )
+    })
+}
+
 fn setup_core_floor_refusal(
     observed: &SetupObserved,
     component: Component,
@@ -1178,7 +1205,7 @@ fn setup_core_floor_refusal(
         ));
     };
     (installed < required).then(|| {
-        let next = if stream { "Update CortexKit first." } else { "Run `ck upgrade` first." };
+        let next = if stream { UPDATE_FIRST } else { "Run `ck upgrade` first." };
         format!("{name} needs CortexKit {floor} or later; CortexKit {installed_text} is installed. {next}")
     })
 }

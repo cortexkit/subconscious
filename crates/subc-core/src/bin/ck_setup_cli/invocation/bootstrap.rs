@@ -2,7 +2,7 @@ use std::{ffi::OsString, io};
 
 use subc_core::setup::{presentation::SetupStream, run_desktop_bootstrap};
 
-use super::{parent_window_value, EXPECT_BOOTSTRAP_ARCHIVE, PARENT_WINDOW};
+use super::{parent_window_value, CONTINUE_DESKTOP_SETUP, EXPECT_BOOTSTRAP_ARCHIVE, PARENT_WINDOW};
 
 pub(super) const BOOTSTRAP_DESKTOP: &str = "--bootstrap-desktop";
 
@@ -30,16 +30,17 @@ impl DesktopBootstrap {
     }
 
     /// Build the installed invocation from the verified signed ZIP digest, not
-    /// the digest of the executable extracted from it.
-    fn child_argv(&self, archive_sha256: &str) -> Vec<OsString> {
+    /// the digest of the executable extracted from it. A continued setup has no
+    /// new archive to compare with.
+    fn child_argv(&self, archive_sha256: Option<&str>) -> Vec<OsString> {
         let mut args = vec!["setup".into(), "--stream".into()];
         if let Some(parent_window) = &self.parent_window {
             args.extend([PARENT_WINDOW.into(), OsString::from(parent_window)]);
         }
-        args.extend([
-            EXPECT_BOOTSTRAP_ARCHIVE.into(),
-            OsString::from(archive_sha256),
-        ]);
+        match archive_sha256 {
+            Some(sha256) => args.extend([EXPECT_BOOTSTRAP_ARCHIVE.into(), OsString::from(sha256)]),
+            None => args.push(CONTINUE_DESKTOP_SETUP.into()),
+        }
         args
     }
 
@@ -73,15 +74,19 @@ mod tests {
         let request = DesktopBootstrap::parse(&["--stream".into(), "--bootstrap-desktop".into()])
             .expect("the explicit first-install syntax must parse");
         assert_eq!(
-            request.child_argv(&archive),
+            request.child_argv(Some(&archive)),
             ["setup", "--stream", "--expect-bootstrap-archive", &archive]
+        );
+        assert_eq!(
+            request.child_argv(None),
+            ["setup", "--stream", "--continue-desktop-setup"]
         );
 
         let windows_request = DesktopBootstrap {
             parent_window: Some("0042".into()),
         };
         assert_eq!(
-            windows_request.child_argv(&archive),
+            windows_request.child_argv(Some(&archive)),
             [
                 "setup",
                 "--stream",
@@ -89,6 +94,16 @@ mod tests {
                 "0042",
                 "--expect-bootstrap-archive",
                 &archive,
+            ]
+        );
+        assert_eq!(
+            windows_request.child_argv(None),
+            [
+                "setup",
+                "--stream",
+                "--parent-window",
+                "0042",
+                "--continue-desktop-setup",
             ]
         );
     }

@@ -385,7 +385,7 @@ fn foreign_ck_class_comes_from_the_real_preflight_without_changes() {
     let error = preflight(&fixture.root).unwrap_err();
     assert_eq!(error.class(), BootstrapErrorClass::OtherCk);
     assert_eq!(error.code(), "other_ck");
-    assert!(!error.retry());
+    assert!(error.retry(), "it works once the person has moved it aside");
     assert_eq!(fs::read(fixture.target()).unwrap(), before);
     assert!(!fixture.root.join(install_lock::LOCK_NAME).exists());
 }

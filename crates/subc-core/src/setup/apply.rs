@@ -66,6 +66,15 @@ pub struct SetupBackend {
     /// transaction has committed.
     placed_app: Option<components::FetchedCandidate>,
     installed_app: Option<super::first_app::InstalledApp>,
+    /// Why an app of another release was left as it is, and the download of the
+    /// listed version, until a transaction of its own has kept that.
+    left_app: Option<(
+        Option<components::FetchedCandidate>,
+        super::waiting_app::StillWaiting,
+    )>,
+    /// The small Alfonso started this setup on an existing installation, so
+    /// the person continues in the regular app also if it was already placed.
+    continues_first_install: bool,
 }
 
 #[derive(Debug)]
@@ -172,6 +181,15 @@ struct SetupPaths {
     runtime_paths: runtime::RuntimePaths,
 }
 
+/// How this setup was started.
+enum Start<'a> {
+    Ordinary,
+    /// The small Alfonso has just placed this `ck`.
+    Placed(BootstrapHandoff<'a>),
+    /// The small Alfonso found an existing installation.
+    Continued,
+}
+
 struct BootstrapHandoff<'a> {
     archive: &'a str,
     stream: &'a super::presentation::SetupStream,
@@ -272,7 +290,11 @@ impl SetupBackend {
             request.choose,
             connection,
             request.program_check_component(),
-            None,
+            if request.first_install {
+                Start::Continued
+            } else {
+                Start::Ordinary
+            },
         )
     }
 
@@ -290,7 +312,7 @@ impl SetupBackend {
             false,
             None,
             None,
-            Some(BootstrapHandoff {
+            Start::Placed(BootstrapHandoff {
                 archive,
                 stream,
                 allow_test_source,
@@ -303,7 +325,15 @@ impl SetupBackend {
         executable: impl Into<PathBuf>,
         preview: bool,
     ) -> Result<Self, String> {
-        Self::current_with_connection(executable, preview, true, false, None, None, None)
+        Self::current_with_connection(
+            executable,
+            preview,
+            true,
+            false,
+            None,
+            None,
+            Start::Ordinary,
+        )
     }
 
     fn current_with_connection(
@@ -313,8 +343,13 @@ impl SetupBackend {
         choose: bool,
         connection: Option<&Path>,
         program_check: Option<Component>,
-        handoff: Option<BootstrapHandoff<'_>>,
+        start: Start<'_>,
     ) -> Result<Self, String> {
+        let (handoff, continues_first_install) = match start {
+            Start::Ordinary => (None, false),
+            Start::Placed(handoff) => (Some(handoff), false),
+            Start::Continued => (None, true),
+        };
         let executable = executable.into();
         let platform = RuntimePlatform::current();
         let data_dir = data_directory()?;
@@ -447,7 +482,11 @@ impl SetupBackend {
                     None,
                 )
             })?;
-            super::first_app::discard(root);
+            // A continued first install may still have the right download. It
+            // is replaced only when the app has been checked.
+            if !continues_first_install {
+                super::first_app::discard(root);
+            }
             if !checking_installed {
                 super::waiting_app::place_first(root);
             }
@@ -496,11 +535,13 @@ impl SetupBackend {
             active_part: None,
             placed_app: None,
             installed_app: None,
+            left_app: None,
+            continues_first_install,
         })
     }
 
     /// The app this run placed, in a first install that the small Alfonso
-    /// started.
+    /// started. A continued one also names an app that was already in place.
     #[doc(hidden)]
     pub fn installed_app(&self) -> Option<&super::first_app::InstalledApp> {
         self.installed_app.as_ref()
@@ -1984,6 +2025,36 @@ const COMPONENT_REMOVAL_REQUIRES_TRANSACTION: &str =
     "Module removal must use the shared removal transaction.";
 
 impl SetupBackend {
+    fn install_app(&mut self) -> Result<(), String> {
+        use super::{
+            desktop::{self, Installed, Want},
+            first_app,
+        };
+
+        let kept = if self.continues_first_install {
+            let app = first_app::installed_app(self.artifacts.loaded_index()?)?;
+            let archive = self.artifacts.lookup_app_asset()?.sha256;
+            first_app::is_kept(&self.paths.data_dir, &app, &archive).then_some(app)
+        } else {
+            None
+        };
+        let want = match (self.continues_first_install, &kept) {
+            (false, _) => Want::Intact,
+            (true, Some(_)) => Want::Listed,
+            (true, None) => Want::ListedAndDownload,
+        };
+        match desktop::install(&mut self.artifacts, &mut self.inventory, want)? {
+            Installed::InPlace(None) => self.installed_app = kept,
+            Installed::InPlace(placed) => {
+                if want != Want::Intact || self.artifacts.expected_bootstrap_archive().is_some() {
+                    self.placed_app = placed;
+                }
+            }
+            Installed::Left(download, why) => self.left_app = Some((download, why)),
+        }
+        Ok(())
+    }
+
     fn prepare_install_apply(&self, plan: &SetupPlan) -> Result<(), String> {
         if plan
             .operations
@@ -2031,10 +2102,7 @@ impl SetupExecutor for SetupBackend {
             }
             SetupOperation::InstallComponent { component } => {
                 if *component == Component::AlfonsoDesktop {
-                    let placed = super::desktop::install(&mut self.artifacts, &mut self.inventory)?;
-                    self.placed_app =
-                        placed.filter(|_| self.artifacts.expected_bootstrap_archive().is_some());
-                    return Ok(());
+                    return self.install_app();
                 }
                 let release = self.artifacts.release_summary(*component)?;
                 println!(
@@ -3049,6 +3117,8 @@ mod tests {
             active_part: None,
             placed_app: None,
             installed_app: None,
+            left_app: None,
+            continues_first_install: false,
         }
     }
 
@@ -3169,6 +3239,8 @@ mod adoption_tests {
             active_part: None,
             placed_app: None,
             installed_app: None,
+            left_app: None,
+            continues_first_install: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -3246,6 +3318,8 @@ mod adoption_tests {
             active_part: None,
             placed_app: None,
             installed_app: None,
+            left_app: None,
+            continues_first_install: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

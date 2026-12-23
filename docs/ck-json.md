@@ -868,7 +868,7 @@ older `ck` without the stream.
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
-| `end` | `exit_code`, the process exit code. After a successful first install that the small downloaded Alfonso started (`--bootstrap-desktop`) and that placed the regular app, also `installed_app`: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
+| `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `search_unavailable` and `components`. Draw an unrecognized question using
@@ -916,7 +916,7 @@ or confirmation and checking for changes when it takes the lock again.
 
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
 uses these error codes. The technical cause is in `detail`; the person-facing
-sentence is exactly the text below.
+sentence is exactly the text below. A code can have more than one sentence.
 
 | Code | Retry | When | Sentence |
 |---|---|---|---|
@@ -927,11 +927,52 @@ sentence is exactly the text below.
 | `no_space` | true | The disk is full or the person's quota is exhausted during this step. | There isn't enough free space to set up CortexKit. Free some space and try again. |
 | `cannot_write` | true | Another local file error prevents this step from saving its files. | Setup couldn't save its files on this computer. Try again. |
 | `unsupported_computer` | false | CortexKit has no supported target for this computer. | CortexKit doesn't run on this kind of computer yet. |
-| `other_ck` | false | An existing `ck` is not owned by CortexKit; nothing is changed. | A program named ck that CortexKit didn't install is in the way. Setup changed nothing. |
+| `other_ck` | true | An existing `ck` is not owned by CortexKit; nothing is changed. `detail` names it. | A program named ck that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing. |
 | `other_app` | true | An Alfonso app that CortexKit didn't install stands where setup places its own; nothing is changed. `detail` names it. | An Alfonso app that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing. |
-| `setup_unavailable` | false | An uncommon refusal fits none of the classes above. | Setup couldn't start on this computer. |
+| `setup_running` | true | Another installer command held the install lock for 30 seconds. | Another installer is changing this installation. Wait for it to finish, then try again. |
+| `setup_unavailable` | false | The install folder isn't empty and isn't an installation that setup can continue: there is no install record of the person's own, the record or the journal can't be read, or `ck` isn't a regular file of the person. | CortexKit's folder on this computer holds files that Setup doesn't know, so it changed nothing. |
+| `setup_unavailable` | false | An uncommon refusal fits none of the classes above. | Setup couldn't start on this computer. Restart the computer, then open Alfonso Setup again. |
 
-Failures after the installed `ck` takes over use that program's own events.
+Failures after the installed `ck` takes over use that program's own events. Its
+`start` and `summary` name the log with the exact cause in `log_path`. In `start`
+that is null only when setup refused before it opened a log.
+
+#### Continuing on an existing installation
+
+`ck setup --stream --bootstrap-desktop` can be repeated. It continues an
+installation that stopped halfway, and it adds the regular Alfonso to one that
+came from the terminal. The installation must have an install record
+(`installer-manifest.json`) of the person's own that names the installed `ck`,
+and that `ck` must be a regular file of the person, or missing.
+
+- An installed `ck` that matches its record and is as new as the small app's, or
+  newer, takes over as it is.
+- An older, missing or changed one is first replaced with the one from the signed
+  release list. A changed one is copied beside setup's logs before that, as
+  `replaced-ck` (`replaced-ck.exe` on Windows), readable only by its owner. The
+  newest copy replaces the one before it, and the log names its path.
+
+The new `ck` stays when the person then cancels at the plan. Services and modules
+that are already installed keep their versions, as after the terminal installer.
+A part that needs a newer service is left out, and a `summary_note` says so.
+
+The small app's `ck` starts the installed one as `ck setup --stream
+--continue-desktop-setup`, on the same pipes, with `--parent-window` on Windows,
+and passes on its exit code. The app sees one stream. `--continue-desktop-setup`
+stands in for the archive check of an uninterrupted first install, where the
+installed `ck` has just been downloaded. It is ordinary setup, including its
+recovery of an interrupted transaction, with these differences: the regular
+Alfonso is one of its parts, its download is kept for Continue, and an app
+from another release is replaced with the listed one. It needs `--stream` and
+accepts no other option except `--parent-window` on Windows.
+
+An intact Alfonso from another release isn't touched while it, or one of its
+helper programs, may be running. Setup keeps the listed version as a
+[version that waits](#ckappplacev1), ends with exit code 0 and without
+`installed_app`, and a `summary_note` tells the person. There is nothing to
+continue with then: the person already uses Alfonso. A damaged Alfonso is repaired
+even while it runs. If a version was already waiting, setup installs it first
+when Alfonso is closed. When the listed version is in place, no other one waits.
 
 Send one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
 unknown and out-of-state lines produce `bad_command` without changing the open
@@ -981,7 +1022,8 @@ Checks the Alfonso that a first install placed and opens it. The argument is the
 `index_pair_sha256` from the last line of that install's
 [setup stream](#cksetupeventv1): 64 lowercase hexadecimal digits. The small
 downloaded Alfonso runs its own `ck` with `--bootstrap-desktop`. That `ck` hands
-over to the installed one if the kept signed release list names it.
+over to the installed one if the kept signed release list or setup's install
+record names exactly that file.
 
 On success the object has `opened: true` and the exit code is 0. That includes an
 Alfonso that was already open. Otherwise it has `opened: false`, a `reason` and a

@@ -21,7 +21,10 @@ fn main() {
         .open(install.join("installer.lock"))
         .unwrap();
     lock.try_lock().expect("bootstrap must release its lock");
-    assert!(!install.join("installer.journal").exists());
+    // A continued setup leaves an unfinished journal to the installed `ck`.
+    if env::var_os("CK_HANDOFF_PROBE_JOURNAL").is_none() {
+        assert!(!install.join("installer.journal").exists());
+    }
     let inventory: Value =
         serde_json::from_slice(&fs::read(install.join("installer-manifest.json")).unwrap())
             .unwrap();

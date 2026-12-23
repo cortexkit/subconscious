@@ -14,6 +14,11 @@ as the small downloader.
 | `full-install.jsonl` | Confirm a fresh install, choose the first computer, download search models, and choose a safety level. |
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
 | `first-install-app.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |
+| `continued-first-install.jsonl` | Setup continues a first install that stopped before the Alfonso app, and names the app in the last line. |
+| `continued-app-in-place.jsonl` | Setup continues with every part in place already; the last line still names the app. |
+| `continued-failed-part.jsonl` | A part fails in a continued first install. `start` and `summary` name the log with the exact cause. |
+| `bootstrap-setup-running.jsonl` | Another installer holds the install lock; trying again may succeed. |
+| `bootstrap-setup-unavailable.jsonl` | The install folder has files that setup doesn't know, so it changes nothing. |
 | `bootstrap-download-failed.jsonl` | The small first-install downloader cannot fetch CortexKit; trying again may succeed. |
 | `bootstrap-list-unusable.jsonl` | The signed download list cannot be used. |
 | `bootstrap-setup-too-new.jsonl` | Alfonso Setup is newer than the listed CortexKit. |

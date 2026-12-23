@@ -268,6 +268,15 @@ async fn run_setup(
     };
     backend.show_plan(started);
     log_setup_outcomes(&plan);
+    if stream.is_some() {
+        if let Some(line) = setup::parts_waiting_for_update(&observed, request) {
+            presentation::emit(SetupEvent::StreamNote {
+                kind: "text",
+                line,
+                lines: Vec::new(),
+            });
+        }
+    }
     let checks_program_files = plan.checks_program_files();
     if checks_program_files {
         for outcome in &plan.outcomes {
@@ -724,8 +733,8 @@ fn setup_preflight_error(
             );
             return CkError::RenderedExit { exit_code: 2 };
         }
-        let refusal = if error.starts_with("refusal: another installer command") {
-            Some(("setup_running", "Another installer is changing this installation. Wait for it to finish, then try again."))
+        let refusal = if error.starts_with(setup::INSTALLER_BUSY) {
+            Some(("setup_running", setup::SETUP_RUNNING))
         } else if error.starts_with("refusal:")
             && error.contains("changed while waiting for confirmation;")
         {

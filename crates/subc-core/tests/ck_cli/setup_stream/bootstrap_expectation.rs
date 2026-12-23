@@ -457,6 +457,71 @@ fn setup_stream_bootstrap_expectation_names_the_app_it_placed() {
     assert!(events.iter().all(|event| event["installed_app"].is_null()));
 }
 
+/// A handover opens its log after its first checks. One that fails in them, here
+/// because nobody is signed in at the desktop, still has to name a log.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_stream_bootstrap_expectation_names_the_log_of_an_early_failure() {
+    let adopted = AdoptedCk::new("handoff-early-failure");
+    let index = adopted.index(|_| {});
+    write_executable(
+        &adopted.fixture.tools.join("launchctl"),
+        "#!/bin/sh\nexit 113\n",
+    );
+    let mut command = adopted.command(&index, ARCHIVE);
+    command.env_remove("CK_TEST_SETUP_CONTROL_OK");
+    let events = SetupRun::new(&mut command).finish(1, None);
+    let log = events[0]["log_path"].as_str().expect("the log's path");
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("desktop"), "{log}");
+}
+
+/// The setup that the small app starts on an existing installation. A part
+/// fails first, then the app is placed, then it is already there.
+#[test]
+fn setup_stream_continued_first_install_records_its_samples() {
+    let adopted = AdoptedCk::new("handoff-continued");
+    let archive = setup_desktop_app::app_archive();
+    let index = |sound: bool| {
+        serve_signed_index(|base| {
+            let (mut document, mut assets) = adopted.release(base);
+            setup_desktop_app::add_app(&mut document, &mut assets, base, &archive);
+            if !sound {
+                let app = setup_desktop_app::APP;
+                document["components"][app]["assets"][host_target()][app]["sha256"] =
+                    json!("0".repeat(64));
+            }
+            (document, assets)
+        })
+    };
+    let (failing, sound) = (index(false), index(true));
+    for (index, code, sample) in [
+        (&failing, 1, "continued-failed-part"),
+        (&sound, 0, "continued-first-install"),
+        (&sound, 0, "continued-app-in-place"),
+    ] {
+        let mut command = adopted.fixture.command_from(
+            Command::new(&adopted.ck),
+            index,
+            &["setup", "--stream", "--continue-desktop-setup"],
+        );
+        command
+            .env(
+                "XDG_STATE_HOME",
+                adopted.fixture._root.path().join("handoff-state"),
+            )
+            .env_remove("CK_BOOTSTRAP_PROFILE");
+        let mut run = SetupRun::new(&mut command);
+        let question = run.question("confirm_plan");
+        run.answer(&question, Some(0));
+        run.input.take();
+        let events = run.finish(code, Some(sample));
+        let end = events.last().unwrap();
+        assert_eq!(end["installed_app"].is_object(), code == 0, "{sample}");
+        assert!(events[0]["log_path"].is_string(), "{sample}");
+    }
+}
+
 #[test]
 fn setup_stream_bootstrap_expectation_refuses_inventory_changed_during_confirmation() {
     let adopted = AdoptedCk::new("handoff-expectation-approval-race");

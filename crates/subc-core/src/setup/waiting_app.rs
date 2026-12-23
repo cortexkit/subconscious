@@ -34,6 +34,7 @@ pub(super) use place::place_first;
 pub use place::{place_after_upgrade, place_now, tell_service_after};
 pub(crate) use remove::{kept_after, remove_alone, waiting_version, Removal};
 pub use running::app_is_running;
+pub(super) use running::{in_the_way, take_app};
 
 /// The version that waits in the install at `root`. A record that can't be read
 /// counts as none: the next upgrade keeps the version again.
@@ -123,6 +124,14 @@ pub(super) fn forget(root: &Path) {
     forget_result(root);
     // It has to be empty. On Windows setup's logs are in it.
     let _ = fs::remove_dir(root.join("setup"));
+}
+
+/// Forget a version that still waits after setup itself put the listed one in
+/// place. It must not replace that one later.
+pub(super) fn forget_overtaken(root: &Path) {
+    if find(root).is_some() {
+        forget(root);
+    }
 }
 
 fn forget_result(root: &Path) {
@@ -308,6 +317,21 @@ impl Outcome {
         Some(AppPlacement::new(
             version, sha256, state, reason, at_ms, error,
         ))
+    }
+}
+
+/// What a person reads when setup left an app alone that may be open. `kept`
+/// says whether the new `version` waits now.
+pub(super) fn left_alone(version: &str, why: StillWaiting, kept: bool) -> String {
+    match why {
+        _ if !kept => {
+            "Alfonso may be open, so setup didn't change it. The next update installs the new version."
+                .into()
+        }
+        StillWaiting::AppRunning => {
+            format!("Alfonso is open, so setup didn't change it. {}", ready(version))
+        }
+        why => Outcome::Waiting(version.into(), why).sentence(),
     }
 }
 

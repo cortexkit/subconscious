@@ -18,6 +18,9 @@ use std::{
 /// How long a second command waits for the first to finish.
 pub(crate) const WAIT: Duration = Duration::from_secs(30);
 
+/// How the refusal of a second installer command begins.
+pub const BUSY: &str = "refusal: another installer command";
+
 pub(super) const LOCK_NAME: &str = "installer.lock";
 /// Names the command holding the lock. A separate file, because on Windows
 /// the locked file cannot be read by anyone else while it is held.

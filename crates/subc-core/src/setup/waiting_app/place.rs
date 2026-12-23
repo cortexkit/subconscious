@@ -6,7 +6,6 @@ use subc_daemon::waiting_app::{self as records, Waiting};
 
 use super::{
     super::{
-        app_lock::AppLock,
         components::ReleaseArtifactSource,
         desktop::{self, Managed, Place},
         install_journal::{
@@ -236,13 +235,10 @@ fn place_waiting(root: &Path, waiting: &Waiting) -> Attempt {
         runner: &mut runner,
     };
     // From here on the app can't start until its files are complete again.
-    let lock = match AppLock::take() {
+    let lock = match running::take_app(&place) {
         Ok(lock) => lock,
-        Err(refused) => return Ok(Some(refused.into())),
+        Err(why) => return Ok(Some(why)),
     };
-    if running::helper_runs(&place) {
-        return Ok(Some(StillWaiting::AppRunning));
-    }
     inventory.start_transaction().map_err(broken)?;
     inventory
         .transaction()

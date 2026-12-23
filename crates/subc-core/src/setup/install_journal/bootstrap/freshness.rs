@@ -48,7 +48,7 @@ impl FreshInstall {
 
         let manifest = root.join("installer-manifest.json");
         let hold = InstallHold::take_first_install(&manifest)
-            .map_err(|error| Refused(BootstrapError::local(error)))?;
+            .map_err(|error| Refused(BootstrapError::install(error)))?;
         if inspect(root, false).map_err(Refused)? == Inspection::Rollbackable {
             let result = messages::keep(|| -> Result<(), BootstrapError> {
                 let journal = Journal::open(&manifest)
@@ -284,10 +284,10 @@ fn entries(path: &Path) -> Result<fs::ReadDir, BootstrapError> {
 }
 
 fn refusal(path: &Path, detail: impl std::fmt::Display) -> BootstrapError {
-    BootstrapError::unavailable(format!(
-        "refusal: first install at {}: {detail}",
-        path.display()
-    ))
+    BootstrapError::new(
+        BootstrapErrorClass::UnknownFiles,
+        format!("refusal: first install at {}: {detail}", path.display()),
+    )
 }
 
 fn io_refusal<E: std::error::Error + 'static>(path: &Path, error: E) -> BootstrapError {

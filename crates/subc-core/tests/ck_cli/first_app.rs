@@ -7,6 +7,9 @@ use std::{
     process::{Child, Stdio},
 };
 
+#[path = "first_app/continued.rs"]
+mod continued;
+
 const ARCHIVE: &str = CK_ARCHIVE;
 const STARTS: &str = "count-app-starts";
 
@@ -15,6 +18,8 @@ const STARTS: &str = "count-app-starts";
 struct FirstInstall {
     fixture: SetupFixture,
     index: SignedIndex,
+    /// The app that the release list names.
+    version: &'static str,
     archive: Vec<u8>,
     ck: PathBuf,
 }
@@ -31,14 +36,19 @@ impl Drop for Running {
 
 impl FirstInstall {
     fn new(name: &str) -> Self {
+        Self::with_modules(name, None)
+    }
+
+    fn with_modules(name: &str, mc: Option<&[u8]>) -> Self {
         let (fixture, ck, digest) = install_with_ck(name, |ck| ck);
         fs::write(fixture.home.join(STARTS), b"").unwrap();
         let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
         let archive = app_archive_with(Some(&main));
-        let index = index_with_ck(APP_VERSION, &archive, &main, &digest);
+        let index = index_with_modules(APP_VERSION, &archive, &main, &digest, mc);
         let install = Self {
             fixture,
             index,
+            version: APP_VERSION,
             archive,
             ck,
         };
@@ -133,7 +143,7 @@ impl FirstInstall {
         assert_eq!(
             record,
             json!({
-                "version": APP_VERSION, "target": host_target(),
+                "version": self.version, "target": host_target(),
                 "archive_sha256": sha256_hex(&self.archive), "index_pair_sha256": self.pair(),
                 "app_path": app_folder(&self.fixture).join(programs()[0]),
             })

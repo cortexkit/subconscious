@@ -14,10 +14,38 @@ use subc_os::local_peer::{observe_unix_peer, ObservedPeer};
 
 use crate::setup::AlphaTarget;
 
+const REPLACED_APP: &str =
+    "the installed app does not match the signed executable digest; run `ck setup alfonso-desktop`.";
+const YAMA_OPEN: &str = "set `kernel.yama.ptrace_scope=1` with sysctl.";
+const OLD_KERNEL: &str = "app verification needs Linux 6.5 or later (SO_PEERPIDFD).";
+
 /// Report what this build can check locally without launching the app or asking
 /// the daemon, which may be running a different build.
 pub fn linux_app_host_line() -> String {
-    let status = match LinuxPaths::from_env() {
+    format!("Alfonso Desktop (local Linux host): {}", current_status())
+}
+
+/// What the person has to change so that CortexKit can recognize the installed
+/// app, or `None` when there is nothing for them to do.
+pub fn linux_app_host_advice() -> Option<&'static str> {
+    advice(current_status())
+}
+
+fn advice(status: &str) -> Option<&'static str> {
+    match status {
+        REPLACED_APP => Some(
+            "Alfonso was changed after CortexKit installed it, so CortexKit doesn't trust it. Run: ck setup alfonso-desktop",
+        ),
+        YAMA_OPEN => Some(
+            "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: sudo sysctl kernel.yama.ptrace_scope=1",
+        ),
+        OLD_KERNEL => Some("CortexKit can check Alfonso only on Linux 6.5 or later."),
+        _ => None,
+    }
+}
+
+fn current_status() -> &'static str {
+    match LinuxPaths::from_env() {
         Ok(paths) => host_status(
             &paths.release_index_dir(),
             &paths.app_install_path(),
@@ -26,8 +54,7 @@ pub fn linux_app_host_line() -> String {
             peer_pidfd_available,
         ),
         Err(_) => "could not locate the local data directory.",
-    };
-    format!("Alfonso Desktop (local Linux host): {status}")
+    }
 }
 
 fn host_status(
@@ -80,13 +107,13 @@ fn host_status(
         return "the installed app could not be read as a regular file.";
     };
     if &digest != expected_digest {
-        return "the installed app does not match the signed executable digest; run `ck upgrade`.";
+        return REPLACED_APP;
     }
     if !yama_restricted() {
-        return "set `kernel.yama.ptrace_scope=1` with sysctl.";
+        return YAMA_OPEN;
     }
     if !peer_pidfd_available() {
-        return "app verification needs Linux 6.5 or later (SO_PEERPIDFD).";
+        return OLD_KERNEL;
     }
     "the app is ready to be verified at launch."
 }

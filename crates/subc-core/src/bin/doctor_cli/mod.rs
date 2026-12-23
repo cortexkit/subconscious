@@ -362,7 +362,8 @@ pub(super) async fn run(
         ));
     }
     #[cfg(any(windows, target_os = "linux"))]
-    let app_launch = (!output.enabled && !options.issue).then(|| connection_override.clone());
+    let app_launch =
+        (options.verbose && !output.enabled && !options.issue).then(|| connection_override.clone());
     let report = options
         .report
         .as_deref()
@@ -564,9 +565,15 @@ fn write_human(
     incomplete: Option<&Path>,
     options: plain::Options,
 ) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let verbose = options.verbose;
     plain::write_summary(out, report, options, &chrono::Local::now().format("%H:%M"))?;
     #[cfg(target_os = "linux")]
-    writeln!(out, "\n{}", doctor::linux_app_host_line())?;
+    if verbose {
+        writeln!(out, "\n{}", doctor::linux_app_host_line())?;
+    } else if let Some(advice) = doctor::linux_app_host_advice() {
+        writeln!(out, "\n{advice}")?;
+    }
     if let Some(fix) = &report.fix {
         if let Some(result) = &fix.result {
             writeln!(out, "{}", result.human())?;

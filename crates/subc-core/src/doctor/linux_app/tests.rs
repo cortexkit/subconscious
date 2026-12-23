@@ -110,6 +110,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
             linux_app_host_line(),
             line("no Linux release is admitted yet.")
         );
+        assert_eq!(linux_app_host_advice(), None);
         return;
     }
     assert_eq!(
@@ -131,8 +132,11 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     fs::write(&app, b"xyz").unwrap();
     assert_eq!(
         linux_app_host_line(),
-        line("the installed app does not match the signed executable digest; run `ck upgrade`.")
+        line("the installed app does not match the signed executable digest; run `ck setup alfonso-desktop`.")
     );
+    assert!(linux_app_host_advice()
+        .unwrap()
+        .ends_with("Run: ck setup alfonso-desktop"));
     fs::write(&app, b"abc").unwrap();
     assert_eq!(
         status(|| false, || panic!("kernel check before yama")),
@@ -142,8 +146,13 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
         status(|| true, || false),
         "app verification needs Linux 6.5 or later (SO_PEERPIDFD)."
     );
-    assert_eq!(
-        status(|| true, || true),
-        "the app is ready to be verified at launch."
-    );
+    let ready = status(|| true, || true);
+    assert_eq!(ready, "the app is ready to be verified at launch.");
+    assert_eq!(advice(ready), None);
+    assert!(advice(status(|| false, || true))
+        .unwrap()
+        .ends_with("sudo sysctl kernel.yama.ptrace_scope=1"));
+    assert!(advice(status(|| true, || false))
+        .unwrap()
+        .contains("Linux 6.5"));
 }

@@ -6,6 +6,7 @@
 - The private report of `ck doctor --report <file>` now also has the last lines of each module's own log file while the service runs. It had only what modules print to stderr, which for most is almost nothing. The new entries have `source: "log_file"`. The lines are not cleaned and can name folders and projects, so look at the report before you send it. `--json` without `--report` and `--issue` don't contain them.
 - Setup turns on the shared registry of Fonsos and projects also when the Credential Vault needs a moment to reach the new message hub. On a fast start setup asked too early and ended with "this computer is missing a key". Now it asks again for up to two and a half minutes.
 - After you choose a safety level in setup, its last page says what the level means and no longer lists the settings behind it by their technical names. They are in the setup log.
+- `ck doctor` no longer ends with two technical lines about Alfonso on Linux and Windows. They are in `ck doctor --verbose`. When you can do something so that CortexKit recognises Alfonso on Linux, one sentence says what.
 - After `su` or `sudo -u` on Linux, `ck` finds the running service of that user. It looks in the user's own runtime folder when `XDG_RUNTIME_DIR` isn't set.
 
 ## 0.25.17

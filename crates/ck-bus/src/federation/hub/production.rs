@@ -50,7 +50,7 @@ use crate::{
         },
         Ready,
     },
-    credentials::{nkey::NkeyRole, roots::RootCredential, Credentials},
+    credentials::{nkey::NkeyRole, refusal::KeyFailure, roots::RootCredential, Credentials},
     federation::leaf::{
         area::log_event,
         production::{body, describe, SubcFederation, CALLOSUM_MODULE_ID},
@@ -185,7 +185,7 @@ impl NatsHubServer {
         account: &str,
         name: &str,
         (publish, subscribe): (Vec<String>, Vec<String>),
-    ) -> Result<String, String> {
+    ) -> Result<String, KeyFailure> {
         let credential_id = root.credential_id().map_err(|error| error.to_string())?;
         let issued_at = unix_secs();
         let user = UserJwt {
@@ -209,7 +209,7 @@ impl NatsHubServer {
 
     /// A system-account connection. The system account lists the hub operator key as
     /// its signing key, so the operator key signs this user.
-    async fn system(&self, record: &HubRecord) -> Result<NatsSystem, String> {
+    async fn system(&self, record: &HubRecord) -> Result<NatsSystem, KeyFailure> {
         let mut cached = self.system_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
@@ -242,7 +242,7 @@ impl NatsHubServer {
     }
 
     /// A hub-account connection for the JetStream API.
-    async fn admin(&self, record: &HubRecord) -> Result<async_nats::Client, String> {
+    async fn admin(&self, record: &HubRecord) -> Result<async_nats::Client, KeyFailure> {
         let mut cached = self.admin_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
@@ -373,18 +373,18 @@ impl HubServer for NatsHubServer {
         record: &HubRecord,
         account_public: &str,
         jwt: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), KeyFailure> {
         let system = self.system(record).await?;
         apply_account_jwt(&system, account_public, jwt)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
     }
 
     async fn ensure_streams(
         &self,
         record: &HubRecord,
         streams: &[HubStream],
-    ) -> Result<BTreeMap<String, Vec<HubName>>, String> {
+    ) -> Result<BTreeMap<String, Vec<HubName>>, KeyFailure> {
         let client = self.admin(record).await?;
         let context = jetstream::new(client);
         let mut draining = BTreeMap::new();
@@ -483,7 +483,7 @@ impl HubServer for NatsHubServer {
                         jetstream::context::GetStreamErrorKind::JetStream(ref api)
                             if api.error_code() == jetstream::ErrorCode::STREAM_NOT_FOUND
                     ) => {}
-                Err(error) => return Err(format!("stream info {name}: {error}")),
+                Err(error) => return Err(format!("stream info {name}: {error}").into()),
             }
             context
                 .create_stream(config)
@@ -493,7 +493,7 @@ impl HubServer for NatsHubServer {
         Ok(draining)
     }
 
-    async fn leaf_count(&self, record: &HubRecord) -> Result<usize, String> {
+    async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure> {
         let system = self.system(record).await?;
         // The system connection must have learned the server's id first.
         for _ in 0..20 {
@@ -506,7 +506,7 @@ impl HubServer for NatsHubServer {
             .leafz(&record.hub_account)
             .await
             .map(|links| links.len())
-            .map_err(|error| error.message)
+            .map_err(|error| error.message.into())
     }
 }
 

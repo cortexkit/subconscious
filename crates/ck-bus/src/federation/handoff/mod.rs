@@ -7,6 +7,8 @@ mod store;
 mod wire;
 
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod route_tests;
 
 use std::sync::{
@@ -127,6 +129,8 @@ pub(crate) trait Peers: Send + Sync {
 #[derive(Debug)]
 pub(crate) enum OpenError {
     Unavailable(String),
+    /// ck-bus isn't allowed to use the opening key.
+    KeyRefused(String),
     RateLimited,
     Refused(String),
 }

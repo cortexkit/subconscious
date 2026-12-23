@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::{
     bootstrap::{
         account_jwt::{decode_claims, prune_revocations, revocations, sign_account_jwt},
-        account_jwt::{AccountClaims, HandoffService},
+        account_jwt::{AccountClaims, AccountSignError, HandoffService},
         plane::{apply_account_jwt, Broker, Reconnect, SystemPlane},
         store::{AccountFile, AccountRecord, Store},
     },
@@ -33,6 +33,7 @@ use crate::{
         issue::{sign_user_jwt, UserJwtRequest},
         lifetime::JwtLifetime,
         nkey::{encode_public, NkeyRole},
+        refusal::KeyFailure,
         roots::RootCredential,
         vault::VaultError,
         Credentials,
@@ -40,25 +41,47 @@ use crate::{
     grants::{Grant, GrantRole},
 };
 
+/// What health says while the vault gives ck-bus no permission for the federation key.
+/// Every computer that shares nothing with other computers is in this state, so it must
+/// not read like a fault.
+pub const SHARING_NOT_SET_UP: &str = "Sharing messages between computers isn't set up. \
+     Messages on this computer aren't affected. To set it up, run `ck setup`.";
+
+/// The federation account with FEDOUT in place, or why its signing key can't be read yet.
+pub enum Fedout {
+    Ready(String),
+    Waiting(KeyFailure),
+}
+
+impl From<AccountSignError> for KeyFailure {
+    fn from(error: AccountSignError) -> Self {
+        Self {
+            refused: matches!(&error, AccountSignError::Vault(vault) if vault.is_refusal()),
+            message: error.to_string(),
+        }
+    }
+}
+
 pub async fn provision_fedout(
     system: &dyn SystemPlane,
     broker: &dyn Broker,
     credentials: &Credentials,
     store: &Store,
     machine_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Fedout, KeyFailure> {
     let root = RootCredential::FederationAccount
         .credential_id()
         .map_err(|e| e.to_string())?;
     let signing_key = match credentials.vault.public_key(&root).await {
         Ok(key) => encode_public(NkeyRole::Account, &key.public),
-        Err(VaultError::RootKeyUnreachable { .. }) => return Ok(None),
         Err(error) => {
-            super::log_event(
-                "ckbus.federation.signer_unavailable",
-                serde_json::json!({"reason": error.to_string()}),
-            );
-            return Ok(None);
+            if !matches!(error, VaultError::RootKeyUnreachable { .. }) {
+                super::log_event(
+                    "ckbus.federation.signer_unavailable",
+                    serde_json::json!({"reason": error.to_string()}),
+                );
+            }
+            return Ok(Fedout::Waiting(error.into()));
         }
     };
     let account = ensure_account(system, credentials, store, machine_id, Some(signing_key)).await?;
@@ -89,8 +112,7 @@ pub async fn provision_fedout(
                 grant: &grant,
             },
         )
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
         // A one-off user whose key is forgotten below: a client still reconnecting
         // after that could never sign a nonce again.
         let plane = broker
@@ -100,11 +122,11 @@ pub async fn provision_fedout(
         plane
             .ensure_stream(&spec)
             .await
-            .map_err(|error| error.message)
+            .map_err(|error| KeyFailure::from(error.message))
     }
     .await;
     credentials.custody.forget(&user);
-    result.map(|()| Some(account))
+    result.map(|()| Fedout::Ready(account))
 }
 
 /// The federation account's name for a machine id.
@@ -185,7 +207,7 @@ pub async fn ensure_federation_account(
     credentials: &Credentials,
     store: &Store,
     machine_id: &str,
-) -> Result<String, String> {
+) -> Result<String, KeyFailure> {
     ensure_account(system, credentials, store, machine_id, None).await
 }
 
@@ -195,19 +217,15 @@ pub(crate) async fn ensure_account(
     store: &Store,
     machine_id: &str,
     signing_key: Option<String>,
-) -> Result<String, String> {
+) -> Result<String, KeyFailure> {
     let _update = credentials.federation_account_update.lock().await;
     if let Some(expected) = &signing_key {
         let root = RootCredential::FederationAccount
             .credential_id()
             .map_err(|e| e.to_string())?;
-        let current = credentials
-            .vault
-            .public_key(&root)
-            .await
-            .map_err(|e| e.to_string())?;
+        let current = credentials.vault.public_key(&root).await?;
         if encode_public(NkeyRole::Account, &current.public) != *expected {
-            return Err("the federation signing key changed during issuance".to_owned());
+            return Err("the federation signing key changed during issuance".into());
         }
     }
     let acct = federation_account_name(machine_id);
@@ -225,7 +243,8 @@ pub(crate) async fn ensure_account(
             return Err(format!(
                 "{} is damaged ({reason}); it is left as it is",
                 path.display()
-            ))
+            )
+            .into())
         }
         AccountFile::Present(record) if record.machine_id != machine_id => {
             return Err(format!(
@@ -233,7 +252,8 @@ pub(crate) async fn ensure_account(
                  second federation account",
                 store.federation_account_path().display(),
                 record.machine_id
-            ))
+            )
+            .into())
         }
         AccountFile::Present(record) => {
             let existing = system
@@ -252,7 +272,8 @@ pub(crate) async fn ensure_account(
                 store.federation_account_path().display(),
                 record.acct,
                 record.account_public
-            ));
+            )
+            .into());
         }
     }
     if let Some(key) = &signing_key {
@@ -294,8 +315,7 @@ pub(crate) async fn ensure_account(
         &signer_id,
         &claims,
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
     apply_account_jwt(system, &record.account_public, &jwt)
         .await
         .map_err(|error| error.to_string())?;

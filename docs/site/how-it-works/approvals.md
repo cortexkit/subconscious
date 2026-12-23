@@ -13,7 +13,7 @@ Fonsos (your long-lived AI partners) and modules run as your user, so they can d
 - a settings change needs approval on a stamped install (see [Settings and how they are approved](./settings.md));
 - a new computer joins your other computers, or the hub moves to another computer (see [The message bus and connected computers](./message-bus.md)).
 
-The terminal never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config apply <digest>` requests approval for a settings plan; running the command doesn't approve it.
+Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config apply <digest>` requests approval for a settings plan; running the command doesn't approve it.
 
 Some `ck` commands also ask a plain question in the terminal, such as `Continue? [y/N]` in `ck setup` or `Apply this fix? [y/N]` in `ck doctor --fix`. Those questions only confirm that you want the command to go ahead. They don't grant any new permission.
 
@@ -31,7 +31,7 @@ approve a request from <module>: <what it wants to do> (requested by <caller>)
 | --- | --- |
 | macOS | The system authentication prompt. Use Touch ID, or your account password. |
 | Windows | Windows Hello when it is set up; otherwise the Windows credential prompt, titled `Verify it's you`, on the secure desktop. |
-| Linux | A polkit authentication prompt: "Verify it's you to approve a CortexKit request." |
+| Linux | Your account's password. A desktop asks in its own window. Over SSH, or on a computer without a screen, the terminal in which you typed the command asks. |
 
 On Linux, Verify it's you needs a one-time setup with administrator rights:
 
@@ -39,9 +39,19 @@ On Linux, Verify it's you needs a one-time setup with administrator rights:
 ck setup operator-prompt
 ```
 
-It installs a polkit policy for your user with `sudo`. Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
+`ck setup` offers it at its end. It installs a polkit policy for your user with `sudo`. Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
 
-On Linux, only someone in your active local session can approve. A prompt from a session that isn't active is refused.
+### On a Linux server
+
+- **A terminal is asked only for what its own command started.** If a Fonso (one of your AI partners) or a module needs something else in the same second, that question never lands in your terminal. It goes to your paired phone, or it's refused.
+- **Every question needs the password again.** Nothing is remembered.
+- An AI agent or another program in your account can start a `ck` command, but it doesn't know your password. So it can't confirm anything.
+- **It's weaker than the window on a desktop.** A hostile program in your account could watch the terminal while you type the password. That's true for `sudo` on every server, too.
+- If your account may use `sudo` without a password, a program in your account can become administrator and change anything, CortexKit included. No question of ours can prevent that.
+- If CortexKit runs as root, it asks nobody and refuses, because Linux says yes to root without asking.
+- **A paired phone is the better way.** It's another device. See [Add a phone](../getting-started/phone.md).
+
+The full-screen `ck` app leaves the screen while you type the password to pair a phone or a computer, or to turn on sharing, and then comes back. For its other actions, and for commands of modules that aren't ready for it, the terminal can't ask yet. If one of them needs a confirmation, it's refused and says so. Type the action as a command instead, for example `ck module restart <id>`.
 
 ### Prompts for daemon actions
 

@@ -400,6 +400,7 @@ fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
         use std::io::Write as _;
         use std::os::unix::process::CommandExt;
 
+        super::ck_terminal_confirm::hand_over(&mut command);
         let _ = io::stdout().flush();
         let _ = io::stderr().flush();
         Err(CkError::Message(format!(

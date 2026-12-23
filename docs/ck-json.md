@@ -460,8 +460,10 @@ build_git_sha?:string, build_lock_digest?:string,
 capability_requirements?:[{consumer:string, capability:string,
 need:"required"|"optional", verdict:"provided"|"pending"|"never_provided",
 episode_seq:number, config_satisfiable:boolean, runtime_available:boolean,
-detail:string}], machine_id?:string}`.
-Unlike plain text, this does not add the PID/version read from the connection
+detail:string}], machine_id?:string,
+operator_prompt?:{state:string, reason?:string, message:string}}`.
+`operator_prompt` is described in
+[`server.describe`](control-plane.md#can-the-person-confirm-here). Unlike plain text, this does not add the PID/version read from the connection
 file. Like piped ck, it omits **`config_path`**; other fields are retained.
 
 ### `ck.daemon.triage/v1`
@@ -546,6 +548,7 @@ uses the following fields (`?` here denotes an optional key):
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
+| `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
 | `daemon.not_running`, `daemon.unreachable` | `manager:Manager`, `manager_error:string\|null`, `recorded_pid:number\|null`, `process_entry:{pid:number,start_time_ms:number\|null}\|null`, `connection_pid_hint:number\|null`, `override_path:string\|null`; the connection pid is a hint, not an identity |
 | `daemon.resources`, `daemon.cpu_high` | `cpu_ms:number\|null`, `elapsed_ms:number\|null`, `cores:number\|null`, `memory_bytes:number\|null`, `memory_kind:MemoryKind\|null`, `reason:string\|null`; `reason` is set when resources were not measured |
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
@@ -857,7 +860,7 @@ older `ck` without the stream.
 |---|---|
 | `start` | `mode` (`install` or `remove`), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
-| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `skipped`, `limited` or `failed`) and `text`. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
+| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
@@ -871,7 +874,7 @@ older `ck` without the stream.
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
-`search_models`, `search_unavailable` and `components`. Draw an unrecognized question using
+`search_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
 opt-in `every_setting` diagnostics, the stream's texts are written for a person
@@ -897,6 +900,25 @@ installed parts and every offered dependency they need, directly or indirectly.
 rows are locked. It does not indicate which rows are ticked.
 
 Adding a removed part back installs and starts it again.
+
+**The last part, `operator_prompt`** (Linux only). When CortexKit can't ask "Verify
+it's you" yet, `plan` ends with a row whose `component` is `operator_prompt`, with
+the action `configure`. It isn't a module: `module_id` is null and nothing is
+downloaded. It comes last, after everything else is installed, and it never makes
+setup fail:
+
+1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
+   means "Not now" and gives the state `not_now`. The question is missing when there
+   is nothing an administrator could install; then the row goes straight to
+   `limited`.
+2. `prompt`, while the system's own window asks for the administrator's password, then
+   `prompt_end`. Closing that window also gives `not_now`.
+3. `done`, or `limited` with a sentence: the administrator's password was refused, or
+   the account has no password that CortexKit could ask for.
+
+A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
+In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it
+says how to do it later.
 
 The v1 error codes are `bad_args`, `ckni`, `setup_running` (another installer
 holds the install lock; retry), `plan_changed` (the installation changed while

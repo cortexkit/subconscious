@@ -881,6 +881,17 @@ impl App {
         }
     }
 
+    /// Whether a request is out, or about to go out, that asks whether it's you.
+    fn waits_for_the_person(&self) -> bool {
+        self.pairing.stage == crate::pairing::flow::Stage::Confirming
+            || self.computer.share_pending.is_some()
+            || self
+                .computer
+                .session
+                .as_ref()
+                .is_some_and(|session| session.confirming)
+    }
+
     fn pump_pairing(&mut self) {
         for command in self.pairing.outbox.drain(..) {
             self.requests.push(Request::Pairing(command));
@@ -1759,8 +1770,15 @@ pub(crate) fn restore_panic_hook(prev: Arc<PanicHook>) {
 /// demo, supplies its own.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
+/// Gets the terminal ready for a question that asks whether it's you. `None` if
+/// it won't come up in this terminal. The question can come for as long as the
+/// returned value lives. Called on the thread that runs the app.
+pub type AskInTerminal = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send>> + Send + Sync>;
+
 pub struct RunOptions {
     pub clock: Clock,
+    /// Without it, the app stays on screen while a request waits for the person.
+    pub ask_in_terminal: Option<AskInTerminal>,
     /// Where the app's requests go (actions, the log it shows, starting the
     /// daemon). Without it the app only looks.
     pub requests: Option<tokio::sync::mpsc::UnboundedSender<Request>>,
@@ -1770,6 +1788,7 @@ impl Default for RunOptions {
     fn default() -> Self {
         RunOptions {
             clock: Arc::new(Timestamp::system_now),
+            ask_in_terminal: None,
             requests: None,
         }
     }
@@ -1855,7 +1874,7 @@ pub async fn run_with(rx: watch::Receiver<Snapshot>, options: RunOptions) -> io:
     let prev_hook = install_panic_hook();
     let result = async {
         let mut guard = TerminalGuard::enter(io::stdout(), CrosstermRawMode)?;
-        let result = event_loop(rx, options).await;
+        let result = event_loop(rx, options, &mut guard).await;
         guard.restore()?;
         result
     }
@@ -1864,7 +1883,56 @@ pub async fn run_with(rx: watch::Receiver<Snapshot>, options: RunOptions) -> io:
     result
 }
 
-async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> io::Result<RunExit> {
+const ASKING: &str = "CortexKit asks whether it's you. The ck app comes back after your answer.";
+
+/// If the app is about to send a request that asks whether it's you, and the
+/// question comes up in this terminal: leave the screen, send the request and
+/// come back when it is answered. No keys are read meanwhile, because the person
+/// types a password. Returns whether the app left its screen.
+async fn answer_in_terminal<W: Write, R: RawMode>(
+    app: &mut App,
+    rx: &mut watch::Receiver<Snapshot>,
+    options: &RunOptions,
+    told: &mut Told,
+    guard: &mut TerminalGuard<W, R>,
+) -> io::Result<bool> {
+    if !app.waits_for_the_person() {
+        return Ok(false);
+    }
+    // Ready before the request goes out: a question that finds no terminal is
+    // refused at once.
+    let Some(ready) = options.ask_in_terminal.as_ref().and_then(|ask| ask()) else {
+        return Ok(false);
+    };
+    guard.restore()?;
+    writeln!(guard.out, "{ASKING}")?;
+    guard.out.flush()?;
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut source_open = true;
+    loop {
+        let snap = rx.borrow_and_update().clone();
+        app.on_snapshot(&snap, (options.clock)());
+        forward_requests(app, &snap, options.requests.as_ref(), told);
+        if !app.waits_for_the_person() {
+            break;
+        }
+        tokio::select! {
+            // The time limits run on this clock.
+            _ = ticker.tick() => {}
+            changed = rx.changed(), if source_open => source_open = changed.is_ok(),
+        }
+    }
+    // The question is gone before the screen comes back.
+    drop(ready);
+    guard.resume()?;
+    Ok(true)
+}
+
+async fn event_loop<W: Write, R: RawMode>(
+    mut rx: watch::Receiver<Snapshot>,
+    options: RunOptions,
+    guard: &mut TerminalGuard<W, R>,
+) -> io::Result<RunExit> {
     // Ask for the background color before anything else reads terminal
     // input, so the reply isn't taken for key presses.
     let theme = tokio::task::spawn_blocking(detect_theme)
@@ -1914,8 +1982,16 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
                 let event = event?;
                 let size = terminal.size()?;
                 let snap = rx.borrow().clone();
+                let waited = app.waits_for_the_person();
                 if app.handle_event(&event, &snap, (size.width, size.height)) {
                     dirty = true;
+                }
+                if !waited
+                    && answer_in_terminal(&mut app, &mut rx, &options, &mut told, guard).await?
+                {
+                    terminal.clear()?;
+                    dirty = true;
+                    continue;
                 }
                 forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
             },
@@ -2024,6 +2100,142 @@ mod tests {
             assert!(app.quit);
             assert!(!app.setup_requested);
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct Steps(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl Steps {
+        fn add(&self, step: &'static str) {
+            self.0.lock().unwrap().push(step);
+        }
+    }
+
+    struct Raw(Steps);
+
+    impl RawMode for Raw {
+        fn enable(&mut self) -> io::Result<()> {
+            self.0.add("screen");
+            Ok(())
+        }
+        fn disable(&mut self) -> io::Result<()> {
+            self.0.add("no screen");
+            Ok(())
+        }
+    }
+
+    struct Question(Steps);
+
+    impl Drop for Question {
+        fn drop(&mut self) {
+            self.0.add("question over");
+        }
+    }
+
+    /// An app whose person just said that both computers show the same code.
+    fn confirming() -> App {
+        use crate::computer::{Candidate, Command, Opened, Session, Watch};
+        let mut app = App::new(Theme::test());
+        app.computer.session = Some(Session {
+            target: Candidate {
+                fingerprint: "0".repeat(32),
+                name: "studio".into(),
+                platform: "linux".into(),
+                state: "available".into(),
+            },
+            opened: Opened {
+                window_id: 7,
+                expires_at_ms: i64::MAX,
+            },
+            state: Watch::Code {
+                code: "123456".into(),
+                confirm_by_ms: i64::MAX,
+            },
+            confirming: true,
+            answered: false,
+            retry_at: None,
+        });
+        app.requests.push(Request::Computer(Command::Confirm {
+            window_id: 7,
+            matches: true,
+        }));
+        app
+    }
+
+    #[tokio::test]
+    async fn the_app_leaves_its_screen_before_it_sends_what_asks_for_the_password() {
+        let steps = Steps::default();
+        let (requests, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (source, mut rx) = watch::channel(Snapshot::fixture());
+        let options = RunOptions {
+            requests: Some(requests),
+            ask_in_terminal: Some(Arc::new({
+                let steps = steps.clone();
+                move || {
+                    steps.add("terminal ready");
+                    Some(Box::new(Question(steps.clone())) as Box<dyn std::any::Any + Send>)
+                }
+            })),
+            ..RunOptions::default()
+        };
+        let mut guard = TerminalGuard::enter(Vec::new(), Raw(steps.clone())).unwrap();
+        let mut app = confirming();
+        let daemon = async {
+            while !matches!(sent.recv().await.unwrap(), Request::Computer(_)) {}
+            steps.add("sent");
+            let mut snap = Snapshot::fixture();
+            snap.computer.push((
+                1,
+                crate::computer::Event::Confirmed {
+                    window_id: 7,
+                    matches: true,
+                    result: Ok(()),
+                },
+            ));
+            steps.add("answered");
+            source.send(snap).unwrap();
+        };
+        let mut told = Told::default();
+        let (left, ()) = tokio::join!(
+            answer_in_terminal(&mut app, &mut rx, &options, &mut told, &mut guard),
+            daemon
+        );
+        assert!(left.unwrap());
+        assert_eq!(
+            *steps.0.lock().unwrap(),
+            [
+                "screen",
+                "terminal ready",
+                "no screen",
+                "sent",
+                "answered",
+                "question over",
+                "screen"
+            ]
+        );
+        assert!(String::from_utf8_lossy(&guard.out).contains(ASKING));
+    }
+
+    #[tokio::test]
+    async fn the_app_stays_on_screen_when_the_question_comes_up_elsewhere() {
+        let steps = Steps::default();
+        let (_source, mut rx) = watch::channel(Snapshot::fixture());
+        let mut guard = TerminalGuard::enter(Vec::new(), Raw(steps.clone())).unwrap();
+        let mut app = confirming();
+        for ask_in_terminal in [None, Some(Arc::new(|| None) as AskInTerminal)] {
+            let options = RunOptions {
+                ask_in_terminal,
+                ..RunOptions::default()
+            };
+            let mut told = Told::default();
+            assert!(
+                !answer_in_terminal(&mut app, &mut rx, &options, &mut told, &mut guard)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(*steps.0.lock().unwrap(), ["screen"]);
+        assert_eq!(app.requests.len(), 1, "the run loop still sends it");
     }
 
     #[test]

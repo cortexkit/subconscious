@@ -1,7 +1,6 @@
 """Root-only real polkit fixture; all authentication runs as a disposable user."""
 
 import fcntl
-import json
 import os
 import pathlib
 import pwd
@@ -21,14 +20,13 @@ assert os.geteuid() == 0 and UID != 0
 PASSWORD = os.environ["SUBC_POLKIT_TEST_PASSWORD"]
 ACTION = f"io.cortexkit.subc.elevate.u{UID}"
 POLICY = pathlib.Path(f"/usr/share/polkit-1/actions/{ACTION}.policy")
-RULE = pathlib.Path(f"/etc/polkit-1/rules.d/49-cortexkit-prompt-test-u{UID}.rules")
 SENTENCE = b"approve a request from polkit-test: literal $(x) & <write> (requested by a local program)"
 BINARY = sys.argv[1]
 XML = sys.stdin.read()
 CREATED = []
 assert f'id="{ACTION}"' in XML
-assert "<allow_any>no</allow_any>" in XML
-assert "<allow_inactive>no</allow_inactive>" in XML
+assert "<allow_any>auth_self</allow_any>" in XML
+assert "<allow_inactive>auth_self</allow_inactive>" in XML
 assert "<allow_active>auth_self</allow_active>" in XML and "_keep" not in XML
 
 
@@ -52,9 +50,10 @@ def read_until(fd, marker, timeout=20):
     return output
 
 
-def start_child():
+def start_child(program=None):
+    about = [] if program is None else [f"SUBC_POLKIT_PROGRAM={program}"]
     child = subprocess.Popen(
-        ["runuser", "-u", USER, "--", "env", "LC_ALL=C", "SUBC_POLKIT_CHILD=1",
+        ["runuser", "-u", USER, "--", "env", "LC_ALL=C", "SUBC_POLKIT_CHILD=1", *about,
          BINARY, "--exact", "polkit_child", "--nocapture"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         start_new_session=True,
@@ -67,6 +66,15 @@ def start_child():
     stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
     start = int(stat.rsplit(")", 1)[1].split()[19])
     return child, pid, start
+
+
+def start_program():
+    """Another process of the user: it stands for the command that asked."""
+    account = pwd.getpwnam(USER)
+    program = subprocess.Popen(["sleep", "120"], user=account.pw_uid, group=account.pw_gid,
+                               extra_groups=[], start_new_session=True)
+    stat = pathlib.Path(f"/proc/{program.pid}/stat").read_text()
+    return program, int(stat.rsplit(")", 1)[1].split()[19])
 
 
 def wait_policy(pid, start, challenge):
@@ -161,8 +169,12 @@ def stop(process):
             process.wait(timeout=5)
 
 
-def exercise(case, expected, agent_mode=None, policy_ready=None):
-    child, pid, start = start_child()
+def exercise(case, expected, agent_mode=None, policy_ready=None, program=None):
+    """With `program` (its process and start time), the agent belongs to that
+    process, and so does the question."""
+    child, pid, start = start_child(None if program is None else program[0].pid)
+    if program is not None:
+        pid, start = program[0].pid, program[1]
     assert child.stdin is not None and child.stdout is not None
     agent, master = None, None
     child_output, terminal_output = b"", b""
@@ -233,27 +245,36 @@ def interrupted(signum, frame):
 
 signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGINT, interrupted)
-assert not POLICY.exists() and not RULE.exists(), "refusing to overwrite an existing policy or rule"
+assert not POLICY.exists(), "refusing to overwrite an existing policy"
 try:
     exercise("missing policy", "SetupRequired")
-    create(POLICY, XML)
-    exercise("production policy without a local session", "NoPresence", policy_ready=False)
-    # Headless CI has no active local logind session. Only this dedicated uid
-    # and exact action get a one-shot authentication challenge in the fixture.
-    # Older polkit releases expose the username but not subject.uid; resolve
-    # that name back to its numeric uid without a shell before allowing it.
-    create(RULE, f"""polkit.addRule(function(action, subject) {{
-    if (action.id === {json.dumps(ACTION)} &&
-        subject.user === {json.dumps(USER)} &&
-        polkit.spawn(["/usr/bin/id", "-u", subject.user]).trim() === "{UID}") {{
-        return polkit.Result.AUTH_SELF;
-    }}
-}});
-""")
+    # The rule that versions before 0.2.7 installed: polkit refuses everyone who
+    # isn't at the computer's own screen, without asking.
+    create(POLICY, XML.replace("<allow_any>auth_self<", "<allow_any>no<")
+           .replace("<allow_inactive>auth_self<", "<allow_inactive>no<"))
+    exercise("old policy away from the screen", "SetupRequired", policy_ready=False)
+    POLICY.write_text(XML)
     exercise("right password and literal text", "Approved", "right", policy_ready=True)
     exercise("wrong password", "Declined", "wrong")
     exercise("no agent", "NoPresence")
     exercise("withdraw cancels the agent request", "Declined", "withdraw")
+    asker = start_program()
+    try:
+        exercise("a program's question in its terminal", "Approved", "right", program=asker)
+        exercise("a wrong password there", "Declined", "wrong", program=asker)
+        exercise("a program without an agent", "NoPresence", program=asker)
+        # While the program has an agent, this process's own question stays away
+        # from it.
+        agent, master = start_agent(asker[0].pid, asker[1])
+        try:
+            exercise("another question at the same time", "NoPresence")
+            shown = select.select([master], [], [], 0.5)[0]
+            assert not shown, os.read(master, 4096)
+        finally:
+            stop(agent)
+            os.close(master)
+    finally:
+        stop(asker[0])
 finally:
     for path in reversed(CREATED):
         path.unlink()

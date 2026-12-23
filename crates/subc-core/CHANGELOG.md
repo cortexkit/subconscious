@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.19
+
+- Linux: `ck setup operator-prompt` installs a rule with which "Verify it's you" also works over SSH, and replaces an older rule. It says so when nothing is left to do.
+- Linux: over SSH, or at a computer without a screen, `ck` commands that need "Verify it's you" ask for your password in the terminal in which you typed them, for example `ck module restart`, `ck safety set`, `ck stack stop` and `ck upgrade`. `ck callosum` and `ck auth` do it, too. At a desktop, its window asks as before. Commands of other modules follow as soon as each of them is ready for it.
+- `ck doctor --fix --stream` typed at a terminal no longer takes part of the password for itself.
+- Linux: at its end, `ck setup` asks whether CortexKit may ask "Verify it's you", and sets it up with the administrator password. In Alfonso's Setup, the system's own window asks for that password. "Not now" leaves everything else installed; `ck setup operator-prompt` does it later. When your account has no password, setup and that command say so and what to do. `ck setup --yes` only says how.
+- `ck doctor` says when this Linux computer can't ask "Verify it's you", and names the command that helps. A request that was refused for that reason says it, too.
+- Linux without a screen: the full-screen `ck` app leaves its screen while you type your password to pair a phone or a computer, or to turn on sharing, and then comes back.
+- When `ck upgrade`, `ck setup`, `ck hub join` or `ck doctor --fix` can't ask whether it's you, they say why and name the command that helps, for example `ck setup operator-prompt`. Before, they only said to try again.
+
 ## 0.25.18
 
 - `ck stack stop` and `ck stack start` say in a sentence why "Verify it's you" couldn't be asked, for example that it needs `ck setup operator-prompt` first. They showed internal words such as `SetupRequired`. A cancelled Touch ID window counts as declined.

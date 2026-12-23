@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.45
+
+- `SetupScreen::release_terminal` takes the setup screen off the terminal until its result is dropped, for a question that comes while setup waits for the service.
+- Linux without a screen: when you pair a phone or a computer in the full-screen app, or turn on sharing, the app leaves the screen for your password and comes back after it.
+
 ## 0.9.44
 
 - Require `subc-transport` 0.20.1, so that the terminal app also finds the service of a user reached with `su` or `sudo -u` on Linux.

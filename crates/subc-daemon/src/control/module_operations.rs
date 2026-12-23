@@ -223,6 +223,10 @@ impl ControlHandler {
         hello_value: Result<serde_json::Value, serde_json::Error>,
         resume: Option<ResumeAttempt>,
     ) -> Result<Vec<Frame>, RouterError> {
+        // Whoever says HELLO is a module, not a command with a person at it.
+        self.forwarding
+            .operator_confirms()
+            .forget_program(connection_id);
         let resuming = resume.is_some();
         let check_spawn = |spawn: &crate::supervise::RegistrationSpawn| {
             if resuming {

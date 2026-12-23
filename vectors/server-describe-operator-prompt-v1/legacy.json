@@ -1,0 +1,1 @@
+{"op":"server.describe","protocol_ver":2,"subc_ops":["server.describe","catalog.list"],"capabilities":["manifest_registration_v1"],"connected_clients":1,"pid":4242,"uptime_ms":90123}

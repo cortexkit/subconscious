@@ -58,7 +58,8 @@ pub(super) async fn run(
         drain_timeout_ms,
         true,
         |_phase, text| {
-            if inline && text != line {
+            // The line would land in the middle of the question for the password.
+            if inline && text != line && !ck_terminal_confirm::is_asking() {
                 print!(
                     "\r\x1b[2K{}",
                     ck_ui::draw::trunc(
@@ -229,6 +230,11 @@ impl ActionSource for CliAction<'_> {
             } else {
                 module_drain_response_timeout(&mut client, &module).await?
             };
+            if self.inline && ck_terminal_confirm::asks_here_first() {
+                // The question then begins on a line of its own.
+                print!("\r\x1b[2K");
+                let _ = io::stdout().flush();
+            }
             let ack = client
                 .mutating_rpc_value(
                     request,

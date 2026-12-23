@@ -67,6 +67,11 @@ pub struct ServerDescription {
     /// Absent when the daemon predates the field, has not sampled yet, or its
     /// last read failed, so absence is not a healthy reading.
     pub disk: Option<subc_control::disk::DiskStatus>,
+    /// Whether "Verify it's you" can be asked on the daemon's computer, with a
+    /// finished sentence for the person if not. Reading it asks nobody. Absent
+    /// when the daemon predates the field or couldn't read it in time; go on
+    /// then, and let the request itself answer.
+    pub operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
 }
 
 /// A module's retained stderr from `supervisor.stderr_tail`.
@@ -547,6 +552,7 @@ impl SubcConsumer {
                 machine_id,
                 config_path,
                 disk,
+                operator_prompt,
                 ..
             } => Ok(ServerDescription {
                 protocol_ver,
@@ -560,6 +566,7 @@ impl SubcConsumer {
                 machine_id,
                 config_path,
                 disk: disk.map(|disk| *disk),
+                operator_prompt: operator_prompt.map(|prompt| *prompt),
             }),
             _ => Err(unexpected(OP)),
         }

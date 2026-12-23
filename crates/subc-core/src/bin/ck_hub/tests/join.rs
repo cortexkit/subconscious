@@ -131,6 +131,43 @@ async fn run_join_cancel(
     calls.run_verbose(action, args.json, args.verbose).await
 }
 
+#[tokio::test(start_paused = true)]
+async fn join_and_cancel_name_what_keeps_the_person_from_being_asked() {
+    let setup = "ck setup operator-prompt";
+    // The module that asked passes on the daemon's reason.
+    let mut calls = Calls::default();
+    calls.join_linked();
+    calls.join_report(Ok(report("review", FIRST_DIGEST, &[])));
+    calls.join_apply(
+        FIRST_DIGEST,
+        Err(refusal(
+            "operator_presence_unavailable",
+            Some(json!({"reason": "operator_prompt_setup_required"})),
+        )),
+    );
+    let (result, _, _) = calls.run(join_target("Studio"), false).await;
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.starts_with("Not joined: ") && error.contains(setup),
+        "{error}"
+    );
+
+    // The module leaves the reason out of its refusal; this computer knows it.
+    super::super::super::ck_terminal_confirm::MISSING_HERE.set(Some(
+        subc_control::operator_prompt::OperatorPrompt::rule_missing(),
+    ));
+    let (result, _, _) = run_join_cancel(
+        &["ck", "hub", "join", "--cancel"],
+        Some("operator_presence_unavailable"),
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.starts_with("Nothing was cancelled: ") && error.contains(setup),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn join_cancel_reports_success_in_text_and_json() {
     let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], None).await;

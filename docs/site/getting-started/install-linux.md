@@ -53,19 +53,45 @@ If the install stops, it prints one line starting with `refusal:` that says why.
 
 ## Approval prompts on Linux
 
-Some actions ask you to verify it's you with your password, through polkit. That needs a small policy file that only an administrator can install. Without it, those actions stop with this message:
+Before something important, such as pairing a phone, CortexKit asks for your password to make sure it's you. Linux asks for it, not CortexKit, and an administrator has to allow that once. At its end, `ck setup` offers to do it. `sudo` then asks for your password in the terminal; if you set up CortexKit in the Alfonso app, the system's own window does.
 
-```text
-Verify it's you needs setup: run `ck setup operator-prompt`
-```
-
-To install the policy, run:
+You can also do it later:
 
 ```sh
 ck setup operator-prompt
 ```
 
-This command runs `sudo` to install the policy, so it asks for your password once. To remove the policy later, run `ck setup operator-prompt --uninstall`. See [Approvals and prompts](../how-it-works/approvals.md).
+Until then, those actions stop with this message:
+
+```text
+Verify it's you isn't set up on this computer; run `ck setup operator-prompt`
+```
+
+An update of CortexKit can bring a newer version of the rule. Run the same command again to install it. To remove it, run `ck setup operator-prompt --uninstall`.
+
+### On a server, without a screen
+
+Without a desktop, the question appears in the terminal in which you typed the command, also over SSH:
+
+```text
+$ ck module restart aft
+==== AUTHENTICATING FOR io.cortexkit.subc.elevate.u1000 ====
+Restart module aft — requested by pid 4121 (/home/ada/.local/share/cortexkit/cmd/ck)
+Authenticating as: ada
+Password:
+```
+
+Type the password of your account. It's asked for every time. A phone that you paired can confirm most things, too, and is the better way, because it's another device.
+
+**An account without a password** is normal on rented servers, where you log in with a key. Then there is nothing to type, and nobody can confirm anything. `ck setup` and `ck doctor` tell you so. Set a password with:
+
+```sh
+sudo passwd $USER
+```
+
+Choose a long one: if the server allows logins with a password, it works there, too. Logging in with your key stays as it is.
+
+What this protects, and what it doesn't, is in [Approvals and prompts](../how-it-works/approvals.md#on-a-linux-server).
 
 ## Check the install
 

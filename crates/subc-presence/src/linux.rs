@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -13,7 +14,7 @@ use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{Fd, Value};
 use zbus::Address;
 
-use crate::{polkit, quick_decline::BeforePrompt, Outcome, Publish, Withdraw};
+use crate::{polkit, quick_decline::BeforePrompt, Outcome, Program, Publish, Withdraw};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -31,6 +32,26 @@ fn connect_system_bus<T>(mut connect: impl FnMut(Address) -> zbus::Result<T>) ->
     // An address supplied by the caller does not establish system authority.
     connect("unix:path=/run/dbus/system_bus_socket".try_into()?)
         .or_else(|_| connect("unix:path=/var/run/dbus/system_bus_socket".try_into()?))
+}
+
+/// Whether polkit runs here or would be started for a question. This only asks
+/// the bus, never polkit.
+pub(crate) fn polkit_available() -> bool {
+    let Ok(bus) = connect_system_bus(|address| Builder::address(address)?.build()) else {
+        return false;
+    };
+    let names = |method| {
+        bus.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            method,
+            &(),
+        )
+        .and_then(|reply| reply.body().deserialize::<Vec<String>>())
+        .is_ok_and(|names| names.iter().any(|name| name == AUTHORITY))
+    };
+    names("ListNames") || names("ListActivatableNames")
 }
 
 #[derive(Default)]
@@ -129,38 +150,116 @@ fn withdraw_until(
     }
 }
 
-/// polkit's systemd session monitor resolves a session-less user service via
-/// sd_pid_get_owner_uid -> sd_uid_get_display, then finds the session's agent.
-/// See polkit 126, polkitbackendsessionmonitor-systemd.c:419-428 and
-/// polkitbackendinteractiveauthority.c:1733-1777. Keep the process identity
-/// pinned with a pidfd instead of trusting a caller-supplied session id.
-fn subject(uid: u32) -> Option<Subject> {
-    let mut values = HashMap::from([("uid", Value::from(i32::try_from(uid).ok()?))]);
+/// Whom polkit asks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The program that the question belongs to.
+    Program,
+    /// This process.
+    Own,
+}
+
+/// polkit's answer to one check.
+#[derive(Clone, Copy, Debug, Default)]
+struct Answer {
+    authorized: bool,
+    challenge: bool,
+    dismissed: bool,
+}
+
+/// polkit's systemd session monitor takes the session a process belongs to. A
+/// process outside any session, such as a user service or a terminal window on
+/// GNOME, counts as part of the account's display session. The agent of that
+/// session asks, or an agent registered for exactly this process.
+/// See polkit 126, polkitbackendsessionmonitor-systemd.c:345-428 and
+/// polkitbackendinteractiveauthority.c:1722-1787. The pidfd keeps the process
+/// pinned, so that no session id from a caller has to be trusted.
+fn subject(uid: u32, pid: u32, start_time: u64, pidfd: Option<OwnedFd>) -> Option<Subject> {
+    // polkit 122 ignores pidfd; newer authorities prefer it when present
+    // (polkit 126, polkitsubject.c:435-469). Carry both representations.
+    let mut values = HashMap::from([
+        ("uid", Value::from(i32::try_from(uid).ok()?)),
+        ("pid", Value::from(pid)),
+        ("start-time", Value::from(start_time)),
+    ]);
+    if let Some(pidfd) = pidfd {
+        values.insert("pidfd", Value::from(Fd::from(pidfd)));
+    }
+    Some(("unix-process", values))
+}
+
+fn own_subject(uid: u32) -> Option<Subject> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let start: u64 = stat
+    let start_time = stat
         .rsplit_once(')')?
         .1
         .split_whitespace()
         .nth(19)?
         .parse()
         .ok()?;
-    // polkit 122 ignores pidfd; newer authorities prefer it when present
-    // (polkit 126, polkitsubject.c:435-469). Carry both representations.
-    values.insert("pid", Value::from(std::process::id()));
-    values.insert("start-time", Value::from(start));
-    if let Ok(fd) = pidfd_open(getpid(), PidfdFlags::empty()) {
-        values.insert("pidfd", Value::from(Fd::from(fd)));
-    }
-    Some(("unix-process", values))
+    let pidfd = pidfd_open(getpid(), PidfdFlags::empty()).ok();
+    subject(uid, std::process::id(), start_time, pidfd)
 }
 
-pub(crate) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publish) -> Outcome {
-    prompt_as_user(geteuid().as_raw(), text, before_prompt, publish)
+/// Ask polkit, first without and then with a question to the person.
+///
+/// When nobody was asked because the program's session has no agent, the same
+/// question is asked once more about this process. That is how a command over
+/// SSH on a computer with a desktop reaches the desktop's window. Only that
+/// answer leads there: a wrong password, a closed window, a time limit and an
+/// error all end the question.
+fn ask(
+    has_program: bool,
+    rule: polkit::RuleState,
+    before_prompt: BeforePrompt<'_>,
+    set_interactive: &mut dyn FnMut(bool) -> bool,
+    check: &mut dyn FnMut(Asked, bool) -> zbus::Result<Answer>,
+) -> zbus::Result<Outcome> {
+    let mut asked = if has_program {
+        Asked::Program
+    } else {
+        Asked::Own
+    };
+    loop {
+        if !set_interactive(false) {
+            return Ok(Outcome::Declined);
+        }
+        let answer = check(asked, false)?;
+        // A policy denial without a challenge asked nobody. Do not report
+        // it as a person's refusal (e.g. a session-less headless service).
+        if let Some(outcome) = polkit::preflight_outcome(answer.authorized, answer.challenge, rule)
+        {
+            return Ok(outcome);
+        }
+        if !before_prompt() || !set_interactive(true) {
+            return Ok(Outcome::Declined);
+        }
+        let answer = check(asked, true)?;
+        if answer.dismissed {
+            return Ok(Outcome::Declined);
+        }
+        let outcome = polkit::outcome(answer.authorized, answer.challenge);
+        if asked == Asked::Program && outcome == Outcome::NoPresence {
+            asked = Asked::Own;
+            continue;
+        }
+        return Ok(outcome);
+    }
+}
+
+pub(crate) fn prompt(
+    text: &str,
+    program: Option<&Program>,
+    before_prompt: BeforePrompt<'_>,
+    publish: Publish,
+) -> Outcome {
+    prompt_as_user(geteuid().as_raw(), text, program, before_prompt, publish)
 }
 
 fn prompt_as_user(
     uid: u32,
     text: &str,
+    program: Option<&Program>,
     before_prompt: BeforePrompt<'_>,
     publish: Publish,
 ) -> Outcome {
@@ -175,15 +274,21 @@ fn prompt_as_user(
     if text.is_empty() || text.contains('\0') {
         return Outcome::ProviderError;
     }
-    if !std::path::Path::new(&polkit::action_path(uid)).exists() {
+    let rule = polkit::rule_state(uid);
+    if rule == polkit::RuleState::Missing {
         return Outcome::SetupRequired;
     }
     let Ok(connection) = connect_system_bus(|address| Builder::address(address)?.build()) else {
         return Outcome::ProviderError;
     };
-    let Some(subject) = subject(uid) else {
+    let Some(own) = own_subject(uid) else {
         return Outcome::ProviderError;
     };
+    // Without its handle, a program can't be told from one that got its pid.
+    let program = program.and_then(|program| {
+        let pidfd = program.pidfd.try_clone().ok()?;
+        subject(uid, program.pid, program.start_time, Some(pidfd))
+    });
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let pending = Arc::new(Pending {
         connection,
@@ -196,60 +301,47 @@ fn prompt_as_user(
         finished: Condvar::new(),
     });
     publish(pending.clone());
-    let result = if pending
-        .state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .withdrawn
-    {
-        Outcome::Declined
-    } else {
-        match authority(&pending.connection).and_then(|proxy| {
-            let ((authorized, challenge, _),): Reply = proxy.call(
-                "CheckAuthorization",
-                &(
-                    &subject,
-                    polkit::action_id(uid),
-                    polkit::details(text),
-                    0u32,
-                    format!("{}-probe", pending.id),
-                ),
-            )?;
-            // A policy denial without a challenge asked nobody. Do not report
-            // it as a person's refusal (e.g. a session-less headless service).
-            if let Some(outcome) = polkit::preflight_outcome(authorized, challenge) {
-                return Ok(outcome);
-            }
-            if !before_prompt() {
-                return Ok(Outcome::Declined);
-            }
-            {
-                let mut state = pending.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.withdrawn {
-                    return Ok(Outcome::Declined);
-                }
-                state.interactive = true;
-            }
-            let ((authorized, challenge, details),): Reply = proxy.call(
-                "CheckAuthorization",
-                &(
-                    &subject,
-                    polkit::action_id(uid),
-                    polkit::details(text),
-                    1u32,
-                    &pending.id,
-                ),
-            )?;
-            Ok(if details.contains_key("polkit.dismissed") {
-                Outcome::Declined
-            } else {
-                polkit::outcome(authorized, challenge)
-            })
-        }) {
-            Ok(outcome) => outcome,
-            Err(_) => Outcome::ProviderError,
-        }
-    };
+    let text = polkit::shown_text(text);
+    let result = authority(&pending.connection)
+        .and_then(|proxy| {
+            ask(
+                program.is_some(),
+                rule,
+                before_prompt,
+                &mut |interactive| {
+                    let mut state = pending.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.interactive = interactive;
+                    !state.withdrawn
+                },
+                &mut |asked, interactive| {
+                    let subject = match (asked, &program) {
+                        (Asked::Program, Some(program)) => program,
+                        _ => &own,
+                    };
+                    let id = if interactive {
+                        pending.id.clone()
+                    } else {
+                        format!("{}-probe", pending.id)
+                    };
+                    let ((authorized, challenge, details),): Reply = proxy.call(
+                        "CheckAuthorization",
+                        &(
+                            subject,
+                            polkit::action_id(uid),
+                            polkit::details(&text),
+                            u32::from(interactive),
+                            id,
+                        ),
+                    )?;
+                    Ok(Answer {
+                        authorized,
+                        challenge,
+                        dismissed: details.contains_key("polkit.dismissed"),
+                    })
+                },
+            )
+        })
+        .unwrap_or(Outcome::ProviderError);
     let mut state = pending.state.lock().unwrap_or_else(|e| e.into_inner());
     state.finished = true;
     pending.finished.notify_all();
@@ -309,6 +401,7 @@ mod tests {
             prompt_as_user(
                 0,
                 "do not authenticate root",
+                None,
                 &mut || panic!("root must never be asked"),
                 Box::new(|_| panic!("root must never publish a prompt"))
             ),
@@ -376,6 +469,120 @@ mod tests {
         );
     }
 
+    const NOT_ASKED: Answer = Answer {
+        authorized: false,
+        challenge: true,
+        dismissed: false,
+    };
+    const REFUSED: Answer = Answer {
+        authorized: false,
+        challenge: false,
+        dismissed: false,
+    };
+    const APPROVED: Answer = Answer {
+        authorized: true,
+        challenge: false,
+        dismissed: false,
+    };
+
+    /// Run `ask` with scripted answers. Returns its outcome and every check.
+    fn asked(
+        has_program: bool,
+        answers: impl IntoIterator<Item = zbus::Result<Answer>>,
+    ) -> (Outcome, Vec<(Asked, bool)>) {
+        let mut answers = answers.into_iter();
+        let mut checks = Vec::new();
+        let outcome = ask(
+            has_program,
+            polkit::RuleState::Current,
+            &mut || true,
+            &mut |_| true,
+            &mut |who, interactive| {
+                checks.push((who, interactive));
+                answers.next().expect("no check beyond the script")
+            },
+        )
+        .unwrap_or(Outcome::ProviderError);
+        assert!(answers.next().is_none(), "every scripted check is made");
+        (outcome, checks)
+    }
+
+    #[test]
+    fn a_programs_question_is_asked_about_that_program() {
+        let (outcome, checks) = asked(true, [Ok(NOT_ASKED), Ok(APPROVED)]);
+        assert_eq!(outcome, Outcome::Approved);
+        assert_eq!(checks, [(Asked::Program, false), (Asked::Program, true)]);
+        let (outcome, checks) = asked(false, [Ok(NOT_ASKED), Ok(APPROVED)]);
+        assert_eq!(outcome, Outcome::Approved);
+        assert_eq!(checks, [(Asked::Own, false), (Asked::Own, true)]);
+    }
+
+    #[test]
+    fn only_a_program_without_an_agent_is_asked_about_as_this_process_too() {
+        let program = [(Asked::Program, false), (Asked::Program, true)];
+        let (outcome, checks) = asked(
+            true,
+            [Ok(NOT_ASKED), Ok(NOT_ASKED), Ok(NOT_ASKED), Ok(APPROVED)],
+        );
+        assert_eq!(outcome, Outcome::Approved);
+        assert_eq!(checks[..2], program);
+        assert_eq!(checks[2..], [(Asked::Own, false), (Asked::Own, true)]);
+        // On a server, this process has no agent either. Nobody confirms.
+        let (outcome, checks) = asked(true, [NOT_ASKED; 4].map(Ok));
+        assert_eq!(outcome, Outcome::NoPresence);
+        assert_eq!(checks.len(), 4);
+        // This process's own question is never asked twice.
+        assert_eq!(asked(false, [NOT_ASKED; 2].map(Ok)).0, Outcome::NoPresence);
+    }
+
+    #[test]
+    fn a_wrong_password_asks_nobody_else() {
+        let (outcome, checks) = asked(true, [Ok(NOT_ASKED), Ok(REFUSED)]);
+        assert_eq!((outcome, checks.len()), (Outcome::Declined, 2));
+    }
+
+    #[test]
+    fn a_closed_window_asks_nobody_else() {
+        for challenge in [false, true] {
+            let closed = Answer {
+                challenge,
+                dismissed: true,
+                ..REFUSED
+            };
+            let (outcome, checks) = asked(true, [Ok(NOT_ASKED), Ok(closed)]);
+            assert_eq!((outcome, checks.len()), (Outcome::Declined, 2));
+        }
+    }
+
+    #[test]
+    fn an_error_asks_nobody_else() {
+        let failed = || Err(std::io::Error::other("the authority went away").into());
+        let (outcome, checks) = asked(true, [Ok(NOT_ASKED), failed()]);
+        assert_eq!((outcome, checks.len()), (Outcome::ProviderError, 2));
+        let (outcome, checks) = asked(true, [failed()]);
+        assert_eq!((outcome, checks.len()), (Outcome::ProviderError, 1));
+    }
+
+    #[test]
+    fn a_question_withdrawn_at_its_time_limit_asks_nobody_else() {
+        // The limit can pass while polkit answers that nobody was asked.
+        let withdrawn = std::cell::Cell::new(false);
+        let mut checks = 0;
+        let outcome = ask(
+            true,
+            polkit::RuleState::Current,
+            &mut || true,
+            &mut |_| !withdrawn.get(),
+            &mut |_, interactive| {
+                checks += 1;
+                withdrawn.set(interactive);
+                Ok(NOT_ASKED)
+            },
+        )
+        .unwrap();
+        assert_eq!((outcome, checks), (Outcome::Declined, 2));
+    }
+
     fn assert_wire_signature(message: &zbus::Message, expected: &str) {
         // The parsed signature normalizes single-argument structs. Check the
         // encoded header to retain the distinction between bb... and (bb...).
@@ -391,7 +598,7 @@ mod tests {
 
     #[test]
     fn process_subject_uses_wire_types_and_keeps_legacy_fallback() {
-        let (kind, values) = subject(geteuid().as_raw()).unwrap();
+        let (kind, values) = own_subject(geteuid().as_raw()).unwrap();
         assert_eq!(kind, "unix-process");
         assert_eq!(values["uid"].value_signature().to_string(), "i");
         assert_eq!(values["pid"].value_signature().to_string(), "u");
@@ -403,7 +610,7 @@ mod tests {
 
     #[test]
     fn authorization_wire_signature_and_struct_reply_match_polkit() {
-        let subject = subject(geteuid().as_raw()).unwrap();
+        let subject = own_subject(geteuid().as_raw()).unwrap();
         let call = zbus::Message::method_call(AUTHORITY_PATH, "CheckAuthorization")
             .unwrap()
             .build(&(

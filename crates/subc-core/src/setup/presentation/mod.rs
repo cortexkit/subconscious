@@ -18,7 +18,8 @@ pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 pub use screen::signal_setup_group;
 pub use screen::{
     confirm_question, full_screen_wanted, model_download_question, search_unavailable_question,
-    ScreenRenderer, ScreenSession, SearchModelChoice, SetupSession,
+    terminal_for_question, QuestionLender, ScreenRenderer, ScreenSession, SearchModelChoice,
+    SetupSession,
 };
 pub use stream::{RecoveryStop, SecretWords, SetupStream, StreamQuestion};
 

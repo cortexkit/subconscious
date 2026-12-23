@@ -17,6 +17,9 @@ mod app_confirm_tests;
 mod module_control_tests;
 #[path = "phone_tests.rs"]
 mod phone_tests;
+#[cfg(target_os = "linux")]
+#[path = "program_tests.rs"]
+mod program_tests;
 #[path = "review_devices_tests.rs"]
 mod review_devices_tests;
 #[path = "review_tests.rs"]

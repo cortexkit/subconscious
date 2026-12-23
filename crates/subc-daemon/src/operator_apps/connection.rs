@@ -298,6 +298,10 @@ impl ControlHandler {
 
     pub(crate) fn record_captured_peer(&self, connection: ConnectionId, peer: CapturedPeer) {
         self.record_observed_peer(connection, peer.observation().clone());
+        self.forwarding.operator_confirms().record_program(
+            connection,
+            crate::operator_confirm::program::ProgramEvidence::Local(peer.clone()),
+        );
         let capture = PeerCapture::from(peer);
         #[cfg(any(windows, target_os = "linux"))]
         let mut capture = capture;

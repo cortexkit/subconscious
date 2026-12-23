@@ -1095,6 +1095,28 @@ fn error_reply_ownership_requires_evidence_and_operator_decline_never_owns() {
 }
 
 #[test]
+fn a_stop_that_nobody_could_confirm_keeps_the_reason_for_the_person() {
+    let mut rig = Rig::new();
+    rig.program("m", json!({"needs_stop":true, "record_fix":true}));
+    rig.write_config();
+    rig.script(
+        [Ok(vec![]), Ok(vec![entry("m", true, "running")])],
+        move |_, _, _| {
+            let body = subc_protocol::ErrorBody::new("operator_presence_unavailable", "no")
+                .with_detail(json!({"reason":"operator_prompt_setup_required"}));
+            Err(crate::doctor::host::set_enabled_refusal(body))
+        },
+    );
+    let run = rig.run(true, &Prompt(|_: &str| true));
+    let row = first_fix(&run);
+    assert_eq!(
+        row.skip_reason,
+        Some(ModuleFixSkip::OperatorPresenceUnavailable)
+    );
+    assert!(row.not_asked.unwrap().contains("ck setup operator-prompt"));
+}
+
+#[test]
 fn timed_out_stop_is_owned_without_consulting_an_old_snapshot() {
     let mut rig = Rig::new();
     rig.program("m", json!({"needs_stop":true, "record_fix":true}));

@@ -110,6 +110,7 @@ pub(super) async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
             live.snapshots.clone(),
             ck_ui::RunOptions {
                 requests: Some(live.requests.clone()),
+                ask_in_terminal: Some(Arc::new(super::ck_terminal_confirm::for_app)),
                 ..ck_ui::RunOptions::default()
             },
         )

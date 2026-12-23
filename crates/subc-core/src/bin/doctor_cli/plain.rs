@@ -410,6 +410,13 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
         (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
+        (Layer::Service, "service.operator_prompt") => {
+            let row = P::say(finding.summary.trim_end_matches('.').replace('`', ""));
+            match text("command") {
+                Some(command) => row.run(command),
+                None => row,
+            }
+        }
         (Layer::Daemon, "daemon.not_running") => start("The daemon isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The daemon selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The daemon is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

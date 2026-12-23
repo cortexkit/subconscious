@@ -31,6 +31,8 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::pidfd_alive;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -99,6 +101,9 @@ pub struct LinuxSocketPeer {
     pid: u32,
     uid: u32,
     pidfd: Option<std::os::fd::OwnedFd>,
+    /// Only without `SO_PEERPIDFD`: a handle opened from the recorded pid when
+    /// the connection was accepted, and the start time that process had.
+    opened_at_accept: Option<(std::os::fd::OwnedFd, u64)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -115,6 +120,18 @@ impl LinuxSocketPeer {
     pub fn pidfd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         use std::os::fd::AsFd;
         self.pidfd.as_ref().map(AsFd::as_fd)
+    }
+
+    /// A handle of the process that connected, for asking the system about it:
+    /// the kernel's own, or else the one opened at accept with the start time
+    /// to compare. The second kind recognizes no app; use [`Self::pidfd`] there.
+    pub(crate) fn process_handle(&self) -> Option<(std::os::fd::BorrowedFd<'_>, Option<u64>)> {
+        use std::os::fd::AsFd;
+        if let Some(pidfd) = self.pidfd() {
+            return Some((pidfd, None));
+        }
+        let (pidfd, start_time) = self.opened_at_accept.as_ref()?;
+        Some((pidfd.as_fd(), Some(*start_time)))
     }
 }
 

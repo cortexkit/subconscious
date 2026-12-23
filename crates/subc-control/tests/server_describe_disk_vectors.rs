@@ -38,6 +38,7 @@ fn server_describe_disk_vectors_match_serializer_bytes() {
                     checked_at_ms: 1_800_000_000_000,
                 })
             }),
+            operator_prompt: None,
         };
         let bytes = serde_json::to_vec(&response).unwrap();
         let path = directory.join(name);

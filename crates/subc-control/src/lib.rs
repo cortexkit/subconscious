@@ -109,6 +109,7 @@ mod permission_setup;
 pub use permission_setup::*;
 
 pub mod disk;
+pub mod operator_prompt;
 
 mod scope_watch;
 pub use scope_watch::*;
@@ -590,6 +591,10 @@ pub enum ClientControlResponse {
         /// first successful read, after a failed read, or from older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         disk: Option<Box<disk::DiskStatus>>,
+        /// Whether "Verify it's you" can be asked on the daemon's computer.
+        /// Absent from older daemons, and when it couldn't be read in time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operator_prompt: Option<Box<operator_prompt::OperatorPrompt>>,
     },
     #[serde(rename = "catalog.list")]
     CatalogList {

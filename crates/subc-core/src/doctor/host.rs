@@ -79,6 +79,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn settings_directory(&self) -> Option<PathBuf>;
     fn local_connection_file(&self) -> Result<Option<PathBuf>, String>;
     fn disk_space(&self, path: &Path) -> Option<DiskSpace>;
+    /// What keeps "Verify it's you" from being asked on this computer, if anything.
+    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
+        None
+    }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
@@ -106,7 +110,17 @@ pub(crate) enum RpcError {
 
 pub(crate) enum SetEnabledError {
     Reply(String),
+    /// The daemon could ask nobody whether it's them. The sentence says why.
+    NotAsked(&'static str),
     Rpc(RpcError),
+}
+
+pub(super) fn set_enabled_refusal(body: subc_protocol::ErrorBody) -> SetEnabledError {
+    let presence = subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE;
+    (body.code == presence)
+        .then(|| subc_control::operator_prompt::refusal_sentence_in(body.detail.as_ref()))
+        .flatten()
+        .map_or(SetEnabledError::Reply(body.code), SetEnabledError::NotAsked)
 }
 
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
@@ -247,6 +261,10 @@ impl DoctorHost for SystemHost {
 
     fn disk_space(&self, path: &Path) -> Option<DiskSpace> {
         subc_os::host::disk_space(path)
+    }
+
+    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
+        setup::operator_prompt::missing().map(|missing| missing.prompt)
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {
@@ -638,7 +656,7 @@ impl DoctorDaemon for SystemDaemon {
             .map_err(SetEnabledError::Rpc)?;
         match result {
             Ok(ack) => Ok(ack.applied),
-            Err(subc_client_rs::CallError::Module(body)) => Err(SetEnabledError::Reply(body.code)),
+            Err(subc_client_rs::CallError::Module(body)) => Err(set_enabled_refusal(body)),
             Err(error)
                 if matches!(
                     error.outcome_cause(),

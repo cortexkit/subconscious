@@ -233,6 +233,32 @@ mod unix {
             .find_map(|line| line.strip_prefix("Identifier=").map(str::to_owned))
     }
 
+    /// Both with the kernel's peer handle and without it, as before Linux 6.5.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connected_program_can_be_pinned_until_it_ends() {
+        use crate::pinned_process::PinnedProcess;
+        for peer_pidfd in [false, true] {
+            let mut connection = connect_fixture();
+            let forced = ForcedFailures {
+                peer_pidfd,
+                ..Default::default()
+            };
+            let peer = crate::local_peer::linux::capture(connection.stream.as_fd(), forced).0;
+            let pid = connection.child.0.id();
+            assert_eq!(
+                peer.linux_socket_peer().unwrap().pidfd().is_some(),
+                !peer_pidfd && kernel_has_peer_pidfd()
+            );
+            let pinned = PinnedProcess::of_socket_peer(&peer).expect("the program still runs");
+            assert_eq!(pinned.pid(), pid);
+            assert_eq!(Some(pinned.start_time()), crate::start_time(pid));
+            connection.child.0.kill().unwrap();
+            connection.child.0.wait().unwrap();
+            assert!(PinnedProcess::of_socket_peer(&peer).is_none());
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn unix_peer_is_the_connecting_process() {

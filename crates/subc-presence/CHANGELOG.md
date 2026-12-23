@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7
+
+- Linux: the installed rule now asks for the account's own password also over SSH, not only at the computer's own screen. An account with the old rule gets the new one from `ck setup operator-prompt`. Until then, a refusal away from the screen says that setup is needed.
+- Linux: new `prompt_for_program`. A question can belong to a program, and then it appears where that program runs: in the desktop's window or in the terminal of the command. If that program's session can't ask anyone, the question is asked as before.
+- Linux: control characters, invisible characters and runs of blanks in a request can no longer steer a terminal or push text onto a line of its own.
+- New `readiness`: whether this account could be asked now, or what is missing. Nobody is asked for it.
+
 ## 0.2.6
 
 - A Return or Escape meant for another window no longer counts as "declined". When the "Verify it's you" prompt is declined within 1.2 seconds, the same prompt is shown once more, and that answer counts. This holds for every caller on every system. No second prompt appears after the caller withdraws.

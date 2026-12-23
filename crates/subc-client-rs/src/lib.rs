@@ -40,6 +40,7 @@ pub use presence_review::PresenceReviewRequest;
 pub mod policy_cache;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in;
+pub mod terminal_confirm;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub use activity::*;
@@ -2092,7 +2093,7 @@ impl fmt::Display for OperatorConfirmError {
                 "Not done. This computer can't show the Verify it's you prompt."
             }
             Self::PresenceSetupRequired => {
-                "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`"
+                subc_control::operator_prompt::SETUP_REQUIRED_REFUSAL
             }
             Self::PresenceBusy => {
                 "another Verify it's you request is waiting; try again after it is answered"

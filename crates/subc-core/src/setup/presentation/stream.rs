@@ -15,6 +15,8 @@ use super::{
 };
 use crate::setup::{first_app::InstalledApp, Component, SetupChecklist, SetupChoiceError};
 
+/// Setup's last part in the stream's `component` members.
+const OPERATOR_PROMPT: &str = "operator_prompt";
 const MAX_LINE: usize = 64 * 1024;
 const BAD_COMMAND: &str = "That command is not valid for the current setup step.";
 const CANNOT_STOP: &str = "This run can't be stopped from the stream.";
@@ -61,6 +63,7 @@ struct State {
     early_bad: [u64; 2],
     pending: Option<Pending>,
     installed_app: Option<InstalledApp>,
+    plans_operator_prompt: bool,
 }
 
 struct Pending {
@@ -172,6 +175,7 @@ impl SetupStream {
                 early_bad: [0; 2],
                 pending: None,
                 installed_app: None,
+                plans_operator_prompt: false,
             }),
             input: Condvar::new(),
         }))
@@ -195,6 +199,25 @@ impl SetupStream {
     /// successful run.
     pub fn set_installed_app(&self, app: Option<&InstalledApp>) {
         self.state().installed_app = app.cloned();
+    }
+
+    /// Name setup's last part in the plan. Call it before the plan goes out.
+    pub fn plan_operator_prompt(&self) {
+        self.state().plans_operator_prompt = true;
+    }
+
+    /// Report the last part's state. It isn't a component that setup installs,
+    /// so it has no place among the engine's own events.
+    pub fn operator_prompt(&self, state: &'static str, text: &str) {
+        let mut stream = self.state();
+        stream.log(&format!("{OPERATOR_PROMPT}: {state}: {text}"));
+        let mut fields =
+            json!({"component": OPERATOR_PROMPT, "state": state, "text": plain(text, 500)});
+        if state == "working" {
+            fields["done_bytes"] = Value::Null;
+            fields["total_bytes"] = Value::Null;
+        }
+        stream.event("part", fields);
     }
 
     pub fn start(&self, version: Option<&str>) {
@@ -682,7 +705,11 @@ impl State {
                     "version": part.version, "from_version": part.from_version,
                     "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
                     "limit": part.limit.map(|line| plain(&line, 500)),
-                })).collect::<Vec<_>>();
+                })).chain(self.plans_operator_prompt.then(|| json!({
+                    "component": OPERATOR_PROMPT, "name": "Verify it's you", "module_id": null,
+                    "action": "configure", "version": null, "from_version": null,
+                    "planned": "would set up", "download_bytes": 0, "limit": null,
+                }))).collect::<Vec<_>>();
                 self.event("plan", json!({"parts": parts, "total_download_bytes": total_download_bytes}));
             }
             SetupEvent::Part { component, state } => self.part(component, state, None, None),

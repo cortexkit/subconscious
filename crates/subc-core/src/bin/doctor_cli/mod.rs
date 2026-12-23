@@ -641,6 +641,9 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
             ModuleFixSkip::SignalSetupFailed => "signal_setup_failed",
         };
         write!(out, " {reason}")?;
+        if let Some(why) = fix.not_asked {
+            write!(out, "; {why}")?;
+        }
         #[cfg(windows)]
         if fix.skip_reason == Some(ModuleFixSkip::NoTerminal) {
             write!(out, "; the answer must be typed in a console window")?;

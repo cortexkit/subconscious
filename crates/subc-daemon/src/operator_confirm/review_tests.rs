@@ -777,7 +777,7 @@ async fn paired_winner_invalidates_prompt_but_slot_is_held_until_provider_return
         Some(ReviewPress::Busy)
     );
     assert_eq!(
-        confirms.reserve_review_prompt().err(),
+        confirms.reserve_review_prompt(ConnectionId::new(71)).err(),
         Some(ReviewPromptRefused::Busy)
     );
     provider.release();

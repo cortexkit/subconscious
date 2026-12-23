@@ -312,6 +312,23 @@ pub(super) fn versions_finding(versions: &BTreeMap<String, String>) -> Finding {
     )
 }
 
+/// A computer where nobody can confirm anything can't pair a phone, and refuses
+/// what needs a confirmation.
+pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
+    host.operator_prompt()
+        .map(|prompt| {
+            Finding::new(
+                "service.operator_prompt",
+                Layer::Service,
+                Severity::Warning,
+                &prompt.message,
+                json!({"state": prompt.state, "reason": prompt.reason, "command": prompt.command()}),
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn disk(host: &dyn DoctorHost) -> Vec<Finding> {
     let mut findings = Vec::new();
     let data = host.data_directory();

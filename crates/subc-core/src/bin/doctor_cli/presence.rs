@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read},
+    io::{self, IsTerminal, Read},
     path::Path,
     sync::{mpsc, Arc},
     thread,
@@ -83,8 +83,11 @@ pub(super) fn confirm(text: &str, owner: Option<u64>) -> Confirmation {
 
 pub(super) fn confirm_fix(text: &str, owner: Option<u64>, withdraw: Option<&Path>) -> Confirmation {
     let text = text.to_owned();
+    let _terminal = subc_client_rs::terminal_confirm::enable();
     wait(
-        withdraw.is_none().then(io::stdin),
+        // A typed password must reach the question. Only an app closes stdin to
+        // cancel; at a terminal, Ctrl-C does it.
+        (withdraw.is_none() && !io::stdin().is_terminal()).then(io::stdin),
         withdraw,
         move |publish| subc_presence::prompt_with_owner(&text, owner, publish),
     )

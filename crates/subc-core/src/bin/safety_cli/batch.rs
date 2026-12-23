@@ -146,6 +146,7 @@ async fn apply(
     print: &dyn Fn(&str),
 ) -> Outcome {
     for (index, view) in plans.iter().enumerate() {
+        let asking = subc_core::setup::presentation::terminal_for_question();
         let reply = client
             .rpc_value_with_timeout(
                 Request::Apply {
@@ -158,6 +159,7 @@ async fn apply(
                 Response::Applied { .. } => Ok(()),
                 _ => Err(CkError::Message("unexpected config.apply response".into())),
             });
+        drop(asking);
         if let Err(error) = reply {
             text::error(&error, print);
             if matches!(error, CkError::Rejected { .. }) {

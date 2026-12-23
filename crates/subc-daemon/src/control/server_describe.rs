@@ -119,6 +119,7 @@ impl ControlHandler {
                 .as_ref()
                 .and_then(|status| status.borrow().clone())
                 .map(Box::new),
+            operator_prompt: self.operator_prompt.last().map(Box::new),
         };
         Ok(vec![control_response_body_frame(
             &frame,

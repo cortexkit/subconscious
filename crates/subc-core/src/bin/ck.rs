@@ -32,6 +32,7 @@ mod ck_hub_setup;
 mod ck_rescan_text;
 mod ck_setup_cli;
 mod ck_startup;
+mod ck_terminal_confirm;
 use ck_startup::{decorate_error, run_app};
 mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
@@ -195,7 +196,9 @@ pub(crate) async fn main() {
     let argv = env::args_os().collect::<Vec<_>>();
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
     ck_help::dispatch_early(&argv, ckni).await;
-    match run(argv).await {
+    let result = run(argv).await;
+    ck_terminal_confirm::finish();
+    match result {
         Ok(()) => process::exit(0),
         Err(err @ CkError::NotSetUp { json: true }) => {
             ck_startup::print_not_set_up_json();
@@ -260,6 +263,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
 
     let json_output = JsonOutput::for_command(&args.command, args.json, ckni)?;
+    ck_terminal_confirm::prepare(&args.command);
 
     if matches!(&args.command, Command::BuildShape) {
         println!("{CK_BUILD_SHAPE}");
@@ -6226,12 +6230,6 @@ fn decode_error_body(body: &[u8]) -> String {
                     _ => "Nothing was done. Verifying it's you didn't complete.".to_string(),
                 },
                 subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-                    Some("operator_prompt_setup_required") => {
-                        "Verify it's you needs setup: run `ck setup operator-prompt`".to_string()
-                    }
-                    Some("root_user") => {
-                        "Verify it's you can't work while the daemon runs as root; run the daemon as your own user".to_string()
-                    }
                     Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.".to_string(),
                     Some("queue_wait") => {
                         "refused without asking: waited too long behind other Verify it's you requests".to_string()
@@ -6245,7 +6243,9 @@ fn decode_error_body(body: &[u8]) -> String {
                     Some("provider_stuck") => {
                         "couldn't show the Verify it's you prompt: an earlier one is stuck".to_string()
                     }
-                    _ => "this computer can't show the Verify it's you prompt".to_string(),
+                    _ => subc_control::operator_prompt::refusal_sentence_in(error.detail.as_ref())
+                        .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL)
+                        .to_string(),
                 },
                 _ => error.message,
             };
@@ -6797,7 +6797,7 @@ mod tests {
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("operator_prompt_setup_required"),
-                    "Verify it's you needs setup: run `ck setup operator-prompt`",
+                    "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`",
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -6812,7 +6812,11 @@ mod tests {
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("no_presence"),
-                    "this computer can't show the Verify it's you prompt",
+                    if cfg!(target_os = "linux") {
+                        "nothing here could ask whether it's you; type the command yourself in a terminal, or at this computer's desktop"
+                    } else {
+                        "this computer can't show the Verify it's you prompt"
+                    },
                 ),
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,

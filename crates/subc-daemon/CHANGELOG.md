@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.69.1
+
+- Linux: with the new rule from `ck setup operator-prompt`, "Verify it's you" can also ask a person who is logged in over SSH.
+- Linux: a "Verify it's you" that a command on this computer needs is asked where that command runs, also when a module asks for it. The service proves first which process it is. Requests of Fonsos and other modules never appear in that terminal.
+- `server.describe` says in `operator_prompt` whether "Verify it's you" can be asked on this computer: ready, not set up, an account without a password, or not possible. It comes with a finished sentence. Nobody is asked for it.
+
 ## 0.69.0
 
 - The module `privileged_prompt` is no longer public. Nothing outside this crate used it, and every change to a question would have needed a new minor version.

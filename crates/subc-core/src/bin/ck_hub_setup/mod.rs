@@ -15,7 +15,8 @@ use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    discover_connection_file, policy_root_cli, CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
+    ck_terminal_confirm::why_not_asked, discover_connection_file, policy_root_cli, CkClient,
+    CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
 mod join;
@@ -252,7 +253,12 @@ fn hub_failure(error: CallFailure) -> NotDone {
         return unavailable(Step::Hub);
     };
     let reason = match refusal.code.as_str() {
-        "fed_operator_confirmation_refused" => "hub approval was declined or unavailable".into(),
+        "fed_operator_confirmation_refused" => {
+            let why = why_not_asked(refusal.detail.as_ref())
+                .map(|why| format!(" ({why})"))
+                .unwrap_or_default();
+            format!("hub approval was declined or unavailable{why}")
+        }
         "fed_hub_confirmation_required" => {
             "making this computer the hub requires your approval".into()
         }
@@ -291,7 +297,8 @@ fn registry_failure(error: CallFailure) -> NotDone {
             };
         }
         "operator_declined" => "shared registry approval was declined".into(),
-        "operator_presence_unavailable" => "verifying it's you didn't complete".into(),
+        "operator_presence_unavailable" => why_not_asked(refusal.detail.as_ref())
+            .unwrap_or_else(|| "verifying it's you didn't complete".into()),
         "hub_not_ready" => "Fonsos and Projects could not get access to the message hub yet".into(),
         "hub_unavailable" => "Fonsos and Projects could not reach the message hub".into(),
         "identity_log_contended" => "another change to the shared registry was in progress".into(),
@@ -775,6 +782,26 @@ mod tests {
         let error = first_computer(&mut calls).await.unwrap_err();
         assert!(started.elapsed() <= REGISTRY_WINDOW);
         assert!(error.summary(false).contains("is missing a key"));
+    }
+
+    #[test]
+    fn an_approval_that_nobody_could_give_names_what_is_missing() {
+        super::super::ck_terminal_confirm::MISSING_HERE.set(Some(
+            subc_control::operator_prompt::OperatorPrompt::rule_missing(),
+        ));
+        for error in [
+            registry_failure(CallFailure::Refused(ErrorBody::new(
+                "operator_presence_unavailable",
+                "fixture refusal",
+            ))),
+            hub_failure(CallFailure::Refused(ErrorBody::new(
+                "fed_operator_confirmation_refused",
+                "fixture refusal",
+            ))),
+        ] {
+            let summary = error.summary(false);
+            assert!(summary.contains("ck setup operator-prompt"), "{summary}");
+        }
     }
 
     #[test]

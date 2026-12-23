@@ -2171,7 +2171,7 @@ impl ControlHandler {
         op: &'static str,
     ) -> Result<Option<Vec<Frame>>, RouterError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if operation == PrivilegedOperation::UpgradeInPlace {
+        if matches!(operation, PrivilegedOperation::UpgradeInPlace { .. }) {
             if let Some(upgrade) = &self.upgrade {
                 if !upgrade.wait_for_identity().await {
                     return Ok(Some(vec![control_error_frame(
@@ -2187,7 +2187,9 @@ impl ControlHandler {
         let settings = self.active_daemon_settings();
         let module_control_check = operation.is_module_control()
             && settings.is_some_and(|settings| settings.confirm_module_control);
-        match if module_control_check || operation == PrivilegedOperation::UpgradeInPlace {
+        match if module_control_check
+            || matches!(operation, PrivilegedOperation::UpgradeInPlace { .. })
+        {
             PrivilegedOperatorPrompt::Enforce
         } else {
             self.privileged_operator_prompt
@@ -2208,7 +2210,7 @@ impl ControlHandler {
                     let key =
                         crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
                     let shortcut = if module_control_check
-                        || operation == PrivilegedOperation::UpgradeInPlace
+                        || matches!(operation, PrivilegedOperation::UpgradeInPlace { .. })
                         || settings.is_some_and(|settings| {
                             settings.routine_actions == RoutineActions::Prompt
                         }) {
@@ -2706,7 +2708,7 @@ impl PrivilegedRequest for ClientControlRequest {
         ClientControlRequest::SupervisorRestart { module_id, .. } => {
             Some(PrivilegedOperation::Restart { module_id })
         }
-        ClientControlRequest::DaemonUpgradeInPlace { .. } => Some(PrivilegedOperation::UpgradeInPlace),
+        ClientControlRequest::DaemonUpgradeInPlace { executable_sha256 } => Some(PrivilegedOperation::UpgradeInPlace { executable_sha256: Some(executable_sha256) }),
         ClientControlRequest::SupervisorSwap { module_id, .. } => {
             Some(PrivilegedOperation::Swap { module_id })
         }

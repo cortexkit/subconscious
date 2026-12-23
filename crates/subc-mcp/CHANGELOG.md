@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.47
+
+- An app sees each tool's own description from its module. Before, it saw only "subc tool" and the name, so a model had to guess what a tool does, and `tools_search` found tools by name only. A description that a person sets still comes first.
+- Settings for one app may stand under its plain name, for example `harness.claude-code`. Before, only `mcp:claude-code` counted, and the plain name was ignored without a word.
+
 ## 0.2.46
 
 - `ck doctor` explains when two settings files keep apps from connecting to the MCP Gateway.

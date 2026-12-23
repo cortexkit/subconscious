@@ -2922,6 +2922,11 @@ fn desired_session_from_catalog(
 
             let description = config
                 .tool_description(&entry.module_id, &tool.name)
+                .or_else(|| {
+                    tool.description
+                        .clone()
+                        .filter(|description| !description.trim().is_empty())
+                })
                 .unwrap_or_else(|| default_tool_description(&exposed_name));
             let mut exposed_manifest = tool.clone();
             exposed_manifest.name = exposed_name;
@@ -3175,7 +3180,7 @@ impl SessionState {
 }
 
 fn default_tool_description(name: &str) -> String {
-    format!("subc tool {name}")
+    format!("CortexKit tool {name}")
 }
 
 fn is_reserved_meta_tool_name(name: &str) -> bool {
@@ -3199,7 +3204,9 @@ fn search_meta_tools() -> Vec<ExposedTool> {
                     "additionalProperties": false
                 }),
             },
-            description: "Search the policy-enabled live subc tool catalog".to_owned(),
+            description:
+                "Find CortexKit tools by name or by what they do. Run one with tools_invoke."
+                    .to_owned(),
             upfront: false,
         },
         ExposedTool {
@@ -3217,7 +3224,7 @@ fn search_meta_tools() -> Vec<ExposedTool> {
                     "additionalProperties": false
                 }),
             },
-            description: "Invoke a policy-enabled live subc tool by name".to_owned(),
+            description: "Run a CortexKit tool by the name that tools_search shows.".to_owned(),
             upfront: false,
         },
     ]
@@ -7165,6 +7172,50 @@ mod tests {
             "only the overlong combined name should be omitted"
         );
         assert_eq!(tools[0].exposed_tool.manifest.name.len(), 64);
+    }
+
+    #[test]
+    fn a_tool_is_described_by_the_person_then_the_module_then_its_name() {
+        let tool = |name: &str, description: Option<&str>| ManifestTool {
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+            execution_mode: ExecutionMode::Pure,
+            schema: serde_json::json!({"type":"object"}),
+        };
+        let modules = vec![CatalogEntry::new(
+            "provider",
+            vec![ProviderRole::ToolProvider {
+                tools: vec![
+                    tool("replaced", Some("From the module")),
+                    tool("described", Some("From the module")),
+                    tool("blank", Some("  ")),
+                    tool("bare", None),
+                ],
+                identity_scope: Vec::new(),
+                concurrency: subc_protocol::manifest::Concurrency::Serial,
+                emits_push: false,
+                sub_supervises: false,
+            }],
+            Vec::new(),
+        )];
+        let config =
+            GatewayConfig::facade_default().describing("provider", "replaced", "From the person");
+        let desired = desired_session_from_catalog(&config, &modules).unwrap();
+        let shown: Vec<_> = desired
+            .providers
+            .iter()
+            .flat_map(|provider| &provider.tools)
+            .map(|tool| tool.exposed_tool.description.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "From the person",
+                "From the module",
+                "CortexKit tool provider_blank",
+                "CortexKit tool provider_bare",
+            ]
+        );
     }
 
     #[test]

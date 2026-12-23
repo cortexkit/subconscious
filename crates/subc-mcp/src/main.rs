@@ -1372,6 +1372,7 @@ fn main() -> process::ExitCode {
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
+    subc_os::keep_new_files_private();
     run_gateway()
 }
 

@@ -2,6 +2,7 @@
 
 ## 0.13.83
 
+- On Linux and macOS, everything the message bus creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.
 - A test compares the documentation page with the settings schema. No runtime change.
 
 ## 0.13.82

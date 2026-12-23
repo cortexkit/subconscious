@@ -464,6 +464,46 @@ async fn planned_and_applied_config_starts_nats_and_a_system_user_reaches_sys() 
     assert_eq!(seeds::scan_tree(&fixture.nats_dir()).len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_files_are_closed_to_others_whatever_the_umask_says() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let nats = fixture.nats_dir();
+    let binary = cortexkit_test_support::ckdev_binary(env!("CARGO_BIN_EXE_ck-bus"));
+    // Ubuntu's usual umask lets the group write.
+    let status = cortexkit_test_support::dev_command("/bin/sh")
+        .args(["-c", "umask 002; exec \"$0\" \"$@\""])
+        .arg(binary)
+        .args(["install-plan", "--nats-dir", nats.to_str().unwrap()])
+        .args(["--root-pub", &raw_hex(&fixture.root)])
+        .args(["--signer-pub", &raw_hex(&fixture.signer)])
+        .args(["--sysaccount-pub", &raw_hex(&fixture.sysaccount)])
+        .env("XDG_DATA_HOME", fixture.dir.path().join("data"))
+        .env("XDG_RUNTIME_DIR", fixture.dir.path().join("run"))
+        .env("XDG_CONFIG_HOME", fixture.dir.path().join("config"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut paths = vec![nats];
+    let mut seen = 0;
+    while let Some(path) = paths.pop() {
+        let found = std::fs::metadata(&path).unwrap();
+        assert_eq!(found.permissions().mode() & 0o077, 0, "{}", path.display());
+        if found.is_dir() {
+            paths.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+        seen += 1;
+    }
+    assert!(seen > 1);
+}
+
 #[test]
 fn apply_refuses_a_signature_over_other_bytes_or_by_another_key_and_writes_nothing() {
     let fixture = Fixture::new();

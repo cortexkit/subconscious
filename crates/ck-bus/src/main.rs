@@ -164,6 +164,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("doctor")) {
         return Ok(doctor::run());
     }
+    subc_os::keep_new_files_private();
     install_nats_tls_provider();
     // Version and install commands need neither the async runtime nor supervision.
     let args: Vec<String> = env::args_os()

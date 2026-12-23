@@ -20,6 +20,17 @@ pub fn create_private_directory_exclusive(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Everything this process creates from now on is closed to other accounts,
+/// whatever the account's umask says (Ubuntu's lets the group write). Call it at
+/// the start of a program that only writes CortexKit's own files. A program that
+/// also runs a person's commands must not: they inherit it.
+///
+/// Does nothing on Windows, where new files take their access from the folder.
+pub fn keep_new_files_private() {
+    #[cfg(unix)]
+    rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
+}
+
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;

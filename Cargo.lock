@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "cortexkit-doctor 0.6.1",
@@ -722,6 +722,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subc-client-rs",
+ "subc-os",
  "subc-protocol",
  "subc-transport",
  "tempfile",

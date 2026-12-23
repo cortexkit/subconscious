@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22
+
+- On Linux and macOS, everything the message bus server creates in the data folder is closed to other accounts. On Ubuntu the group could read it, but only through a folder that was closed already.
+
 ## 0.1.21
 
 - `ck doctor` tells you if the program that runs the Message Bus Server or Shared Hub is missing or not executable.

@@ -231,12 +231,17 @@ final class FedAccountDeletionTests: XCTestCase {
         for optedIn in [false, true] {
             let harness = try makeClient(optedIn: optedIn)
             try await connect(harness)
-            for row in rows {
+            for (index, row) in rows.enumerated() {
                 guard case .object(let payload)? = row["payload"] else { return XCTFail("Missing fixture payload") }
+                // Each message has its own place in the sequence, so the readable
+                // one arrives only if the one before it was counted.
                 var invalid = payload.storage
                 invalid["future"] = .boolean(true)
+                invalid["server_seq"] = .string(String(101 + 2 * index))
+                var valid = payload.storage
+                valid["server_seq"] = .string(String(102 + 2 * index))
                 try await harness.pair.server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: RdvJSONObject(invalid))))
-                try await harness.pair.server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: payload)))
+                try await harness.pair.server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: RdvJSONObject(valid))))
             }
             await harness.pair.client.inbox.close(error: .close(.accountDeleted))
             var receipts: [RdvJSONValue] = []
@@ -246,6 +251,8 @@ final class FedAccountDeletionTests: XCTestCase {
             }
             let decodeFailures = await harness.client.undecodablePayloadCount
             XCTAssertEqual(decodeFailures, optedIn ? 2 : 0)
+            let gaps = await harness.client.gapCount
+            XCTAssertEqual(gaps, 0)
             XCTAssertEqual(receipts, optedIn ? rows.compactMap { $0["ack"] } : [])
             let presented = ["01ARZ3NDEKTSV4RRFFQ69G5FAX", "01ARZ3NDEKTSV4RRFFQ69G5FAY"]
             XCTAssertEqual(harness.events.read(), ["upgrade"] + (optedIn ? presented : []) + ["deleted"])

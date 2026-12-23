@@ -682,17 +682,15 @@ public actor FedRendezvousClient {
         if case .string(let type)? = envelope.payload["type"], DeviceApprovalNotice.isNoticeType(type) {
             let notice: DeviceApprovalNotice
             do { notice = try DeviceApprovalNotice.decode(envelope.payload) }
-            catch {
-                undecodablePayloadCount += 1
-                return nil
-            }
+            catch { return skipUnreadableNotice(envelope.payload) }
             return await processDeviceApprovalNotice(notice)
         }
         if case .string(let type)? = envelope.payload["type"], FedAccountDeletionNotice.isNoticeType(type) {
-            guard let accept = configuration.accountDeletionNotice else { return nil }
+            guard let accept = configuration.accountDeletionNotice else {
+                return passOverNotice(envelope.payload)
+            }
             guard let notice = try? FedAccountDeletionNotice(envelope.payload) else {
-                undecodablePayloadCount += 1
-                return nil
+                return skipUnreadableNotice(envelope.payload)
             }
             return await processAccountDeletionNotice(notice, accept: accept)
         }
@@ -756,6 +754,31 @@ public actor FedRendezvousClient {
             expectedNextSeq = expected + 1
         }
         return outcome
+    }
+
+    /// A notice for people that this build can't read, for example with a member
+    /// that a newer service added. It costs only itself: it isn't shown and gets
+    /// no receipt, so the account sends it again to a build that can read it.
+    ///
+    /// Payloads that decide access (snapshots, deltas, removals of keys) never
+    /// come here. Skipping one of those would leave this device with old access
+    /// rules, so an unreadable one still leads to a gap and a fresh snapshot.
+    private func skipUnreadableNotice(_ payload: RdvJSONObject) -> ReadLoopOutcome? {
+        undecodablePayloadCount += 1
+        payloadLog.error("RDV_NOTICE_UNREADABLE: a signed notice has a shape that this build doesn't know; it isn't shown or acknowledged")
+        return passOverNotice(payload)
+    }
+
+    /// Counts a notice in the account's sequence without acting on it. Otherwise
+    /// the next message of any kind would look like a gap and end the connection.
+    private func passOverNotice(_ payload: RdvJSONObject) -> ReadLoopOutcome? {
+        guard !quarantined, case .string(let serverSeq)? = payload["server_seq"] else { return nil }
+        switch classifyCursor(serverSeq) {
+        case .gap: return .needsResync
+        case .apply: advanceCursor()
+        case .dropped, .uninitialized: break
+        }
+        return nil
     }
 
     private func processDeviceApprovalNotice(_ notice: DeviceApprovalNotice) async -> ReadLoopOutcome? {

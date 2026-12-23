@@ -6676,20 +6676,25 @@ fn upgrade_previews_and_adds_a_missing_registration_channel_without_replacing_th
         .unwrap();
     assert_exit(&preview, 0);
     let preview = text(&preview.stdout);
-    assert!(
-        preview
-            .lines()
-            .any(|line| line.ends_with("add modules.aft.registration_channel: true")),
-        "{preview}"
-    );
-    assert!(!preview.contains("add modules.claustrum.registration_channel"));
-    assert!(!preview.contains("add modules.subc-mcp.registration_channel"));
+    let step = |module: &str| {
+        let step = format!("let only the program that CortexKit starts register as {module}");
+        preview.lines().any(|line| line.ends_with(&step))
+    };
+    assert!(step("aft"), "{preview}");
+    assert!(step("subc-mcp"), "{preview}");
+    // It speaks no CortexKit protocol, so nothing registers under its name.
+    assert!(!step("claustrum"), "{preview}");
     assert!(!preview.contains("replace ck-aft destination"));
     assert_eq!(fs::read(&config).unwrap(), before);
 
     let apply = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&apply, 0);
-    assert!(text(&apply.stdout).contains("Added modules.aft.registration_channel: true"));
+    for module in ["aft", "subc-mcp"] {
+        let added = format!("Only the program that CortexKit starts can register as {module} now");
+        assert!(text(&apply.stdout).contains(&added), "{apply:?}");
+        original["modules"][module]["reserved"] = Value::Bool(true);
+    }
+    // The person's own `false` for subc-mcp stays.
     original["modules"]["aft"]["registration_channel"] = Value::Bool(true);
     let (after_bytes, after) = subc_jsonc::read_document(&config).unwrap();
     assert_eq!(after, original);

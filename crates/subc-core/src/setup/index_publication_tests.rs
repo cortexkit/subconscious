@@ -359,10 +359,9 @@ fn first_list_is_kept_only_for_an_install_that_has_none() {
             assert!(!keep_first(&manifest, &newer).unwrap());
             assert_eq!(tree(&scratch), before);
             let pointer = kept::current_path(&root);
-            #[cfg(unix)]
-            fs::remove_file(&pointer).unwrap();
-            #[cfg(windows)]
-            fs::remove_dir(&pointer).unwrap();
+            // On Windows it is a link or a file, whatever the computer allows.
+            let live = current(&root).unwrap();
+            replace(&root, live.as_deref(), None).unwrap();
             fs::write(&pointer, "damaged").unwrap();
             let before = tree(&scratch);
             assert!(keep_first(&manifest, &newer).is_err());

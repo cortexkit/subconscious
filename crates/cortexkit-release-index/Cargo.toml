@@ -24,7 +24,7 @@ tempfile = "3"
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [target.'cfg(windows)'.dependencies]
-subc-os = { path = "../subc-os", version = "0.1.83" }
+subc-os = { path = "../subc-os", version = "0.1.84" }
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation",
     "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",

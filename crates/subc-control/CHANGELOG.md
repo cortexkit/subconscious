@@ -3,6 +3,7 @@
 ## 0.52.12
 
 - Add `UpdateRun`, one run of `ck upgrade` with its state, result, reason and error. The upgrade check report carries the newest one as the optional member `apply` (`UpgradeCheckReport::apply`), and `UpdatesStatus::new` repeats it in its own `apply`, which was always null before.
+- Add `operator_prompt::NOT_CONFIRMED`, the words for a "Verify it's you" question that nobody confirmed.
 
 ## 0.52.11
 

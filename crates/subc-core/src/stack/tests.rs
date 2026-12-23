@@ -2346,7 +2346,9 @@ fn a_named_port_that_another_program_has_is_the_reason_the_service_is_stopped() 
     assert_eq!(started.message.as_deref(), Some(reason.as_str()));
     assert!(runner.mutations().is_empty());
 
-    drop(taken);
+    // Without the name, the service takes another port. (Giving the port back instead
+    // would let another test that runs now take it.)
+    fs::write(settings, r#"{"version":1}"#).unwrap();
     assert_eq!(
         status(&mut runner, &mut host),
         "Stopped. It starts at the next sign-in."

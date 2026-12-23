@@ -204,6 +204,8 @@ if [ "${#bumped_crates[@]}" -gt 0 ]; then
   # committed snapshot so uncommitted manifest edits cannot hide a stale floor.
   mkdir -p target/scratch
   snapshot=$(mktemp -d "$(pwd)/target/scratch/wire-versions.XXXXXX") || exit 2
+  # Cargo reports resolved paths, and `target` can be a link to another disk.
+  snapshot=$(cd "$snapshot" && pwd -P) || exit 2
   finish() {
     local rc=$?
     rm -rf "$snapshot"

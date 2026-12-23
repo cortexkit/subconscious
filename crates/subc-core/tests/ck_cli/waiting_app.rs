@@ -512,7 +512,6 @@ fn waiting_app_is_deleted_when_it_no_longer_matches_a_release_list() {
     assert!(!install.root().join("setup/app-next").exists());
 }
 
-/// Make a changed copy of the new release list the current one.
 /// An update to a version that can't run here leaves the installed one, is
 /// downloaded once, and is installed after the person has updated the system.
 #[cfg(target_os = "linux")]
@@ -525,7 +524,7 @@ fn waiting_app_that_needs_a_newer_system_is_refused_until_the_system_is_new_enou
     assert_exit(&settled.unwrap(), 0);
     let main = elf_needing::elf_needing(&[("GLIBC_2.34", false), ("GLIBC_2.38", true)]);
     let archive = app_archive_of(NEW, Some(&main));
-    install.new = index_with_ck(NEW, &archive, &main, &install.ck_digest);
+    install.new = index_with_ck(NEW, &archive, &install.ck_digest);
     install.glibc = Some("2.35");
     let sentence = format!("Alfonso {NEW} needs a newer Linux than this one (glibc 2.38 or newer, this computer has 2.35), so the Alfonso you have stays installed.");
     let last = |install: &Install| -> Value {
@@ -608,6 +607,7 @@ fn waiting_app_that_needs_a_newer_system_is_refused_until_the_system_is_new_enou
     assert_eq!(install.report()["app_placement"]["state"], "placed");
 }
 
+/// Make a changed copy of the new release list the current one.
 fn publish(install: &Install, change: impl FnOnce(&mut Value)) {
     use cortexkit_release_index::kept;
     let mut document: Value = serde_json::from_slice(&install.new.body).unwrap();

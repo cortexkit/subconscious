@@ -2102,12 +2102,36 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
             (STOP_PROMPT, "ck stack stop"),
             (START_PROMPT, "ck stack start"),
         ] {
-            for outcome in [
-                Outcome::Declined,
-                Outcome::AuthorizedWithoutPrompt,
-                Outcome::UnsupportedPlatform,
-                Outcome::SetupRequired,
-                Outcome::Approved,
+            let local = |failure| Outcome::LocalAuthenticationError {
+                failure,
+                domain: "com.apple.LocalAuthentication".into(),
+                code: -2,
+            };
+            for (outcome, sentence) in [
+                (Outcome::Declined, "You declined"),
+                (local(LocalAuthenticationFailure::Declined), "You declined"),
+                (
+                    local(LocalAuthenticationFailure::NoPresence),
+                    "can't show the Verify it's you prompt",
+                ),
+                (Outcome::NoPresence, "can't show the Verify it's you prompt"),
+                (
+                    Outcome::UnsupportedPlatform,
+                    "can't show the Verify it's you prompt",
+                ),
+                (
+                    Outcome::AuthorizedWithoutPrompt,
+                    "approved without asking anybody",
+                ),
+                (Outcome::SetupRequired, "run `ck setup operator-prompt`"),
+                (
+                    Outcome::ProviderErrorWithReason {
+                        reason: "root_user",
+                    },
+                    "can't work as root",
+                ),
+                (Outcome::ProviderError, "didn't complete"),
+                (Outcome::Approved, "ck window revert"),
             ] {
                 let mut presence = FakePresence {
                     texts: Vec::new(),
@@ -2127,22 +2151,13 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                 assert_eq!(result.login_start, On);
                 let json = serde_json::to_value(result).unwrap();
                 let error = json["message"].as_str().unwrap();
-                if outcome == Outcome::Approved {
-                    assert_eq!(json["refusal"], Value::Null);
-                    assert!(error.contains("ck window revert"), "{error}");
-                } else {
-                    let refusal = if outcome == Outcome::Declined {
-                        "presence_declined"
-                    } else {
-                        "presence_unavailable"
-                    };
-                    assert_eq!(json["refusal"], refusal);
-                    if outcome == Outcome::Declined {
-                        assert!(error.contains("You declined"), "{error}");
-                    } else {
-                        assert!(error.contains(&format!("{outcome:?}")), "{error}");
-                    }
-                }
+                assert!(error.contains(sentence), "{outcome:?}: {error}");
+                let refusal = match sentence {
+                    "ck window revert" => Value::Null,
+                    "You declined" => "presence_declined".into(),
+                    _ => "presence_unavailable".into(),
+                };
+                assert_eq!(json["refusal"], refusal, "{outcome:?}");
                 assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "marker");
             }
         }

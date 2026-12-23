@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.18
+
+- `ck stack stop` and `ck stack start` say in a sentence why "Verify it's you" couldn't be asked, for example that it needs `ck setup operator-prompt` first. They showed internal words such as `SetupRequired`. A cancelled Touch ID window counts as declined.
+
 ## 0.25.17
 
 - Upgrades on Linux, macOS and Windows no longer change the desktop app's files while it may be running. `ck upgrade` downloads and checks a new version with everything else and keeps it.

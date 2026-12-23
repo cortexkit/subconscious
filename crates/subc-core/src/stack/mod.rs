@@ -20,7 +20,7 @@ use manager::{BoundedRunner, Job};
 use subc_control::{ModuleProtocol, SupervisorEntry, SupervisorHealthStatus};
 use subc_daemon::{LiveChild, LiveChildrenRoster};
 use subc_os::OpenRegularError;
-use subc_presence::Outcome;
+use subc_presence::{LocalAuthenticationFailure, Outcome};
 
 use crate::setup::{
     self,
@@ -274,7 +274,7 @@ impl Stack {
     ) -> Result<LockedStack<'_>, Box<StackResult>> {
         confirm_with(text, presence).map_err(|outcome| {
             Box::new(StackResult {
-                refusal: Some(if matches!(outcome, Outcome::Declined) {
+                refusal: Some(if was_declined(&outcome) {
                     StackRefusal::PresenceDeclined
                 } else {
                     StackRefusal::PresenceUnavailable
@@ -339,11 +339,42 @@ fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome>
     }
 }
 
+/// Whether a person was asked and said no. macOS reports a cancelled Touch ID
+/// or password window as an error of its own.
+fn was_declined(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Declined
+            | Outcome::LocalAuthenticationError {
+                failure: LocalAuthenticationFailure::Declined,
+                ..
+            }
+    )
+}
+
 fn presence_message(outcome: Outcome) -> String {
-    match outcome {
-        Outcome::Declined => "You declined the Verify it's you prompt. Nothing was done.".into(),
-        other => format!("Nothing was done. Verifying it's you didn't complete ({other:?})."),
+    if was_declined(&outcome) {
+        return "You declined the Verify it's you prompt. Nothing was done.".into();
     }
+    let why = match outcome {
+        Outcome::SetupRequired => {
+            "Verify it's you needs setup: run `ck setup operator-prompt`, then try again."
+        }
+        Outcome::NoPresence
+        | Outcome::UnsupportedPlatform
+        | Outcome::LocalAuthenticationError {
+            failure: LocalAuthenticationFailure::NoPresence,
+            ..
+        } => "This computer can't show the Verify it's you prompt.",
+        Outcome::AuthorizedWithoutPrompt => {
+            "This computer approved without asking anybody, so CortexKit can't tell whether it's you."
+        }
+        Outcome::ProviderErrorWithReason {
+            reason: "root_user",
+        } => "Verify it's you can't work as root. Run the command as your own user.",
+        _ => "Verifying it's you didn't complete.",
+    };
+    format!("Nothing was done. {why}")
 }
 
 /// Confirm a window command without contacting the daemon.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Tested with `subc-daemon` 0.69.0. The program is the same.
+
 ## 0.11.0
 
 - Add `connectors.list` and `connectors.watch`: the configured servers as rows of the app's Connectors page, with each server's status, Access, settings location and vault ids, plus the Access choices this computer can enforce. Reading never starts a server. Rows never carry a command, an argument or an environment value.

@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 
 type ReleaseAsset = { name: string; browser_download_url: string };
 type Release = { tag_name: string; draft: boolean; published_at: string | null; assets: ReleaseAsset[] };
-type ReleaseSource = { id: string; repository: string; tagPrefix?: string };
+type ReleaseSource = { id: string; repository: string; tagPrefix?: string; notPublicYet?: boolean };
 type ReleasePage = { body: string; tag: string; digest: string } | { reason: string };
 
 const pageLimit = 256 * 1024;
+
+/** GitHub has no such repository for us: it doesn't exist or isn't public. */
+class NotFound extends Error {}
 
 function isAsset(asset: unknown): asset is ReleaseAsset {
   return typeof asset === 'object' && asset !== null
@@ -58,11 +61,13 @@ export function releasePages() {
       const response = await fetch(target, { headers });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`HTTP ${response.status}`);
+        const message = `HTTP ${response.status}`;
+        throw response.status === 404 ? new NotFound(message) : new Error(message);
       }
       return await read(response);
     } catch (error) {
-      throw new Error(`${repository}: ${operation}: ${error instanceof Error ? error.message : String(error)}`);
+      const message = `${repository}: ${operation}: ${error instanceof Error ? error.message : String(error)}`;
+      throw error instanceof NotFound ? new NotFound(message) : new Error(message);
     }
   }
 
@@ -87,8 +92,15 @@ export function releasePages() {
     return releases;
   }
 
-  return async function findPage({ id, repository, tagPrefix }: ReleaseSource): Promise<ReleasePage> {
-    const releases = await listReleases(repository);
+  return async function findPage({ id, repository, tagPrefix, notPublicYet }: ReleaseSource): Promise<ReleasePage> {
+    let releases: Release[];
+    try {
+      releases = await listReleases(repository);
+    } catch (error) {
+      // Without this mark, a missing repository is a mistake in components.json.
+      if (notPublicYet && error instanceof NotFound) return { reason: 'repository is not public yet' };
+      throw error;
+    }
     const candidates = releases.filter((release): release is Release & { published_at: string } =>
       !release.draft && release.published_at !== null && release.tag_name.startsWith(tagPrefix ?? ''),
     ).sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));

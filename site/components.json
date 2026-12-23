@@ -96,7 +96,8 @@
     "id": "prefrontal",
     "repository": "cortexkit/prefrontal",
     "name": "Agent Coordination",
-    "description": "Runs your Fonsos, hands their work to workers and keeps it in order."
+    "description": "Runs your Fonsos, hands their work to workers and keeps it in order.",
+    "notPublicYet": true
   },
   {
     "id": "cerebellum",

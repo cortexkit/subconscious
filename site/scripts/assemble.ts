@@ -11,6 +11,7 @@ type Component = {
   name: string;
   description: string;
   tagPrefix?: string;
+  notPublicYet?: boolean;
 };
 
 const site = resolve(import.meta.dirname, '..');

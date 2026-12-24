@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.13.92
-
-- No change in behaviour: its dependencies are newer.
-
 ## 0.13.91
 
 - A module that asks for its credential while the service still finishes starting it waits up

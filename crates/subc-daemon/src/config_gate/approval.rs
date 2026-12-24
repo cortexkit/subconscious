@@ -480,8 +480,7 @@ impl ConfigGate {
                 .as_ref()
                 .filter(|phone| !plan.recovery && phone.trusted())
                 .ok_or_else(unavailable)?;
-            let request =
-                Box::new(ConsentRequest::new(plan.view.plan.clone()).map_err(GateError::invalid)?);
+            let request = Box::new(super::plan_texts::consent_request(&plan.view)?);
             (
                 Surface::Phone {
                     facts: phone.clone(),

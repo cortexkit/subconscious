@@ -14,11 +14,15 @@ mod opaque;
 mod project_fit;
 mod safety;
 mod schedule;
+mod texts;
 mod titled_values;
 
 pub use carried::{setting_path, BuiltInChange, CarriedSettings, IgnoredSetting, SchemaChanges};
 pub use project_fit::{Misfit, MisfitKind, ProjectFit, MOST_NAMED_MISFITS};
 pub use safety::safety_line_forbidden;
+pub use texts::{
+    field_texts, setting_names, value_text, ChangedSetting, ConfigFieldText, SettingView,
+};
 
 fn schema_regex(pattern: &str) -> Option<Arc<Regex>> {
     const CACHE_LIMIT: usize = 256;

@@ -188,6 +188,16 @@ and immutable baseline. No module process is started.
 - `plan-edit-field-directions.json`: three edits with `tightens`, `unknown` and
   `loosens` in the view's `field_directions` array. The rows mirror the identity
   and order of the changed fields without altering the digest-bound plan.
+- `plan-field-texts.json`: a plan with one changed setting of each kind, in words
+  in `field_texts`, with `field_directions` beside it. One value is a saved key,
+  one setting is an entry of a map, one belongs to a project, and two have the
+  same title. The project inherits the user's changes; the sample leaves out
+  those repeated rows. The last row has a path that no schema knows. It was put
+  into the plan for this sample, because the daemon refuses such a value.
+- `consent-request-field-texts.json`: the whole `consent/v1` request for the
+  same plan, as Connected Devices gets it for the phone card. `field_directions`
+  and `field_texts` have one row for every change, in the plan's order.
+  The other plan samples are older than `field_texts` and don't show it.
 - `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording

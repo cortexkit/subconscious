@@ -12,6 +12,7 @@ mod delivery_worker;
 mod fleet;
 mod pending_settings;
 mod phone;
+mod plan_names;
 pub(crate) mod project_work;
 use project_work::ModuleProjectWork;
 mod recovery;
@@ -1803,6 +1804,7 @@ impl ControlHandler {
         if prepared.capture_refused() {
             return Ok(Vec::new());
         }
+        prepared.module_names = self.plan_module_names(prepared);
         let mut fields = Vec::new();
         let mut edit_refusals = Vec::new();
         let mut unavailable_rereviews = Vec::new();

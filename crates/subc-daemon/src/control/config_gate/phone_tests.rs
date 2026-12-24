@@ -29,6 +29,8 @@ mod cancel_r4_tests;
 mod lifecycle_tests;
 #[path = "pending_settings_tests.rs"]
 mod pending_settings_tests;
+#[path = "plan_texts_card_tests.rs"]
+mod plan_texts_card_tests;
 
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {

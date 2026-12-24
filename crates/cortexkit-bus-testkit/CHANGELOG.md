@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.16.2
-
-- No change in behaviour: its dependencies are newer.
-
 ## 0.16.1
 
 - No change in behaviour: its dependencies are newer.

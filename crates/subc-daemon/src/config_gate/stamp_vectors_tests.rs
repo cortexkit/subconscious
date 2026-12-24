@@ -315,6 +315,8 @@ fn normalized_plan_reply(reply: &Value, capture: &CaptureRig) -> Value {
     reply["view"]["plan"]["daemon_incarnation"] = json!("example-daemon");
     let plan: subc_config::Plan = serde_json::from_value(reply["view"]["plan"].clone()).unwrap();
     reply["view"]["digest"] = json!(plan.digest().unwrap());
+    // These samples are older than the texts, which `plan-field-texts.json` shows.
+    reply["view"].as_object_mut().unwrap().remove("field_texts");
     reply
 }
 

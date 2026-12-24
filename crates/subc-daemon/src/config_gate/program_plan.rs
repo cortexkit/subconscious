@@ -73,6 +73,7 @@ impl RuntimeOwner {
                 before: approved,
                 ..Default::default()
             },
+            module_names: BTreeMap::new(),
             bases: BTreeMap::new(),
             base_schemas: BTreeMap::new(),
             kind: PlanKind::Change,

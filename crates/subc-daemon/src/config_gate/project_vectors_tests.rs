@@ -4,6 +4,9 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use subc_protocol::config::ConfigGetReply;
 
+#[path = "plan_texts_vectors_tests.rs"]
+mod plan_texts_vectors;
+
 type Sample = (&'static str, Value);
 
 pub(super) fn assert_samples(samples: impl IntoIterator<Item = Sample>) {
@@ -146,11 +149,10 @@ fn normalize_value(value: Value, path: &impl Fn(&str) -> String, fingerprints: b
 
 fn plan_sample(rig: &CaptureRig, request: Value, reply: Value) -> Value {
     let mut reply = normalize(reply, rig, false);
-    // Keep the original project plan samples without the advisory labels.
-    reply["view"]
-        .as_object_mut()
-        .unwrap()
-        .remove("field_directions");
+    // Keep the original project plan samples without the display rows.
+    let view = reply["view"].as_object_mut().unwrap();
+    view.remove("field_directions");
+    view.remove("field_texts");
     reply["view"]["plan"]["daemon_incarnation"] = json!("example-daemon");
     let plan: subc_config::Plan = serde_json::from_value(reply["view"]["plan"].clone()).unwrap();
     reply["view"]["digest"] = json!(plan.digest().unwrap());

@@ -1541,6 +1541,7 @@ impl RuntimeOwner {
                     project_capture: (!projects.context.authority.is_empty()).then_some(projects),
                     settings_users: Some(users.clone()),
                     programs: Default::default(),
+                    module_names: Default::default(),
                     candidate,
                     bases,
                     base_schemas,

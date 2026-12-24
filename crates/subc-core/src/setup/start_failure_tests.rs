@@ -150,6 +150,24 @@ fn the_journal_is_asked_only_when_the_log_has_nothing() {
     assert_eq!(manager.calls.len(), 1);
 }
 
+/// The service clears its own log of credentials, but not its error output.
+#[test]
+fn a_credential_in_the_journal_is_not_repeated() {
+    let root = ScratchDir::new("start-failure-journal-secret");
+    let mut manager = Manager {
+        journal: "ck-subc: refusing to start: bad setting Authorization: Bearer made-up-example-1234567890\n",
+        ..Manager::default()
+    };
+    let since = SystemTime::now();
+    let error = told(&root, RuntimePlatform::Linux, &mut manager, since);
+    let words = error.lines().next().unwrap();
+    assert!(
+        words.starts_with("The CortexKit service couldn't start: bad setting Authorization: "),
+        "{words}"
+    );
+    assert!(!words.contains("made-up-example"), "{words}");
+}
+
 #[test]
 fn the_reason_is_one_clean_short_line_without_credentials() {
     let root = ScratchDir::new("start-failure-clean");

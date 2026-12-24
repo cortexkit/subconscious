@@ -5,6 +5,7 @@
 - CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.
 - `ck setup` and `ck doctor` say in such a network that CortexKit accepts the inspecting program, and that whoever runs it can read what CortexKit sends to the internet. When its certificate isn't on this computer's list, both say so, and to ask the administrator to add it. Setup says this also when it can't download anything for that reason.
 - The rescue agent of `ck doctor` downloads and signs in in such a network, too.
+- On a new Mac, Login Items shows the service as "CortexKit". It showed the name of the person who signed the program, because macOS didn't know the CortexKit app yet when the service was first started.
 
 ## 0.25.32
 

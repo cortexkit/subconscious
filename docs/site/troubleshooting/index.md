@@ -82,9 +82,7 @@ If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, whic
 
 ## Known limits
 
-**Antivirus programs and company networks that inspect encrypted connections.** Some antivirus programs, and many companies, open every encrypted connection and close it again with a certificate of their own. CortexKit accepts that when the certificate is on your computer's own list, as your browser does. Whoever runs the inspection can then read what CortexKit sends to the internet, including sign-in tokens and what you ask an AI provider. `ck setup` and `ck doctor` tell you when they notice an inspection.
-
-If they say that the certificate can't be found on your computer's list, ask the administrator to add it there. It must be on the list of the system itself: a certificate that only your browser or a variable such as `CURL_CA_BUNDLE` knows isn't enough. You can also exclude CortexKit's programs from the inspection (often called "HTTPS scanning" or "encrypted connections scanning"). They are in `~/.local/share/cortexkit/bin` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\bin` on Windows.
+**Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
 
 **A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
 

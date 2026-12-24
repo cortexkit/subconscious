@@ -1304,7 +1304,13 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             let mut runner = fixture.runner(&clock);
             runner.default_job = Seen::Live(None);
             runner.fail_stop = fail_stop;
-            let mut host = FakeHost::default();
+            // A module that is left doesn't excuse a service that is.
+            let mut carried = entry("thalamus-harness", 50);
+            carried.cgroup_name = Some("m-thalamus-harness_1".into());
+            let mut host = FakeHost {
+                rosters: VecDeque::from([Ok(Some(roster(vec![carried])))]),
+                ..FakeHost::default()
+            };
             let result = fixture.stack.restart_with(
                 &mut FakePresence {
                     texts: Vec::new(),
@@ -1318,6 +1324,7 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             assert_eq!(result.exit, 1);
             assert_eq!(result.manager_error.is_some(), fail_stop);
             assert_eq!(result.daemon_past_bound, !fail_stop);
+            assert_eq!(result.survivors.len(), usize::from(!fail_stop));
             assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
             assert!(runner.login_sets().is_empty());
             assert!(!runner

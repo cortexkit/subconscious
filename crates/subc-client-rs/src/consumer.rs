@@ -10644,8 +10644,9 @@ mod tests {
                         break task.await.unwrap().expect_err("route.open must be refused");
                     };
                     // On a slow computer the short retry deadline can end while an attempt
-                    // still waits here. The client then cancels it, with an empty body.
-                    if command.frame.header.ty == FrameType::Cancel {
+                    // still waits here. The client then cancels it and asks whether the
+                    // service still answers, both with an empty body.
+                    if matches!(command.frame.header.ty, FrameType::Cancel | FrameType::Ping) {
                         continue;
                     }
                     let open: serde_json::Value = serde_json::from_slice(&command.frame.body).unwrap();

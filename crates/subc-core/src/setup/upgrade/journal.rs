@@ -402,7 +402,10 @@ impl SystemUpgradeBackend {
                     && self.prepared.contains_key(item.target.label())
             })
             .collect::<Vec<_>>();
-        if workers.is_empty() {
+        // On some systems a release consists of the module's program alone.
+        let needs_workers =
+            components::component_binaries_for_target(target.component, self.platform).len() > 1;
+        if workers.is_empty() && needs_workers {
             return Err("placement target has no managed worker".into());
         }
         if workers

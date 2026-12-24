@@ -39,14 +39,21 @@ mod approval;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
+mod health;
 mod journal;
 pub(super) use journal::stop_module_and_wait;
 #[cfg(all(test, unix))]
 #[path = "upgrade/approval_tests.rs"]
 mod approval_tests;
+#[cfg(all(test, unix))]
+#[path = "upgrade/health_tests.rs"]
+mod health_tests;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "upgrade/stop_tests.rs"]
+mod stop_tests;
 #[cfg(all(test, unix))]
 #[path = "upgrade/switched_off_tests.rs"]
 mod switched_off_tests;
@@ -1233,6 +1240,7 @@ pub struct SystemUpgradeBackend {
     plexus_admin_verified: bool,
     grouped_placement: bool,
     menu_before: Option<super::menu_lifecycle::QuitState>,
+    health_before: health::HealthBefore,
     platform: AlphaTarget,
     targets: BTreeMap<String, ManagedUpgradeTarget>,
     executable: PathBuf,
@@ -1504,6 +1512,7 @@ impl SystemUpgradeBackend {
             plexus_admin_verified: false,
             grouped_placement: false,
             menu_before: None,
+            health_before: health::HealthBefore::default(),
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -1834,31 +1843,6 @@ impl SystemUpgradeBackend {
                 output.explanation()
             ))
         }
-    }
-
-    fn module_ready(&mut self, target: UpgradeTarget) -> Result<bool, String> {
-        let module_id = target
-            .module_id()
-            .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        // A module restart rides on the daemon; if the daemon itself is
-        // between incarnations when this polls, the status call fails and
-        // that is "not yet" under the completion budget, not a verdict.
-        let Ok(output) = self.run_ck_with_runner(&["--json", "module", "status", module_id]) else {
-            return Ok(false);
-        };
-        let value: Value = serde_json::from_str(&output)
-            .map_err(|error| format!("invalid module status JSON for {target}: {error}"))?;
-        let live = value
-            .get("module")
-            .and_then(|module| module.get("live"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let healthy = value
-            .get("health")
-            .and_then(|health| health.get("status"))
-            .and_then(Value::as_str)
-            .is_some_and(|status| matches!(status, "ok" | "healthy"));
-        Ok(live && healthy)
     }
 
     fn daemon_ready(&self) -> Result<bool, String> {
@@ -2452,6 +2436,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn create_rollback_copy(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        self.note_health_before();
         self.capture_core_cut(target)?;
         if self.inventory.transaction().is_none() {
             self.inventory.start_transaction()?;
@@ -2612,7 +2597,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
         let mut wait = super::restart_wait::RestartWait::new(completion_timeout, started);
-        while !self.module_ready(target)? {
+        let mut settling = health::Settling::default();
+        while !self.module_restarted(target, completion_timeout, &mut settling)? {
             let said = wait.follow(Instant::now(), module, || {
                 let list = self
                     .run_ck_with_runner(&["--json", "module", "list"])
@@ -2632,7 +2618,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             thread::sleep(Duration::from_millis(250));
         }
         Ok(format!(
-            "module is live and healthy {:.0}s after restart (budget {}s)",
+            "module is live and {} {:.0}s after restart (budget {}s)",
+            settling.outcome(),
             started.elapsed().as_secs_f64(),
             completion_timeout.as_secs()
         ))
@@ -3737,6 +3724,7 @@ pub(super) mod tests {
             plexus_admin_verified: false,
             grouped_placement: false,
             menu_before: None,
+            health_before: health::HealthBefore::default(),
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -3994,6 +3982,7 @@ pub(super) mod tests {
             plexus_admin_verified: false,
             grouped_placement: false,
             menu_before: None,
+            health_before: health::HealthBefore::default(),
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -4440,6 +4429,7 @@ exit 1
             plexus_admin_verified: false,
             grouped_placement: false,
             menu_before: None,
+            health_before: health::HealthBefore::default(),
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -4507,6 +4497,7 @@ exit 1
             plexus_admin_verified: false,
             grouped_placement: false,
             menu_before: None,
+            health_before: health::HealthBefore::default(),
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),

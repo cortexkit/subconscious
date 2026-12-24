@@ -996,9 +996,13 @@ async fn apply_command(
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
         recorder.stays_off(report.left_stopped());
     }
-    let finish_run = |result: &_, recorder: Option<Recorder>| {
+    // Whether an undo would be refused is asked only now, at the end: a new program
+    // records which stored data the old one can't read only when it starts.
+    let undo_refusal = || finished.and(setup::undo_refusal(execution.update_id.as_deref()));
+    let finish_run = |result: &_, recorder: Option<Recorder>, undo_refused: bool| {
         if let Some(mut recorder) = recorder {
-            let code = recorder.finish(result, &backend, execution.update_id.clone(), finished);
+            let undo_from = finished.filter(|_| !undo_refused);
+            let code = recorder.finish(result, &backend, execution.update_id.clone(), undo_from);
             // Whoever started the run gets its exit code from its last line.
             tracing::debug!(code, "the update has ended");
         }
@@ -1044,14 +1048,16 @@ async fn apply_command(
                     }
                 })
                 .await;
+            let refusal = undo_refusal();
+            let undo_refused = refusal.is_some();
             if let Some(finished) = finished {
-                out.line(backup::undo_line(finished));
+                out.line(backup::undo_line(finished, refusal));
             } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {
                 out.line(backup::NO_BACKUP);
             } else if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
             }
-            finish_run(&result, recorder);
+            finish_run(&result, recorder, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {
                 Some(failure) if report.nothing_changed() => Err(CkError::rejected(failure)),
@@ -1067,14 +1073,16 @@ async fn apply_command(
                 out.line(&left.sentence);
             }
             setup::render_execution_report(&failure.report, json);
+            let refusal = undo_refusal();
+            let undo_refused = refusal.is_some();
             if let Some(finished) = finished {
-                eprintln!("{}", backup::undo_line(finished));
+                eprintln!("{}", backup::undo_line(finished, refusal));
             } else if !use_backup && !failure.report.nothing_changed() {
                 eprintln!("{}", backup::NO_BACKUP);
             }
             let error = CkError::rejected(failure.to_string());
             drop(install_hold);
-            finish_run(&result, recorder);
+            finish_run(&result, recorder, undo_refused);
             Err(error)
         }
     }

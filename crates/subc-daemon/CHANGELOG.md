@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.71.4
+
+- Only a test changed.
+
 ## 0.71.3
 
 - A settings file that begins with a byte order mark, as some Windows editors and PowerShell write it, is read like any other. The service refused it as invalid before (`subc-jsonc` 0.1.6).

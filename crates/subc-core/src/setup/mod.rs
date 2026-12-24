@@ -91,7 +91,8 @@ pub use upgrade_check_report::check_upgrade_report;
 mod upgrade_backup;
 pub(crate) use upgrade_backup::write_update_metadata;
 pub use upgrade_backup::{
-    plan_backup, undo_deadline, with_upgrade_output, BackupExecution, UpgradeBackupPlan,
+    plan_backup, undo_deadline, undo_refusal, with_upgrade_output, BackupExecution,
+    UpgradeBackupPlan,
 };
 pub mod update_run;
 pub(crate) mod upgrade_assets;

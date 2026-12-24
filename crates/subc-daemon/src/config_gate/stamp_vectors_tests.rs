@@ -10,6 +10,7 @@ const CLIENT: ConnectionId = ConnectionId::new(73);
 const PROJECT: &str = "project-one";
 const SAVED_KEY: &str = "example-saved-key";
 
+#[cfg(feature = "test-support")]
 #[path = "program_vectors_tests.rs"]
 mod programs;
 
@@ -49,6 +50,7 @@ impl OperatorProvider for Presence {
 
 struct VectorRig {
     capture: CaptureRig,
+    #[cfg(feature = "test-support")]
     registry: Arc<crate::Registry>,
     handler: ControlHandler,
     ctx: RouteCtx,
@@ -143,6 +145,7 @@ impl VectorRig {
         };
         Self {
             capture,
+            #[cfg(feature = "test-support")]
             registry,
             handler,
             ctx,

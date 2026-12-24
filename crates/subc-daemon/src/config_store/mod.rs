@@ -396,7 +396,12 @@ impl ConfigStore {
 
     /// Write the store as a daemon that doesn't know since when settings
     /// approval is on or off.
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        feature = "test-support",
+        not(feature = "dev-desktop-approval")
+    ))]
     pub(crate) fn rewrite_as_an_older_daemon_for_test(&mut self) {
         let mut body = self.envelope.body.clone();
         body.approval_switch = None;
@@ -404,7 +409,7 @@ impl ConfigStore {
     }
 
     /// Take away the one way back to the programs before the last update.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn forget_replaced_programs_for_test(&mut self, module: &str) {
         let mut releases = self.envelope.body.releases.clone();
         releases.modules.get_mut(module).unwrap().previous = None;

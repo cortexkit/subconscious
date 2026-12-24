@@ -294,6 +294,15 @@ impl Shared {
         Ok(attempt)
     }
 
+    pub(super) fn open_refusal(&self, body: ErrorBody, flags: Flags) -> OpenRefusal {
+        // An older daemon passed a module's own mark on, so there it says nothing.
+        let marked = self.lock_inner().daemon_origin_trusted;
+        OpenRefusal {
+            body,
+            by_service: marked.then(|| flags.is_daemon_origin()),
+        }
+    }
+
     fn apply_open_attempt(
         self: &Arc<Self>,
         key: &RouteKey,
@@ -304,7 +313,9 @@ impl Shared {
             TerminalFrame::Response {
                 generation, body, ..
             } => (generation, body),
-            TerminalFrame::Error { body, .. } => return Ok(OpenAttemptResult::Refused(body)),
+            TerminalFrame::Error { body, flags } => {
+                return Ok(OpenAttemptResult::Refused(self.open_refusal(body, flags)))
+            }
             TerminalFrame::StreamEnd => {
                 return Err(CallError::not_sent_with_cause(
                     "route.open returned StreamEnd",

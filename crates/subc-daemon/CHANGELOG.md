@@ -2,6 +2,7 @@
 
 ## 0.69.5
 
+- Takes any `cortexkit-project-identity` from 0.1.7 on, so a module can use a newer one beside this crate. It was fixed to exactly one version.
 - "Verify it's you" names the asking program as "process 4121" and no longer as "pid 4121".
 - When Alfonso or a phone shows a question of the service in full, "Who asked" says "A program on this computer" with its path and process number, instead of "pid 11099 (…)".
 - A module that isn't running is never reported as healthy. Until now, `supervisor.health` and `supervisor.list` repeated the last answer it gave while it ran. Both now carry `stopped` with a code and a sentence: switched off, stopped for an update, ended by itself, failed too often, or refused, and then why.

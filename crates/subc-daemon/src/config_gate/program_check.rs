@@ -94,8 +94,52 @@ pub(super) fn new_file(
     file: &Path,
     path: &str,
 ) -> std::result::Result<CapturedInput, StoppedReason> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if cfg!(target_os = "macos") && macos_would_ask(file, home.as_deref()) {
+        return Err(needs_approval());
+    }
     let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
     Ok(captured.with_program_path(path))
+}
+
+/// Whether macOS might ask the person before this service may read `file`. Any
+/// local program can name a file here, and while such a question waits, other
+/// programs wait behind it. No update puts its files in these folders.
+fn macos_would_ask(file: &Path, home: Option<&Path>) -> bool {
+    let resolved = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
+    let guarded = |file: &Path| {
+        file.starts_with("/Volumes")
+            || home
+                .and_then(|home| file.strip_prefix(home).ok())
+                .is_some_and(|below| {
+                    [
+                        "Desktop",
+                        "Documents",
+                        "Downloads",
+                        "Library/CloudStorage",
+                        "Library/Containers",
+                        "Library/Group Containers",
+                        "Library/Mobile Documents",
+                    ]
+                    .iter()
+                    .any(|folder| below.starts_with(folder))
+                })
+    };
+    guarded(file) || guarded(&resolved)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_file_that_macos_guards_is_never_opened() {
+    let root = cortexkit_test_support::ScratchDir::new("program-check-guarded");
+    let home = root.canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("Downloads")).unwrap();
+    std::fs::write(home.join("Downloads/new"), "x").unwrap();
+    std::os::unix::fs::symlink(home.join("Downloads/new"), home.join("link")).unwrap();
+    let asks = |file: &str| macos_would_ask(&home.join(file), Some(&home));
+    assert!(asks("Downloads/new") && asks("link") && asks("Library/Mobile Documents/x"));
+    assert!(!asks("new") && !asks(".local/share/cortexkit/new") && !asks("Downloads2/new"));
+    assert!(macos_would_ask(Path::new("/Volumes/Disk/new"), None));
 }
 
 /// The modules whose new version the daemon would refuse to start, as far as

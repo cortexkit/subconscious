@@ -807,6 +807,8 @@ replacement lies now. The reply has one row for each module, in the same order:
   and no file is read. A request with an empty `modules` only asks for this.
 - Programs of the module that the request doesn't name are checked as they are
   installed. A `path` that isn't one of its programs is ignored.
+- On macOS, a `file` on another disk or in a folder that macOS guards, such as
+  Downloads, is not read and not admitted: macOS would ask the person first.
 - The service uses the release lists that are kept on this computer, also one
   that isn't the current list yet.
 

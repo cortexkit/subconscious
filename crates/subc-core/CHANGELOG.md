@@ -3,6 +3,8 @@
 ## 0.25.27
 
 - The review of an update says in `asks` whether "Verify it's you" comes before anything changes, so Alfonso's button promises the question only where it comes.
+- A settings file that an editor on Windows saved with a byte order mark is read like any other file; the service refused it as invalid before (`subc-jsonc` 0.1.6).
+- Live display and run notices of a module no longer stay off until its next start when the message bus started in the same moment (`ck-bus` 0.13.91).
 
 ## 0.25.26
 

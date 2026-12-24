@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.50
+
+- The setup screen comes back after a program had the terminal, also when the terminal doesn't tell where its cursor is. Setup stopped there with "could not redraw the setup screen", for example right after the recovery key on a slow connection.
+
 ## 0.9.49
 
 - The setup screen can ask for a password: a masked field, or two when the password is new. `ask_password_on_terminal` asks the same question on a plain terminal.

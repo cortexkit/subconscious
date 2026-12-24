@@ -1684,6 +1684,21 @@ impl RawMode for CrosstermRawMode {
     }
 }
 
+/// Clears the whole screen and has the next frame drawn in full.
+///
+/// `Terminal::clear` first asks the terminal where its cursor is. A slow
+/// connection can miss the time for the answer, and then that fails, although
+/// a full screen has no use for the cursor's place.
+pub(crate) fn clear_screen<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+) -> Result<(), B::Error> {
+    terminal.backend_mut().clear()?;
+    // The next frame is compared with the last one, so both are emptied.
+    terminal.swap_buffers();
+    terminal.swap_buffers();
+    Ok(())
+}
+
 /// Puts the terminal into app mode (raw input, alternate screen, mouse
 /// reporting, hidden cursor) and puts it back when dropped, including while a
 /// panic unwinds.
@@ -1940,7 +1955,7 @@ async fn event_loop<W: Write, R: RawMode>(
         .unwrap_or_else(|_| Theme::light());
     let mut app = App::new(theme);
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    terminal.clear()?;
+    clear_screen(&mut terminal)?;
     let size = terminal.size()?;
     app.size = (size.width, size.height);
 
@@ -1989,7 +2004,7 @@ async fn event_loop<W: Write, R: RawMode>(
                 if !waited
                     && answer_in_terminal(&mut app, &mut rx, &options, &mut told, guard).await?
                 {
-                    terminal.clear()?;
+                    clear_screen(&mut terminal)?;
                     dirty = true;
                     continue;
                 }

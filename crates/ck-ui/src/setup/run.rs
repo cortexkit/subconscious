@@ -20,7 +20,8 @@ use zeroize::Zeroize;
 
 use super::{Checklist, KeyOutcome, Password, PasswordForm, PasswordKey, Question, SetupView};
 use crate::app::{
-    install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode, TerminalGuard,
+    clear_screen, install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode,
+    TerminalGuard,
 };
 use crate::theme::{detect_theme, Theme};
 
@@ -91,9 +92,7 @@ impl SetupScreen {
             // before the loop starts reading keys.
             let theme = detect_theme();
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-            // The buffers are new and nothing needs the cursor's old position.
-            // Terminal::clear would ask the terminal for it before clearing.
-            terminal.backend_mut().clear()?;
+            clear_screen(&mut terminal)?;
             Self::spawn(terminal, guard, TerminalInput, theme, interrupt)
         })();
         match started {
@@ -410,7 +409,7 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                     self.closing = Some(closed);
                 }
                 Ok(Command::Repaint) => {
-                    let _ = self.terminal.clear();
+                    let _ = clear_screen(&mut self.terminal);
                 }
                 Ok(Command::Suspend(ready, suspended)) => {
                     let restored = self.guard.restore();
@@ -422,8 +421,7 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                         return false;
                     };
                     let result = self.guard.resume().and_then(|()| {
-                        self.terminal
-                            .clear()
+                        clear_screen(&mut self.terminal)
                             .map_err(|_| io::Error::other("could not redraw the setup screen"))
                     });
                     let ok = result.is_ok();

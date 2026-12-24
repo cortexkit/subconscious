@@ -74,9 +74,9 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
         };
         for &byte in &bytes {
             transcript.push(byte);
-            if transcript.ends_with(b"\x1b[6n") {
-                // Allow the time a terminal might take to schedule its reply.
-                std::thread::sleep(Duration::from_millis(25));
+            // The Windows console asks for the cursor's place itself. Our own
+            // screens must not: a slow connection may never bring the answer.
+            if cfg!(windows) && transcript.ends_with(b"\x1b[6n") {
                 let _ = input.write_all(b"\x1b[1;1R").and_then(|()| input.flush());
             }
         }
@@ -98,6 +98,8 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
     read.join().unwrap();
     assert!(status.success(), "{}", String::from_utf8_lossy(&transcript));
     assert!(responses.next().is_none(), "did not reach all screens");
+    #[cfg(not(windows))]
+    assert!(!transcript.windows(4).any(|bytes| bytes == b"\x1b[6n"));
 }
 
 fn run_screens() {

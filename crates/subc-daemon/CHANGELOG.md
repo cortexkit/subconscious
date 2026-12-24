@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.71.6
 
 - The changed program of one module can be approved by itself, with the new operation `config.plan_program`. Before, the only way was a plan that also approved everything else that waited. Changed settings files and other modules' programs keep waiting.
 - The plan that turns settings approval on says for every program file whether it's a CortexKit release, and which version, and on a Mac who signed it. The service never starts a program to find that out.

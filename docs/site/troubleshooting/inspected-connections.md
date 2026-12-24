@@ -16,8 +16,10 @@ These parts connect to the internet:
 | Part | What an inspection can read |
 |---|---|
 | Model Runner | Everything your Fonsos send to a model and get back: your messages, files, pictures, the results of their tools, their answers and their thinking, and the sign-in or key you use at that model's provider. A model on your own computer isn't affected. |
+| Third-Party Harnesses | The same for chats in Claude Code, Antigravity, OpenCode and Pi. When CortexKit downloads one of these programs, it can be read which one and which version. A changed download is refused. |
 | Service Connections | Everything your Fonsos exchange with the services you connected, for example emails, calendar entries, issues, documents and search questions, with the key or sign-in that goes with each request. GitHub notices that come through CortexKit's server can be read, too. |
 | Credential Vault | The keys to your sign-ins. The vault renews them at each provider by itself, and in that connection the long-lived key of a sign-in can be read, and the new ones that come back. A new API key can be read once, when the vault checks it while you save it. Secrets for your Fonsos' programs aren't sent. |
+| Browser and Computer Use | Every page that a Fonso opens in its own browser, and everything it types and sends there, sign-ins included, as with your own browser. |
 | Voice and Media | Your voice messages and dictation, with the names sent along as spelling hints; the words of a call and the summary of your Fonso's recent work that goes to the voice; your requests for pictures, video and speech and what comes back; and the key you use there. The sound and camera of a call from your phone go straight from it to the provider. |
 | Automations | The web pages that an automation asks for and the answers it gets, with the key it sends, if you've allowed it one. |
 | Usage Limits | Your limits, balances and plan at each provider, your email address there, and the sign-in or key they're read with. Also a saved reset, when one is used. |
@@ -31,6 +33,8 @@ What stays closed in every case is encrypted on your computer before it leaves, 
 ## If the certificate can't be found
 
 If CortexKit says that the certificate can't be found on your computer's list, ask the administrator to add it there. It must be on the list of the system itself. A certificate that only your browser knows, or a variable such as `CURL_CA_BUNDLE`, isn't enough.
+
+On Linux, the Fonsos' browser is Google Chrome, and Chrome has a list of its own there, in `~/.pki/nssdb`. For websites, the certificate has to be on that list, too.
 
 You don't need to restart anything: a certificate that's added while CortexKit runs counts within about a minute. When a certificate is taken off the list, run `ck stack restart`, so that no part accepts it any longer.
 

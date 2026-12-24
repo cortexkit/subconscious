@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.52.24
 
 - Add `SubcConsumer::config_stamp` and `config_unstamp`, which prepare the plans that turn settings approval on and off. `programs` in the view of the first names every program file that it approves.
 - Add `SubcConsumer::config_plan_program`: a plan that approves the changed program files of one module and nothing else. They are in `program_changes` of its view.

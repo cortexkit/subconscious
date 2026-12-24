@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.33
+
+- CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.
+- `ck setup` and `ck doctor` say in such a network that CortexKit accepts the inspecting program, and that whoever runs it can read what CortexKit sends to the internet. When its certificate isn't on this computer's list, both say so, and to ask the administrator to add it. Setup says this also when it can't download anything for that reason.
+- The rescue agent of `ck doctor` downloads and signs in in such a network, too.
+
 ## 0.25.32
 
 - Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04 (`subc-daemon` 0.71.5). `ck doctor` no longer asks for Linux 6.5; opening Alfonso needs 5.9.
@@ -8,9 +14,6 @@
 
 ## 0.25.31
 
-- CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.
-- `ck setup` and `ck doctor` say in such a network that CortexKit accepts the inspecting program, and that whoever runs it can read what CortexKit sends to the internet. When its certificate isn't on this computer's list, both say so, and to ask the administrator to add it. Setup says this also when it can't download anything for that reason.
-- The rescue agent of `ck doctor` downloads and signs in in such a network, too.
 - When Local AI Engine can't run yet for a reason that a person can change, Setup says it in the engine's own words, for example that the computer has to be restarted after a driver update. It said "This computer has no graphics hardware Local AI Engine can use".
 - A further computer that has only a terminal can be paired inside Setup. On Linux, pairing needs a rule that lets CortexKit ask whether it's you, and Setup offered that rule only at its end, so every pairing before it was refused. It comes first now, also in `ck setup join`. Where nobody can confirm anything, Setup says why and doesn't offer the pairing.
 - Setup shows your other computers in one list, those that are connected first, and says when the others were last there, if Connected Devices knows it. It asked about each one separately. A computer that you don't choose no longer counts as unfinished.

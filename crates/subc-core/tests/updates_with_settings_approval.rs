@@ -184,6 +184,7 @@ fn unchecked(binary: &'static str, version: &str) -> Release {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn release(binary: &'static str, version: &str, program: Vec<u8>) -> Release {
     Release {
         binary,
@@ -841,6 +842,7 @@ impl Rig {
         );
     }
 
+    #[cfg(target_os = "linux")]
     fn pid_of_service(&self) -> u64 {
         read_with_local_endpoint(self.connection())
             .unwrap()
@@ -874,6 +876,7 @@ impl Rig {
 
     /// Prepares a plan with `ck` and asks for its approval with `ck`. The plan
     /// itself is about a thousand lines of JSON, so it isn't printed.
+    #[cfg(target_os = "linux")]
     fn apply_from_terminal(&self, plan: &[&str]) {
         let text = String::from_utf8(self.quiet(plan).stdout).unwrap();
         println!(

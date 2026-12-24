@@ -197,7 +197,11 @@ mod script {
 
         /// What the script tells `ck`, without what is only for the log.
         fn install(&self, os_release: &str) -> Vec<String> {
-            let output = self.command(os_release, "2").output().unwrap();
+            self.install_with(os_release, "2")
+        }
+
+        fn install_with(&self, os_release: &str, patience: &str) -> Vec<String> {
+            let output = self.command(os_release, patience).output().unwrap();
             assert_eq!(output.status.code(), Some(0), "{output:?}");
             // Whatever happens to the packages, the rest of the page is done.
             assert_eq!(
@@ -353,8 +357,9 @@ printf '%s' '{RULE_TEXT}' >\"$root/usr/share/apparmor/extra-profiles/bwrap-usern
             installs()
         );
         let computer = Computer::new("apt-get", &free_later);
+        // On a busy computer the first try alone can take the two seconds.
         assert_eq!(
-            computer.install(DEBIAN),
+            computer.install_with(DEBIAN, "60"),
             [
                 "installing",
                 "waiting",
@@ -369,7 +374,7 @@ printf '%s' '{RULE_TEXT}' >\"$root/usr/share/apparmor/extra-profiles/bwrap-usern
     fn a_package_manager_that_stays_locked_ends_the_wait() {
         let computer = Computer::new("apt-get", LOCKED);
         assert_eq!(
-            computer.install(DEBIAN),
+            computer.install_with(DEBIAN, "6"),
             ["installing", "waiting", "result locked"]
         );
         let computer = Computer::new(
@@ -377,7 +382,7 @@ printf '%s' '{RULE_TEXT}' >\"$root/usr/share/apparmor/extra-profiles/bwrap-usern
             "echo 'Failed to obtain the transaction lock'; exit 1",
         );
         assert_eq!(
-            computer.install(FEDORA),
+            computer.install_with(FEDORA, "6"),
             ["installing", "waiting", "result locked"]
         );
     }

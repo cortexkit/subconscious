@@ -671,6 +671,7 @@ mod retirement_tests {
 
     /// The service was a single file in `bin` once and is an app bundle now.
     /// Only the old file goes, never the program that was just placed.
+    #[cfg(unix)]
     #[test]
     fn the_mac_service_loses_its_old_flat_file_and_keeps_its_bundle() {
         for flat_is_left in [true, false] {

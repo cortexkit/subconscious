@@ -368,6 +368,9 @@ fn first_app_is_kept_completely_or_not_at_all_after_a_crash() {
 struct Service {
     _child: Running,
     connection: PathBuf,
+    /// The display server without which the service opens no app.
+    #[cfg(target_os = "linux")]
+    _screen: std::os::unix::net::UnixListener,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -384,6 +387,8 @@ impl Service {
         .unwrap();
         let runtime = root.join("run");
         fs::create_dir_all(&runtime).unwrap();
+        #[cfg(target_os = "linux")]
+        let screen = std::os::unix::net::UnixListener::bind(runtime.join("screen")).unwrap();
         let log = fs::File::create(root.join("service.log")).unwrap();
         // The service's socket is in the data folder, and Linux allows only
         // 107 bytes for a socket's path.
@@ -408,6 +413,7 @@ impl Service {
             // The app in these tests has version 1.0.0, so the service uses the
             // floor and the switches that customers get.
             .env("SUBC_TEST_WINDOWS_APP_KEEP_JOB", "1")
+            .env("WAYLAND_DISPLAY", "screen")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("CK_LOG")
             .stdin(Stdio::null())
@@ -418,6 +424,8 @@ impl Service {
         let service = Self {
             _child: Running(child),
             connection: runtime.join(subc_transport::CONNECTION_FILE_NAME),
+            #[cfg(target_os = "linux")]
+            _screen: screen,
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !service.connection.exists() {

@@ -2,6 +2,7 @@
 
 ## 0.25.35
 
+- Windows without Windows Hello: the right password confirms "Verify it's you" also on a newer Windows, where it always counted as a "no" (`subc-presence` 0.2.12).
 - If an update of the service is cut off right after the new one was started, the next command goes back to the old version and waits until it answers. Before, it could end with an error and leave the update unfinished.
 - `ck hub join <computer> --stream` joins another computer's hub for an app: JSON lines on stdout, answers on stdin, as with `ck setup --stream`. It says what this computer has, asks before anything changes, and names the Fonsos that come along, get a new name or stay behind. `--yes-if-empty` doesn't ask on a computer that has nothing of its own, and settles which one stays when two such computers join each other. `--resume` goes on with a join that waits or runs.
 - `ck doctor` no longer says on a slow or busy computer that the service didn't answer while it runs well. It waits five seconds for the answer, no longer two.

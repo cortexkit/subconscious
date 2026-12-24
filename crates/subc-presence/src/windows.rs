@@ -12,6 +12,9 @@ use windows::{
     },
     Win32::{
         Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HWND, WIN32_ERROR},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        },
         Security::{
             Credentials::{
                 CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
@@ -31,8 +34,8 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, TranslateMessage, MSG,
-            PM_REMOVE, WINDOW_EX_STYLE, WS_OVERLAPPED,
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, PeekMessageW,
+            TranslateMessage, MSG, PM_REMOVE, WS_EX_TOPMOST, WS_OVERLAPPED,
         },
     },
 };
@@ -160,6 +163,26 @@ impl Withdraw for Handle {
     }
 }
 
+/// The middle of the screen with the window that a person uses now.
+#[allow(unsafe_code)]
+fn middle_of_screen() -> (i32, i32) {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both calls only read; info is writable and names its own size. A
+    // null window, when nothing is in front, gives the first screen.
+    let read = unsafe {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(monitor, &mut info)
+    };
+    if !read.as_bool() {
+        return (0, 0);
+    }
+    let area = info.rcWork;
+    ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
+}
+
 struct Owner {
     close: mpsc::Sender<()>,
     thread: Option<thread::JoinHandle<()>>,
@@ -176,14 +199,20 @@ impl Owner {
                 // top-level window belongs to this thread, which pumps its
                 // messages and destroys it before exiting. No Rust pointers
                 // are installed in a window procedure or passed to Win32.
+                //
+                // Windows puts its question over the middle of this window and
+                // keeps it in front of it. Otherwise the question would open in
+                // the corner of the screen, and any other window could cover it.
+                // It isn't in the taskbar, so nobody would find it again.
+                let (x, y) = middle_of_screen();
                 let window = unsafe {
                     CreateWindowExW(
-                        WINDOW_EX_STYLE::default(),
+                        WS_EX_TOPMOST,
                         w!("STATIC"),
                         w!("Verify it's you"),
                         WS_OVERLAPPED,
-                        0,
-                        0,
+                        x,
+                        y,
                         0,
                         0,
                         None,

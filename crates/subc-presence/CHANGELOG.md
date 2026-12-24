@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13
+
+- Windows: a question without a window of its own opens in the middle of the screen that is in use, and stays in front of other windows. It opened in the upper left corner, and the next click elsewhere could cover it for good, because it isn't in the taskbar.
+
 ## 0.2.12
 
 - macOS writes "<program> is trying to " in front of a question and a period behind it. A question that begins with a capital letter now reads on from there ("Subconscious is trying to update …"), and its own closing period or question mark is left out. A question in small letters, like that of a module, keeps every word. Linux and Windows show the question as a sentence of its own, unchanged.

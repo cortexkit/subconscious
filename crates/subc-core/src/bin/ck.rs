@@ -55,15 +55,13 @@ mod inline_views;
 mod log_tail;
 mod module_list_cli;
 mod module_status;
-mod stop_for_update;
-mod vault_lock;
-use stop_for_update::local_clock_time;
 mod policy_root_cli;
 mod response_budget;
 mod routes_cli;
 mod safety_cli;
-use routes_cli::supervisor_routes;
 pub(crate) mod stack_cli;
+mod stop_for_update;
+mod vault_lock;
 use ck_dashboard_alerts::dashboard_alerts_line;
 use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
 #[cfg(test)]
@@ -512,7 +510,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
             module_set_enabled(&mut client, &module_id, true, json_output).await
         }
         Command::Routes { module_id } => {
-            supervisor_routes(&mut client, module_id.as_deref(), json_output).await
+            routes_cli::supervisor_routes(&mut client, module_id.as_deref(), json_output).await
         }
         Command::Catalog { module_id } => {
             catalog_report(&mut client, module_id.as_deref(), json_output).await

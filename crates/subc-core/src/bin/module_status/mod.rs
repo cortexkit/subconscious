@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::{format_exit, inline_views, local_clock_time, terminal_safe_string};
+use super::{format_exit, inline_views, stop_for_update::local_clock_time, terminal_safe_string};
 
 pub(super) fn enabled_drift_marker(module: &Value) -> &'static str {
     match (

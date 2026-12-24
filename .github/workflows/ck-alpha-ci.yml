@@ -39,7 +39,7 @@ jobs:
       - name: ShellCheck installer scripts
         run: bash scripts/gate.sh fast shellcheck
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 
@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Prove Unix installer contract
         run: PATH="/bin:$PATH" /bin/bash scripts/gate.sh fast installer
@@ -139,7 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Prove setup, runtime, MC detection, and upgrade contracts
         if: ${{ matrix.platform != 'windows' }}
@@ -172,7 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Prove both processes survive replacement and restore
         shell: bash
@@ -184,7 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Prove replacement and restore while ck.exe is mapped
         shell: pwsh

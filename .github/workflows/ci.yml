@@ -132,6 +132,8 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
+# The jobs name the compiler's version, so a new Rust release can't turn a pull
+# request or a release red in the middle of the day. Raise it everywhere at once.
 env:
   CARGO_TERM_COLOR: always
 
@@ -144,7 +146,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Check bumped crates against crates.io
         env:
           BEFORE: ${{ github.event.before }}
@@ -193,7 +195,7 @@ jobs:
             fi
             bash scripts/gate.sh fast vector "$directory"
           done
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Verify doctor log manifests
         shell: bash
         run: |
@@ -209,7 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cargo metadata
         run: bash scripts/gate.sh fast metadata-online
@@ -238,7 +240,7 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: site/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Build ck for the generated command reference
         run: cargo build --release -p subc-core --bin ck
       - name: Install pinned Chromium for the served export
@@ -300,7 +302,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 
@@ -777,7 +779,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
@@ -848,7 +850,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ matrix.bun }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: ${{ matrix.pkg == 'subc-client' }}
       # Store depends on the sibling private-files package through its lock
       # until that package is on npm, and log depends on store. Build

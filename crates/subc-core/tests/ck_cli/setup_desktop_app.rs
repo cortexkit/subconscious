@@ -99,6 +99,7 @@ pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
         },
         ICON_BYTES.to_vec(),
     ));
+    files.push(("THIRD-PARTY-NOTICES.md", b"licenses".to_vec()));
     let entries = files
         .iter()
         .map(|(name, bytes)| (*name, bytes.as_slice()))

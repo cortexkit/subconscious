@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.30
+
+- macOS: `ck upgrade` updates the CortexKit service again. After placing the new one and restarting, it tried to remove the program it had just placed, because it mistook it for the single file that the service was in early versions. With a backup, the update stopped there with "overlaps earlier bundle target"; without one, the service would have been gone. No released version had this.
+
 ## 0.25.29
 
 - The end of an update names `ck upgrade --undo` only if an undo would work. When a new version has already saved data that the old one can't read, it says so instead, and `undo` in the last line of `--stream` is null. `ck upgrade --undo` refuses such an update before it asks "Verify it's you".

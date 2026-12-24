@@ -135,7 +135,7 @@ fn before_the_first_answer_nothing_is_called_the_persons_own_choice() {
     assert!(screen.contains("Nothing is chosen yet. You can change this later with ck safety."));
     assert!(!screen.contains("Custom"));
     assert!(!screen.contains("closest"));
-    assert!(screen.contains("esc/q decide later"));
+    assert!(screen.contains("esc/q  decide later"));
 }
 
 #[test]
@@ -247,10 +247,10 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
             "    Fonso names go with the audio for better transcripts\n",
             "    Voice messages and dictation use cloud speech engines\n",
             "  + 2 more (press ?)\n",
-            "Choose a level [1-4], ? <number> for details, or Enter to keep current settings: Careful details:\n",
+            "Choose a level [1-4], ? <number> for details, or Enter to decide later: Careful details:\n",
             "  Settings\\u202E /key\\u202E: \"a\\u000A\\u202E\" → \"b\" — Text setting\n",
             "  Files /allow: [\"b\",\"a\"] → [\"a\",\"b\"] (unchanged) — Files allowed\n",
-            "Choose a level [1-4], ? <number> for details, or Enter to keep current settings: ",
+            "Choose a level [1-4], ? <number> for details, or Enter to decide later: ",
         )
     );
     for mut skipped in [&b"\n"[..], &b"q\n"[..], &b"\x1b\n"[..]] {

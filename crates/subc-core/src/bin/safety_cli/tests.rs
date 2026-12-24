@@ -163,7 +163,13 @@ fn safety_stream_closing_note_covers_every_outcome_without_repeating_warning_box
             Vec::new(),
         ),
     ] {
-        let event = outcome.app_note(vec!["Fonsos work freely in their own projects.".into()]);
+        // What the service says about the level, and a line of that kind where none is shown.
+        let said = if lines.is_empty() {
+            vec!["Fonsos work freely in their own projects.".into()]
+        } else {
+            lines.clone()
+        };
+        let event = outcome.app_note(said);
         assert_eq!(
             event,
             SetupEvent::StreamNote {

@@ -48,6 +48,7 @@ mod filing {
         io::Read,
         path::{Path, PathBuf},
         process::{Output, Stdio},
+        sync::Arc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 

@@ -190,6 +190,8 @@ async fn trusting_the_app_marks_the_same_consumer_after_reconnect() {
     let daemon_file = path("ckdev-subc");
     daemon_binary(&daemon_file);
     let from_app = UnixListener::bind(path("run/test.sock")).unwrap();
+    // The display server without which the service opens no app.
+    let _screen = UnixListener::bind(path("run/screen")).unwrap();
     let log = fs::File::create(path("daemon.log")).unwrap();
     let _daemon = Daemon(
         Command::new(&daemon_file)
@@ -203,6 +205,7 @@ async fn trusting_the_app_marks_the_same_consumer_after_reconnect() {
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env("SUBC_TEST_YAMA_PTRACE_SCOPE", "1")
+            .env("WAYLAND_DISPLAY", "screen")
             .env("SUBC_TEST_OPERATOR_SCRIPT", path("answers"))
             .env(APP_ENV, APP_ROLE)
             .stdin(Stdio::null())

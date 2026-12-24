@@ -44,6 +44,8 @@ as the small downloader.
 | `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
 | `operator-prompt-refused.jsonl` | The administrator's password is refused; the part is limited and setup finished. |
 | `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
+| `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso needs a setting changed: one question and one password for both. |
+| `operator-prompt-alfonso-not-now.jsonl` | Only Alfonso's setting is missing. Leave the question; the state says that Alfonso won't work. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
 | `choose-add.jsonl` | Tick Magic Context and install it. |
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |

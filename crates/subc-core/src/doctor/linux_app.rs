@@ -16,7 +16,7 @@ const REPLACED_APP: &str =
     "the installed app does not match the signed executable digest; run `ck setup alfonso-desktop`.";
 const OLD_APP: &str =
     "the installed app is an older release that is no longer accepted; run `ck upgrade`.";
-const YAMA_OPEN: &str = "set `kernel.yama.ptrace_scope=1` with sysctl.";
+const YAMA_OPEN: &str = "`kernel.yama.ptrace_scope` is 0; run `ck setup operator-prompt`.";
 const NO_YAMA: &str =
     "this kernel has no `kernel.yama.ptrace_scope`, so other programs may change a running app.";
 const OLD_KERNEL: &str = "opening the app needs Linux 5.9 or later (close_range).";
@@ -42,7 +42,7 @@ fn advice(status: &str) -> Option<&'static str> {
             "CortexKit no longer accepts this version of Alfonso, because it is too old. Run: ck upgrade",
         ),
         YAMA_OPEN => Some(
-            "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: sudo sysctl kernel.yama.ptrace_scope=1",
+            "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: ck setup operator-prompt",
         ),
         NO_YAMA => Some(
             "CortexKit can't recognize Alfonso on this computer, because its Linux kernel can't keep other programs from changing a running one (it is built without Yama).",

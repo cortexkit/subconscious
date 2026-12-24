@@ -206,7 +206,7 @@ pub(super) fn add_app_version(
     assets.insert("/alfonso.zip".into(), archive.to_vec());
 }
 
-fn app_index() -> SignedIndex {
+pub(super) fn app_index() -> SignedIndex {
     let archive = app_archive();
     serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, None);

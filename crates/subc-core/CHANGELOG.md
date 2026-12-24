@@ -6,6 +6,9 @@
 - When a settings file fails because keys repeat, `ck config status` and `ck doctor` now say which key paths stand twice, the line of each second occurrence and to keep one (or how many more repeat beyond the first five), instead of a generic unique-keys or refused-value text. The refusal code stays `value_invalid`. Raised `subc-daemon`, `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
 - `ck config status` and `ck doctor` name the lines of projects' settings files that this computer doesn't use, and why. A limit among them is a warning. The rest of such a file counts now; before, one line that didn't fit cost the project all of its settings on that computer.
 - On a further computer, Setup offers to make a recovery key when none of your computers has one, and says so plainly while another computer hasn't answered yet. It used to name a command that needs a key from the other computer, even when there was none. Setup learns this from the next Credential Vault; with an older one it says that the answer is missing.
+- Linux: setup and `ck setup operator-prompt` offer to change the setting without which Alfonso isn't recognized and its window stays empty (`kernel.yama.ptrace_scope`, 0 on Debian and Red Hat). The administrator's password is typed once for this and for "Verify it's you". The change lasts over a restart, in `/etc/sysctl.d/60-cortexkit.conf`; if another file turns it off again, setup names that file. `ck doctor` names `ck setup operator-prompt`, too, instead of a command whose effect is gone after a restart. Removing CortexKit names the file that stays.
+- `ck doctor` reports when no safety level is in force on this computer, and when the service refuses to set one.
+- Setup ends with "Not finished" when the safety level couldn't be set; it began its summary with "Done." and named the failure only in a later line. When the service refuses for good, setup and `ck safety set` say why, and no longer advise to try again.
 
 ## 0.25.33
 
@@ -18,7 +21,7 @@
 
 - Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04 (`subc-daemon` 0.71.5). `ck doctor` no longer asks for Linux 6.5; opening Alfonso needs 5.9.
 - Linux: `ck doctor` first names what can't be changed on this computer, such as a kernel that is too old for Alfonso or was built without Yama, and only then a setting.
-- Red Hat and Fedora: setup and `ck setup operator-prompt` notice an account without a password, which can't answer "Verify it's you" (`subc-presence` 0.2.10). Where the computer doesn't tell, they say "If your account has no password, set one first with `sudo passwd $USER`."
+- Red Hat and Fedora: setup and `ck setup operator-prompt` notice an account without a password, which can't answer "Verify it's you" (`subc-presence` 0.2.10). Where the computer doesn't tell whether it has one, they say "If your account has no password, set one first with `sudo passwd $USER`."
 
 ## 0.25.31
 

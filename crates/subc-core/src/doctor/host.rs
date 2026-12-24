@@ -122,6 +122,19 @@ pub(crate) enum RpcError {
     ConnectionLost,
 }
 
+/// What the service says about its safety level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SafetyLevelState {
+    /// The settings match a level, or the person has approved values of their own,
+    /// which only another approval can change.
+    #[default]
+    InForce,
+    /// Nobody has set one, and the settings match none.
+    NeverSet,
+    /// The service answers no question about settings from this account.
+    Refused,
+}
+
 pub(crate) enum SetEnabledError {
     Reply(String),
     /// The daemon could ask nobody whether it's them. The sentence says why.
@@ -150,6 +163,9 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     /// `setting_notes` of `config.status`, by module.
     fn setting_notes(&self, _deadline: Instant) -> RpcResult<SettingNotes> {
         Ok(SettingNotes::new())
+    }
+    fn safety_level(&self, _deadline: Instant) -> RpcResult<SafetyLevelState> {
+        Err(RpcError::Failed("unsupported".into()))
     }
     /// The module catalog. It carries the names modules declare for people and
     /// whether the daemon recognises each running program.
@@ -625,6 +641,29 @@ impl DoctorDaemon for SystemDaemon {
                 .config_status()
                 .await
                 .map(|status| status.setting_notes)
+        })
+    }
+
+    fn safety_level(&self, deadline: Instant) -> RpcResult<SafetyLevelState> {
+        // On the local connection for the same reason as `config_modules`.
+        let path = self.connection_file.clone();
+        let opts = self.consumer_options.clone();
+        self.request(deadline, move |_| async move {
+            let local = SubcConsumer::connect_local(&path, opts)
+                .await
+                .map_err(|error| error.to_string())?;
+            match local.config_safety_levels().await {
+                Ok(levels)
+                    if levels.stamped || levels.matches.is_some() || levels.entries.is_empty() =>
+                {
+                    Ok(SafetyLevelState::InForce)
+                }
+                Ok(_) => Ok(SafetyLevelState::NeverSet),
+                Err(subc_client_rs::CallError::Module(body)) if body.code == "owner_required" => {
+                    Ok(SafetyLevelState::Refused)
+                }
+                Err(error) => Err(error.to_string()),
+            }
         })
     }
 

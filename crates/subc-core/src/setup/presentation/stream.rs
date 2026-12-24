@@ -719,7 +719,7 @@ impl State {
             SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
             SetupEvent::SummaryNote { line } => self.note("text", &line, &[]),
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines),
-            SetupEvent::Log { .. } => {},
+            SetupEvent::Log { .. } | SetupEvent::Unfinished => {},
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::Summary { settings_path } => self.event("summary", json!({
                 "settings_path": settings_path, "log_path": self.log.as_ref().map(SetupLog::path),

@@ -856,6 +856,11 @@ fn online(
         move |deadline| daemon.setting_notes(deadline)
     });
 
+    let safety = launch_rpc(limits.rpc, {
+        let daemon = daemon.clone();
+        move |deadline| daemon.safety_level(deadline)
+    });
+
     let mut module_findings = Vec::new();
     let mut first_loss = None;
     let mut cpu = None;
@@ -948,6 +953,9 @@ fn online(
             .findings
             .extend(module_checks::unused_project_settings(notes));
     }
+    // A service that is too old or too slow to answer doesn't lack a level.
+    let safety = check_rpc(safety.receive()).unwrap_or_default();
+    module.findings.extend(stack_checks::safety_level(safety));
     // A failed catalog read adds no finding of its own: names fall back to the
     // built-in ones, and nothing is known about the running programs.
     let catalog = check_rpc(catalog.receive()).unwrap_or_default();

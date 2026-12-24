@@ -430,6 +430,7 @@ struct FakeDaemon {
     stamped: bool,
     catalog_rows: Vec<subc_control::CatalogEntry>,
     callosum_devices: Option<serde_json::Value>,
+    safety_level: super::host::SafetyLevelState,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
     tail: Reply,
@@ -483,6 +484,10 @@ impl DoctorDaemon for FakeDaemon {
             modules: self.settings.clone(),
             stamped: self.stamped,
         })
+    }
+
+    fn safety_level(&self, _: Instant) -> RpcResult<super::host::SafetyLevelState> {
+        Ok(self.safety_level)
     }
 
     fn catalog(&self, _: Instant) -> RpcResult<Vec<subc_control::CatalogEntry>> {
@@ -855,6 +860,36 @@ fn doctor_saved_settings_summaries_are_readable() {
     assert_eq!(findings[0].owner, "prefrontal");
     assert_eq!(findings[0].evidence["project_id"], "pj-123");
     assert_eq!(findings[0].evidence["code"], "value_invalid");
+}
+
+#[test]
+fn doctor_says_when_no_safety_level_is_in_force() {
+    use super::host::SafetyLevelState::{InForce, NeverSet, Refused};
+    for (state, expected) in [
+        (InForce, None),
+        (NeverSet, Some(("never_set", "ck safety set balanced"))),
+        // Setting one would be refused again.
+        (Refused, Some(("refused", "ck doctor --issue"))),
+    ] {
+        let mut host = Fixture::new("doctor-safety-level");
+        host.set_daemon(FakeDaemon {
+            safety_level: state,
+            ..FakeDaemon::default()
+        });
+        let result = execute(host);
+        let Some((reason, command)) = expected else {
+            assert!(!ids(&result).contains(&"service.no_safety_level"));
+            continue;
+        };
+        let row = finding(&result, "service.no_safety_level");
+        assert_eq!(
+            (row.severity, row.layer),
+            (Severity::Warning, Layer::Service)
+        );
+        assert_eq!(row.evidence, json!({"reason": reason, "command": command}));
+        assert!(row.summary.starts_with("No safety level"));
+        assert_eq!(result.exit_code, 0);
+    }
 }
 
 #[test]

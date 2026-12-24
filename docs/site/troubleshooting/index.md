@@ -80,6 +80,13 @@ If another account on this computer set CortexKit up before you, that task is th
 
 If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, which puts it back. To see why the service stopped, read its log; see [Where logs are](./logs.md).
 
+## Alfonso's window stays empty on Linux
+
+CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor`; it names the cause and what to do. The most frequent ones:
+
+- **You started Alfonso from its program file.** Close it, and open it from the menu or with `ck app open alfonso-desktop`.
+- **Your system lets programs change each other while they run.** Run `ck setup operator-prompt`, then close Alfonso and open it again. See [The setting that Alfonso needs](../getting-started/install-linux.md#the-setting-that-alfonso-needs).
+
 ## Known limits
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).

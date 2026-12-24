@@ -74,6 +74,53 @@ fn safety_marker_is_requested_only_for_answered_outcomes() {
 }
 
 #[test]
+fn a_service_that_refuses_for_good_is_explained_and_not_tried_again() {
+    let refused = CkError::Rejected {
+        code: Some("owner_required".into()),
+        message: "configuration control requires a kernel-observed owner-user connection".into(),
+    };
+    let printed = RefCell::new(Vec::new());
+    let print = |line: &str| printed.borrow_mut().push(line.to_owned());
+    let outcome = read_failed(SafetyLevel::Balanced, &refused, &print);
+    outcome.finish(&print);
+    let lines = printed.take();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("Safety level Balanced: not set."));
+    assert!(lines[0].contains("Trying again won't help") && !lines[0].contains("ck safety set"));
+    assert_eq!(outcome.json()["safety_level_reason"], "failed");
+    assert!(!outcome.answered() && outcome.unfinished());
+
+    // Another failure can end differently the next time.
+    let busy = CkError::Rejected {
+        code: Some("config_busy".into()),
+        message: "busy".into(),
+    };
+    Outcome::from_error(SafetyLevel::Balanced, &busy, false).finish(&print);
+    assert_eq!(
+        printed.take().last().unwrap(),
+        "To try again: ck safety set balanced"
+    );
+}
+
+#[test]
+fn setup_is_unfinished_unless_the_level_is_set_or_the_person_declined() {
+    for (reason, unfinished) in [
+        (None, false),
+        (Some(Reason::Declined), false),
+        (Some(Reason::Unavailable), true),
+        (Some(Reason::Failed), true),
+        (Some(Reason::Refused), true),
+    ] {
+        let outcome = Outcome {
+            level: SafetyLevel::Balanced,
+            changed: Some(false),
+            reason,
+        };
+        assert_eq!(outcome.unfinished(), unfinished, "{reason:?}");
+    }
+}
+
+#[test]
 fn safety_stream_closing_note_covers_every_outcome_without_repeating_warning_boxes() {
     for (outcome, text, lines) in [
         (

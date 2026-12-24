@@ -500,6 +500,9 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
         }
         (Layer::Service, "vault.locked") => P::say("Your vault is locked since this computer started").command("Enter its password", text("command").unwrap_or("ck auth unlock")),
+        (Layer::Service, "service.no_safety_level") => {
+            P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
+        }
         (Layer::Service, "network.inspected") => P::say(&finding.summary).hint(text("hint")),
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),

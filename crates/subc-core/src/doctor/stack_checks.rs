@@ -13,7 +13,7 @@ use subc_os::{MemoryKind, ResourceUsage};
 use crate::stack::{manager::Job, ManagerState, MarkerState};
 
 use super::{
-    host::{DescribeOutcome, DoctorHost},
+    host::{DescribeOutcome, DoctorHost, SafetyLevelState},
     report::{one_line, Finding, Layer, Severity},
     run::{launch, Check},
 };
@@ -348,6 +348,31 @@ pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
         })
         .into_iter()
         .collect()
+}
+
+/// Without a safety level nothing limits what agents may do beyond each module's
+/// built-in values, and the person who chose one believes otherwise.
+pub(super) fn safety_level(state: SafetyLevelState) -> Option<Finding> {
+    let (reason, summary, command) = match state {
+        SafetyLevelState::InForce => return None,
+        SafetyLevelState::NeverSet => (
+            "never_set",
+            "No safety level is in force on this computer",
+            "ck safety set balanced",
+        ),
+        SafetyLevelState::Refused => (
+            "refused",
+            "No safety level can be in force: the CortexKit service refuses every change of a setting, because it can't tell that the request comes from your account",
+            "ck doctor --issue",
+        ),
+    };
+    Some(Finding::new(
+        "service.no_safety_level",
+        Layer::Service,
+        Severity::Warning,
+        summary,
+        json!({"reason": reason, "command": command}),
+    ))
 }
 
 pub(super) fn inspected_network(host: &dyn DoctorHost) -> Option<Finding> {

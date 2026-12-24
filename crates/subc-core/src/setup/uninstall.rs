@@ -73,7 +73,13 @@ fn uninstall_registration_notes(platform: RuntimePlatform) -> Vec<String> {
     if platform == RuntimePlatform::Macos {
         vec![CHROME_MANIFEST_NOTE.to_string()]
     } else {
-        chrome_registrations(platform)
+        let notes = chrome_registrations(platform);
+        #[cfg(target_os = "linux")]
+        let notes = notes
+            .into_iter()
+            .chain(super::operator_prompt::left_behind())
+            .collect();
+        notes
     }
 }
 

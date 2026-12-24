@@ -153,6 +153,7 @@ pub struct ScreenRenderer {
     /// Notices and important lines, also printed after the screen closes.
     messages: Vec<String>,
     summary_notes: Vec<String>,
+    unfinished: bool,
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
     screen_only: Vec<String>,
@@ -179,6 +180,7 @@ impl ScreenRenderer {
             total_download_bytes: 0,
             messages: Vec::new(),
             summary_notes: Vec::new(),
+            unfinished: false,
             screen_only: Vec::new(),
             prompt: None,
             details: Vec::new(),
@@ -275,6 +277,10 @@ impl ScreenRenderer {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::Unfinished => {
+                self.unfinished = true;
                 Ok(())
             }
             SetupEvent::Log { line } => {
@@ -377,7 +383,7 @@ impl ScreenRenderer {
             Finished::Stopped => vec![details],
             Finished::Summary { settings_path } => {
                 let (healthy, total) = self.summary_count();
-                let failed = any_failed(self.states.values());
+                let failed = self.unfinished || any_failed(self.states.values());
                 let tone = if failed {
                     Tone::Bad
                 } else if healthy == total {
@@ -432,7 +438,7 @@ impl ScreenRenderer {
             Some(Finished::Summary { settings_path }) => {
                 let mut summary = vec![summary_done_line(
                     self.summary_count(),
-                    any_failed(self.states.values()),
+                    self.unfinished || any_failed(self.states.values()),
                     self.removing,
                     self.choosing,
                 )];

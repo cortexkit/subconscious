@@ -4,7 +4,7 @@
 use super::*;
 
 /// Run a full setup that has nothing else to do. Every other question is left
-/// as it is. Returns the lines from the last part's question or first state on.
+/// as it is.
 fn run(
     fixture: &SetupFixture,
     state: &str,
@@ -17,6 +17,10 @@ fn run(
     command
         .env("CK_TEST_OPERATOR_PROMPT", state)
         .env("CK_TEST_OPERATOR_PROMPT_INSTALL", window);
+    follow(command, choice, sample)
+}
+
+fn follow(mut command: Command, choice: Option<usize>, sample: Option<&str>) -> Vec<Value> {
     let mut run = SetupRun::new(&mut command);
     loop {
         let event = run.next();
@@ -196,4 +200,225 @@ fn setup_yes_neither_asks_nor_installs_the_rule_but_says_how() {
         "{text}"
     );
     assert!(!text.contains("must not run"));
+}
+
+/// Alfonso and the setting it needs, on a computer that is only a folder.
+#[cfg(target_os = "linux")]
+mod alfonso {
+    use super::*;
+    use setup_desktop_app::{app_index, APP};
+
+    const VALUE: &str = "proc/sys/kernel/yama/ptrace_scope";
+    const FILE: &str = "etc/sysctl.d/60-cortexkit.conf";
+
+    struct Computer {
+        fixture: SetupFixture,
+        index: SignedIndex,
+    }
+
+    impl Computer {
+        /// `value` is what the kernel says; `None` has no such setting.
+        fn new(name: &str, value: Option<&str>) -> Self {
+            let computer = Self {
+                fixture: installed(name),
+                index: app_index(),
+            };
+            fs::create_dir_all(computer.path("etc/sysctl.d")).unwrap();
+            if let Some(value) = value {
+                computer.write(VALUE, value);
+            }
+            computer
+        }
+
+        /// Alfonso was installed by a setup that nobody answered.
+        fn with_app(name: &str, value: Option<&str>) -> (Self, String) {
+            let computer = Self::new(name, value);
+            let output = computer
+                .command("ready", "must not run", &["setup", APP, "--yes"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert_eq!(output.status.code(), Some(0), "{text}");
+            assert!(!computer.path(FILE).exists());
+            (computer, text)
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.fixture._root.path().join("system").join(path)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            fs::create_dir_all(self.path(path).parent().unwrap()).unwrap();
+            fs::write(self.path(path), text).unwrap();
+        }
+
+        fn value(&self) -> String {
+            fs::read_to_string(self.path(VALUE)).unwrap()
+        }
+
+        fn command(&self, state: &str, window: &str, args: &[&str]) -> Command {
+            let mut command = stream_command(&self.fixture, &self.index, args);
+            command
+                .env("CK_TEST_SYSTEM_ROOT", self.path(""))
+                .env("CK_TEST_OPERATOR_PROMPT", state)
+                .env("CK_TEST_OPERATOR_PROMPT_INSTALL", window);
+            command
+        }
+
+        fn stream(
+            &self,
+            state: &str,
+            window: &str,
+            choice: Option<usize>,
+            sample: Option<&str>,
+        ) -> Vec<Value> {
+            let command = self.command(state, window, &["setup", "--stream", "--first-computer"]);
+            follow(command, choice, sample)
+        }
+    }
+
+    fn text_of(question: &Value) -> String {
+        question["body"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn one_password_allows_the_rule_and_alfonsos_setting() {
+        let (computer, _) = Computer::with_app("setup-stream-alfonso-both", Some("0\n"));
+        computer.write("etc/sysctl.d/50-other.conf", "kernel.sysrq = 0\n");
+        let lines = computer.stream("rule", "ok", Some(0), Some("operator-prompt-with-alfonso"));
+        let asked = asked(&lines);
+        assert_eq!(asked.len(), 1);
+        let text = text_of(asked[0]);
+        assert!(text.contains("pairing a phone") && text.contains("its window stays empty"));
+        assert!(text.contains("Afterwards a debugger needs administrator rights"));
+        assert_eq!(
+            lines.iter().filter(|line| line["type"] == "prompt").count(),
+            1
+        );
+        assert_eq!(states(&lines), ["working", "done"]);
+        assert_eq!(computer.value(), "1\n");
+        let file = fs::read_to_string(computer.path(FILE)).unwrap();
+        assert!(file.starts_with("# Written by CortexKit"));
+        assert!(file.ends_with("\nkernel.yama.ptrace_scope = 1\n"));
+        let other = fs::read_to_string(computer.path("etc/sysctl.d/50-other.conf")).unwrap();
+        assert_eq!(other, "kernel.sysrq = 0\n");
+        // The next run finds nothing to do.
+        assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
+    }
+
+    #[test]
+    fn not_now_leaves_the_setting_and_says_what_that_means() {
+        let (computer, _) = Computer::with_app("setup-stream-alfonso-not-now", Some("0\n"));
+        let lines = computer.stream(
+            "ready",
+            "must not run",
+            None,
+            Some("operator-prompt-alfonso-not-now"),
+        );
+        assert!(!text_of(asked(&lines)[0]).contains("pairing a phone"));
+        assert_eq!(states(&lines), ["not_now"]);
+        assert!(last_part(&lines)[0]
+            .1
+            .contains("Alfonso won't work on this computer"));
+        assert_eq!(computer.value(), "0\n");
+        assert!(!computer.path(FILE).exists());
+    }
+
+    #[test]
+    fn a_change_that_does_not_last_is_no_success() {
+        let (computer, _) = Computer::with_app("setup-stream-alfonso-limited", Some("0\n"));
+        let kept_off = computer.stream("ready", "setting-has-no-effect", Some(0), None);
+        assert_eq!(states(&kept_off), ["working", "limited"]);
+        assert!(last_part(&kept_off)[1].1.contains("didn't keep the change"));
+        let refused = computer.stream("ready", "pkexec failed", Some(0), None);
+        assert!(last_part(&refused)[1].1.contains("didn't allow the change"));
+        computer.write(
+            "etc/sysctl.d/99-debug.conf",
+            "kernel.yama.ptrace_scope = 0\n",
+        );
+        let reset = computer.stream("ready", "ok", Some(0), None);
+        assert_eq!(states(&reset), ["working", "limited"]);
+        assert!(last_part(&reset)[1]
+            .1
+            .contains("until this computer restarts"));
+    }
+
+    /// Installing only Alfonso asks as well, because it couldn't work otherwise.
+    #[test]
+    fn installing_alfonso_alone_asks_for_its_setting() {
+        let computer = Computer::new("setup-stream-alfonso-alone", Some("0\n"));
+        let command = computer.command("ready", "ok", &["setup", "--stream", APP]);
+        let lines = follow(command, Some(0), None);
+        assert_eq!(planned(&lines).len(), 1);
+        assert_eq!(states(&lines), ["working", "done"]);
+        assert_eq!(computer.value(), "1\n");
+    }
+
+    #[test]
+    fn nobody_is_asked_without_a_reason_or_without_a_way() {
+        // The setting is on already.
+        let (computer, text) = Computer::with_app("setup-stream-alfonso-on", Some("1\n"));
+        assert!(!text.contains("operator-prompt"), "{text}");
+        assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
+        // No Alfonso that would need it.
+        let computer = Computer::new("setup-stream-alfonso-none", Some("0\n"));
+        assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
+        // A kernel that can't: the person learns it, and has nothing to answer.
+        let (computer, text) = Computer::with_app("setup-stream-alfonso-no-yama", None);
+        assert!(text.contains("can't recognize Alfonso"), "{text}");
+        let lines = computer.stream("ready", "must not run", None, None);
+        assert!(asked(&lines).is_empty());
+        assert_eq!(states(&lines), ["limited"]);
+        assert!(last_part(&lines)[0].1.contains("can't recognize Alfonso"));
+    }
+
+    #[test]
+    fn without_a_terminal_setup_names_the_command_and_changes_nothing() {
+        let (computer, text) = Computer::with_app("setup-yes-alfonso", Some("0\n"));
+        assert!(
+            text.contains("its window stays empty. Do it later with `ck setup operator-prompt`."),
+            "{text}"
+        );
+        assert_eq!(computer.value(), "0\n");
+        let output = computer
+            .command("ready", "must not run", &["setup", "operator-prompt"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert!(text.contains("| sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p /etc/sysctl.d/60-cortexkit.conf\n"), "{text}");
+        assert!(
+            text.contains("# Afterwards a debugger needs `sudo`"),
+            "{text}"
+        );
+        assert!(!computer.path(FILE).exists());
+    }
+
+    #[test]
+    fn removing_cortexkit_names_the_file_that_stays() {
+        let (computer, _) = Computer::with_app("setup-uninstall-alfonso", Some("1\n"));
+        let uninstall = |computer: &Computer| {
+            let output = computer
+                .command("ready", "must not run", &["setup", "--uninstall", "--yes"])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        computer.write(FILE, "kernel.yama.ptrace_scope = 1\n");
+        let text = uninstall(&computer);
+        assert!(
+            text.contains("Run: sudo rm /etc/sysctl.d/60-cortexkit.conf"),
+            "{text}"
+        );
+        assert!(computer.path(FILE).exists());
+        fs::remove_file(computer.path(FILE)).unwrap();
+        assert!(!uninstall(&computer).contains("sudo rm"));
+    }
 }

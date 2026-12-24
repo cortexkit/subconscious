@@ -179,6 +179,27 @@ public struct FedFrame: Sendable, Equatable {
         return value
     }
 
+    /// Why the computer ends the session with this frame; nil if it doesn't.
+    /// A computer can say goodbye at any moment, also in the place of its hello
+    /// or its catalog, and the person should hear the same reason each time.
+    var endOfSession: FedFailure? {
+        guard knownType == .bye, byeCode != "fed_rekey_needed" else { return nil }
+        // Nobody knows which side is the older one.
+        if byeCode == "fed_version_unsupported" { return .noCommonVersion(older: .unknown) }
+        return .protocolViolation(byeCode: byeCode ?? "fed_goodbye")
+    }
+
+    /// The same for a frame that comes before the session is ready. A computer
+    /// that restarts at that very moment, or wants new keys, isn't refusing
+    /// anybody: that counts as a lost connection, and the client tries again.
+    var endOfOpening: FedFailure? {
+        guard knownType == .bye else { return nil }
+        switch byeCode {
+        case "fed_shutdown", "fed_rekey", "fed_rekey_needed": return .disconnected
+        default: return endOfSession
+        }
+    }
+
     private func errorBodyObject() -> [String: Any]? {
         guard !body.isEmpty,
               let parsed = try? JSONSerialization.jsonObject(with: body)

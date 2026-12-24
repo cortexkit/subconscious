@@ -547,6 +547,7 @@ public actor FedSessionEngine {
         localCatalogSent = true
 
         let remoteCatalogFrame = try await receiveOneFrame()
+        if let ended = remoteCatalogFrame.endOfOpening { throw ended }
         let remoteCatalog = try FedCatalogCodec.parseRemote(
             frame: remoteCatalogFrame,
             peerIncarnation: negotiated.peerIncarnation,
@@ -1677,12 +1678,7 @@ public actor FedSessionEngine {
             if frame.byeCode == "fed_rekey_needed" {
                 return
             }
-            await disconnect(reason: .protocolViolation(
-                byeCode: {
-                    if let code = frame.byeCode { return code }
-                    return "fed_goodbye"
-                }()
-            ))
+            if let ended = frame.endOfSession { await disconnect(reason: ended) }
         case .keepalive:
             return
         case .effectStatusResult:

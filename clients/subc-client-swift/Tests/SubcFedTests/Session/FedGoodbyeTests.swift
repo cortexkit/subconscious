@@ -72,6 +72,29 @@ final class FedGoodbyeTests: XCTestCase {
         }
     }
 
+    /// A computer that restarts while the app connects says goodbye in the place
+    /// of its catalog. The app connects again by itself. A computer that has
+    /// taken away the phone's access says so, and the app doesn't try again.
+    func testAGoodbyeWhileConnecting() async throws {
+        for code in ["fed_shutdown", "fed_rekey", "fed_rekey_needed"] {
+            let h = try await Harness.make()
+            await h.peer.refuse(code)
+            try? await h.client.connect()
+            let state = await h.client.state
+            switch state {
+            case .ready, .reconnectWaiting, .dialing: break
+            default: XCTFail("\(code): \(state)")
+            }
+        }
+        let h = try await Harness.make()
+        await h.peer.refuse("fed_tombstoned")
+        do { try await h.client.connect(); XCTFail("connected") } catch {
+            XCTAssertEqual(error as? FedFailure, .protocolViolation(byeCode: "fed_tombstoned"))
+        }
+        let state = await h.client.state
+        XCTAssertEqual(state, .disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned")))
+    }
+
     func testAMutationWhoseWriteHasStartedIsIndeterminateAndGoesOutBeforeTheGoodbye() async throws {
         for ending in Ending.allCases {
             let h = try await Harness.connected()
@@ -572,6 +595,10 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
     private var inbound: [Data] = []
     private var reader: CheckedContinuation<Data, Error>?
     private var helloSent = false
+    /// The code of a goodbye in the place of its catalog.
+    private var refusal: String?
+
+    func refuse(_ code: String) { refusal = code }
 
     var types: [String] { read.compactMap(\.typeName) }
     var isHolding: Bool { held != nil }
@@ -600,7 +627,7 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
         read.append(frame)
         switch type {
         case "catalog":
-            try push(Self.catalog)
+            try push(refusal.map { FedFrame(type: "bye", fields: ["code": .string($0)]) } ?? Self.catalog)
         default: break
         }
     }

@@ -290,9 +290,28 @@ final class LinkKEMSessionTests: XCTestCase {
         let error = await phone.failure(of: establishing)
         // The refusal was read as a frame. Under a wrong key it would be a
         // failed authentication instead.
-        XCTAssertEqual(error as? FedFailure, .protocolViolation(byeCode: "fed_bad_frame"))
+        XCTAssertEqual(error as? FedFailure, .protocolViolation(byeCode: "fed_duplicate_session"))
         let received = await phone.session.nextReceiveNonce
         XCTAssertEqual(received, 2)
+    }
+
+    /// Whatever moment the computer chooses for its goodbye, the app gets the
+    /// same reason, so that it can tell the person what happened.
+    func testAGoodbyeWhileTheSessionOpensKeepsItsReason() async throws {
+        for (code, expected) in [
+            ("fed_tombstoned", FedFailure.protocolViolation(byeCode: "fed_tombstoned")),
+            ("fed_version_unsupported", .noCommonVersion(older: .unknown)),
+            ("fed_shutdown", .disconnected),
+        ] {
+            for behindTheHellos in [false, true] {
+                let (phone, computer) = try await LinkTestPhone.connected(to: .make())
+                let establishing = phone.establishing()
+                if behindTheHellos { _ = try await computer.exchangeHellos() }
+                try await computer.send(FedFrame(type: "bye", fields: ["code": .string(code)]))
+                let error = await phone.failure(of: establishing)
+                XCTAssertEqual(error as? FedFailure, expected, "\(code), \(behindTheHellos)")
+            }
+        }
     }
 
     /// ML-KEM doesn't report a damaged ciphertext, it returns another secret.

@@ -241,11 +241,8 @@ public struct FedHelloGate: Sendable {
         guard !remoteHelloReceived else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
         }
-        // A computer can end the session instead of sending its hello. If the
-        // versions are its reason, nobody knows which side is the older one.
-        if frame.knownType == .bye, frame.byeCode == "fed_version_unsupported" {
-            throw FedFailure.noCommonVersion(older: .unknown)
-        }
+        // A computer can end the session instead of sending its hello.
+        if let ended = frame.endOfOpening { throw ended }
         // First remote frame must be hello.
         guard frame.knownType == .hello else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")

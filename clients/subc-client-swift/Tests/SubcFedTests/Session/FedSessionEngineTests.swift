@@ -161,12 +161,12 @@ final class FedSessionEngineTests: XCTestCase {
                 XCTAssertEqual(try? JSONDecoder().decode(FedFailure.self, from: JSONEncoder().encode(failure)), failure)
             }
         }
-        // Another refusal in place of a hello stays what it was.
+        // Another refusal in place of a hello keeps its reason.
         var gate = FedHelloGate()
         XCTAssertThrowsError(try gate.acceptRemote(
             frame: FedFrame(type: "bye", fields: ["code": .string("fed_tombstoned")]), localPolicy: try FedHelloPolicy(),
             localIncarnation: peerIncarnation, localLedgerEpoch: peerLedgerEpoch, connectionAttemptID: nil, hasUnresolvedEffects: false
-        )) { XCTAssertEqual($0 as? FedFailure, .protocolViolation(byeCode: "fed_bad_frame")) }
+        )) { XCTAssertEqual($0 as? FedFailure, .protocolViolation(byeCode: "fed_tombstoned")) }
     }
 
     func testRemoteCatalogFilteringDropsInvalidAndDuplicateRules() throws {

@@ -12,7 +12,8 @@ pub struct ConfigProgram {
     pub module_id: String,
     /// The module's name for a person.
     pub name: String,
-    /// Where the file is, with links followed.
+    /// Where the file is, with links followed. A program inside the module's own
+    /// app on macOS has the path in `bin/` that links to it.
     pub path: String,
     pub bytes: u64,
     /// In hexadecimal.

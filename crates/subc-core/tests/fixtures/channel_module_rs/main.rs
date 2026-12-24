@@ -51,6 +51,14 @@ impl Module {
         )
     }
 
+    fn look_for_helper(&self) {
+        if self.upgrade_fixture.as_deref() == Some("helper-beside") {
+            self.event(json!({
+                "event":"looked", "pid":std::process::id(), "found":helper_beside(),
+            }));
+        }
+    }
+
     fn retains_nonce_consumer(&self) -> bool {
         self.upgrade_fixture.as_deref() == Some("nonce-consumer")
     }
@@ -121,6 +129,17 @@ impl Module {
     }
 }
 
+/// Whether the plain program `ck-helper` lies in the same folder as this program:
+/// by the path this process was started with, and by the one the system reports.
+/// Neither path has its links resolved here.
+fn helper_beside() -> serde_json::Value {
+    let beside = |path: PathBuf| path.with_file_name("ck-helper").exists();
+    json!({
+        "argv0": beside(std::env::args_os().next().unwrap().into()),
+        "current_exe": beside(std::env::current_exe().unwrap()),
+    })
+}
+
 fn copy_connection(current: &Path, retained: &Path) {
     let staging = retained.with_extension("staging");
     fs::copy(current, &staging).unwrap();
@@ -164,6 +183,7 @@ impl ModuleHandler for Module {
         if self.e2e_carried() {
             self.attest_principal(handle, "reconnected").await;
         }
+        self.look_for_helper();
         if self.retains_nonce_consumer() {
             self.resumed.notify_one();
         }
@@ -241,6 +261,10 @@ fn main() {
         println!("channel-module-rs 1.0.0");
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--helper-beside") {
+        println!("{}", helper_beside());
+        return;
+    }
     // The control deliberately models an older SDK that registers with its
     // nonce even though the daemon also supplied a registration channel. The
     // nonce-consumer upgrade fixture registers the same way, so its consumers
@@ -299,7 +323,14 @@ async fn run() {
     let live_upgrade = channel_nonce_consumer
         || matches!(
             upgrade_fixture.as_deref(),
-            Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer" | "release-carry")
+            Some(
+                "carry"
+                    | "e2e-carry"
+                    | "carry-helper"
+                    | "helper-beside"
+                    | "nonce-consumer"
+                    | "release-carry"
+            )
         );
     let module = Module {
         root: root.clone(),
@@ -307,6 +338,7 @@ async fn run() {
         upgrade_fixture: upgrade_fixture.clone(),
         resumed: Arc::new(Notify::new()),
     };
+    module.look_for_helper();
     let (handle, serving) = ServeOptions::default()
         .with_live_upgrade(live_upgrade)
         .with_drain_daemon_shutdown(upgrade_fixture.as_deref() == Some("drain-daemon-shutdown"))

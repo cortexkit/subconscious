@@ -101,7 +101,7 @@ so over a second, client connection. Test:
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
-| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. |
+| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. See [which file a person drags](#which-file-a-person-drags). |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error; [`catalog_complete`](#is-the-list-complete) says whether that means the module isn't set up here. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
@@ -952,6 +952,12 @@ replacement lies now. The reply has one row for each module, in the same order:
   and no file is read. A request with an empty `modules` only asks for this.
 - Programs of the module that the request doesn't name are checked as they are
   installed. A `path` that isn't one of its programs is ignored.
+- On macOS the program can lie inside a small app of the module. `path` still names
+  the program in `bin/`, which is then a link into the app, and `file` names the new
+  program itself, not the app's folder. When `file` is
+  `<Name>.app/Contents/MacOS/<program>`, the service checks it as the program of the
+  module's app, and otherwise as a plain file in `bin/`. So an update that brings an
+  app and an undo that takes it away get the answer that the start gives.
 - On macOS, a `file` on another disk or in a folder that macOS guards, such as
   Downloads, is not read and not admitted: macOS would ask the person first.
   On Windows, the same holds for a `file` on a network share: Windows would sign
@@ -983,7 +989,8 @@ plan's view has rows that say what these files are:
  "signer": {"state": "signed", "name": "Developer ID Application: …", "team": "5R5846NBPW"}}
 ```
 
-- `path` is where the file is, with links followed.
+- `path` is where the file is, with links followed. A program inside the module's own
+  app on macOS has the path in `bin/` that links to it: people know that one.
 - `origin` is `release` when a signed release list that this computer keeps names
   exactly this file. It is `development` when a development record on this
   computer names it; only our own test builds of the service know such records.
@@ -2746,6 +2753,33 @@ fields:
 These fields do not determine whether a request is safe to retry. If a client
 misses its refusal and sees the connection close during cutover, it treats the
 request's outcome as unknown.
+
+### Which file a person drags
+
+On macOS, Alfonso Desktop shows a program that needs a permission, and the person
+drags it into System Settings. The reply of `permission.setup_resolve` names that
+file:
+
+```json
+{"op": "permission.setup_resolve", "install_id": "…", "program": "ck-cerebellum-fda",
+ "path": "/Users/example/.local/share/cortexkit/apps/cerebellum/Browser and Computer Use.app/Contents/MacOS/ck-cerebellum-fda",
+ "sha256": "…", "device": 16777234, "inode": 345, …}
+```
+
+`path` is always a regular file, and `sha256` and the file identity are those of this
+file. When `bin/<program>` is a link to the program in the module's own app, `path` is
+the resolved path inside the app. A link to anywhere else is refused with
+`installation_unverified`.
+
+A reader finds the app from `path`: if it ends in
+`/<Name>.app/Contents/MacOS/<program>`, the app is the folder `<Name>.app`. macOS shows
+the program under that name, so this folder is what the person should drag. Otherwise
+the program is a plain file, and the person drags the file. In Rust,
+`PermissionSetupResolveReply::app_path()` does this. The reply has no member of its own
+for the app, because readers of this reply refuse members that they don't know.
+
+A sample is in
+[`vectors/permission-setup-v1/`](../vectors/permission-setup-v1/README.md).
 
 ### Private staged in-place upgrade (Linux and macOS)
 

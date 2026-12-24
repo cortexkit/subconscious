@@ -192,6 +192,8 @@ mod tests {
             // CK_STAGING adds the staged-program folder to the containment floor:
             // the folders app launch refuses. It cannot remove a refused folder.
             ("control/module_app_launch/windows.rs", 1),
+            // `UPDATE_GOLDEN` rewrites the permission setup sample; test-only.
+            ("control/permission_setup/service/installation/facts.rs", 1),
             // `SUPERVISOR_READS_VECTOR_OUTPUT` and `UPDATE_GOLDEN` regenerate the
             // supervisor-reads samples; test-only.
             ("control/supervisor_reads_vectors.rs", 2),

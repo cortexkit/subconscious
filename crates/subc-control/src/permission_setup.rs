@@ -3,7 +3,13 @@
 //! Decode from the original JSON bytes, not a `serde_json::Value` collected
 //! before dispatch: collecting a map first loses repeated keys.
 
-use std::{collections::HashSet, fmt, marker::PhantomData, path::PathBuf, str::FromStr};
+use std::{
+    collections::HashSet,
+    fmt,
+    marker::PhantomData,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use serde::{
     de::{self, value::MapAccessDeserializer, Error as _},
@@ -575,6 +581,8 @@ closed_object! {
         op: ResolveOp,
         pub install_id: PermissionSetupInstallId,
         pub program: PermissionSetupProgram,
+        /// The regular file of the program, with links resolved. It can lie in an
+        /// app: see [`PermissionSetupResolveReply::app_path`].
         pub path: PathBuf,
         pub sha256: String,
         pub device: u64,
@@ -629,6 +637,21 @@ impl PermissionSetupResolveReply {
         };
         value.validate()?;
         Ok(value)
+    }
+
+    /// The folder of the app around the program, when `path` is
+    /// `<app>/Contents/MacOS/<program>` and the folder's name ends in `.app`.
+    /// macOS shows such a program by the name of this folder, so this is what a
+    /// person recognises in System Settings. `None` for a plain program file.
+    pub fn app_path(&self) -> Option<&Path> {
+        let app = self
+            .path
+            .parent()
+            .filter(|folder| folder.ends_with("Contents/MacOS"))?
+            .parent()?
+            .parent()?;
+        // `.app` alone is a hidden folder without an ending.
+        (app.extension()? == "app").then_some(app)
     }
 
     fn validate(&self) -> Result<(), PermissionSetupInvalidParams> {

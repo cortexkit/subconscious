@@ -635,6 +635,75 @@ async fn a_carried_release_is_decided_again_by_the_new_service() {
     running.stop().await;
 }
 
+/// A release that lies in the module's app and is started by the link in
+/// `bin/` is as much a release as a plain file: at an update that brings the
+/// app, beside the version it replaces, for the service after an in-place
+/// upgrade, and after the undo.
+#[tokio::test]
+async fn a_release_in_an_app_is_marked_like_a_plain_program() {
+    use crate::program_place::tests::put_into_app;
+
+    let mut computer = computer!(a_release_in_an_app_is_marked_like_a_plain_program);
+    let data = computer.lists.parent().unwrap().to_owned();
+    fs::create_dir_all(data.join("bin")).unwrap();
+    computer.release.start_by(&data.join("bin/program"));
+    computer.install("1.0.0");
+    let plain_entry = computer.entry(json!("1.0.0"));
+    computer.keep(10, json!({"widget": plain_entry}));
+    computer.release.approve_program();
+    let plain = computer.start_ready(40).await;
+    plain.is_marked();
+
+    computer.install("1.1.0");
+    let in_app = put_into_app(&data, "a", "Module A", "program");
+    computer.keep(20, json!({"widget": computer.entry(json!("1.1.0"))}));
+    let app = computer.start_ready(41).await;
+    app.is_marked();
+    let launch = app.record.launch_evidence();
+    assert_eq!(launch.program.unwrap().path, data.join("bin/program"));
+    let birth = app.child.process_identity.unwrap();
+    let runs = || {
+        let process = subc_os::Process::open(birth.pid).unwrap().unwrap();
+        process.observe().unwrap().executable
+    };
+    let first = subc_os::file_identity(&in_app);
+    assert_eq!(runs(), first);
+    #[cfg(target_os = "linux")]
+    {
+        let roster = computer.release.supervisor.child_roster.retained_view();
+        assert_eq!(
+            roster.image_at_start("a", birth.pid, birth.start_time),
+            first
+        );
+    }
+
+    // The next update replaces the app's folder under the running process.
+    let evidence = app.record.carried_launch_origin().unwrap();
+    fs::rename(data.join("apps/a/Module A.app"), data.join("apps/a/old")).unwrap();
+    fs::remove_file(data.join("bin/program")).unwrap();
+    computer.install("1.2.0");
+    put_into_app(&data, "a", "Module A", "program");
+    fs::remove_dir_all(data.join("apps/a/old")).unwrap();
+    computer.keep(30, json!({"widget": computer.entry(json!("1.2.0"))}));
+    computer.look_at_lists();
+    app.is_marked();
+    let resumed =
+        running_image::derive_resumed("a", birth, evidence, computer.owner().release_rule());
+    assert_eq!(resumed.unwrap().candidate, Some(CallerOrigin::Release));
+    let next = computer.start_ready(42).await;
+    next.is_marked();
+
+    // The undo of an app to the plain file that was there before it.
+    fs::remove_file(data.join("bin/program")).unwrap();
+    computer.install("1.3.0");
+    computer.keep(40, json!({"widget": computer.entry(json!("1.3.0"))}));
+    let back = computer.start_ready(43).await;
+    back.is_marked();
+    for running in [plain, app, next, back] {
+        running.stop().await;
+    }
+}
+
 /// A list that can't be read just now takes no mark away; a wrong one does.
 #[cfg(unix)]
 #[test]

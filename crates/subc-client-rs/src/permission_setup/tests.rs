@@ -228,3 +228,34 @@ fn permission_setup_management_types_from_sdk_replay_closed_vectors() {
         r#"{"result":{"rows":[{"feature":"mail","permission":"full-disk-access","state":"unknown","extra":true}]}}"#,
     ).is_err());
 }
+
+/// Alfonso Desktop lets a person drag the app when there is one, and the plain
+/// program otherwise.
+#[test]
+fn a_reply_tells_the_app_around_the_program() {
+    use std::path::Path;
+
+    let read = |text: &str| -> PermissionSetupResolveReply { serde_json::from_str(text).unwrap() };
+    let sample = include_str!("../../../../vectors/permission-setup-v1/resolve-reply-in-app.json");
+    let app = "/Users/example/.local/share/cortexkit/apps/cerebellum/Browser and Computer Use.app";
+    let in_app = read(sample);
+    assert_eq!(in_app.app_path(), Some(Path::new(app)));
+    assert_eq!(
+        in_app.path,
+        Path::new(app).join("Contents/MacOS/ck-cerebellum-fda")
+    );
+    assert_eq!(read(example(10)).app_path(), None, "a plain program");
+
+    for folder in [
+        "/data/Mail.app/Contents/Helpers",
+        "/data/Mail.app/MacOS",
+        "/data/Mail/Contents/MacOS",
+        "/data/.app/Contents/MacOS",
+        "/Contents/MacOS",
+        "/data/Mail.app/Contents/MacOS/more",
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(sample).unwrap();
+        value["path"] = format!("{folder}/ck-cerebellum-fda").into();
+        assert_eq!(read(&value.to_string()).app_path(), None, "{folder}");
+    }
+}

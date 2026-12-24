@@ -64,6 +64,16 @@ impl SupervisedRelease {
         self.rig.stamp(&self.owner);
     }
 
+    /// The settings name another path for the program of module `a`.
+    pub(crate) fn start_by(&mut self, program: &std::path::Path) {
+        let path = self.rig.path.join("subc.jsonc");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["modules"]["a"]["program"] = json!(program);
+        std::fs::write(&path, config.to_string()).unwrap();
+        self.spec = configured(&self.rig, "a");
+    }
+
     /// The person approves another value of the module's setting.
     pub(crate) fn approve_setting(&self, value: u64) {
         approve(&self.rig, &self.owner, value);

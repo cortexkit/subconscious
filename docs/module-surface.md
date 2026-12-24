@@ -898,7 +898,10 @@ and `route_closed_crash_at_max_is_terminal` (`crates/subc-core/tests/forwarding.
 
 If the daemon itself dies, its next start ends every child recorded in the
 previous daemon's `live-children.json` that is still the same process before
-spawning new ones ([`data-model.md`](data-model.md) section 3).
+spawning new ones ([`data-model.md`](data-model.md) section 3). A recorded process
+that it can't make sure of isn't ended, and its module waits until it is gone. That
+happens on macOS when an update replaced the module's app meanwhile
+([macOS module privacy identity](macos-privacy-identity.md#signing-and-operator-visibility)).
 
 ## 7. Stopping, draining and swapping
 

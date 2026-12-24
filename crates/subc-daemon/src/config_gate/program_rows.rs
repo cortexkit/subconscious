@@ -2,7 +2,7 @@
 //! from, its version, and who signed it. None of it is part of what the person
 //! approves. The plan itself binds the files by path, size and checksum.
 
-use super::release_rule::{kept_lists, origin, Programs};
+use super::release_rule::{installed, kept_lists, origin, Programs};
 use super::*;
 use crate::config_gate::{CapturedInput, InputKey};
 use crate::program_origin::kept_lists::KeptLists;
@@ -116,7 +116,11 @@ impl Rows<'_> {
             .and_then(|raw| raw.strip_prefix("sha256:"))
             .unwrap_or_default();
         let bytes = recorded(input, "length").and_then(serde_json::Value::as_u64);
-        let mut row = ConfigProgram::new(module, name, path, bytes.unwrap_or_default(), sha256);
+        let shown = installed(&self.lists, key).map_or_else(
+            || path.to_owned(),
+            |installed| installed.name_for_a_person(path),
+        );
+        let mut row = ConfigProgram::new(module, name, shown, bytes.unwrap_or_default(), sha256);
         (row.origin, row.version) = origin(&self.lists, module, path, sha256);
         row.signer = signer;
         row

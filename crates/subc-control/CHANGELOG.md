@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.20
+
+- Add `PermissionSetupResolveReply::app_path()`: the folder of the app around the program, read from `path`, or `None` for a plain program file. The reply itself has no new member. Its `path` is always the regular file, with links resolved.
+
 ## 0.52.19
 
 - `DaemonPrepareUpgradeRequest` has the optional member `release` (`as_release`, `is_release`): the candidate is a published CortexKit release, and the service checks that instead of asking the person. Send it only to a service whose `server.describe` lists `release-upgrade/v1` (`RELEASE_UPGRADE_CAPABILITY`), because an older one ignores the member.

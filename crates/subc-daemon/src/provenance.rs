@@ -248,7 +248,14 @@ impl ExecutableIdentityProbe {
                 if process_start_time(pid) != Some(expected_start_time) {
                     return unavailable(RunningImageUnavailableReason::ProcessIdentityUnconfirmed);
                 }
-                if !exe_link_names_spawned_path(pid, &spawned_from) {
+                if !exe_link_names_spawned_path(pid, &spawned_from)
+                    && !runs_file_from_its_start(
+                        pid,
+                        &running,
+                        &spawned_from,
+                        _spawned_identity.as_ref(),
+                    )
+                {
                     return unavailable(RunningImageUnavailableReason::ProcessIdentityUnconfirmed);
                 }
                 // Optional list reads must not queue behind an ongoing hash.
@@ -438,6 +445,36 @@ fn exe_link_names_spawned_path(pid: u32, spawned_from: &Path) -> bool {
     let link = link.to_string_lossy();
     let link = link.strip_suffix(" (deleted)").unwrap_or(&link);
     Path::new(link) == spawned
+}
+
+/// The same question for a program inside an app, which is started by a link.
+/// An update replaces the app's folder, moves the old one aside, or puts an app
+/// in place of a plain file. The process then runs a file with another path than
+/// the one the link leads to now, and it is still the module's program. So this
+/// compares the running file itself with the file that the supervisor saw when
+/// it started the process.
+///
+/// A plain program doesn't need this, and its answer stays what it was.
+#[cfg(target_os = "linux")]
+fn runs_file_from_its_start(
+    pid: u32,
+    running: &File,
+    spawned_from: &Path,
+    spawned: Option<&SpawnedFileIdentity>,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(link) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let link = link.to_string_lossy();
+    let link = Path::new(link.strip_suffix(" (deleted)").unwrap_or(&link));
+    crate::program_place::involves_an_app(link, spawned_from)
+        && spawned.is_some_and(|spawned| {
+            running
+                .metadata()
+                .is_ok_and(|now| (now.dev(), now.ino()) == (spawned.device, spawned.inode))
+        })
 }
 
 #[cfg(target_os = "linux")]

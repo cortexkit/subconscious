@@ -5,7 +5,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use subc_control::{PermissionSetupProgram, PermissionSetupResolveReply};
+use subc_control::{PermissionSetupModule, PermissionSetupProgram, PermissionSetupResolveReply};
 use subc_os::{
     code_signature::{file_signature, FileSignature},
     open_regular_nofollow,
@@ -41,15 +41,14 @@ pub(super) fn verify(
         return HashMap::new();
     };
     let home = crate::daemon_config::default_data_home().join("cortexkit");
-    let bin = home.join("bin");
-    if !bin.is_absolute() {
+    if !home.is_absolute() {
         return HashMap::new();
     }
     let Some(team) = signing::daemon_team() else {
         return HashMap::new();
     };
     let main_program = PermissionSetupProgram::Cerebellum;
-    let Some(main) = Image::verify(&bin, main_program, &team, Some(captured)) else {
+    let Some(main) = Image::verify(&home, main_program, &team, Some(captured)) else {
         return HashMap::new();
     };
     verify_observed(
@@ -59,7 +58,7 @@ pub(super) fn verify(
         &registration.issuer,
         epoch,
         main,
-        |program| Image::verify(&bin, program, &team, None),
+        |program| Image::verify(&home, program, &team, None),
     )
 }
 
@@ -138,6 +137,10 @@ fn verify_observed(
 
 struct Image {
     file: File,
+    home: PathBuf,
+    program: PermissionSetupProgram,
+    /// The regular file, also when `bin/<program>` is a link into the
+    /// module's app: a person drags what lies at this path.
     path: PathBuf,
     stamp: FileStamp,
     observed: Observation,
@@ -145,13 +148,13 @@ struct Image {
 
 impl Image {
     fn verify(
-        bin: &Path,
+        home: &Path,
         program: PermissionSetupProgram,
         team: &str,
         captured: Option<SetupMainImage>,
     ) -> Option<Self> {
         Self::check(
-            bin,
+            home,
             program,
             captured,
             |file| {
@@ -169,13 +172,13 @@ impl Image {
     }
 
     fn check(
-        bin: &Path,
+        home: &Path,
         program: PermissionSetupProgram,
         captured: Option<SetupMainImage>,
         digest: impl FnOnce(&File) -> Option<([u8; 32], Vec<[u8; 20]>)>,
         signature: impl FnOnce(&Path, &[[u8; 20]]) -> bool,
     ) -> Option<Self> {
-        let path = bin.join(program.as_str());
+        let path = Self::regular_file(home, program);
         let file = open_regular_nofollow(&path).ok()?;
         let stamp = FileStamp::read(&file)?;
         if captured.is_some_and(|capture| capture.stamp != stamp) {
@@ -191,6 +194,8 @@ impl Image {
         };
         let image = Self {
             file,
+            home: home.to_owned(),
+            program,
             path,
             stamp,
             observed,
@@ -198,8 +203,14 @@ impl Image {
         (image.unchanged() && signature(&image.path, &hashes) && image.unchanged()).then_some(image)
     }
 
+    fn regular_file(home: &Path, program: PermissionSetupProgram) -> PathBuf {
+        let module = PermissionSetupModule::Cerebellum.as_str();
+        crate::program_place::regular_file(home, module, program.as_str())
+    }
+
     fn unchanged(&self) -> bool {
         FileStamp::read(&self.file) == Some(self.stamp)
+            && Self::regular_file(&self.home, self.program) == self.path
             && open_regular_nofollow(&self.path)
                 .ok()
                 .and_then(|file| FileStamp::read(&file))
@@ -220,7 +231,8 @@ mod tests {
     fn observed_main_requires_same_spawn_stamp_and_digest() {
         let root = cortexkit_test_support::ScratchDir::new("setup-image");
         let program = PermissionSetupProgram::Cerebellum;
-        let path = root.join(program.as_str());
+        fs::create_dir(root.join("bin")).unwrap();
+        let path = root.join("bin").join(program.as_str());
         let digest = |mut file: &File| {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).ok()?;
@@ -277,15 +289,33 @@ mod tests {
         fs::rename(&path, &replacement).unwrap();
         symlink(&replacement, &path).unwrap();
         assert!(check(None).is_none());
+
+        // The link that `ck` makes into the module's own app leads to the
+        // regular file, and a link to another module's app is refused.
+        fs::remove_file(&path).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let put = |module| {
+            crate::program_place::tests::put_into_app(
+                root.path(),
+                module,
+                "Browser and Computer Use",
+                program.as_str(),
+            )
+        };
+        let app = put("cerebellum");
+        let image = check(None).unwrap();
+        assert_eq!(image.path, app.canonicalize().unwrap());
+        assert!(image.path.symlink_metadata().unwrap().is_file());
+        put("another");
+        assert!(!image.unchanged(), "the link leads elsewhere now");
+        assert!(check(None).is_none());
     }
 
     #[cfg(feature = "dev-placement")]
     #[test]
     fn companion_reader_verifies_each_program_for_inventory_and_single_resolve() {
         use crate::ConnectionId;
-        use subc_control::{
-            PermissionSetupModule, PermissionSetupProgram::*, PermissionSetupTarget, RouteTargetPin,
-        };
+        use subc_control::{PermissionSetupProgram::*, PermissionSetupTarget, RouteTargetPin};
 
         let home = cortexkit_test_support::ScratchDir::new("setup-dev-images");
         let bin = home.join("bin");
@@ -333,7 +363,7 @@ mod tests {
         };
         let check = |program: PermissionSetupProgram, captured, identity: &str| {
             Image::check(
-                &bin,
+                home.path(),
                 program,
                 captured,
                 |mut file| {

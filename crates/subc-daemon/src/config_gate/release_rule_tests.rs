@@ -34,6 +34,8 @@ macro_rules! computer {
 }
 
 // After the macro that it uses.
+#[path = "program_app_tests.rs"]
+mod program_app;
 #[path = "program_check_tests.rs"]
 mod program_check;
 #[path = "program_plan_tests.rs"]

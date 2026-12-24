@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.27
+
+- `PermissionSetupResolveReply` (from `subc-control` 0.52.20) has `app_path()`: the folder of the macOS app around the program that a person drags into System Settings, or `None` for a plain program file.
+
 ## 0.52.26
 
 - `confirm_operator` and the other confirmations wait 295 seconds instead of 290, so that the service's answer that nobody answered arrives before they give up. They returned `ConnectionLost`.

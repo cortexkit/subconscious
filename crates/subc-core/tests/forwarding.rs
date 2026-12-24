@@ -9172,6 +9172,73 @@ async fn swap_cuts_new_routes_over_to_a_ready_candidate_and_drains_the_incumbent
     module.stop().await.unwrap();
 }
 
+/// An update replaced the app that has the module's program. The settings name
+/// a link in `bin/`, which stays the same. The candidate of a swap runs the
+/// program in the new app, and the old process goes on until then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swap_starts_the_program_of_the_new_app_through_the_same_link() {
+    let module_id = "fake-aft-swap-app";
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server, 1, Duration::from_millis(10));
+    let stub = Path::new(env!("CARGO_BIN_EXE_fake-aft-stub"));
+    let folder = server
+        .temp_dir
+        .join("apps")
+        .join(module_id)
+        .join("Code Tools.app");
+    let in_app = folder.join("Contents/MacOS/fake-aft-stub");
+    // Copied by another process, so that no test that starts a program at the
+    // same moment inherits the file while it is open for writing.
+    let install = || {
+        fs::create_dir_all(in_app.parent().unwrap()).unwrap();
+        let copied = std::process::Command::new("cp")
+            .args([stub, &in_app])
+            .status();
+        assert!(copied.unwrap().success());
+        subc_os::file_identity(&in_app).unwrap()
+    };
+    let runs = |pid: Option<u32>| {
+        let process = subc_os::Process::open(pid.unwrap()).unwrap().unwrap();
+        process.observe().expect("the process runs").executable
+    };
+    let old = install();
+    let link = server.temp_dir.join("bin/fake-aft-stub");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(
+        Path::new("../apps")
+            .join(module_id)
+            .join("Code Tools.app/Contents/MacOS/fake-aft-stub"),
+        &link,
+    )
+    .unwrap();
+    let mut spec = swap_spec(&server, module_id, [("FAKE_AFT_ECHO_ENV", "NOTHING")]);
+    spec.program = link.clone();
+    let module = spawn_published_stub(&server, &supervisor, spec).await;
+    wait_for_registration(&server.registry, module_id, SETUP_TIMEOUT).await;
+    let incumbent = module.status().unwrap();
+    assert_eq!(runs(incumbent.pid), Some(old));
+
+    let aside = server.temp_dir.join("old-app");
+    fs::rename(&folder, &aside).unwrap();
+    let new = install();
+    fs::remove_dir_all(aside).unwrap();
+    assert_ne!(old, new);
+    // macOS gives only a path for a running process, and that path is gone.
+    let known = cfg!(target_os = "linux").then_some(old);
+    assert_eq!(runs(incumbent.pid), known, "it still runs");
+
+    module.swap(Some(Duration::from_secs(10))).await.unwrap();
+    let promoted = wait_for_status(&module, SETUP_TIMEOUT, |status| {
+        status.state == ModuleState::Running && status.pid != incumbent.pid
+    })
+    .await;
+    assert_eq!(runs(promoted.pid), Some(new));
+    assert_eq!(promoted.spawned_from.as_deref(), Some(&*link));
+    assert_eq!(promoted.restart_count, incumbent.restart_count);
+    module.stop().await.unwrap();
+}
+
 /// Design mutation arm (i). A candidate that never declares itself ready
 /// fails the swap, and the incumbent is left serving and UNDRAINED: its
 /// consumers see no `route.closing`, and it was never told to drain.

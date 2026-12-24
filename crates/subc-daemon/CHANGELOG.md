@@ -3,6 +3,9 @@
 ## 0.72.1
 
 - Windows: the service's questions open in the middle of the screen and stay in front of other windows (`subc-presence` 0.2.13).
+- macOS: the service works with a module whose program lies in a small app and is started by a link in `bin/`, so that macOS asks for permissions under a readable name. With settings approval on, a genuine release that `ck` moves into the module's own app, or out of it again, starts without an approval of its own, and an update can bring the app and an undo take it away. Any other link still needs an approval.
+- macOS: questions to a person, and the page that approves a program, name such a program by its path in `bin/` as before, not by its place in the app.
+- macOS: `permission.setup_resolve` finds a program behind that link. Its `path` is the regular file inside the app.
 
 ## 0.72.0
 

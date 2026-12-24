@@ -64,6 +64,9 @@ enum UpgradeFixture {
     ResumeBindGate,
     NonceConsumer,
     ChannelNonceConsumer,
+    /// The program lies in the module's app, and looks for the plain program
+    /// `ck-helper` beside itself.
+    HelperBeside,
     /// Both instances of the NATS wrapper, each running a real engine.
     NatsWrapper {
         wrapper: PathBuf,
@@ -72,7 +75,43 @@ enum UpgradeFixture {
     ReleaseOrigin {
         signed_at_launch: bool,
         format_3_recipient: bool,
+        /// The program lies in the module's app, and the settings name the
+        /// link to it, as on macOS.
+        in_app: bool,
     },
+}
+
+/// Put the module's program into an app and link to it from `bin/`, as
+/// `ck upgrade` does on macOS. An app that is there already is replaced, and
+/// the old one is deleted. Returns the link.
+async fn install_app(root: &Path) -> PathBuf {
+    let source = Path::new(env!("CARGO_BIN_EXE_channel-module-rs"));
+    let name = source.file_name().unwrap();
+    let data = root.join("data/cortexkit");
+    let app = data.join("apps").join(CARRY).join("Carried Stub.app");
+    let old = data.join("old-app");
+    let replaces = app.exists();
+    if replaces {
+        fs::rename(&app, &old).unwrap();
+    }
+    fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    fs::create_dir_all(data.join("bin")).unwrap();
+    assert!(isolated("cp", root)
+        .args([source, &app.join("Contents/MacOS").join(name)])
+        .status()
+        .await
+        .unwrap()
+        .success());
+    let link = data.join("bin").join(name);
+    if replaces {
+        fs::remove_dir_all(old).unwrap();
+    } else {
+        let target = Path::new("../apps")
+            .join(CARRY)
+            .join("Carried Stub.app/Contents/MacOS");
+        std::os::unix::fs::symlink(target.join(name), &link).unwrap();
+    }
+    link
 }
 
 impl Rig {
@@ -113,12 +152,23 @@ impl Rig {
             UpgradeFixture::ChannelNonceConsumer => json!({
                 NONCE_CONSUMER:module("channel-nonce-consumer", true, true),
             }),
+            UpgradeFixture::HelperBeside => {
+                let mut carried = module("helper-beside", true, true);
+                let link = install_app(root.path()).await;
+                fs::write(link.with_file_name("ck-helper"), "").unwrap();
+                carried["program"] = json!(link);
+                carried["overlap"] = json!("safe");
+                carried["restart"] = json!({"max_restarts":5,"backoff_ms":10});
+                json!({ CARRY:carried })
+            }
             UpgradeFixture::NatsWrapper { wrapper, engine } => json!({
                 NATS_SERVER:nats_wrapper(root.path(), NATS_SERVER, wrapper, engine),
                 NATS_HUB:nats_wrapper(root.path(), NATS_HUB, wrapper, engine),
             }),
             UpgradeFixture::ReleaseOrigin {
-                signed_at_launch, ..
+                signed_at_launch,
+                in_app,
+                ..
             } => {
                 // A module that starts before this computer has any list gets
                 // its mark with the first one, also while it runs. So the list
@@ -127,6 +177,9 @@ impl Rig {
                 let mut carried = module("release-carry", true, true);
                 // The mark requires a health answer from this registration.
                 carried["health"] = json!({ "cadence_ms": 100 });
+                if *in_app {
+                    carried["program"] = json!(install_app(root.path()).await);
+                }
                 json!({ CARRY:carried })
             }
         };
@@ -497,6 +550,7 @@ async fn assert_carried_release_origin(
     let rig = Rig::start_with(UpgradeFixture::ReleaseOrigin {
         signed_at_launch,
         format_3_recipient,
+        in_app: false,
     })
     .await;
     let pid = rig.registered_pid(CARRY, None).await;
@@ -589,6 +643,167 @@ async fn live_upgrade_carried_release_origin_is_other_without_launch_evidence() 
 #[tokio::test]
 async fn live_upgrade_carried_release_origin_is_other_after_format_3_downgrade() {
     assert_carried_release_origin(true, true, true).await;
+}
+
+/// The service is upgraded in place while a module runs whose program lies in
+/// an app. The module goes on in the same process and still counts as a
+/// CortexKit release. After an update has replaced the app's folder, the process
+/// goes on only on Linux. macOS gives
+/// only a path for a running process, so the new service can't make sure what
+/// runs there and starts the module again, as it does for a plain program whose
+/// file was replaced.
+#[tokio::test]
+async fn live_upgrade_carries_a_module_in_an_app() {
+    let rig = Rig::start_with(UpgradeFixture::ReleaseOrigin {
+        signed_at_launch: true,
+        format_3_recipient: false,
+        in_app: true,
+    })
+    .await;
+    let pid = rig.registered_pid(CARRY, None).await;
+    rig.wait_for_event(CARRY, "connected", 1).await;
+    let wait_for_mark = || async {
+        timeout(WAIT, async {
+            while !rig
+                .carried_origin_and_mark()
+                .await
+                .is_ok_and(|(origin, mark)| origin == "release" && mark == true)
+            {
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no mark: {}", rig.logs()));
+    };
+    let image = |pid: u32, expected: &'static str| {
+        let rig = &rig;
+        async move {
+            let (kind, reply) = control(
+                &mut connect_authed_client(&rig.connection).await.unwrap(),
+                &ClientControlRequest::SupervisorProvenance {
+                    module_id: Some(CARRY.into()),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(kind, FrameType::Response, "{reply}");
+            let observed = &reply["modules"][0]["daemon_observed"];
+            assert_eq!(observed["pid"], pid, "{reply}");
+            let program = Path::new(env!("CARGO_BIN_EXE_channel-module-rs"));
+            let link = rig
+                .root
+                .join("data/cortexkit/bin")
+                .join(program.file_name().unwrap());
+            assert_eq!(observed["spawned_from"], json!(link), "{reply}");
+            assert_eq!(observed["running_image"]["status"], expected, "{reply}");
+        }
+    };
+    let upgrade = |acks: usize| {
+        let rig = &rig;
+        async move {
+            rig.stage().await;
+            let result = report(rig.upgrade_when_idle().await, 0);
+            assert_eq!(result["outcome"], "upgraded", "{result}");
+            let acks = rig.wait_for_event(CARRY, "hello_ack", acks).await;
+            acks.last().unwrap()["pid"].as_u64().unwrap() as u32
+        }
+    };
+    wait_for_mark().await;
+    image(pid, "match").await;
+    assert_eq!(upgrade(2).await, pid, "the process must resume");
+    wait_for_mark().await;
+    image(pid, "match").await;
+
+    install_app(rig.root.path()).await;
+    // Linux compares what is in the files, and this is the same build again.
+    let replaced = if cfg!(target_os = "macos") {
+        "mismatch"
+    } else {
+        "match"
+    };
+    image(pid, replaced).await;
+    let after = upgrade(3).await;
+    assert_eq!(after == pid, cfg!(target_os = "linux"));
+    wait_for_mark().await;
+    image(after, "match").await;
+}
+
+/// On macOS a module's program lies in an app, and its helpers stay plain
+/// programs in `bin/`. A module finds a helper beside the path it was started by,
+/// so every start must use the link in `bin/` that the settings name, and never
+/// the place it leads to.
+#[tokio::test]
+async fn a_module_in_an_app_is_always_started_by_its_link() {
+    let rig = Rig::start_with(UpgradeFixture::HelperBeside).await;
+    let name = Path::new(env!("CARGO_BIN_EXE_channel-module-rs"))
+        .file_name()
+        .unwrap();
+    let link = rig.root.join("data/cortexkit/bin").join(name);
+    // Linux reports the place of the file in either case.
+    let by_link = json!({"argv0":true, "current_exe":cfg!(target_os = "macos")});
+    for (program, expected) in [
+        (link.clone(), by_link.clone()),
+        (
+            fs::canonicalize(&link).unwrap(),
+            json!({"argv0":false, "current_exe":false}),
+        ),
+    ] {
+        let output = isolated(&program, rig.root.path())
+            .arg("--helper-beside")
+            .output()
+            .await
+            .unwrap();
+        let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(found, expected, "{}", program.display());
+    }
+
+    let crash = |pid: u32| {
+        let root = rig.root.path();
+        async move {
+            let killed = isolated("kill", root)
+                .args(["-9", &pid.to_string()])
+                .status();
+            assert!(killed.await.unwrap().success());
+        }
+    };
+    let looked = |start: &'static str, count: usize| {
+        let (rig, by_link) = (&rig, &by_link);
+        async move {
+            let events = rig.wait_for_event(CARRY, "looked", count).await;
+            assert_eq!(events.len(), count, "{start}: {events:?}");
+            let last = &events[count - 1];
+            assert_eq!(&last["found"], by_link, "{start}");
+            last["pid"].as_u64().unwrap() as u32
+        }
+    };
+    let first = looked("an ordinary start", 1).await;
+    assert_eq!(rig.registered_pid(CARRY, None).await, first);
+    crash(first).await;
+    let restarted = looked("a restart after a crash", 2).await;
+    assert_eq!(rig.registered_pid(CARRY, Some(first)).await, restarted);
+
+    let (kind, reply) = control(
+        &mut connect_authed_client(&rig.connection).await.unwrap(),
+        &ClientControlRequest::SupervisorSwap {
+            module_id: CARRY.into(),
+            ready_timeout_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(kind, FrameType::Response, "{reply}");
+    let swapped = looked("a swap", 3).await;
+    assert_eq!(rig.registered_pid(CARRY, Some(restarted)).await, swapped);
+
+    rig.stage().await;
+    let result = report(rig.upgrade_when_idle().await, 0);
+    assert_eq!(result["outcome"], "upgraded", "{result}");
+    let adopted = looked("a module that the next service adopted", 4).await;
+    assert_eq!(adopted, swapped, "it must be the same process");
+
+    crash(adopted).await;
+    let after = looked("a crash after the adoption", 5).await;
+    assert_ne!(after, adopted);
 }
 
 /// The config entry for one instance of the NATS wrapper. Its server listens on ports the

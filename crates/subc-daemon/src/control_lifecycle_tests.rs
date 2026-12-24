@@ -242,6 +242,102 @@ async fn reported_running_image(
     }
 }
 
+/// A module that is started by a link into its app: the settings and the
+/// answers name the link, the image is the file behind it, and an update that
+/// replaces the app's folder makes the running image read as replaced.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_in_an_app_reads_as_replaced_after_its_folder_was_replaced() {
+    use crate::program_place::tests::{copy, put_into_app};
+
+    async fn image(
+        module: &crate::supervise::SupervisedModule,
+    ) -> subc_control::RunningImageAgreement {
+        module.status_and_running_image_agreement().await.unwrap().1
+    }
+
+    let home = ScratchDir::new("lifecycle-app");
+    let data = home.path().canonicalize().unwrap();
+    std::fs::create_dir(data.join("bin")).unwrap();
+    let program = data.join("bin/ck-widget");
+    let install = |build: &str| {
+        let staged = data.join("bin/staged");
+        copy(
+            &crate::config_gate::program::native_fixture_for_test(),
+            &staged,
+        );
+        // Another build. macOS compares the file object and not the bytes, so
+        // the copy is enough there. Bytes added at the end would also break the
+        // program's signature, and macOS might refuse to start it.
+        if cfg!(target_os = "linux") {
+            let appended = std::process::Command::new("sh")
+                .args(["-c", "printf %s \"$1\" >> \"$2\"", "sh", build])
+                .arg(&staged)
+                .status();
+            assert!(appended.unwrap().success());
+        }
+        std::fs::rename(staged, &program).unwrap();
+    };
+    let install_app = |build: &str| {
+        install(build);
+        put_into_app(&data, "widget", "Widget", "ck-widget")
+    };
+    let registry = Arc::new(Registry::default());
+    let supervisor = Supervisor::new_for_test(registry, RestartPolicy::new(0, Duration::ZERO))
+        .with_drain_timeout(Duration::ZERO);
+    let mut spec = spec(&home, subc_control::ModuleProtocol::None);
+    spec.program = program.clone();
+    spec.args = vec!["sleep".into()];
+
+    // From a plain file to an app, from one version of the app to the next with
+    // the old folder moved aside or gone, and back to a plain file.
+    for (case, started_in_app) in [
+        ("into an app", false),
+        ("the next app, the old one kept", true),
+        ("the next app, the old one deleted", true),
+        ("out of the app", true),
+    ] {
+        let _ = std::fs::remove_dir_all(data.join("apps"));
+        install("first");
+        if started_in_app {
+            put_into_app(&data, "widget", "Widget", "ck-widget");
+        }
+        let module = supervisor.spawn_async(spec.clone()).await.unwrap();
+        timeout(Duration::from_secs(30), reported_running_image(&module))
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the image never matched"));
+        assert_eq!(
+            module.status().unwrap().spawned_from.as_deref(),
+            Some(&*program)
+        );
+
+        let folder = data.join("apps/widget/Widget.app");
+        let old = data.join("apps/widget/old");
+        match case {
+            "into an app" => {
+                install_app("second");
+            }
+            "out of the app" => {
+                install("second");
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            _ => {
+                std::fs::rename(&folder, &old).unwrap();
+                install_app("second");
+                if case.ends_with("deleted") {
+                    std::fs::remove_dir_all(&old).unwrap();
+                }
+            }
+        }
+        let now = image(&module).await;
+        assert!(
+            matches!(now, subc_control::RunningImageAgreement::Mismatch { .. }),
+            "{case}: {now:?}"
+        );
+        module.stop().await.unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn lifecycle_registration_on_new_build_without_requester_matches_provenance() {

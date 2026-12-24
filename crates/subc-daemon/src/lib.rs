@@ -64,6 +64,7 @@ mod permission_setup;
 mod policy_root;
 mod privileged_prompt;
 pub(crate) mod program_origin;
+mod program_place;
 #[allow(dead_code)]
 mod provenance;
 pub mod registry;

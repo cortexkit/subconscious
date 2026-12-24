@@ -1,0 +1,13 @@
+{
+  "op": "permission.setup_resolve",
+  "install_id": "2d7d3e008dcfa5f8106a2d4ea64c7c04cbdd75bcebb0cac438b7f5d06fc0e254",
+  "program": "ck-cerebellum-fda",
+  "path": "/Users/example/.local/share/cortexkit/apps/cerebellum/Browser and Computer Use.app/Contents/MacOS/ck-cerebellum-fda",
+  "sha256": "0202020202020202020202020202020202020202020202020202020202020202",
+  "device": 16777234,
+  "inode": 345,
+  "mtime_sec": 1797760000,
+  "mtime_nsec": 123456789,
+  "ctime_sec": 1797760000,
+  "ctime_nsec": 345678901
+}

@@ -4253,7 +4253,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.10",
+ "subc-presence 0.2.11",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4301,7 +4301,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.10",
+ "subc-presence 0.2.11",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4404,7 +4404,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "block2",
  "objc2",

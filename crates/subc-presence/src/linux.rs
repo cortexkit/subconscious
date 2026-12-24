@@ -21,6 +21,9 @@ const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 type Subject = (&'static str, HashMap<&'static str, Value<'static>>);
 type Reply = ((bool, bool, HashMap<String, String>),);
+/// For one answer of the bus itself, which has it ready. Without a limit, a bus that
+/// hangs would hold every reader of `readiness` forever.
+const BUS_ANSWER: Duration = Duration::from_secs(1);
 const WITHDRAW_BUDGET: Duration = Duration::from_secs(5);
 const WITHDRAW_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -37,7 +40,11 @@ fn connect_system_bus<T>(mut connect: impl FnMut(Address) -> zbus::Result<T>) ->
 /// Whether polkit runs here or would be started for a question. This only asks
 /// the bus, never polkit.
 pub(crate) fn polkit_available() -> bool {
-    let Ok(bus) = connect_system_bus(|address| Builder::address(address)?.build()) else {
+    let Ok(bus) = connect_system_bus(|address| {
+        Builder::address(address)?
+            .method_timeout(BUS_ANSWER)
+            .build()
+    }) else {
         return false;
     };
     let names = |method| {

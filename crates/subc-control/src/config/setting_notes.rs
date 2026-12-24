@@ -1,5 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::{ser::Error as _, Deserialize, Serialize, Serializer};
 use subc_config::RecordedValue;
+
+use super::ConfigControlResponse;
 
 /// Values of [`ConfigSettingNote::code`]. More can follow; a reader that
 /// doesn't know one shows the note's sentence.
@@ -63,6 +65,41 @@ impl ConfigSettingNote {
             suggested: None,
             previous: None,
             message: message.into(),
+        }
+    }
+}
+
+/// The whole `config.show` reply. The notes stay outside the enum's `Show`
+/// variant, because a new member there would stop published readers from
+/// compiling.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigShowReply {
+    /// A [`ConfigControlResponse::Show`].
+    #[serde(flatten)]
+    pub show: Box<ConfigControlResponse>,
+    /// What the module's last update means for its settings. Absent when empty.
+    #[serde(default)]
+    pub notes: Vec<ConfigSettingNote>,
+}
+
+impl Serialize for ConfigShowReply {
+    /// Through a value. The enum has a variant with this type, so a derived
+    /// `flatten` would need a serializer type that contains itself.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut body = serde_json::to_value(&self.show).map_err(S::Error::custom)?;
+        if !self.notes.is_empty() {
+            body["notes"] = serde_json::to_value(&self.notes).map_err(S::Error::custom)?;
+        }
+        body.serialize(serializer)
+    }
+}
+
+impl ConfigShowReply {
+    pub fn new(show: ConfigControlResponse, notes: Vec<ConfigSettingNote>) -> Self {
+        Self {
+            show: Box::new(show),
+            notes,
         }
     }
 }

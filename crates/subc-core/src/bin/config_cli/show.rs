@@ -4,21 +4,23 @@
 use std::fmt::Write as _;
 
 use subc_config::Layer;
-use subc_control::config::{ConfigControlResponse as Response, ConfigSettingNote, EARLIER_VERSION};
+use subc_control::config::{
+    ConfigControlResponse as Response, ConfigSettingNote, ConfigShowReply, EARLIER_VERSION,
+};
 
 use super::*;
 
 /// `None` when the reply isn't one this version can read.
 pub(super) fn text(reply: &Value) -> Option<String> {
+    let ConfigShowReply { show, notes, .. } = serde_json::from_value(reply.clone()).ok()?;
     let Response::Show {
         module_id,
         stamped,
         effective,
         sources,
         file_error,
-        notes,
         ..
-    } = serde_json::from_value(reply.clone()).ok()?
+    } = *show
     else {
         return None;
     };

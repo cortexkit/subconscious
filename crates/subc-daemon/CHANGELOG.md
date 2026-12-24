@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.70.1
+## 0.71.0
 
 - Linux: `app.open` takes the screen from the person's service manager at each start. The service often starts before the desktop, so after the computer's first restart Alfonso opened no window and nobody said why. A display counts only when its server runs under this account, or as root for a session of this account.
 - Linux: without a desktop `app.open` is refused with `app_no_desktop`, and an app that ends with an error within its first second with `app_ended_at_start`. Until now both were reported as launched.

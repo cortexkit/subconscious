@@ -17,6 +17,7 @@ use crate::config_gate::InputKey;
 pub(super) const FIRST_RELEASE_READING_RELEASES: &str = "0.70.0";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReleaseRecords {
     /// `generated_at_ms` of the newest signed release list this daemon read.
     pub newest_list_ms: u64,
@@ -31,6 +32,7 @@ impl ReleaseRecords {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ModuleReleases {
     /// The highest version approved for this module, by component. One module
     /// can start programs of two components, for example its own bundle in a
@@ -62,6 +64,7 @@ pub struct ModuleReleases {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReplacedPrograms {
     pub programs: Snapshot,
     /// What our signed lists said about each file while one of them still
@@ -71,6 +74,7 @@ pub struct ReplacedPrograms {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RecordedRelease {
     pub component: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +82,7 @@ pub struct RecordedRelease {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AdmittedPrograms {
     pub generation: u64,
     pub programs: Snapshot,

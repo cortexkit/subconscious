@@ -101,6 +101,14 @@ fn only_a_display_that_answers_is_passed_on() {
     ] {
         assert_eq!(screen(display, wayland), None, "{display} {wayland}");
     }
+    // The app looks for the socket in its own runtime folder.
+    let manager = environment(&[
+        ("XDG_RUNTIME_DIR", sockets.to_str().unwrap()),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+    ]);
+    for own in [environment(&[(runtime, "/nowhere")]), Environment::new()] {
+        assert_eq!(person(&sockets).choose(manager.clone(), own), None);
+    }
 }
 
 /// The X library asks the abstract name before the file, so the answer must come
@@ -122,24 +130,38 @@ fn a_display_server_of_another_account_doesnt_count() {
     let sockets = ScratchDir::new("app-screen");
     let _x11 = serve(sockets.join("X4"));
     let _wayland = serve(sockets.join("wayland-0"));
-    let me = subc_os::effective_uid();
     let somebody_else = Person {
-        uid: me + 1,
+        uid: subc_os::effective_uid() + 1,
         ..person(&sockets)
     };
     assert!(!somebody_else.runs_x11(4));
     assert!(!somebody_else.runs_wayland(&sockets.join("wayland-0")));
-    // Root may run the display for whoever signs in, so logind decides there.
-    let logind_knows = Person {
-        uid: me + 1,
-        has_x11_display: |_, number| number == 4,
-        ..person(&sockets)
+}
+
+/// Root runs the X11 server on some computers, for whoever signed in there. It
+/// may be another person's screen.
+#[test]
+fn a_display_server_of_root_counts_only_for_a_session_of_this_account() {
+    // An account that runs nothing here, so no program is in its slice.
+    let uid = 4_000_000_000;
+    let owns = |has_x11_display, server_uid| {
+        let person = Person {
+            uid,
+            x11_sockets: PathBuf::new(),
+            has_x11_display,
+        };
+        let pid = std::process::id();
+        person.owns(
+            &Server {
+                uid: server_uid,
+                pid,
+            },
+            4,
+        )
     };
-    assert_eq!(logind_knows.runs_x11(4), me == 0);
-    // This test doesn't run in a login of that account.
-    let server = Server {
-        uid: 0,
-        pid: std::process::id(),
-    };
-    assert!(!server.runs_in_a_session_of(me + 1));
+    assert!(!owns(|_, _| false, 0));
+    assert!(owns(|uid, number| (uid, number) == (4_000_000_000, 4), 0));
+    // A stranger's server doesn't count, whatever the session says.
+    assert!(!owns(|_, _| true, 1234));
+    assert!(owns(|_, _| false, uid));
 }

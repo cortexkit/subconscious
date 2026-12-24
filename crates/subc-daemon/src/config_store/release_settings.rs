@@ -10,6 +10,7 @@ use crate::config_gate::InputKey;
 
 /// Belongs to the module's approved declaration and to no other one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReleaseSettings {
     /// The declaration as the approved snapshot records it.
     pub declaration: Digest,
@@ -38,6 +39,7 @@ impl ReleaseSettings {
 
 /// A value from before that the new version doesn't accept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReplacedSetting {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +50,7 @@ pub struct ReplacedSetting {
 
 /// A release started, and its settings weren't looked at yet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DueSettings {
     /// Names the release, for the history.
     pub source: String,

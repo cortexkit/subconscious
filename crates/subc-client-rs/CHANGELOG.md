@@ -2,7 +2,7 @@
 
 ## 0.52.23
 
-- `ConfigShowResponse` has `notes`: what the module's last update means for its settings, on a computer with settings approval on.
+- Add `SubcConsumer::config_show_with_notes`: `config_show` with a list of `ConfigSettingNote`, which say what the module's last update means for its settings. The list is empty without settings approval.
 
 ## 0.52.22
 

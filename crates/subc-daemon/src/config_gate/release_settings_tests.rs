@@ -3,7 +3,9 @@
 //! looks at the first values the new version gets.
 
 use super::*;
-use subc_control::config::{setting_note_codes as notes, ConfigControlResponse, ConfigSettingNote};
+use subc_control::config::{
+    setting_note_codes as notes, ConfigControlResponse, ConfigSettingNote, ConfigShowReply,
+};
 use subc_protocol::config::{ConfigAppliedRequest, ConfigApplyResult, ConfigGetRequest};
 
 fn setting(kind: &str, default: serde_json::Value) -> serde_json::Value {
@@ -174,10 +176,8 @@ impl Module {
             .settings_show(BTreeSet::new(), "a".into(), None, &BTreeSet::new(), "linux")
             .unwrap();
         let wire = serde_json::to_value(&shown).unwrap();
-        let ConfigControlResponse::Show {
-            effective, notes, ..
-        } = shown
-        else {
+        let ConfigShowReply { show, notes, .. } = serde_json::from_value(wire.clone()).unwrap();
+        let ConfigControlResponse::Show { effective, .. } = *show else {
             unreachable!()
         };
         (effective, wire["sources"].clone(), notes)

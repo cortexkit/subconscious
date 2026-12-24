@@ -922,15 +922,32 @@ impl ControlHandler {
                 )?])
             }
         };
-        #[cfg(any(windows, target_os = "linux"))]
-        if let Some(presence) = started.presence {
-            if self.await_launch_presence(_ctx, &frame, presence).await == LaunchVerdict::Backoff {
-                return Ok(vec![crate::control::control_error_frame(
-                    &frame,
-                    subc_protocol::error_codes::OPERATOR_DECLINED,
-                    "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.",
-                )?]);
+        #[cfg(target_os = "linux")]
+        let first_second = linux::stays_open(started.watch);
+        #[cfg(not(target_os = "linux"))]
+        let first_second = std::future::ready(Ok::<_, AppOpenRefusal>(()));
+        let answered = async {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(presence) = started.presence {
+                let verdict = self.await_launch_presence(_ctx, &frame, presence).await;
+                if verdict == LaunchVerdict::Backoff {
+                    return Err(AppOpenRefusal {
+                        code: subc_protocol::error_codes::OPERATOR_DECLINED,
+                        message: "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.".into(),
+                    });
+                }
             }
+            Ok(())
+        };
+        // Both at once. The app already runs and asks this service who it is.
+        // For a test build that answer waits for the person's, so the person
+        // must be asked before the first second is over.
+        if let Err(refusal) = tokio::try_join!(first_second, answered) {
+            return Ok(vec![crate::control::control_error_frame(
+                &frame,
+                refusal.code,
+                refusal.message,
+            )?]);
         }
         Ok(vec![crate::control::control_response_body_frame(
             &frame,
@@ -1013,6 +1030,9 @@ struct StartedApp {
     pid: u32,
     #[cfg(any(windows, target_os = "linux"))]
     presence: Option<LaunchPresence>,
+    /// Tells whether an app that was just started stays open.
+    #[cfg(target_os = "linux")]
+    watch: Option<subc_os::linux_app_child::EndWatch>,
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -1022,6 +1042,8 @@ impl StartedApp {
             pid,
             #[cfg(any(windows, target_os = "linux"))]
             presence: None,
+            #[cfg(target_os = "linux")]
+            watch: None,
         }
     }
 }
@@ -1320,10 +1342,11 @@ mod linux {
                 return Err(ended_at_start(end));
             }
             let live = child.into_live().map_err(handoff_error)?;
-            // Publish first: the app may connect to this service at once.
-            let pid = reservation.publish(live, trust);
-            stays_open(&watch).await?;
-            Ok(StartedApp { pid, presence })
+            Ok(StartedApp {
+                pid: reservation.publish(live, trust),
+                presence,
+                watch: Some(watch),
+            })
         }
     }
 
@@ -1341,7 +1364,8 @@ mod linux {
     /// Wait until the app is over the time in which one that can't show itself
     /// ends. An app that ends without an error had its reason, for example that
     /// another one of it already runs.
-    async fn stays_open(watch: &EndWatch) -> Result<(), AppOpenRefusal> {
+    pub(super) async fn stays_open(watch: Option<EndWatch>) -> Result<(), AppOpenRefusal> {
+        let Some(watch) = watch else { return Ok(()) };
         let until = tokio::time::Instant::now() + START_WATCH;
         loop {
             match watch.ended() {

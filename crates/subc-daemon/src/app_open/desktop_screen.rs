@@ -109,7 +109,8 @@ impl Person {
     }
 
     /// What `environment` says about its session, if that session shows a screen
-    /// of this person. A display that isn't theirs is left out.
+    /// of this person. A display that isn't theirs is left out. `runtime` is the
+    /// runtime folder that the app gets.
     fn session(&self, environment: &Environment, runtime: Option<&OsStr>) -> Option<Environment> {
         let value = |name: &str| {
             environment
@@ -118,9 +119,8 @@ impl Person {
         };
         let wayland = value("WAYLAND_DISPLAY").is_some_and(|name| {
             // An absolute name replaces the folder, as in the Wayland library.
-            let folder = value("XDG_RUNTIME_DIR").map(OsString::as_os_str);
-            let folder = Path::new(folder.or(runtime).unwrap_or_default());
-            self.runs_wayland(&folder.join(name))
+            let socket = Path::new(runtime.unwrap_or_default()).join(name);
+            socket.is_absolute() && self.runs_wayland(&socket)
         });
         let x11 = value("DISPLAY")
             .and_then(|display| x11_number(display.to_str()?))
@@ -161,13 +161,15 @@ impl Person {
         let server = SocketAddr::from_abstract_name(path.as_os_str().as_bytes())
             .and_then(|address| server_of(&address))
             .or_else(|_| server_of(&SocketAddr::from_pathname(&path)?));
-        server.is_ok_and(|server| {
-            server.uid == self.uid
-                // Some computers run X11 as root for whoever signs in.
-                || server.uid == 0
-                    && ((self.has_x11_display)(self.uid, number)
-                        || server.runs_in_a_session_of(self.uid))
-        })
+        server.is_ok_and(|server| self.owns(&server, number))
+    }
+
+    fn owns(&self, server: &Server, number: u32) -> bool {
+        server.uid == self.uid
+            // Some computers run X11 as root for whoever signs in.
+            || server.uid == 0
+                && ((self.has_x11_display)(self.uid, number)
+                    || server.runs_in_a_session_of(self.uid))
     }
 }
 

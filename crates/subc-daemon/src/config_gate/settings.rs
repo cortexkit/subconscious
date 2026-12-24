@@ -9,7 +9,7 @@ use serde_json::Value;
 use subc_config::{Layer, Schema, ValidationContext};
 use subc_control::config::{
     ConfigControlResponse, ConfigModule, ConfigSettingDependency, ConfigSettingProvider,
-    ConfigSettingsLayer, ConfigThrough,
+    ConfigSettingsLayer, ConfigShowReply, ConfigThrough,
 };
 
 #[path = "settings_projects.rs"]
@@ -600,7 +600,14 @@ impl ShowView {
                 schema.settings_sources(&self.view.effective, &documents, self.view.sources);
             (self.view.effective, sources)
         };
-        Ok(ConfigControlResponse::Show {
+        // The notes are about the values in force, not about a preview of the
+        // layers below them.
+        let notes = if through.is_none() {
+            self.notes
+        } else {
+            Vec::new()
+        };
+        let show = ConfigControlResponse::Show {
             module_id: module,
             project_id,
             through,
@@ -613,13 +620,11 @@ impl ShowView {
             pending_plan: self.pending_plan,
             declaration_pending: self.declaration_pending,
             dependencies: setting_dependencies(&schema, present, system),
-            // The notes are about the values in force, not about a preview of
-            // the layers below them.
-            notes: if through.is_none() {
-                self.notes
-            } else {
-                Vec::new()
-            },
+        };
+        Ok(if notes.is_empty() {
+            show
+        } else {
+            ConfigControlResponse::ShowWithNotes(ConfigShowReply::new(show, notes))
         })
     }
 }

@@ -782,9 +782,6 @@ pub enum ConfigControlResponse {
         declaration_pending: Option<ConfigDeclarationPending>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dependencies: Vec<ConfigSettingDependency>,
-        /// What the module's last update means for its settings.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        notes: Vec<ConfigSettingNote>,
     },
     #[serde(rename = "config.plan")]
     Plan { view: ConfigPlanView },
@@ -835,6 +832,10 @@ pub enum ConfigControlResponse {
     FleetPlan(ConfigFleetPlan),
     #[serde(rename = "config.fleet_status")]
     FleetStatus { subjects: Vec<ConfigFleetSubject> },
+    /// A [`Self::Show`] with notes. It shares that op, so this enum only
+    /// encodes it; decode the body as [`ConfigShowReply`].
+    #[serde(untagged, skip_deserializing)]
+    ShowWithNotes(ConfigShowReply),
 }
 
 impl ConfigControlResponse {

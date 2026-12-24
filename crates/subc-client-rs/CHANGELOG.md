@@ -1,16 +1,16 @@
 # Changelog
 
-## 0.52.24
-
 ## 0.52.25
 
-- No change in behaviour: its dependencies are newer.
+- Add `ModuleHandle::restart_self(reason)`: a module whose settings declaration changed while it runs, for example because a person installed an add-on package, asks the daemon for a planned restart. `true` means that it is scheduled, `false` that the daemon is too old. Don't use it to get rid of a fault: exit instead, so that the daemon counts it.
+- Add `CallError::refused_by_service`: whether the CortexKit service itself refused to open a route, or passed on the module's answer.
+
+## 0.52.24
 
 - Add `SubcConsumer::config_stamp` and `config_unstamp`, which prepare the plans that turn settings approval on and off. `programs` in the view of the first names every program file that it approves.
 - Add `SubcConsumer::config_plan_program`: a plan that approves the changed program files of one module and nothing else. They are in `program_changes` of its view.
 - Add `SubcConsumer::config_program_check`: whether modules could start with program files that aren't installed yet. With no modules in the request it only tells whether settings approval is on.
 - `ConfigStatus` has `approval`: whether settings approval is on, since when, and how a person confirmed that.
-- Add `ModuleHandle::restart_self(reason)`: a module whose settings declaration changed while it runs, for example because a person installed an add-on package, asks the daemon for a planned restart. `true` means that it is scheduled, `false` that the daemon is too old. Don't use it to get rid of a fault: exit instead, so that the daemon counts it.
 
 ## 0.52.23
 

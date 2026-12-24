@@ -400,6 +400,53 @@ async fn retry_then_route_open_failure_keeps_the_whole_call_bit_and_refusal() {
     }
 }
 
+/// The service and a module can refuse an open with the same words.
+#[tokio::test(start_paused = true)]
+async fn a_refused_open_says_who_refused_it() {
+    for (daemon_ver, marked, expected) in [
+        ("0.37.15", true, Some(true)),
+        ("0.37.15", false, Some(false)),
+        // Such a daemon passed a module's own mark on.
+        ("0.37.14", true, None),
+        ("0.37.14", false, None),
+    ] {
+        // The first code ends the open at once, the second one is tried again
+        // until the deadline.
+        for code in [
+            error_codes::OPERATOR_CARRIER_REQUIRED,
+            error_codes::MODULE_WARMING,
+        ] {
+            let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+            shared.lock_inner().daemon_origin_trusted = trusts_daemon_origin(daemon_ver);
+            let mut call = Box::pin(drain_call(&consumer, b"ask"));
+            let err = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut call => break result.unwrap_err(),
+                    command = receiver.recv() => {
+                        let request = command.unwrap().frame.header;
+                        let mut answer =
+                            route_open_answer(request.corr, 41, Some(ErrorBody::new(code, "no")));
+                        answer.header.flags = if marked {
+                            answer.header.flags.with_daemon_origin()
+                        } else {
+                            answer.header.flags.without_daemon_origin()
+                        };
+                        assert!(dispatch_frame(&shared, 1, answer).await);
+                    }
+                }
+            };
+            assert_eq!(err.route_open_refusal().unwrap().code, code);
+            assert_eq!(
+                err.refused_by_service(),
+                expected,
+                "{daemon_ver} {marked} {code}"
+            );
+        }
+    }
+    assert_eq!(CallError::not_sent("closed").refused_by_service(), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn stale_handle_after_refusal_preserves_whole_call_history() {
     for earlier_marked in [None, Some(false), Some(true)] {
@@ -789,7 +836,13 @@ async fn sent_call_losing_route_remains_outcome_unknown_with_close_reason() {
 
 #[test]
 fn source_round_trips_preserve_causes_and_exclude_external_errors() {
-    let refusal = CallError::route_open_refused("plexus".into(), ErrorBody::new("refused", "no"));
+    let refusal = CallError::route_open_refused(
+        "plexus".into(),
+        OpenRefusal {
+            body: ErrorBody::new("refused", "no"),
+            by_service: Some(false),
+        },
+    );
     let shared = SharedCallFailure::from(refusal);
     for failure in [shared.clone(), shared] {
         let err = failure.into_call_error();
@@ -801,6 +854,7 @@ fn source_round_trips_preserve_causes_and_exclude_external_errors() {
             true,
         );
         assert_eq!(err.route_open_refusal().unwrap().message, "no");
+        assert_eq!(err.refused_by_service(), Some(false));
     }
     let err = SharedCallFailure::from(CallError::StaleRouteHandle(RouteHandle::detached(41, 1)))
         .into_call_error();

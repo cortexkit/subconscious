@@ -44,6 +44,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             );
         }
     }
+    unused_project_lines(&status, &mut text);
     text.push_str("\nEvery detail: ck config status --json\n");
     Some(text)
 }
@@ -111,17 +112,48 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
 /// Values that a module's new version would set differently or no longer
 /// accepts, and lines of settings files that aren't used yet.
 fn after_updates(status: &ConfigStatus, text: &mut String) {
-    if status.setting_notes.is_empty() {
-        return;
-    }
-    text.push_str("\nSettings to look at after an update:\n");
+    let mut heading = "\nSettings to look at after an update:\n";
     for (module, notes) in &status.setting_notes {
-        for note in notes {
+        for note in notes.iter().filter(|note| note.layer.is_none()) {
+            text.push_str(std::mem::take(&mut heading));
             line(
                 text,
                 &format!("{}, {}: {}", name(module), note.path, note.message),
             );
         }
+    }
+}
+
+/// Lines of projects' settings files that this computer leaves out, the ones
+/// with a limit first.
+fn unused_project_lines(status: &ConfigStatus, text: &mut String) {
+    let mut rows: Vec<_> = status
+        .setting_notes
+        .iter()
+        .flat_map(|(module, notes)| notes.iter().map(move |note| (module, note)))
+        .filter(|(_, note)| note.layer.is_some())
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    rows.sort_by_key(|(_, note)| !note.warning);
+    text.push_str("\nNot used from projects' settings files; the rest of each file counts:\n");
+    for (module, note) in rows {
+        let project = note.project_id.as_deref().unwrap_or("a project");
+        let place = if note.path.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", note.path)
+        };
+        let warning = if note.warning { "Warning: " } else { "" };
+        line(
+            text,
+            &format!(
+                "{warning}{} in {project}{place}: {}",
+                name(module),
+                note.message
+            ),
+        );
     }
 }
 
@@ -191,6 +223,26 @@ mod tests {
         assert_eq!(
             shown,
             "Settings approval is on.\nNothing waits for an approval.\n\nSettings to look at after an update:\n  Agent Foundational Toolkit (aft), /limit: Version 1.4 suggests 30 instead of 60.\n\nEvery detail: ck config status --json\n"
+        );
+    }
+
+    /// Also with settings approval off. A limit that doesn't count comes first.
+    #[test]
+    fn config_status_names_what_isnt_used_of_a_projects_file() {
+        let shown = text(&reply(|status| {
+            status["state"] = json!("unstamped");
+            status["setting_notes"] = json!({"aft": [
+                {"path":"/later", "project_id":"pj-1", "layer":"project", "code":"unknown",
+                    "message":"This version doesn't know this setting."},
+                {"path":"/limit", "project_id":"pj-1", "layer":"project", "code":"invalid",
+                    "warning":true, "message":"The value doesn't fit."},
+                {"path":"", "project_id":"pj-1", "layer":"project", "code":"more",
+                    "message":"3 more lines."}]});
+        }))
+        .unwrap();
+        assert_eq!(
+            shown,
+            "Settings approval is off. CortexKit uses its settings files as they are.\n\nNot used from projects' settings files; the rest of each file counts:\n  Warning: Agent Foundational Toolkit (aft) in pj-1, /limit: The value doesn't fit.\n  Agent Foundational Toolkit (aft) in pj-1, /later: This version doesn't know this setting.\n  Agent Foundational Toolkit (aft) in pj-1: 3 more lines.\n\nEvery detail: ck config status --json\n"
         );
     }
 

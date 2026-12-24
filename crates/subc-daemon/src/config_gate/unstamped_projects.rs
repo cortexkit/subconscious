@@ -246,7 +246,10 @@ impl RuntimeOwner {
                 .expect("only polls can reuse an observation");
             owner.record_live_project(&read, &observation, false, registration.as_deref())?;
             let (view, _) = observation.result?;
-            Ok(ConfigGetReply::new(Some(view), None))
+            Ok(ConfigGetReply::new(
+                Some(read.declaration.schema.for_module(&read.module, view)),
+                None,
+            ))
         })
         .await
     }
@@ -694,6 +697,8 @@ fn superseded() -> GateError {
     )
 }
 
+/// The view that the files give now. Its layers are the files as they are, and
+/// its rows name what of the project's file isn't used.
 pub(super) fn live_view(
     module: &str,
     project: &str,
@@ -773,8 +778,11 @@ pub(super) fn live_view(
         Some(_) => return Ok(view),
         None => {}
     }
-    view.effective = reviewed.effective;
-    view.sources = reviewed.sources;
+    if let Some(fit) = &reviewed.fit {
+        crate::config_gate::left_out::record(&mut view, fit);
+    }
+    view.effective = reviewed.tuple.effective;
+    view.sources = reviewed.tuple.sources;
     for layer in &mut view.layers {
         layer.project_id = view.project_id.clone();
     }

@@ -2,6 +2,10 @@
 
 ## 0.9.50
 
+## 0.9.51
+
+- No change in behaviour: its dependencies are newer.
+
 - The setup screen comes back after a program had the terminal, also when the terminal doesn't tell where its cursor is. Setup stopped there with "could not redraw the setup screen", for example right after the recovery key on a slow connection.
 
 ## 0.9.49

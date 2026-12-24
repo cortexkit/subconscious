@@ -5,17 +5,19 @@ use crate::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod carried;
 mod fleet;
 mod opaque;
+mod project_fit;
 mod safety;
 mod schedule;
 mod titled_values;
 
 pub use carried::{setting_path, BuiltInChange, CarriedSettings, IgnoredSetting, SchemaChanges};
+pub use project_fit::{Misfit, MisfitKind, ProjectFit, MOST_NAMED_MISFITS};
 pub use safety::safety_line_forbidden;
 
 fn schema_regex(pattern: &str) -> Option<Arc<Regex>> {
@@ -105,6 +107,12 @@ pub struct AttributedRefusal {
     pub refusal: Refusal,
     /// Absent when validation of the merged tuple fails.
     pub layer: Option<Layer>,
+}
+
+struct MergedLayers {
+    effective: Value,
+    sources: BTreeMap<String, Layer>,
+    user_credentials: BTreeSet<Digest>,
 }
 
 impl Schema {
@@ -249,41 +257,59 @@ impl Schema {
         layers: &[LayerValue],
         context: &ValidationContext,
     ) -> Result<ReviewedTuple, AttributedRefusal> {
-        let used: Vec<LayerValue>;
-        let layers = if self.ignored.is_empty() {
-            layers
-        } else {
-            used = layers
-                .iter()
-                .map(|layer| {
-                    let value = self.without_ignored(layer.layer, &layer.value);
-                    LayerValue::new(layer.layer, value.into_owned())
-                })
-                .collect();
-            &used
-        };
-        // A marked setting takes the fleet value or this computer's own
-        // values, never both; see the `fleet` module.
+        let layers = self.one_unit_layers(&self.without_ignored_layers(layers));
+        let merged = self.merge_layers(&layers, context)?;
+        validate(
+            &self.normalized,
+            &merged.effective,
+            "",
+            None,
+            false,
+            context,
+        )
+        .map_err(|refusal| AttributedRefusal {
+            refusal,
+            layer: None,
+        })?;
+        Ok(ReviewedTuple::new(merged.effective, merged.sources))
+    }
+
+    fn without_ignored_layers(&self, layers: &[LayerValue]) -> Vec<LayerValue> {
+        layers
+            .iter()
+            .map(|layer| {
+                let value = self.without_ignored(layer.layer, &layer.value);
+                LayerValue::new(layer.layer, value.into_owned())
+            })
+            .collect()
+    }
+
+    /// A marked setting takes the fleet value or this computer's own values,
+    /// never both; see the `fleet` module.
+    fn one_unit_layers(&self, layers: &[LayerValue]) -> Vec<LayerValue> {
         let locals: Vec<&Value> = layers
             .iter()
             .filter(|layer| matches!(layer.layer, Layer::User | Layer::Workspace | Layer::Project))
             .map(|layer| &layer.value)
             .collect();
-        let one_unit: Vec<LayerValue>;
-        let layers = if locals.is_empty() || !layers.iter().any(|l| l.layer == Layer::Fleet) {
-            layers
-        } else {
-            one_unit = layers
-                .iter()
-                .map(|layer| match layer.layer {
-                    Layer::Fleet => {
-                        LayerValue::new(Layer::Fleet, self.fleet_for_tuple(&layer.value, &locals))
-                    }
-                    _ => layer.clone(),
-                })
-                .collect();
-            &one_unit
-        };
+        layers
+            .iter()
+            .map(|layer| match layer.layer {
+                Layer::Fleet if !locals.is_empty() => {
+                    LayerValue::new(Layer::Fleet, self.fleet_for_tuple(&layer.value, &locals))
+                }
+                _ => layer.clone(),
+            })
+            .collect()
+    }
+
+    /// Check each layer and merge them over the defaults. The result as a
+    /// whole isn't checked.
+    fn merge_layers(
+        &self,
+        layers: &[LayerValue],
+        context: &ValidationContext,
+    ) -> Result<MergedLayers, AttributedRefusal> {
         let mut effective = self.defaults();
         let mut sources = self.default_sources(&effective);
         let mut previous = Layer::Default;
@@ -352,14 +378,13 @@ impl Schema {
             )
             .map_err(at_layer)?;
         }
-        validate(&self.normalized, &effective, "", None, false, context).map_err(|refusal| {
-            AttributedRefusal {
-                refusal,
-                layer: None,
-            }
-        })?;
-        Ok(ReviewedTuple::new(effective, sources))
+        Ok(MergedLayers {
+            effective,
+            sources,
+            user_credentials,
+        })
     }
+
     /// Finds the vault reference IDs named by credential fields in an approved
     /// effective value. The same ID can appear more than once.
     pub fn credential_refs<'a>(&self, value: &'a Value) -> Vec<&'a str> {
@@ -1618,23 +1643,24 @@ fn validate(
         {
             return Err(broke(RefusalRule::MaxItems { bound }));
         }
-        if s.get("uniqueItems") == Some(&Value::Bool(true))
-            && array
+        if s.get("uniqueItems") == Some(&Value::Bool(true)) {
+            let mut seen = HashSet::with_capacity(array.len());
+            if array
                 .iter()
-                .enumerate()
-                .any(|(i, v)| array[..i].iter().any(|x| same_scalar(x, v)))
-        {
-            return Err(broke(RefusalRule::UniqueItems));
+                .filter_map(|v| canonical_json(v).ok())
+                .any(|v| !seen.insert(v))
+            {
+                return Err(broke(RefusalRule::UniqueItems));
+            }
         }
         let ids_declared = s["items"]["properties"].get("id").is_some();
-        let mut ids = Vec::new();
+        let mut ids = HashSet::new();
         for (i, child) in array.iter().enumerate() {
             if ids_declared {
                 if let Some(id) = child.get("id") {
-                    if ids.contains(id) {
+                    if !ids.insert(id.to_string()) {
                         return Err(broke(RefusalRule::DuplicateId));
                     }
-                    ids.push(id.clone());
                 }
             }
             validate(
@@ -1717,11 +1743,13 @@ fn bound_ok(s: &Value, bound: Bound, lower: &Value, higher: &Value) -> bool {
         let (Some(a), Some(b)) = (lower.as_array(), higher.as_array()) else {
             return false;
         };
+        let allowed: HashSet<_> = a.iter().filter_map(|v| canonical_json(v).ok()).collect();
         return a
             .iter()
             .chain(b)
             .all(|v| !v.is_object() && !v.is_array() && !v.is_null())
-            && b.iter().all(|v| a.iter().any(|x| same_scalar(x, v)));
+            && b.iter()
+                .all(|v| canonical_json(v).is_ok_and(|v| allowed.contains(&v)));
     }
     let comparison = if let Some(order) = s.get("x-ck-ordering").and_then(Value::as_array) {
         order
@@ -1787,7 +1815,7 @@ fn merge(
                 return Err(refusal(RefusalCode::ValueInvalid, &pointer(path, &key), c));
             }
             *lower = higher.clone();
-            sources.retain(|p, _| p != path && !p.starts_with(&prefix));
+            remove_sources(sources, path);
             mark_sources(s, higher, path, layer, sources);
             return Ok(());
         }
@@ -1847,10 +1875,25 @@ fn merge(
             return Err(refusal(RefusalCode::ValueInvalid, path, c));
         }
         *lower = higher.clone();
-        sources.retain(|p, _| p != path && !p.starts_with(&format!("{path}/")));
+        remove_sources(sources, path);
         mark_sources(s, higher, path, layer, sources);
     }
     Ok(())
+}
+/// Forget the sources of `path` and of everything inside it. This looks only at
+/// those entries, because it runs once for each value of a file.
+fn remove_sources(sources: &mut BTreeMap<String, Layer>, path: &str) {
+    sources.remove(path);
+    let prefix = format!("{path}/");
+    let inside: Vec<_> = sources
+        .range(prefix.clone()..)
+        .map(|(place, _)| place)
+        .take_while(|place| place.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for place in inside {
+        sources.remove(&place);
+    }
 }
 fn mark_sources(
     s: &Value,

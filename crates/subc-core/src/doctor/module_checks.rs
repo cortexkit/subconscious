@@ -19,7 +19,7 @@ use crate::setup::{
 };
 
 use super::{
-    host::{DoctorDaemon, RpcError, RpcResult},
+    host::{DoctorDaemon, RpcError, RpcResult, SettingNotes},
     report::{
         one_line, Finding, Layer, LogTailRecord, Severity, TailEntry, TailSource, TailStatus,
     },
@@ -118,6 +118,69 @@ pub(super) fn settings_view_problems(
             "Some project settings could not be checked; check Settings again when the project folders are available.",
             json!({"modules": unscanned}),
         ));
+    }
+    findings
+}
+
+/// The report names this many lines of a module's project files. The rest is in
+/// `ck config status`.
+const MOST_UNUSED_LINES: usize = 10;
+
+/// Lines of projects' settings files that this computer leaves out. A lost limit
+/// is a warning; the others only say why a setting has no effect here.
+pub(super) fn unused_project_settings(notes: SettingNotes) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (module, notes) in notes {
+        let mut notes: Vec<_> = notes
+            .into_iter()
+            .filter(|note| note.layer == Some(subc_config::Layer::Project))
+            .collect();
+        notes.sort_by_key(|note| !note.warning);
+        let name = Component::module_name(None, &module);
+        let severity = |warning| {
+            if warning {
+                Severity::Warning
+            } else {
+                Severity::Info
+            }
+        };
+        let rest = notes.split_off(notes.len().min(MOST_UNUSED_LINES));
+        for note in notes {
+            let project = note.project_id.as_deref().unwrap_or("a project");
+            let place = if note.path.is_empty() {
+                String::new()
+            } else {
+                format!(", `{}`", note.path)
+            };
+            findings.push(
+                Finding::new(
+                    "module.project_setting_unused",
+                    Layer::Module,
+                    severity(note.warning),
+                    format!(
+                        "{name}: in the settings file of project {project}{place}: {}",
+                        note.message
+                    ),
+                    &note,
+                )
+                .for_module(&module),
+            );
+        }
+        if !rest.is_empty() {
+            findings.push(
+                Finding::new(
+                    "module.project_settings_unused_partial",
+                    Layer::Module,
+                    severity(rest.iter().any(|note| note.warning)),
+                    format!(
+                        "{name}: this computer doesn't use {} more lines of projects' settings files. See `ck config status`.",
+                        rest.len()
+                    ),
+                    json!({"more_unused_lines": rest.len()}),
+                )
+                .for_module(&module),
+            );
+        }
     }
     findings
 }

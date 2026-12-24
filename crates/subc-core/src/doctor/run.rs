@@ -851,6 +851,10 @@ fn online(
         let daemon = daemon.clone();
         move |deadline| daemon.config_modules(deadline)
     });
+    let setting_notes = launch_rpc(limits.rpc, {
+        let daemon = daemon.clone();
+        move |deadline| daemon.setting_notes(deadline)
+    });
 
     let mut module_findings = Vec::new();
     let mut first_loss = None;
@@ -938,6 +942,11 @@ fn online(
         module
             .findings
             .extend(module_checks::settings_view_problems(settings.modules));
+    }
+    if let Ok(notes) = check_rpc(setting_notes.receive()) {
+        module
+            .findings
+            .extend(module_checks::unused_project_settings(notes));
     }
     // A failed catalog read adds no finding of its own: names fall back to the
     // built-in ones, and nothing is known about the running programs.

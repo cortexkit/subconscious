@@ -243,6 +243,53 @@ impl TryFrom<SnapshotWire> for ConfigLayerSnapshot {
     }
 }
 
+/// Values of [`ConfigLeftOut::code`]. More can follow; a reader that doesn't
+/// know one shows the row's sentence.
+pub mod left_out_codes {
+    /// This version of the module doesn't have the setting.
+    pub const UNKNOWN: &str = "unknown";
+    /// The value has another type or shape, or isn't one of the allowed ones.
+    pub const INVALID: &str = "invalid";
+    /// The setting exists, but a project's file can't set it.
+    pub const NOT_ALLOWED: &str = "not_allowed";
+    /// The line was approved with the file before this version of the module
+    /// knew the setting, so nobody has decided about it yet.
+    pub const WAITING: &str = "waiting";
+}
+
+/// A piece of a project's settings file that this computer doesn't use. The
+/// rest of the file counts.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigLeftOut {
+    /// JSON pointer into the file: a setting, or a whole group.
+    pub path: String,
+    pub layer: ConfigLayer,
+    pub code: String,
+    /// The piece holds a limit that the project expects and that doesn't
+    /// count here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning: bool,
+    /// A finished sentence for a person.
+    pub message: String,
+}
+impl ConfigLeftOut {
+    pub fn new(
+        path: impl Into<String>,
+        layer: ConfigLayer,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            layer,
+            code: code.into(),
+            warning: false,
+            message: message.into(),
+        }
+    }
+}
+
 /// One immutable module/project view. Generation zero with `unstamped` status
 /// represents current files before stamping, not an approved generation.
 /// Unknown statuses or snapshot layers must not be activated.
@@ -261,6 +308,13 @@ pub struct ConfigView {
     pub sources: BTreeMap<String, Layer>,
     pub layers: Vec<ConfigLayerSnapshot>,
     pub status: ConfigStatus,
+    /// Pieces of the project's file that aren't used. When this or
+    /// [`Self::more_left_out`] is present, the project layer's `bytes` are the
+    /// file without these pieces, written as JSON, and its `digest` belongs to
+    /// those bytes. Don't compare them with the file on disk.
+    pub left_out: Vec<ConfigLeftOut>,
+    /// How many more pieces aren't used than `left_out` names.
+    pub more_left_out: Option<u64>,
     unknown_sources: BTreeMap<String, ConfigLayer>,
 }
 impl ConfigView {
@@ -280,6 +334,8 @@ impl ConfigView {
             sources,
             layers,
             status,
+            left_out: Vec::new(),
+            more_left_out: None,
             unknown_sources: BTreeMap::new(),
         }
     }
@@ -301,8 +357,11 @@ impl ConfigView {
 
 impl Serialize for ConfigView {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let fields =
-            5 + usize::from(self.attempt.is_some()) + usize::from(self.project_id.is_some());
+        let fields = 5
+            + usize::from(self.attempt.is_some())
+            + usize::from(self.project_id.is_some())
+            + usize::from(!self.left_out.is_empty())
+            + usize::from(self.more_left_out.is_some());
         let mut wire = serializer.serialize_struct("ConfigView", fields)?;
         wire.serialize_field("generation", &self.generation)?;
         if let Some(attempt) = self.attempt {
@@ -315,6 +374,12 @@ impl Serialize for ConfigView {
         wire.serialize_field("sources", &self.source_layers().collect::<BTreeMap<_, _>>())?;
         wire.serialize_field("layers", &self.layers)?;
         wire.serialize_field("status", &self.status)?;
+        if !self.left_out.is_empty() {
+            wire.serialize_field("left_out", &self.left_out)?;
+        }
+        if let Some(more) = self.more_left_out {
+            wire.serialize_field("more_left_out", &more)?;
+        }
         wire.end()
     }
 }
@@ -331,6 +396,10 @@ impl<'de> Deserialize<'de> for ConfigView {
             sources: BTreeMap<String, ConfigLayer>,
             layers: Vec<ConfigLayerSnapshot>,
             status: ConfigStatus,
+            #[serde(default)]
+            left_out: Vec<ConfigLeftOut>,
+            #[serde(default)]
+            more_left_out: Option<u64>,
         }
         let wire = Wire::deserialize(deserializer)?;
         let mut view = Self::new(
@@ -342,6 +411,8 @@ impl<'de> Deserialize<'de> for ConfigView {
         );
         view.attempt = wire.attempt;
         view.project_id = wire.project_id;
+        view.left_out = wire.left_out;
+        view.more_left_out = wire.more_left_out;
         for (pointer, layer) in wire.sources {
             if let Some(known) = layer.known_layer() {
                 view.sources.insert(pointer, known);
@@ -358,6 +429,10 @@ impl<'de> Deserialize<'de> for ConfigView {
 /// generation the module is running. The module must not read files, environment,
 /// network or secrets, or recompute old values under a new build. `base: null`
 /// means there is no previous approval.
+///
+/// Pieces of a project's file that don't fit the declared schema are not in
+/// `layers`: the project layer's `bytes` are then the rest of the file, written
+/// as JSON, with the digest of those bytes.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigReviewRequest {

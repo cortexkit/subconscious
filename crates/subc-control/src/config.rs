@@ -538,7 +538,9 @@ pub struct ConfigStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_programs: Vec<ConfigWaitingProgram>,
     /// By module: values that a new version would set differently or no
-    /// longer accepts, and lines of settings files that wait for an approval.
+    /// longer accepts, lines of settings files that wait for an approval, and
+    /// pieces of projects' files that aren't used. The last have `layer` and
+    /// `project_id`, and can be there with settings approval off, too.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setting_notes: BTreeMap<String, Vec<ConfigSettingNote>>,
     /// Present only while the daemon is asking for approval of changed settings files.

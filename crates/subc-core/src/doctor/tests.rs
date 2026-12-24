@@ -704,6 +704,44 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
     assert_eq!(coverage.summary, "Some project settings could not be checked; check Settings again when the project folders are available.");
 }
 
+/// A lost limit is a warning, comes first, and is named also in a long list.
+#[test]
+fn doctor_names_what_isnt_used_of_a_projects_file() {
+    let mut notes: Vec<Value> = (0..12)
+        .map(|index| {
+            json!({"path":format!("/later_{index}"), "project_id":"pj-1", "layer":"project",
+                "code":"unknown", "message":"This version doesn't know this setting."})
+        })
+        .collect();
+    notes.push(
+        json!({"path":"/limit", "project_id":"pj-1", "layer":"project", "code":"invalid",
+        "warning":true, "message":"The value doesn't fit."}),
+    );
+    notes.push(json!({"path":"/kept", "code":"kept", "message":"About an update."}));
+    let notes = BTreeMap::from([(
+        "sample".to_owned(),
+        serde_json::from_value(json!(notes)).unwrap(),
+    )]);
+    let findings = module_checks::unused_project_settings(notes);
+    assert_eq!(findings.len(), 11);
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert_eq!(
+        findings[0].summary,
+        "sample: in the settings file of project pj-1, `/limit`: The value doesn't fit."
+    );
+    assert_eq!(findings[0].evidence["code"], "invalid");
+    assert_eq!(findings[1].severity, Severity::Info);
+    assert_eq!(
+        findings[1].summary,
+        "sample: in the settings file of project pj-1, `/later_0`: This version doesn't know this setting."
+    );
+    assert_eq!(findings[10].id, "module.project_settings_unused_partial");
+    assert_eq!(
+        findings[10].summary,
+        "sample: this computer doesn't use 3 more lines of projects' settings files. See `ck config status`."
+    );
+}
+
 #[test]
 fn doctor_repeated_key_view_problem_shows_detail_file_and_machine_fields() {
     let first = "/providers/google stands twice; keep one of the two (second on line 7)";

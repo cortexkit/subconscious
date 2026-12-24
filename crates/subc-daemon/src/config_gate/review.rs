@@ -287,9 +287,11 @@ fn recorded_leaf(value: Option<&Value>, opaque: bool) -> RecordedValue {
 }
 
 pub(super) fn source(sources: &BTreeMap<String, Layer>, path: &str) -> Option<Layer> {
+    let inside = format!("{path}/");
     if let Some((_, layer)) = sources
-        .iter()
-        .find(|(p, _)| p.starts_with(&format!("{path}/")))
+        .range(inside.clone()..)
+        .next()
+        .filter(|(place, _)| place.starts_with(&inside))
     {
         return Some(*layer);
     }

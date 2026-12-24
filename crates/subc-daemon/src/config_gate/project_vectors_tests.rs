@@ -566,6 +566,35 @@ pub(super) fn assert_watch_samples(samples: impl IntoIterator<Item = Sample>, ri
     );
 }
 
+/// What the three readers of a project's file with two wrong lines get.
+pub(super) fn assert_left_out_samples(
+    shown: Value,
+    status: Value,
+    delivered: &subc_protocol::config::ConfigView,
+    rig: &CaptureRig,
+) {
+    let get = serde_json::to_value(ConfigGetReply::new(Some(delivered.clone()), None)).unwrap();
+    let show = json!({"op":"config.show","module_id":"a","project_id":"P"});
+    assert_samples([
+        (
+            "project-get-left-out.json",
+            normalize(
+                json!({"request":{"op":"config.get","project_id":"P"},"reply":get}),
+                rig,
+                false,
+            ),
+        ),
+        (
+            "project-show-left-out.json",
+            normalize(json!({"request":show,"reply":shown}), rig, false),
+        ),
+        (
+            "project-status-left-out.json",
+            normalize_status(status, rig),
+        ),
+    ]);
+}
+
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
     // The samples are older than this member and keep their bytes.
     assert!(reply["status"]

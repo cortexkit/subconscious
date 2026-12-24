@@ -1,0 +1,47 @@
+{
+  "reply": {
+    "base_generation": 0,
+    "effective": {
+      "limit": 1
+    },
+    "layers": [
+      {
+        "document": {
+          "later": 1,
+          "limit": "low"
+        },
+        "layer": "project",
+        "project_id": "P"
+      }
+    ],
+    "module_id": "a",
+    "notes": [
+      {
+        "code": "unknown",
+        "layer": "project",
+        "message": "This version doesn't know this setting, so it isn't used. A newer version may know it.",
+        "path": "/later",
+        "project_id": "P"
+      },
+      {
+        "code": "invalid",
+        "layer": "project",
+        "message": "The value doesn't fit this version (it has to be a whole number), so it isn't used. Careful: the project expects a limit here that doesn't count on this computer.",
+        "path": "/limit",
+        "project_id": "P",
+        "warning": true
+      }
+    ],
+    "op": "config.show",
+    "project_id": "P",
+    "sources": {
+      "/limit": "default"
+    },
+    "stamped": false
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.show",
+    "project_id": "P"
+  }
+}

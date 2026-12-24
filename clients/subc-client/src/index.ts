@@ -104,7 +104,7 @@ export {
 export { SubcSocket, SocketClosedError, SocketTimeoutError } from "./socket.js";
 export {
   ModuleConfig, configLayerBytes,
-  type ConfigLayerSnapshot, type ConfigView, type ConfigDeclaration,
+  type ConfigLayerSnapshot, type ConfigLeftOut, type ConfigView, type ConfigDeclaration,
   type ConfigReviewRequest, type ConfigReviewReply, type ConfigFieldChange, type ConfigRecordedValue,
   type ConfigGetReply, type ConfigDeclarationPending, type ConfigAppliedRequest, type ConfigRefusal,
   type ConfigFileError, type ConfigWatchFileErrorRow, type ConfigStatusFileError,

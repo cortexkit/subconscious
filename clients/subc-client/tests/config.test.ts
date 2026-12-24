@@ -415,3 +415,13 @@ test("unknown layer and source names round-trip in a config view", () => {
   expect(view.sources).toEqual({ "/limit": "user", "/mode": "future_site" });
   expect(JSON.stringify(view)).toBe(wire);
 });
+
+test("a view names what of a project's file isn't used, and its bytes are the rest", () => {
+  const sample = JSON.parse(readFileSync(join(import.meta.dir, "../../../vectors/config-settings-v1/project-get-left-out.json"), "utf8"));
+  const view = decodeConfigView(sample.reply.active);
+  expect(view.left_out?.map(({ path, code, warning }) => ({ path, code, warning }))).toEqual([
+    { path: "/later", code: "unknown", warning: undefined },
+    { path: "/limit", code: "invalid", warning: true },
+  ]);
+  expect(Buffer.from(configLayerBytes(view.layers.at(-1)!)!).toString()).toBe("{}");
+});

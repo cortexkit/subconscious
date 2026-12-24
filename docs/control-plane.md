@@ -749,7 +749,8 @@ the sentence.
 
 A reply with `through` has no notes, because it shows a preview and not the
 values in force. `config.status` has the notes `kept`, `replaced` and `waiting`
-of the user settings of all modules in `setting_notes`, by module. The
+of the user settings of all modules in `setting_notes`, by module, and the ones
+about projects' files described next. The
 generation that an update records has them in
 `changeset.apply_plan.setting_notes`.
 
@@ -758,6 +759,49 @@ Reading it, changing the setting, approving and restarting don't end it, and
 neither does an update with the same settings. The note names its version, so it
 stays true. A page can rely on that: it shows the note as often as it's opened,
 and needs no memory of its own. Turning settings approval off ends all notes.
+
+**A project's file that doesn't fit completely.** Everybody who works in a
+repository shares its `.cortexkit/<module>.jsonc`, and their computers have
+different versions of the module. So the service leaves out the smallest piece
+of that file that doesn't fit, and the rest counts:
+
+- A setting that this version doesn't know, one with a value it doesn't accept,
+  or one that a project's file can't set is left out alone. A list is one value.
+- An object goes as a whole when it lacks a member that it needs.
+- An object that exists only because of this file, such as a new entry of a
+  map, goes as a whole when a limit in it (`x-ck-bound`) doesn't fit. If the
+  object is also in a lower layer, that layer's limit counts, and only the
+  member goes.
+- A setting marked `x-ck-fleet` goes as a whole when a part of it doesn't fit
+  and there is a value for all computers, so that value stays.
+
+What remains is then checked like any other file. If it still doesn't fit, for
+example because it loosens a bound or a required setting of the root is missing,
+the whole file is refused. So is a file that isn't JSONC or has no object at its
+root. The user's and a workspace's files stay strict: any mistake refuses them.
+An edit of a project's file through the service is refused when its value
+doesn't fit.
+
+The result is always the one that the same file would have without the lines
+left out. A project's file can't rely on a limit that an older version doesn't
+know: that version leaves the limit out and uses the rest.
+
+`config.show` with a `project_id` names each piece in `notes`, and
+`config.status` in `setting_notes`, also with settings approval off. These notes
+have `layer: "project"`, `project_id` and one of these codes:
+
+| `code` | Meaning |
+| --- | --- |
+| `unknown` | This version of the module doesn't know the setting, or a part of it. |
+| `invalid` | The value has another type or shape, or isn't allowed. |
+| `not_allowed` | The setting exists, but a project's file can't set it. |
+| `waiting` | The file was approved before this version knew the setting, so nobody has decided about the line. It counts once it is changed and the change is approved. |
+| `more` | Only with an empty `path`: how many more pieces aren't used. `config.show` names up to 512 of them, and `config.status` up to 64 for each project and module. |
+
+`warning: true` says that the piece holds a limit that the project expects and
+that doesn't count on this computer. `config.show` keeps the file as it is in
+`layers`. What modules get is described in
+[the module surface](module-surface.md#a-projects-file-that-doesnt-fit-completely).
 
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the

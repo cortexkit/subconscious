@@ -581,6 +581,8 @@ uses the following fields (`?` here denotes an optional key):
 | `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
 | `module.config_view_problem` | the entry of `view_problems` in the [declaration receipt](module-surface.md#2-start-up) |
 | `module.config_view_problems_partial` | `more_view_problems:number` (how many problems of this module don't fit in the report) |
+| `module.project_setting_unused` | one note of `setting_notes` in [`config.status`](control-plane.md#module-settings) with `layer:"project"`: a piece of a project's settings file that this computer doesn't use. A `warning` when it holds a limit, otherwise `info`; at most 10 for each module |
+| `module.project_settings_unused_partial` | `more_unused_lines:number` (how many more there are for this module) |
 | `module.config_project_scan_incomplete` | `modules:[string]` (ids of the modules whose project settings could not all be checked). One finding for the computer, with the owner `ck` |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 

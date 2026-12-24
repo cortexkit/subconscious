@@ -92,6 +92,27 @@ The reserved key registry module (`callosum`) delivers the signed records with
 ([control-plane.md](control-plane.md#52-configfleet_deliver)); no other module
 may send it.
 
+### A project's file that doesn't fit completely
+
+A project's settings file can have settings that this version of your module
+doesn't know or accept, because somebody in the team uses a newer one. The
+service leaves those pieces out and uses the rest; the
+[rules](control-plane.md#module-settings) are in the control plane's reference.
+`effective` is then the merged result without them, and the view has:
+
+- `left_out`: one row for each piece, `{path, layer, code, warning?, message}`.
+  `path` is a JSON pointer into the file, `code` is `unknown`, `invalid`,
+  `not_allowed` or `waiting`, and `message` is a finished sentence. With
+  `warning: true` the piece holds a limit that doesn't count here. A reader that
+  doesn't know a code shows the sentence.
+- `more_left_out`: how many more pieces there are than rows.
+
+When one of the two is present, the project layer in `layers` isn't the file on
+disk: its `bytes` are the rest of the file, written as JSON, and its `digest`
+belongs to those bytes. So a module that builds its settings from `layers` sees
+the same settings as one that reads `effective`. Never compare that digest with
+the file. In `config.review` the project layer is the rest of the file, too.
+
 ### What a new version may change in the settings
 
 On a computer with settings approval on, a genuine CortexKit release starts
@@ -116,7 +137,7 @@ These don't:
 | --- | --- |
 | Another `default` for a setting nobody set | The value from before. Settings shows yours as a suggestion. |
 | A `default` for a setting that may still be without a value | Still no value. Your code has to work without one. |
-| A setting that a file already has a line for, or that a workspace or project may now set | Your `default`. The line waits for an approval. |
+| A setting that a file already has a line for, or that a workspace or project may now set | Your `default`. The line waits for an approval. In a project's file it has to be changed for that. |
 
 So never rely on a new `default` to change what a module does on computers that
 have it already. If your new version can't work with the value from before, make

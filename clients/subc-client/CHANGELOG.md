@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.30.1
+
+- `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of
+  a project's settings file that this computer doesn't use, each a
+  `ConfigLeftOut` with path, code and a finished sentence. When one of them is
+  present, the project layer's `bytes` and `digest` are those of the rest of the
+  file, and not of the file on disk.
+
 ## 0.30.0
 
 - A module written with `SubcProvider` can be a full tool provider. Declare

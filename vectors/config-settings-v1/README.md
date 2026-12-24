@@ -307,6 +307,9 @@ channel-0 handlers and watch/delivery workers. Most samples pair `request` and
 | `project-status-root-io.json` | `config.status` while one root job is past its deadline; idle status omits `root_io`. |
 | `project-status-file-errors.json` | On an unstamped daemon (its settings store has no approval key yet, so settings apply without approval), `config.status` reports a refused project file immediately, without waiting for confirmation on a second poll. |
 | `project-status-workspace-file-error.json` | `config.status` reports the same workspace file path for two projects when the workspace sets a user-only field. |
+| `project-get-left-out.json` | `config.get` for a project whose file has a wrong value for a limit and a setting that this version doesn't know: `left_out` names both, and the project layer's `bytes` and `digest` are the rest of the file. |
+| `project-show-left-out.json` | `config.show` for the same project: `notes` names both lines, one with `warning`, and `layers` has the file as it is. |
+| `project-status-left-out.json` | `config.status` on the same unstamped daemon: the notes are in `setting_notes`, and there is no `file_errors`. |
 
 The legacy watch test compares raw resync bodies before and after adding
 project layers. On the same layered state, legacy subscribers get no project
@@ -334,6 +337,7 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
   project_settings_watch_projects_isolate_validation_and_resync_on_drop \
   project_settings_status_reports_fresh_file_errors_without_owner_lock \
   project_settings_status_attributes_forbidden_workspace_field \
+  left_out_lines_are_named_by_show_and_status_with_a_warning_for_a_limit \
   --test-threads=1
 ```
 

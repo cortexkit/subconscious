@@ -3,6 +3,9 @@
 ## 0.71.7
 
 - Settings files with repeated keys now refuse with a message naming the repeated JSON Pointers (first five in file order), the line of each second occurrence in the file as written, and what to keep, without values. The machine-readable code stays `value_invalid`. The text reaches `file_error` and `file_errors` `message`, `view_problems[].detail` and the module's `config.get` `ErrorBody.message`. Raised `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
+- One setting in a project's file (`.cortexkit/<module>.jsonc`) that this computer's version of the module doesn't accept no longer costs the project all of its settings here. Only the smallest piece that doesn't fit is left out, for example a setting that only a newer version knows. Modules, `config.show` and `config.status` name each piece with a sentence, and a limit that doesn't count is a warning. The settings files of the person and of a workspace are checked as before, and so is an edit of a project's file in the app.
+- A line that a project's approved file has but that wasn't used stays unused when an update of the module brings the setting. It counts after somebody changes the line and the change is approved.
+- A project's file of one MiB with many entries is checked in about a second or less. It could need minutes.
 
 ## 0.71.6
 

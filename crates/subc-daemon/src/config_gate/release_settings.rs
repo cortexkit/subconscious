@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 use subc_config::{
     setting_path, ApplyKind, CarriedSettings, Digest, FieldChange, IgnoredSetting, InputState,
-    Layer, Schema,
+    Layer, MisfitKind, Schema,
 };
 use subc_control::config::{
     setting_note_codes as codes, ConfigEdit, ConfigEditAction, ConfigSettingNote,
@@ -165,6 +165,15 @@ struct Views {
 /// Settings files whose merge failed, lowest layer first.
 type Documents = Vec<(Layer, Value)>;
 
+/// Why the views can't be built as they are.
+enum Unfit {
+    /// Files that don't fit together.
+    Files(GateError, Documents),
+    /// Lines of projects' files that were in force and that the new version
+    /// doesn't accept.
+    Lines(Vec<IgnoredSetting>),
+}
+
 struct Update<'a> {
     owner: &'a RuntimeOwner,
     body: &'a StoreBody,
@@ -184,6 +193,8 @@ struct Update<'a> {
     restored: bool,
     /// Places whose built-in value from before the new version doesn't accept.
     dropped: BTreeSet<String>,
+    /// By project: pieces of its file that the version before didn't use.
+    never_used: BTreeMap<String, Vec<String>>,
 }
 
 fn waits(detail: impl ToString) -> GateError {
@@ -292,6 +303,7 @@ impl<'a> Update<'a> {
             record,
             restored,
             dropped: BTreeSet::new(),
+            never_used: BTreeMap::new(),
         })
     }
 
@@ -299,6 +311,7 @@ impl<'a> Update<'a> {
         if !self.restored {
             self.compare()?;
         }
+        self.keep_left_out()?;
         let mut views = self.settle()?;
         if !self.restored && self.start_unused_lines(&views)? {
             views = self.settle()?;
@@ -394,6 +407,104 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
+    /// A project's file was approved with lines that the version before didn't
+    /// use, for example because it didn't know the setting. Nobody saw them in
+    /// a change, so they must not start to work with the new version.
+    fn keep_left_out(&mut self) -> Result<()> {
+        let Some(before) = &self.before else {
+            return Ok(());
+        };
+        let schema = ProjectLayerSchema::new(before.schema.clone());
+        // An undo must bring back lines that only the update stopped using.
+        let by_update: BTreeSet<&str> = self
+            .body
+            .release_settings(self.module)
+            .into_iter()
+            .flat_map(|settings| &settings.carried.ignored)
+            .filter(|line| line.layer == Layer::Project)
+            .map(|line| line.path.as_str())
+            .collect();
+        for (project, view) in self.project_views() {
+            let Some(fit) = schema.fit_of(self.module, view) else {
+                continue;
+            };
+            if fit.unnamed != 0 {
+                return Err(waits("too many lines of a project's file aren't used"));
+            }
+            if fit.left_out.is_empty() {
+                continue;
+            }
+            for (_, document) in self
+                .documents(view)?
+                .iter()
+                .filter(|(layer, _)| *layer == Layer::Project)
+            {
+                let places = self.declared.setting_places(document);
+                for part in &fit.left_out {
+                    if by_update.contains(part.path.as_str()) || !places.contains_key(&part.path) {
+                        continue;
+                    }
+                    let line = document
+                        .pointer(&part.path)
+                        .and_then(|value| IgnoredSetting::exact(Layer::Project, &part.path, value))
+                        .ok_or_else(|| waits("an unused line has no digest"))?;
+                    if !self.record.carried.ignored.contains(&line) {
+                        if self.record.carried.ignored.len() >= MOST_IGNORED {
+                            return Err(waits("too many lines of a project's file aren't used"));
+                        }
+                        self.record.carried.ignored.push(line);
+                    }
+                }
+            }
+            self.never_used.insert(
+                project.clone(),
+                fit.left_out.into_iter().map(|part| part.path).collect(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Lines of `project`'s file in `view` that the new version leaves out
+    /// although they were in force.
+    fn newly_left_out(
+        &self,
+        schema: &ProjectLayerSchema,
+        project: &str,
+        view: &ConfigView,
+    ) -> Result<Vec<IgnoredSetting>> {
+        let Some(fit) = schema.fit_of(self.module, view) else {
+            return Ok(Vec::new());
+        };
+        if fit.unnamed != 0 {
+            return Err(waits("too many lines of a project's file aren't used"));
+        }
+        let never_used = self.never_used.get(project);
+        let documents = self.documents(view)?;
+        let document = documents
+            .iter()
+            .find(|(layer, _)| *layer == Layer::Project)
+            .map(|(_, document)| document);
+        Ok(fit
+            .left_out
+            .iter()
+            .filter(|part| {
+                !never_used.is_some_and(|paths| paths.iter().any(|path| within(path, &part.path)))
+            })
+            .filter_map(|part| {
+                if part.kind == MisfitKind::Unknown && part.refusal.path == part.path {
+                    Some(IgnoredSetting::removed(Layer::Project, &part.path))
+                } else {
+                    IgnoredSetting::exact(
+                        Layer::Project,
+                        &part.path,
+                        document?.pointer(&part.path)?,
+                    )
+                }
+            })
+            .filter(|line| !self.record.carried.ignored.contains(line))
+            .collect())
+    }
+
     /// The approved settings files of the module, each once per reader.
     fn all_documents(&self) -> Result<Documents> {
         let mut documents = vec![(Layer::User, document(self.file.bytes.as_deref())?)];
@@ -446,17 +557,24 @@ impl<'a> Update<'a> {
             };
             match self.views(schema)? {
                 Ok(views) => return Ok(views),
-                Err((error, documents)) => {
+                Err(Unfit::Files(error, documents)) => {
                     if !self.leave_out(&error, &documents) {
                         return Err(error);
                     }
+                }
+                Err(Unfit::Lines(lines)) => {
+                    let ignored = &mut self.record.carried.ignored;
+                    if ignored.len() + lines.len() > MOST_IGNORED {
+                        return Err(waits("too many lines of a project's file aren't used"));
+                    }
+                    ignored.extend(lines);
                 }
             }
         }
     }
 
     /// The module's views, or the files that don't fit together.
-    fn views(&self, schema: Schema) -> Result<std::result::Result<Views, (GateError, Documents)>> {
+    fn views(&self, schema: Schema) -> Result<std::result::Result<Views, Unfit>> {
         let captured = self.owner.capturer.capture_module_with(
             self.module,
             self.declaration,
@@ -473,7 +591,7 @@ impl<'a> Update<'a> {
             Ok(captured) => captured,
             Err(error) => {
                 let user = (Layer::User, document(self.file.bytes.as_deref())?);
-                return Ok(Err((error, vec![user])));
+                return Ok(Err(Unfit::Files(error, vec![user])));
             }
         };
         let fleet = layers::view_document(&captured.view);
@@ -494,9 +612,15 @@ impl<'a> Update<'a> {
         let mut projects = BTreeMap::new();
         for (project, view) in self.project_views() {
             match rebuild(project, view) {
-                Ok(view) => projects.insert(project.clone(), view),
-                Err(error) => return Ok(Err((error, self.documents(view)?))),
-            };
+                Ok(view) => {
+                    let lines = self.newly_left_out(&project_schema, project, &view)?;
+                    if !lines.is_empty() {
+                        return Ok(Err(Unfit::Lines(lines)));
+                    }
+                    projects.insert(project.clone(), view);
+                }
+                Err(error) => return Ok(Err(Unfit::Files(error, self.documents(view)?))),
+            }
         }
         let mut cutoffs = self
             .delivery
@@ -508,7 +632,7 @@ impl<'a> Update<'a> {
             for view in [&mut cutoff.user, &mut cutoff.workspace] {
                 match rebuild(project, view) {
                     Ok(rebuilt) => *view = rebuilt,
-                    Err(error) => return Ok(Err((error, self.documents(view)?))),
+                    Err(error) => return Ok(Err(Unfit::Files(error, self.documents(view)?))),
                 }
             }
         }
@@ -679,18 +803,12 @@ impl<'a> Update<'a> {
             }
             let places = views.schema.setting_places(&new_view.effective);
             let place = places.get(path);
-            let within = |outer: &String, inner: &str| {
-                inner
-                    .strip_prefix(outer.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            };
             let is_new =
                 place.is_some_and(|place| self.record.added.iter().any(|new| within(new, place)));
             let is_refused = place
                 .is_some_and(|place| self.dropped.iter().any(|dropped| within(dropped, place)))
                 || self.record.carried.ignored.iter().any(|line| {
-                    line.value.is_some()
-                        && (within(&line.path, path) || within(&path.to_owned(), &line.path))
+                    line.value.is_some() && (within(&line.path, path) || within(path, &line.path))
                 });
             let refuse = |why: &str| Err(waits(format!("{path} {why}")));
             match (old, new) {
@@ -1066,4 +1184,4 @@ pub(super) fn status_notes(body: &StoreBody) -> BTreeMap<String, Vec<ConfigSetti
 #[path = "setting_notes.rs"]
 mod setting_notes;
 pub(super) use setting_notes::all_waiting;
-use setting_notes::{setting_notes, waiting_notes};
+use setting_notes::{setting_notes, waiting_notes, within};

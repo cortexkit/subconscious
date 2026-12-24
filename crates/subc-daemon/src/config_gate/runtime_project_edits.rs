@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use subc_config::{raw_digest, Digest};
-use subc_control::config::{ConfigEdit, ConfigPlanRefusal};
+use subc_control::config::{ConfigEdit, ConfigEditAction, ConfigPlanRefusal};
 use subc_protocol::config::{ConfigLayer, ConfigStatus};
 
 use crate::config_store::{
@@ -16,7 +16,9 @@ use crate::config_gate::{
     capture_plan::{self, CaptureAuthority, CapturePlan},
     program,
     project_layers::ProjectLayerSchema,
-    project_registry::{layer_path, RegistryRevision, RegistryRoot, RegistryScope},
+    project_registry::{
+        layer_path, RegistryProject, RegistryRevision, RegistryRoot, RegistryScope,
+    },
     reviewed_build, GateError, GateSnapshot, InputKey, Result,
 };
 
@@ -25,6 +27,48 @@ struct Selection {
     layer: ProjectFileLayer,
     reader: String,
     root: RegistryRoot,
+}
+
+/// The edits of `project`'s file whose value would be left out.
+fn unused_edits(
+    schema: &ProjectLayerSchema,
+    module: &str,
+    project: &RegistryProject,
+    review: &capture_plan::CaptureReview,
+    edits: &[&ConfigEdit],
+) -> Vec<ConfigPlanRefusal> {
+    let Some(fit) = review.fit.as_ref().filter(|fit| !fit.is_complete()) else {
+        return Vec::new();
+    };
+    let within = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    edits
+        .iter()
+        .filter(|edit| edit.project_id.as_deref() == Some(project.project_id.as_str()))
+        .filter_map(|edit| {
+            let part = fit
+                .left_out
+                .iter()
+                .find(|part| within(&part.path, &edit.path) || within(&edit.path, &part.path));
+            let error = match part {
+                Some(part) => schema.refused_part(module, &fit.document, part),
+                None if fit.document.pointer(&edit.path).is_some() => return None,
+                None => GateError::new(
+                    "value_invalid",
+                    format!("{} is not valid here (value_invalid)", edit.path),
+                ),
+            };
+            Some(capture_plan::notice(
+                module,
+                Some(project),
+                String::new(),
+                error,
+            ))
+        })
+        .collect()
 }
 
 fn refused(edit: &ConfigEdit, code: &str, detail: &str) -> ConfigPlanRefusal {
@@ -331,7 +375,11 @@ fn plan_module<'a>(
     let captured = &prepared.candidate.modules[module];
     let approved_files = capture_plan::approved_files(body, approved, module);
     let mut proposed = BTreeMap::new();
+    let mut project_values = Vec::new();
     for (path, (selection, edits_for_file)) in writes {
+        project_values.extend(edits_for_file.iter().filter(|edit| {
+            edit.layer == "project" && matches!(edit.action, ConfigEditAction::Set { .. })
+        }));
         let staged = (|| {
             let (_, location) = revision.layer_location(&selection.reader, &selection.root.path)?;
             let baseline = if unstamped {
@@ -521,6 +569,15 @@ fn plan_module<'a>(
             )
             .map(Some)
         });
+        // A line that somebody writes with this service is refused at once when
+        // it doesn't fit, instead of being written and then left out.
+        if let Ok(Some(review)) = &review {
+            let refusals = unused_edits(&schema, module, project, review, &project_values);
+            if !refusals.is_empty() {
+                plan.refusals.extend(refusals);
+                continue;
+            }
+        }
         match review {
             Ok(Some(mut review)) if !unstamped => {
                 review.approval.registry_identity = Some(revision.digest_for_project(id)?);

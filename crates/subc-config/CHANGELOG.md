@@ -2,6 +2,11 @@
 
 ## 0.2.17
 
+## 0.2.17
+
+- Add `Schema::fit_project`: what of a project's settings file this version of a module can use. The smallest piece that doesn't fit is left out (`Misfit`, with its path, `MisfitKind` and the `Refusal`), and `ProjectFit::document` is the rest, which still has to pass `review_tuple`. All other checks of a file are as strict as before.
+- A list with `uniqueItems`, a list whose entries have ids, a `subset_only` bound and the merge of maps with many entries take time in proportion to the file. A file of one MiB could need minutes.
+
 - `parse_layer` now returns `LayerParseError::DuplicateKeys` when a file has repeated keys instead of `InvalidJson`. Its display message names the first five repeated keys' JSON Pointers in the order they repeat with the line of each second occurrence in the file, says how many more there are, and says to keep one. It never includes setting values; valid files, `InvalidJson` for non-duplicate syntax errors and `NonCanonical` are unchanged.
 
 ## 0.2.16

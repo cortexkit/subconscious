@@ -5,6 +5,7 @@ use super::*;
 use crate::config_gate::{
     capture::{parse_layer, CapturedFile, CapturedModule, SettingsCapture},
     capture_plan::tuple_layers,
+    left_out,
     project_layers::ProjectLayerSchema,
     project_registry::{
         layer_path,
@@ -23,7 +24,8 @@ use std::{
     },
 };
 use subc_control::config::{
-    ConfigFileError, ConfigFileErrorsIncomplete, ConfigStatus, ConfigStatusFileError,
+    ConfigFileError, ConfigFileErrorsIncomplete, ConfigSettingNote, ConfigStatus,
+    ConfigStatusFileError,
 };
 use subc_protocol::config::{
     ConfigDeclarationPending, ConfigViewProblem, ConfigViewProblems, ConfigViewScope,
@@ -209,6 +211,7 @@ impl RuntimeOwner {
                         let view = unstamped_projects::live_view(
                             &module, &project, &schema, user, layers, through,
                         )?;
+                        let notes = left_out::notes(&view, &project, left_out::MOST_SHOWN);
                         Ok(ShowView {
                             declaration,
                             view,
@@ -217,7 +220,7 @@ impl RuntimeOwner {
                             file_error: None,
                             pending_plan: None,
                             declaration_pending: None,
-                            notes: Vec::new(),
+                            notes,
                         })
                     }
                 })
@@ -261,6 +264,32 @@ impl RuntimeOwner {
                     _ => project_view(entry, &tuple).ok_or_else(unavailable)?,
                 };
                 let declaration = delivery.declarations.get(module).ok_or_else(unavailable)?;
+                let mut notes = super::release_settings::approved_notes(
+                    body,
+                    module,
+                    declaration,
+                    view,
+                    Some(project),
+                );
+                if let Some(schema) = super::runtime_fleet::view_schema(body, module, declaration) {
+                    let mut view = view.clone();
+                    if let Some(fit) = ProjectLayerSchema::new(schema).fit_of(module, &view) {
+                        left_out::record(&mut view, &fit);
+                    }
+                    // A note about the update says more about the same line.
+                    let known: BTreeSet<_> = notes
+                        .iter()
+                        .filter(|note| {
+                            note.code == subc_control::config::setting_note_codes::REMOVED
+                        })
+                        .map(|note| note.path.clone())
+                        .collect();
+                    notes.extend(
+                        left_out::notes(&view, project, left_out::MOST_SHOWN)
+                            .into_iter()
+                            .filter(|note| note.path.is_empty() || !known.contains(&note.path)),
+                    );
+                }
                 let current = Self::loaded_declarations(&state);
                 let mut show = ShowView {
                     declaration: declaration.clone(),
@@ -275,13 +304,7 @@ impl RuntimeOwner {
                         Some(declaration),
                         current.get(module),
                     ),
-                    notes: super::release_settings::approved_notes(
-                        body,
-                        module,
-                        declaration,
-                        view,
-                        Some(project),
-                    ),
+                    notes,
                 };
                 let current = current.get(module).unwrap_or(declaration).clone();
                 drop(state);
@@ -421,7 +444,7 @@ struct ProjectFileScan {
     incomplete: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct ProjectFiles {
     workspace: Option<String>,
     paths: BTreeSet<PathBuf>,
@@ -432,6 +455,8 @@ struct ProjectFiles {
     layers: Option<BTreeMap<String, LayerDigest>>,
     error: Option<ConfigFileError>,
     problem: Option<ConfigViewProblem>,
+    /// What of the project's file isn't used.
+    left_out: Vec<ConfigSettingNote>,
     user_basis: Option<Digest>,
 }
 
@@ -989,6 +1014,15 @@ impl RuntimeOwner {
             Some((snapshot.rows.clone(), snapshot.incomplete))
         })()
         .unwrap_or_else(|| (Arc::default(), true));
+        for (tuple, files) in rows.iter() {
+            if !files.left_out.is_empty() && view.config_declarations.contains_key(&tuple.module) {
+                status
+                    .setting_notes
+                    .entry(tuple.module.clone())
+                    .or_default()
+                    .extend(files.left_out.iter().cloned());
+            }
+        }
         status
             .file_errors
             .extend(rows.iter().filter_map(|(tuple, files)| {
@@ -1085,7 +1119,8 @@ fn observe_project_files(
                 .collect(),
         );
         if let Some((user, schema)) = user {
-            unstamped_projects::live_view(module, project, schema, user, layers, None)?;
+            let view = unstamped_projects::live_view(module, project, schema, user, layers, None)?;
+            files.left_out = left_out::notes(&view, project, left_out::MOST_IN_STATUS);
         }
         Ok(())
     })();

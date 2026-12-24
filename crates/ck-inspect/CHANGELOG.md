@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.33
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.5.32
 
 - No change in behaviour: its dependencies are newer.

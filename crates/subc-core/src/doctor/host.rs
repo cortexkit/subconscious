@@ -137,12 +137,19 @@ pub(super) fn set_enabled_refusal(body: subc_protocol::ErrorBody) -> SetEnabledE
         .map_or(SetEnabledError::Reply(body.code), SetEnabledError::NotAsked)
 }
 
+pub(crate) type SettingNotes =
+    std::collections::BTreeMap<String, Vec<subc_control::config::ConfigSettingNote>>;
+
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>>;
     fn config_modules(&self, _deadline: Instant) -> RpcResult<ConfigModulesResponse> {
         Err(RpcError::Failed("unsupported".into()))
+    }
+    /// `setting_notes` of `config.status`, by module.
+    fn setting_notes(&self, _deadline: Instant) -> RpcResult<SettingNotes> {
+        Ok(SettingNotes::new())
     }
     /// The module catalog. It carries the names modules declare for people and
     /// whether the daemon recognises each running program.
@@ -609,6 +616,15 @@ impl DoctorDaemon for SystemDaemon {
                 .config_modules()
                 .await
                 .map_err(|error| error.to_string())
+        })
+    }
+
+    fn setting_notes(&self, deadline: Instant) -> RpcResult<SettingNotes> {
+        self.request(deadline, |consumer| async move {
+            consumer
+                .config_status()
+                .await
+                .map(|status| status.setting_notes)
         })
     }
 

@@ -426,12 +426,21 @@ fn module_app_launch_refuses_names_it_cannot_read() {
             .unwrap();
         assert!(output.status.success(), "icacls failed: {output:?}");
     };
+    // Git's own shell turns the right to make backups on for an administrator, and
+    // every program it starts has it, too. No folder is closed to those.
+    let rights = std::process::Command::new("whoami.exe")
+        .args(["/priv", "/fo", "csv"])
+        .output()
+        .unwrap();
+    let reads_everything = String::from_utf8_lossy(&rights.stdout)
+        .lines()
+        .any(|line| line.contains("SeBackupPrivilege") && line.contains("Enabled"));
     icacls(&inner, &["/deny", "*S-1-1-0:(RA)"]);
     icacls(&outer, &["/deny", "*S-1-1-0:(RD)"]);
     let closed = check(&program);
     icacls(&outer, &["/remove:d", "*S-1-1-0"]);
     icacls(&inner, &["/remove:d", "*S-1-1-0"]);
-    assert_eq!(closed, Err(UNREAD));
+    assert_eq!(closed, if reads_everything { Ok(()) } else { Err(UNREAD) });
 }
 
 #[test]

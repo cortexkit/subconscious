@@ -489,12 +489,13 @@ mod tests {
         );
         assert_eq!(
             checksum_prompt(&entry, 456, None, &caller, &["/build".into()], false),
-            concat!(
-                "Trust an Alfonso Desktop development build.\n",
-                "App: ~/Alfonso\\nSize: fake\n",
-                "Requested by: ck (/bin/ck)\n",
-                "Size: 456 bytes\nVersion: unknown\nBuild time: unknown\n",
-                "Only approve a build you just built or installed"
+            format!(
+                "Trust an Alfonso Desktop development build.\n\
+                 App: ~{}Alfonso\\nSize: fake\n\
+                 Requested by: ck (/bin/ck)\n\
+                 Size: 456 bytes\nVersion: unknown\nBuild time: unknown\n\
+                 Only approve a build you just built or installed",
+                std::path::MAIN_SEPARATOR
             )
         );
         assert_eq!(

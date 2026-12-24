@@ -665,20 +665,26 @@ mod tests {
             &asked_by("/Users/ada/.local/bin/ck"),
             &["/Users/ada".into()],
         );
+        let shown = below_home(".local/bin/ck");
         assert_eq!(
-            text.as_deref(),
-            Some("Update the CortexKit service without a restart — requested by ~/.local/bin/ck")
+            text.unwrap(),
+            format!("Update the CortexKit service without a restart — requested by {shown}")
         );
+    }
+
+    /// The tilde is joined with the system's own separator.
+    fn below_home(rest: &str) -> String {
+        format!("~{}{rest}", std::path::MAIN_SEPARATOR)
     }
 
     #[test]
     fn only_a_path_below_the_home_folder_starts_with_a_tilde() {
         let homes = ["/home/ada".into(), "/var/home/ada".into()];
         for (path, shown) in [
-            ("/home/ada/.local/bin/ck", "~/.local/bin/ck"),
-            ("/var/home/ada/bin/ck", "~/bin/ck"),
-            ("/home/adam/bin/ck", "/home/adam/bin/ck"),
-            ("/usr/bin/ck", "/usr/bin/ck"),
+            ("/home/ada/.local/bin/ck", below_home(".local/bin/ck")),
+            ("/var/home/ada/bin/ck", below_home("bin/ck")),
+            ("/home/adam/bin/ck", "/home/adam/bin/ck".into()),
+            ("/usr/bin/ck", "/usr/bin/ck".into()),
         ] {
             assert_eq!(shown_path(Path::new(path), &homes, 200), shown);
             assert_eq!(

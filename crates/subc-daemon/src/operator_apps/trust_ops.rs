@@ -298,7 +298,16 @@ fn prompt_path(path: &std::path::Path, homes: &[std::path::PathBuf]) -> String {
 fn prompt_text(text: &str) -> String {
     // Render line breaks and invisible formatting as escapes rather than
     // allowing a path component to impersonate the fields below it.
-    let printable = text.escape_debug().to_string();
+    // Quotes can't do that, nor can the separators of a Windows path, so both
+    // stay as the person knows them.
+    let printable: String = text
+        .chars()
+        .map(|c| match c {
+            '\'' | '"' => c.to_string(),
+            '\\' if cfg!(windows) => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect();
     let len = printable.chars().count();
     if len <= 160 {
         return printable;

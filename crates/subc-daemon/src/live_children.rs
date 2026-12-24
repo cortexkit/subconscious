@@ -1484,6 +1484,26 @@ async fn sweep_entries(
     decisions
 }
 
+/// Whether the recorded pid now belongs to a process that started at another
+/// time, or to none. Also answers for a process that can't be opened: a module
+/// may refuse that, and so do Windows' own services, one of which can get the
+/// number of a module that ended with the computer's last session.
+#[cfg(windows)]
+fn listed_start_differs(entry: &LiveChild) -> std::io::Result<bool> {
+    let listed = subc_os::listed_start_time(entry.pid)?;
+    Ok(entry.start_time.is_some() && listed != entry.start_time)
+}
+
+/// Whether a recorded process may still run.
+#[cfg(windows)]
+pub(crate) fn may_still_run(entry: &LiveChild) -> bool {
+    match subc_os::Process::open(entry.pid) {
+        Ok(None) => false,
+        Ok(Some(process)) if matches!(process.wait_for_exit(Duration::ZERO), Ok(true)) => false,
+        _ => !matches!(listed_start_differs(entry), Ok(true)),
+    }
+}
+
 #[cfg(windows)]
 fn sweep_windows_entry(entry: &LiveChild, wait_bound: Duration) -> SweepDecision {
     let Some(expected) = entry.start_time else {
@@ -1494,7 +1514,12 @@ fn sweep_windows_entry(entry: &LiveChild, wait_bound: Duration) -> SweepDecision
     let process = match subc_os::Process::open(entry.pid) {
         Ok(Some(process)) => process,
         Ok(None) => return SweepDecision::Gone,
-        Err(error) => return SweepDecision::Unverifiable(error.to_string()),
+        Err(error) => {
+            return match listed_start_differs(entry) {
+                Ok(true) => SweepDecision::Mismatched(IdentityVerdict::StartTimeDiffers),
+                _ => SweepDecision::Unverifiable(error.to_string()),
+            }
+        }
     };
     let Some(observed) = process.observe() else {
         return match process.wait_for_exit(Duration::ZERO) {
@@ -2696,6 +2721,37 @@ pub(crate) mod tests {
                 child.0.try_wait().unwrap().is_none(),
                 "unrelated process was terminated"
             );
+        }
+
+        /// After a restart of the computer, a protected service of Windows can
+        /// hold a module's old number. Process 4 is one that nobody may open.
+        #[tokio::test]
+        async fn windows_orphan_sweep_frees_a_module_whose_number_a_protected_process_got() {
+            let since = subc_os::listed_start_time(4).unwrap();
+            assert!(since.is_some());
+            let entry = |start_time| LiveChild {
+                container: None,
+                module_id: "previous".to_owned(),
+                pid: 4,
+                protocol: ModuleProtocol::Subc,
+                start_time,
+                executable: None,
+                cgroup_name: None,
+            };
+            for (start_time, blocks) in [(Some(1), false), (since, true), (None, true)] {
+                let entry = entry(start_time);
+                assert_eq!(may_still_run(&entry), blocks, "{start_time:?}");
+                let dir = ScratchDir::new("windows-sweep-protected");
+                let path = record_path(&dir);
+                write_record(&path, std::slice::from_ref(&entry)).unwrap();
+                let owner = RunDirLock::acquire(&path).unwrap();
+                let decisions =
+                    sweep_orphans(&owner, &AdoptedPids::none(), SweepBounds::default()).await;
+                let [(_, decision)] = &decisions[..] else {
+                    panic!("one decision: {decisions:?}");
+                };
+                assert_eq!(decision.retained_reason().is_some(), blocks, "{decision:?}");
+            }
         }
 
         #[tokio::test]

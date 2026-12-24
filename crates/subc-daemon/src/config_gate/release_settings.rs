@@ -888,8 +888,9 @@ impl<'a> Update<'a> {
     }
 }
 
-/// The settings of Connected Devices decide who may control this computer, so
-/// only Alfonso on this computer approves a change of them.
+/// The settings of Connected Devices (`callosum`) decide which phones and
+/// computers may control this one. So the person approves a change of them only
+/// in Alfonso, our desktop app, on this computer, and an update may not widen them.
 pub(super) fn stricter(module: &str) -> bool {
     module == "callosum"
 }

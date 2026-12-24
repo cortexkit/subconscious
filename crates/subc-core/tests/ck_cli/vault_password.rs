@@ -506,6 +506,24 @@ async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
     assert!(fixtures.index.requests.lock().unwrap().is_empty());
 }
 
+/// Somebody who forgot the password must still be able to take CortexKit off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uninstall_works_without_the_password_of_a_locked_vault() {
+    let fixtures = Locked::new();
+    let daemon =
+        ScriptedDaemon::start_sessions("vault-locked-uninstall", vec![vault_health(true)]).await;
+    let program = fixtures.setup.data_home.join("cortexkit/bin/ck-auth");
+    assert!(program.exists());
+    let output = fixtures
+        .setup
+        .command(&fixtures.index, &["setup", "--uninstall", "--yes"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!program.exists());
+}
+
 /// Uninstalling keeps what modules stored. The vault's data can't be read without
 /// the key beside it, so the two stay together.
 #[test]

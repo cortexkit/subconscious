@@ -2,7 +2,7 @@
 
 ## 0.25.24
 
-- With settings approval on, a second `ck upgrade --undo` in a row says that it can go back only one version. It could say that our own earlier version isn't a CortexKit release.
+- With settings approval on, a second `ck upgrade --undo` in a row says that it can go back only one version. It could say that the version which the first undo brought back isn't a CortexKit release.
 - New: `ck config show <module>` lists a module's settings, where each value comes from, and what its last update means for them, such as "Version 1.4.0 suggests 30 instead of 60." `ck config status` names the settings to look at after an update.
 - Linux: on a server where neither a keyring nor the system can keep the vault's own key safe, `ck setup` asks you to choose a password for it. Before, it told you to log out and log in again, which never helped there. The password goes to the vault only, and into no log. The last page says when you need it again, and how to keep the vault open after you log out (`loginctl enable-linger`). When you install CortexKit again and the vault from before is still there, `ck setup` asks for its password instead of a new one.
 - `ck setup` and `ck upgrade` ask for the vault's password when the vault is locked since the computer started, before they change anything. Without a person at the terminal they stop and name `ck auth unlock`.

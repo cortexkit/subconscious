@@ -843,8 +843,9 @@ Samples are in
 [`vectors/config-program-check-v1/`](../vectors/config-program-check-v1/README.md).
 
 `supervisor.restart`, `supervisor.reload` and `supervisor.swap` make the same
-check for the installed file before anything stops. They answer `config_gated`
-with the sentence, and the module keeps running.
+check for the installed file before anything stops. If the start would be
+refused, they answer `config_gated` with the reason, and the module keeps
+running.
 
 Every returned plan view includes `unstamped`, a boolean that is true exactly
 when the store was unstamped at plan creation. `config.plan_get` returns the

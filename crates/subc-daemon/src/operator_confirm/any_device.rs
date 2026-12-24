@@ -77,6 +77,27 @@ impl Audit {
             Self::Asked(remote) => ("asked", Some(remote.outcome), remote.reason),
         }
     }
+
+    /// What `local`, the refusal of this computer's own prompt, becomes when the
+    /// devices were asked, too, and none of them answered in time. A device could
+    /// have answered, so the person reads that nobody did, not that nobody could be
+    /// asked. A refusal that names something to set up here stays as it is.
+    pub(super) fn unanswered(self, local: &Outcome) -> Option<Outcome> {
+        let Self::Asked(remote) = self else {
+            return None;
+        };
+        let nobody = remote.outcome == "timeout" || remote.reason == Some("timed_out");
+        let here = local
+            .reason
+            .as_deref()
+            .filter(|_| local.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE)
+            .filter(|reason| ["no_presence", "provider_error"].contains(reason))?;
+        nobody.then(|| {
+            tracing::info!(target: "subc_daemon::operator_confirm", reason = here,
+                "nobody answered on a device, and this computer could not show the question");
+            Outcome::unavailable("timeout")
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -261,7 +282,7 @@ impl OperatorConfirms {
             context.forwarding.upgrade(),
             phone::presence_request_id(),
             computer_name(),
-            phone::expires_at_ms(request.delivery_deadline),
+            phone::expires_at_ms(request.question_deadline),
         ) else {
             return;
         };
@@ -302,7 +323,7 @@ impl OperatorConfirms {
             let (audit, answer) = tokio::select! {
                 biased;
                 _ = cancelled => return,
-                reply = timeout_at(request.delivery_deadline, phone::exchange(&forwarding, connection, request.delivery_deadline, &body)) => {
+                reply = timeout_at(request.question_deadline, phone::exchange(&forwarding, connection, request.question_deadline, &body)) => {
                     match reply {
                         Ok(reply) => remote_answer(reply),
                         Err(_) => (RemoteAudit::new("timeout"), None),
@@ -349,13 +370,13 @@ impl OperatorConfirms {
         let (outcome, device) = if route_closed {
             (Outcome::declined("route_closed"), None)
         } else if let Some((outcome, device)) =
-            reply.filter(|_| now < active.request.delivery_deadline)
+            reply.filter(|_| now < active.request.question_deadline)
         {
             race.record(&active.request, &outcome, Some(&device));
             (outcome, Some(device))
         } else if let Some(outcome) = race.local_failure.take() {
             (outcome, None)
-        } else if now >= active.request.delivery_deadline {
+        } else if now >= active.request.question_deadline {
             (Outcome::unavailable("timeout"), None)
         } else {
             // The local provider is still in flight and can answer on its own.

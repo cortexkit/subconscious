@@ -156,7 +156,7 @@ impl OperatorConfirms {
         let timer_request = request.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = tokio::time::sleep_until(timer_request.delivery_deadline) => {
+                _ = tokio::time::sleep_until(timer_request.question_deadline) => {
                     let mut state = this.lock();
                     this.end_shortcut(&mut state, timer_request.id, Outcome::unavailable("timeout"), "timeout");
                 }
@@ -196,7 +196,7 @@ impl OperatorConfirms {
         if !state.shortcuts.contains_key(&request.id) {
             return Decision::Ended("withdrawn"); // The recorded ending is read by the task.
         }
-        if Instant::now() >= request.delivery_deadline {
+        if Instant::now() >= request.question_deadline {
             self.end_shortcut(
                 &mut state,
                 request.id,
@@ -220,7 +220,7 @@ impl OperatorConfirms {
             let Some((pending, expired)) = context.with_incarnation(|| {
                 (
                     state.shortcuts.remove(&request.id),
-                    Instant::now() >= request.delivery_deadline,
+                    Instant::now() >= request.question_deadline,
                 )
             }) else {
                 return Decision::Handoff;
@@ -389,7 +389,7 @@ impl OperatorConfirms {
         // Withdrawal and timeout win even if the append subsequently fails.
         let mut fixed = {
             let mut state = self.lock();
-            if Instant::now() >= request.delivery_deadline {
+            if Instant::now() >= request.question_deadline {
                 self.end_shortcut(
                     &mut state,
                     request.id,

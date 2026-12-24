@@ -72,7 +72,9 @@ import {
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const CONTROL_REQUEST_TIMEOUT_MS = 10_000;
-const OPERATOR_CONFIRM_TIMEOUT_MS = 290_000;
+// The service ends a question after at most 290 seconds. Waiting a little longer
+// leaves time for the answer that nobody answered.
+const OPERATOR_CONFIRM_TIMEOUT_MS = 295_000;
 const BODY_READ_TIMEOUT_MS = 30_000;
 const WRITE_TIMEOUT_MS = 30_000;
 const DEFAULT_RESTORED_DEBOUNCE_MS = 250;

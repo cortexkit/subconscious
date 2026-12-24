@@ -511,7 +511,7 @@ impl OperatorConfirms {
         {
             return;
         }
-        let deadline = request.delivery_deadline;
+        let deadline = request.question_deadline;
         let Ok(data) = FrozenReview::freeze(
             id.clone(),
             service.document.title.clone(),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.26
+
+- `confirm_operator` and the other confirmations wait 295 seconds instead of 290, so that the service's answer that nobody answered arrives before they give up. They returned `ConnectionLost`.
+
 ## 0.52.25
 
 - Add `ModuleHandle::restart_self(reason)`: a module whose settings declaration changed while it runs, for example because a person installed an add-on package, asks the daemon for a planned restart. `true` means that it is scheduled, `false` that the daemon is too old. Don't use it to get rid of a fault: exit instead, so that the daemon counts it.

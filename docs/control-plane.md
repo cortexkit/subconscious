@@ -2599,7 +2599,8 @@ connection and correlation:
 returns `operator_presence_unavailable` and preserves the optional `reason`.
 An error, malformed reply, missing handler or lost connection also fails
 closed (`phone_path_unavailable` if no reason was supplied); deadline expiry
-uses `timeout`. Neither eligible route falls back to the computer prompt.
+uses `timeout`. The deadline is 285 seconds after the request arrived, so that a
+module that waits 290 seconds, as older SDKs do, still gets this answer. Neither eligible route falls back to the computer prompt.
 A request with [`answer_at`](#asking-only-at-this-computer) is never sent to
 `callosum`; it goes to this computer's prompt on these routes too.
 The daemon withdraws a pending request with an empty channel-0 `CANCEL` on
@@ -2675,7 +2676,9 @@ nothing. If the local provider cannot answer, the daemon waits for the paired
 devices if they are still being asked. If they cannot answer or were never
 asked, the local outcome and its reason stand as before, including
 `operator_presence_unavailable` with `detail.reason: "no_presence"` when there
-is no local session. The per-module
+is no local session. If the devices were asked and nobody answered in time,
+`no_presence` and `provider_error` become `timeout`, because a device could have
+answered; a reason that names something to set up here stays. The per-module
 and queue limits (`module_limit`, `queue_full`, `queue_wait`) apply to the
 whole confirmation, not to each place. Shortcuts that confirm declared
 operations without a prompt are decided before either place is asked, as

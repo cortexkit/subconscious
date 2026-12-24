@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use super::{
     model::{UpgradeOperation, UpgradeTarget},
+    needs_approval::{replaced_target, NeedsApproval},
     planner::UpgradePlan,
 };
 
@@ -46,12 +47,15 @@ impl std::fmt::Display for UpgradeEvidence {
 pub struct UpgradeExecutionReport {
     changed: bool,
     pub evidence: Vec<UpgradeEvidence>,
-    left_stopped: Option<Box<LeftStopped>>,
+    left_alone: Option<Box<LeftAlone>>,
 }
 
 // Store this only when needed so returning a failure with its report stays small.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct LeftStopped(BTreeSet<&'static str>);
+struct LeftAlone {
+    stopped: BTreeSet<&'static str>,
+    needs_approval: Vec<NeedsApproval>,
+}
 
 impl UpgradeExecutionReport {
     pub fn nothing_changed(&self) -> bool {
@@ -77,9 +81,33 @@ impl UpgradeExecutionReport {
     }
 
     pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.left_stopped
+        self.left_alone
             .iter()
-            .flat_map(|modules| modules.0.iter().copied())
+            .flat_map(|modules| modules.stopped.iter().copied())
+    }
+
+    /// The modules that kept their old version, because the service wouldn't
+    /// have started the new one.
+    pub fn needs_approval(&self) -> &[NeedsApproval] {
+        self.left_alone
+            .as_ref()
+            .map_or(&[], |modules| &modules.needs_approval)
+    }
+
+    fn leave_out(&mut self, target: UpgradeTarget, left: NeedsApproval) {
+        let known = &mut self
+            .left_alone
+            .get_or_insert_with(Box::default)
+            .needs_approval;
+        if known.iter().any(|known| known.module_id == left.module_id) {
+            return;
+        }
+        self.evidence.push(UpgradeEvidence {
+            target,
+            stage: "needs-approval",
+            detail: left.sentence.clone(),
+        });
+        known.push(left);
     }
 }
 
@@ -96,6 +124,13 @@ pub trait UpgradeExecutionBackend {
 
     fn module_control_stopped(&self) -> bool {
         false
+    }
+
+    /// Whether the update passes over `target`, because the service wouldn't
+    /// start the new version of its module. Asked before anything that touches
+    /// the target.
+    fn needs_approval(&mut self, _target: UpgradeTarget) -> Option<NeedsApproval> {
+        None
     }
 
     fn abort_before_activation(&mut self) -> Result<bool, String> {
@@ -235,6 +270,12 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
     let mut deferred = Vec::new();
     let mut skipped_menu = None;
     for operation in &plan.operations {
+        if let Some((target, left)) = replaced_target(operation)
+            .and_then(|target| Some((target, backend.needs_approval(target)?)))
+        {
+            report.leave_out(target, left);
+            continue;
+        }
         match operation {
             UpgradeOperation::CreateRollbackCopy { target }
                 if target.binary == super::components::MENU_BINARY =>
@@ -410,9 +451,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     .filter(|_| backend.module_left_stopped(*target))
                 {
                     report
-                        .left_stopped
+                        .left_alone
                         .get_or_insert_with(Box::default)
-                        .0
+                        .stopped
                         .insert(module);
                 }
                 backend.completed(*target);

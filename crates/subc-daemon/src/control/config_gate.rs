@@ -60,6 +60,7 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.history"
             | "config.rollback"
             | "config.place_program"
+            | "config.program_check"
     )
 }
 
@@ -1180,6 +1181,13 @@ impl ControlHandler {
                 let system = self.settings_platform();
                 config_work(runtime, ConfigWake::None, move |owner| {
                     owner.safety_levels(system)
+                })
+                .await
+            }
+            ConfigControlRequest::ProgramCheck { modules } => {
+                config_work(runtime, ConfigWake::None, move |owner| {
+                    let (stamped, modules) = owner.program_check(modules)?;
+                    Ok(ConfigControlResponse::ProgramCheck { stamped, modules })
                 })
                 .await
             }

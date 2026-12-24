@@ -8,6 +8,7 @@ fn recovery_allows_request(op: Option<&str>, running_module: bool) -> bool {
                 | "supervisor.list"
                 | "daemon.shutdown_intent"
                 | "config.status"
+                | "config.program_check"
                 | "config.unstamp"
                 | "config.stamp"
                 | "config.apply"

@@ -894,6 +894,26 @@ version once more, and commits the transaction whether or not that works.
 
 The command prints evidence for each completed stage.
 
+With settings approval on, the daemon starts only programs that it accepts. So
+after the downloads, and before anything is backed up, stopped or replaced, `ck`
+keeps the new release list beside the current one and asks the daemon about
+every new program
+([`config.program_check`](control-plane.md#checking-new-program-files)). A
+module whose new program would be refused keeps running its old version, and the
+other targets proceed. The exit status stays 0, and every form of output names
+the module.
+
+- The message bus server can only be upgraded together with the daemon. If its
+  new program would be refused, all of CortexKit's own programs stay as they are,
+  and so do modules that need the new daemon.
+- Once a new daemon runs, `ck` asks it again about the modules that are still to
+  come, because a new daemon can accept what the old one didn't. An old daemon
+  that doesn't know the question changes nothing; `ck` then goes on without it.
+- When the daemon doesn't answer, for example because the person stopped
+  CortexKit, `ck` compares the new programs itself with the settings and programs
+  that the person approved (`approved.json` in the config store) and with the
+  kept release lists, as an undo does.
+
 The ladder runs the daemon first, then the modules, then `ck`. A module built
 against a newer wire crate can send a HELLO that an older daemon refuses (the
 manifest diet dropped fields a pre-0.17.20 daemon required), so a module

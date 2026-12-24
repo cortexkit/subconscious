@@ -75,15 +75,15 @@ impl CommandRunner for Runner {
     }
 }
 
-struct Fixture {
-    root: cortexkit_test_support::ScratchDir,
-    backend: SystemUpgradeBackend,
-    aft: UpgradeTarget,
-    mc: UpgradeTarget,
+pub(super) struct Fixture {
+    pub(super) root: cortexkit_test_support::ScratchDir,
+    pub(super) backend: SystemUpgradeBackend,
+    pub(super) aft: UpgradeTarget,
+    pub(super) mc: UpgradeTarget,
 }
 
 impl Fixture {
-    fn new(aft_state: &str) -> Self {
+    pub(super) fn new(aft_state: &str) -> Self {
         let root = tests::fixture_dir("switched-off-upgrade");
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
@@ -161,7 +161,7 @@ exit 1
         }
     }
 
-    fn plan(&self) -> UpgradePlan {
+    pub(super) fn observed(&self) -> UpgradeObserved {
         let mut observed = UpgradeObserved::for_roster(vec![self.aft, self.mc]);
         observed.platform = super::super::PlatformObservation::Supported(AlphaTarget::LinuxX64);
         observed.supervised_modules = self.backend.supervised_modules.clone();
@@ -175,14 +175,18 @@ exit 1
                 },
             );
         }
-        let mut plan = plan_upgrade(&observed);
+        observed
+    }
+
+    pub(super) fn plan(&self) -> UpgradePlan {
+        let mut plan = plan_upgrade(&self.observed());
         // The candidates have already been verified and staged for this test.
         plan.operations
             .retain(|op| !matches!(op, UpgradeOperation::DownloadAndVerify { .. }));
         plan
     }
 
-    fn bytes(&self, target: UpgradeTarget) -> Vec<u8> {
+    pub(super) fn bytes(&self, target: UpgradeTarget) -> Vec<u8> {
         fs::read(self.root.join("bin").join(target.label())).unwrap()
     }
 

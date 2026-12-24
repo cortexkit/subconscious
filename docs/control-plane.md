@@ -771,6 +771,7 @@ not new variants of the legacy exhaustive client control enums:
 | Op | Result |
 | --- | --- |
 | `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. |
+| `config.program_check` | Whether modules could start with new program files, asked before anything stops for them. See [below](#checking-new-program-files). |
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
 | `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
@@ -779,6 +780,46 @@ not new variants of the legacy exhaustive client control enums:
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
+
+#### Checking new program files
+
+With settings approval on, the service refuses some program files at the start.
+`config.program_check` asks about files that aren't installed yet:
+
+```json
+{"op": "config.program_check", "modules": [
+  {"module_id": "aft", "programs": [
+    {"path": "/home/example/bin/ck-aft", "file": "/tmp/download/ck-aft"}]}]}
+```
+
+`path` is where the module's program is installed, and `file` where its
+replacement lies now. The reply has one row for each module, in the same order:
+
+```json
+{"op": "config.program_check", "stamped": true, "modules": [
+  {"module_id": "aft", "admitted": false, "stopped": {
+    "code": "needs_approval", "message": "Settings approval is on, and …"}}]}
+```
+
+- `stopped` is what `supervisor.list` would say about the module after a refused
+  start. It is absent when the module is admitted.
+- `stamped` is false when settings approval is off. Then everything is admitted
+  and no file is read. A request with an empty `modules` only asks for this.
+- Programs of the module that the request doesn't name are checked as they are
+  installed. A `path` that isn't one of its programs is ignored.
+- The service uses the release lists that are kept on this computer, also one
+  that isn't the current list yet.
+
+The operation changes nothing, and it needs the same connection as
+`config.status`. It is no promise: the start checks the files again. An older
+service answers `unknown_control_op`.
+
+Samples are in
+[`vectors/config-program-check-v1/`](../vectors/config-program-check-v1/README.md).
+
+`supervisor.restart`, `supervisor.reload` and `supervisor.swap` make the same
+check for the installed file before anything stops. They answer `config_gated`
+with the sentence, and the module keeps running.
 
 Every returned plan view includes `unstamped`, a boolean that is true exactly
 when the store was unstamped at plan creation. `config.plan_get` returns the

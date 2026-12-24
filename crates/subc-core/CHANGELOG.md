@@ -12,6 +12,10 @@
 - `ck config status` says in words whether settings approval is on, and what waits for an approval. `ck config status --json` prints everything, as before.
 - `ck upgrade` can take its backup with settings approval on, and `ck upgrade --undo` works there, one version back. An undo that the service wouldn't start afterwards refuses before it stops anything, and says why.
 - `ck doctor` has a finding for a module that the service refuses to start, in the same words as the other commands.
+- With settings approval on, `ck upgrade` asks the service about every new program before it stops the first module. A module whose new file the service wouldn't start keeps running its old version, `ck` says why, and the others are updated. Until now such a module stayed off after a wait of three minutes. The exit status stays 0; `ck --json upgrade`, its review and `ck upgrade --stream` name the module in `needs_approval`.
+- The review before an update names such a module already, as far as the signed release list tells. This includes `ck upgrade --dry-run`, the plan in the app and the full-screen `ck`.
+- The message bus server is updated only together with the service. If the service wouldn't start the new server, all of CortexKit's own programs keep their old version. Modules that only the new service admits are updated in the same run.
+- `ck module restart` doesn't stop a module whose program file the service would refuse. It says why, and that the module keeps running.
 
 ## 0.25.22
 

@@ -20,10 +20,11 @@ use subc_daemon::update_runs::{self as records, Seen};
 
 use super::{
     file_modes,
+    needs_approval::NEEDS_APPROVAL,
     owner_control::{PromptEvent, PromptWatcher},
     presentation::{sorted, technical_detail, SetupLog},
     upgrade_backup::now_ms,
-    upgrade_preview::{plan_error_sentence, UpgradePreview},
+    upgrade_preview::{name_waiting, plan_error_sentence, UpgradePreview},
     waiting_app::APP_NEEDS_NEWER_SYSTEM,
     Recovered,
 };
@@ -217,10 +218,9 @@ impl UpdateRun {
     }
 
     pub fn plan(&self, preview: &UpgradePreview) {
-        self.write(
-            "plan",
-            json!({"parts": preview.rows(), "total_download_bytes": preview.total_download_bytes()}),
-        );
+        let mut plan = json!({"parts": preview.rows(), "total_download_bytes": preview.total_download_bytes()});
+        name_waiting(&mut plan, &preview.needs_approval);
+        self.write("plan", plan);
     }
 
     /// Say what the run does now, unless that was the last thing it said.
@@ -261,6 +261,16 @@ impl UpdateRun {
         );
     }
 
+    /// The part keeps its old version, because the service wouldn't start the
+    /// new one.
+    fn needs_approval(&self, component: &str, text: &str) {
+        self.write(
+            "part",
+            json!({"component": component, "state": "skipped", "text": person_text(text),
+                "reason": NEEDS_APPROVAL}),
+        );
+    }
+
     pub fn notice(&self, text: &str) {
         self.write("notice", json!({"text": person_text(text)}));
     }
@@ -283,11 +293,13 @@ impl UpdateRun {
             json!({"settings_path": subc_daemon::daemon_config::default_config_path(),
                 "log_path": log_path}),
         );
+        let mut upgrade = json!({
+            "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
+        });
+        name_waiting(&mut upgrade, &outcome.needs_approval);
         self.write(
             "end",
-            json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": {
-                "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
-            }}),
+            json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": upgrade}),
         );
         self.state().ended = true;
     }

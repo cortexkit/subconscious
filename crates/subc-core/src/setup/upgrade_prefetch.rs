@@ -57,6 +57,14 @@ pub(super) fn take(url: &str, destination: &Path) -> bool {
     taken
 }
 
+/// Copy a file that was downloaded before, and keep it for the step that needs
+/// it.
+pub(super) fn copy(url: &str, destination: &Path) -> bool {
+    ready()
+        .get(url)
+        .is_some_and(|file| fs::copy(file, destination).is_ok())
+}
+
 /// Holds the downloaded files. What no step has taken is deleted with it.
 pub struct Prefetched(Option<PathBuf>);
 

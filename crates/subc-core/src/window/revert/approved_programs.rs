@@ -5,13 +5,11 @@
 use std::path::Path;
 
 use subc_control::stopped_codes as codes;
-use subc_daemon::{
-    config_gate::refused_after_restore, config_store::StoreBody, cortexkit_modules::display_name,
-};
+use subc_daemon::{config_gate::refused_after_restore, cortexkit_modules::display_name};
 
 use super::{floors, placement, Snapshot};
 use crate::setup::{
-    owner_control,
+    needs_approval::{approved_store_at, why},
     runtime::{self, RuntimePlatform},
 };
 use crate::window::{journal::paths, update::UpdateMetadata};
@@ -26,13 +24,9 @@ pub(super) fn check(
     const UNREADABLE: &str =
         "Nothing was changed. Can't read the approved settings to check which versions they allow";
     let store = runtime::runtime_paths(platform, &root.join("bin"), root).config_store_root;
-    let Some(body) = owner_control::read_store_body(&store).map_err(|_| UNREADABLE)? else {
+    let Some(body) = approved_store_at(&store).map_err(|_| UNREADABLE)? else {
         return Ok(());
     };
-    if body.get("stamped").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Ok(());
-    }
-    let body: StoreBody = serde_json::from_value(body).map_err(|_| UNREADABLE)?;
     let refused = refused_after_restore(&body, &root.join("release-index"), |program| {
         // Undo runs newest to oldest, so the first step that still applies
         // names the file that lies there in the end.
@@ -61,15 +55,9 @@ pub(super) fn check(
     let name = display_name(module).unwrap_or(module);
     let why = match reason.code.as_str() {
         codes::OLDER_VERSION => {
-            "Settings approval is on, so CortexKit can go back only to the version that the last update replaced."
+            "Settings approval is on, so CortexKit can go back only to the version that the last update replaced.".into()
         }
-        codes::WITHDRAWN_VERSION => "CortexKit withdrew that version.",
-        codes::RELEASE_LIST_MISSING => {
-            "Settings approval is on, and this computer has no current list of CortexKit releases to check that version with."
-        }
-        _ => {
-            "Settings approval is on, and that version isn't a CortexKit release this computer can check."
-        }
+        code => why(code, "that version").unwrap_or_else(|| reason.message.clone()),
     };
     Err(format!(
         "Nothing was changed. {name} wouldn't start with the earlier version. {why}"

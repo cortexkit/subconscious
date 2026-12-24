@@ -4,6 +4,7 @@
 
 - Add `StoppedReason`, a code and a finished sentence that say why a module isn't running. `SupervisorEntry` and `SupervisorHealthReport` carry it as the optional member `stopped`. The codes are in `stopped_codes`, among them `needs_approval`, `older_version`, `withdrawn_version` and `release_list_missing`; a reader that doesn't know one shows the sentence.
 - `ConfigStatus` has the new member `waiting_programs`: the modules whose program file the service won't start as it is now, each with the same code and sentence. `pending_proposals` counts them too.
+- Add `config.program_check`: the request `ConfigControlRequest::ProgramCheck` names the new program files of modules, and the reply says for each module whether a start with them would be admitted, or gives the `StoppedReason` that the refused start would have.
 
 ## 0.52.14
 

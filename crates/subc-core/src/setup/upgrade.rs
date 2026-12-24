@@ -35,11 +35,15 @@ use super::{
     },
 };
 
+mod approval;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
 mod journal;
 pub(super) use journal::stop_module_and_wait;
+#[cfg(all(test, unix))]
+#[path = "upgrade/approval_tests.rs"]
+mod approval_tests;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
@@ -1248,6 +1252,7 @@ pub struct SystemUpgradeBackend {
     planned_from: BTreeMap<String, String>,
     supervised_modules: BTreeSet<String>,
     left_stopped: BTreeSet<String>,
+    approval: approval::Approval,
     rollback: RollbackRule,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
@@ -1511,6 +1516,7 @@ impl SystemUpgradeBackend {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             lines,
         }
@@ -2088,6 +2094,13 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .is_some_and(|id| self.left_stopped.contains(id))
     }
 
+    fn needs_approval(
+        &mut self,
+        target: UpgradeTarget,
+    ) -> Option<super::needs_approval::NeedsApproval> {
+        self.pass_over(target)
+    }
+
     fn module_control_stopped(&self) -> bool {
         self.module_control
             .as_ref()
@@ -2395,10 +2408,15 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .min_by_key(|target| !target.is_daemon())
     }
     fn download_and_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        let prepared = self.prepare_download(target)?;
-        let detail = format!("archive={} SHA-256=verified", prepared.names.archive);
-        self.prepared.insert(target.label().to_string(), prepared);
-        Ok(detail)
+        // The check of new programs may have unpacked it already.
+        if !self.prepared.contains_key(target.label()) {
+            let prepared = self.prepare_download(target)?;
+            self.prepared.insert(target.label().to_string(), prepared);
+        }
+        Ok(format!(
+            "archive={} SHA-256=verified",
+            self.prepared[target.label()].names.archive
+        ))
     }
 
     fn skip_menu_replacement(&mut self, target: UpgradeTarget) -> Option<String> {
@@ -2662,6 +2680,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if let Some(module_control) = &self.module_control {
             module_control.authorize_after_first_start()?;
         }
+        self.ask_the_new_service();
         Ok(format!(
             "daemon service is live and healthy {:.0}s after restart (budget {}s)",
             started.elapsed().as_secs_f64(),
@@ -3729,6 +3748,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
@@ -3975,6 +3995,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
@@ -4423,6 +4444,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: ["aft".to_string()].into_iter().collect(),
             left_stopped: BTreeSet::new(),
+            approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
@@ -4488,6 +4510,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };

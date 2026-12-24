@@ -15,6 +15,8 @@
 - The approved store keeps the highest version of each module, the replaced version, and how new the newest release list was. A restart or an older list put back on disk lowers none of them. A store with such a generation needs service 0.70.0 or later.
 - On a development service, a build with a matching placement record starts too, as a development generation. Released services have no code for that.
 - `config.status` names each program file that waits for an approval in `waiting_programs`, also while the old program still runs, and counts them in `pending_proposals`.
+- The new read operation `config.program_check` says whether modules could start with program files that aren't installed yet, and why not. It changes nothing, and the start still checks the files itself. It needs the same connection as `config.status`.
+- `supervisor.restart`, `supervisor.reload` and `supervisor.swap` read the module's program file before they stop anything. If the service wouldn't start it, they answer `config_gated` with the reason, and the module keeps running. Until now the module stopped first and stayed off.
 
 ## 0.69.4
 

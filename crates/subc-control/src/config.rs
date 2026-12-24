@@ -10,6 +10,8 @@ mod safety_levels;
 pub use safety_levels::*;
 mod fleet;
 pub use fleet::*;
+mod program_check;
+pub use program_check::*;
 
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
@@ -155,6 +157,10 @@ pub enum ConfigControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         manifest: Option<serde_json::Value>,
     },
+    /// Whether each module could start with new program files. This changes
+    /// nothing. With an empty list it only tells whether settings approval is on.
+    #[serde(rename = "config.program_check")]
+    ProgramCheck { modules: Vec<ConfigProgramCheck> },
     /// What this computer did with the fleet setting records it holds, for
     /// one module or all modules.
     #[serde(rename = "config.fleet_status")]
@@ -186,6 +192,7 @@ impl ConfigControlRequest {
             Self::History {} => "config.history",
             Self::Rollback { .. } => "config.rollback",
             Self::PlaceProgram { .. } => "config.place_program",
+            Self::ProgramCheck { .. } => "config.program_check",
             Self::FleetStatus { .. } => "config.fleet_status",
         }
     }
@@ -805,6 +812,13 @@ pub enum ConfigControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
     },
+    /// One verdict for each module of the request, in its order. Without
+    /// settings approval (`stamped` is false) everything is admitted.
+    #[serde(rename = "config.program_check")]
+    ProgramCheck {
+        stamped: bool,
+        modules: Vec<ConfigProgramVerdict>,
+    },
     /// The reply to a fleet edit in `config.plan`. It shares the `config.plan`
     /// op with [`Self::Plan`], so this enum only encodes it; decode the body
     /// with [`ConfigFleetPlan::from_reply`].
@@ -908,6 +922,8 @@ mod tests {
             r#"{"op":"config.unstamp"}"#,
             r#"{"op":"config.history"}"#,
             r#"{"op":"config.rollback","generation":3}"#,
+            r#"{"op":"config.program_check","modules":[]}"#,
+            r#"{"op":"config.program_check","modules":[{"module_id":"demo","programs":[{"path":"/bin/demo","file":"/tmp/new/demo"}]}]}"#,
         ] {
             assert_wire_bytes::<ConfigControlRequest>(wire);
         }
@@ -935,6 +951,7 @@ mod tests {
             r#"{"op":"config.apply","generation":3,"restart_required":false}"#.to_owned(),
             r#"{"op":"config.history","generations":[],"pruned":[]}"#.to_owned(),
             r#"{"op":"config.place_program","generation":3}"#.to_owned(),
+            r#"{"op":"config.program_check","stamped":true,"modules":[{"module_id":"demo","admitted":true},{"module_id":"other","admitted":false,"stopped":{"code":"needs_approval","message":"Approve it."}}]}"#.to_owned(),
         ] {
             assert_wire_bytes::<ConfigControlResponse>(&wire);
         }

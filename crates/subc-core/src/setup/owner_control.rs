@@ -901,6 +901,60 @@ pub(super) fn confirms_module_control(connection: Option<&Path>) -> bool {
     })
 }
 
+/// Why the service gave no answer to `config.program_check`.
+#[derive(Debug)]
+pub(super) enum ProgramCheckError {
+    /// It is an older version that doesn't know the question.
+    Unknown,
+    /// It isn't there, or it couldn't say.
+    Failed(String),
+}
+
+impl std::fmt::Display for ProgramCheckError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown => formatter.write_str("the service doesn't know the question"),
+            Self::Failed(error) => formatter.write_str(error),
+        }
+    }
+}
+
+/// Ask the running service whether each module could start with new program
+/// files, and whether settings approval is on. This needs no approval.
+pub(super) fn program_check(
+    connection: Option<&Path>,
+    modules: Vec<subc_control::config::ConfigProgramCheck>,
+) -> Result<(bool, Vec<subc_control::config::ConfigProgramVerdict>), ProgramCheckError> {
+    use subc_control::config::{ConfigControlRequest, ConfigControlResponse};
+    /// The service reads every file completely.
+    const TIMEOUT: Duration = Duration::from_secs(120);
+    let failed = ProgramCheckError::Failed;
+    let owner = ModuleControl::new(connection, "ck upgrade").map_err(failed)?;
+    owner.block(async {
+        let path = connection_file::discover(connection)
+            .map_err(|error| failed(error.to_string()))?
+            .path;
+        let mut client = Client::connect(&path).await.map_err(failed)?;
+        let request = ConfigControlRequest::ProgramCheck { modules };
+        match client.request(request, TIMEOUT).await {
+            Ok(reply) => match serde_json::from_value(reply) {
+                Ok(ConfigControlResponse::ProgramCheck { stamped, modules }) => {
+                    Ok((stamped, modules))
+                }
+                _ => Err(failed("unexpected config.program_check reply".into())),
+            },
+            Err(RpcError::Refusal(Some(error), _)) if error.code == "unknown_control_op" => {
+                Err(ProgramCheckError::Unknown)
+            }
+            // A service without a store for approved settings starts everything.
+            Err(RpcError::Refusal(Some(error), _)) if error.code == "config_gate_inactive" => {
+                Ok((false, Vec::new()))
+            }
+            Err(error) => Err(failed(error.text())),
+        }
+    })
+}
+
 fn service_setting(connection: Option<&Path>, name: &str) -> Option<bool> {
     let owner = ModuleControl::new(connection, "ck upgrade").ok()?;
     owner.block(async {

@@ -276,6 +276,9 @@ pub(in super::super) fn last(output: JsonOutput) -> Result<(), CkError> {
         (_, Some(setup::waiting_app::APP_NEEDS_NEWER_SYSTEM)) => {
             "The new version of Alfonso needs a newer Linux than this one. Everything else was up to date."
         }
+        (_, Some(setup::needs_approval::NEEDS_APPROVAL)) => {
+            "Nothing was updated, because the service wouldn't start the new version. ck upgrade says why."
+        }
         (_, Some("not_approved")) => "Nothing was changed, because it wasn't approved.",
         (State::Succeeded, _) => "It succeeded.",
         _ => run

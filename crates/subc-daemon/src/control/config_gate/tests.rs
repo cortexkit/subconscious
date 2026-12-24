@@ -112,6 +112,7 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.unstamp"}),
         json!({"op":"config.history"}),
         json!({"op":"config.rollback","generation":1}),
+        json!({"op":"config.program_check","modules":[]}),
     ] {
         let request: ConfigControlRequest = serde_json::from_value(body.clone()).unwrap();
         assert!(privileged_operation(&request).is_none(), "{}", request.op());
@@ -144,6 +145,8 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.safety_levels","level":"balanced"}),
         json!({"op":"config.safety_question","level":"balanced"}),
         json!({"op":"config.safety_asked","asked":false}),
+        json!({"op":"config.program_check"}),
+        json!({"op":"config.program_check","modules":[{"module_id":"a","programs":[{"path":"/a"}]}]}),
     ] {
         let response = handler
             .handle_control_frame(&ctx, frame(body))

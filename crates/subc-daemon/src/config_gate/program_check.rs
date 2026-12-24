@@ -1,0 +1,117 @@
+//! Whether new program files could start, asked before anything stops for
+//! them. Nothing here changes the approved store, and a start checks its files
+//! again.
+
+use super::release_rule::{
+    judge, kept_lists, needs_approval, refused_with, unchanged, updated_records, Programs,
+};
+use super::*;
+use crate::config_gate::{capture::capture_program, CapturedInput, InputKey};
+use crate::config_store::StoreBody;
+use crate::program_origin::kept_lists::KeptLists;
+use cortexkit_release_index::ReleaseIndex;
+use std::path::Path;
+use subc_control::{
+    config::{ConfigProgramCheck, ConfigProgramVerdict},
+    StoppedReason,
+};
+
+impl RuntimeOwner {
+    /// Answer `config.program_check`: whether settings approval is on, and
+    /// whether each module could start with its new files.
+    pub(crate) fn program_check(
+        &self,
+        modules: Vec<ConfigProgramCheck>,
+    ) -> Result<(bool, Vec<ConfigProgramVerdict>)> {
+        // Verify the lists before taking the lock, and read programs after it.
+        let lists = kept_lists();
+        let (admission, records) = {
+            let state = self.lock()?;
+            (
+                admission::AdmissionCache::from_state(&state),
+                updated_records(state.store.loaded_admission_state().1, &lists, None),
+            )
+        };
+        let stamped = !admission.is_unstamped();
+        let verdicts = modules
+            .into_iter()
+            .map(|check| {
+                let module = &check.module_id;
+                let refused = stamped
+                    .then(|| {
+                        let approved = admission.programs_to_start(module)?;
+                        let actual = with_new_files(&approved, &check)?;
+                        if unchanged(&approved, &actual) {
+                            return Ok(());
+                        }
+                        judge(&lists, &records, module, &approved, &actual).map(|_| ())
+                    })
+                    .and_then(std::result::Result::err);
+                ConfigProgramVerdict::new(module, refused)
+            })
+            .collect();
+        Ok((stamped, verdicts))
+    }
+}
+
+/// The programs of a module as they are once the new files are installed.
+fn with_new_files(
+    approved: &Programs,
+    check: &ConfigProgramCheck,
+) -> std::result::Result<Programs, StoppedReason> {
+    let new: Vec<_> = check
+        .programs
+        .iter()
+        .map(|program| {
+            let path = Path::new(&program.path);
+            // The store has the path of a program after links are followed.
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            (path, resolved, Path::new(&program.file))
+        })
+        .collect();
+    let mut actual = approved.clone();
+    for (key, input) in &mut actual {
+        let InputKey::Program { path: named, .. } = key else {
+            continue;
+        };
+        let Some(path) = input.program_member("path").map(str::to_owned) else {
+            continue;
+        };
+        let file = new.iter().find(|(given, resolved, _)| {
+            resolved == Path::new(&path) || *given == Path::new(&path) || *given == Path::new(named)
+        });
+        if let Some((_, _, file)) = file {
+            *input = new_file(file, &path)?;
+        } else if let Ok((_, installed)) = capture_program(Path::new(named)) {
+            *input = installed;
+        }
+    }
+    Ok(actual)
+}
+
+/// The program in `file` as it will be at `path`.
+pub(super) fn new_file(
+    file: &Path,
+    path: &str,
+) -> std::result::Result<CapturedInput, StoppedReason> {
+    let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
+    Ok(captured.with_program_path(path))
+}
+
+/// The modules whose new version the daemon would refuse to start, as far as
+/// `list` can tell before anything is downloaded. `listed` gives the SHA-256
+/// (in hexadecimal) that this list names for a program that will be replaced:
+/// `None` for any other file, and `Some(None)` when the list names none.
+/// `lists` is the folder with the release lists kept so far.
+pub fn refused_by_list(
+    body: &StoreBody,
+    lists: &Path,
+    list: &ReleaseIndex,
+    listed: impl Fn(&Path) -> Option<Option<String>>,
+) -> Vec<(String, StoppedReason)> {
+    let lists = KeptLists::read(lists).with(list.clone());
+    refused_with(body, &lists, |installed, path| {
+        let sha256 = listed(Path::new(path))?.ok_or_else(needs_approval);
+        Some(sha256.map(|sha256| installed.clone().with_listed_content(&sha256)))
+    })
+}

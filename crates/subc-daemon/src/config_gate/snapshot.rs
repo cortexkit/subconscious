@@ -112,6 +112,15 @@ impl CapturedInput {
         self
     }
 
+    /// The program with the content that a release list names. Its length and
+    /// signature aren't known, so this serves only a look at the lists.
+    pub(super) fn with_listed_content(mut self, sha256: &str) -> Self {
+        if let RecordedValue::Value { value } = &mut self.value {
+            value["raw"] = format!("sha256:{sha256}").into();
+        }
+        self
+    }
+
     pub(crate) fn same_program(&self, other: &Self) -> bool {
         self == other || self.program_content() == other.program_content()
     }

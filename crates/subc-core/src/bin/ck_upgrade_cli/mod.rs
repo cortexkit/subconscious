@@ -199,6 +199,7 @@ struct Report {
     hub_step: Option<ck_hub_setup::HubStep>,
     updates: Vec<CheckUpdate>,
     left_stopped: BTreeSet<String>,
+    needs_approval: Vec<setup::needs_approval::NeedsApproval>,
     /// The review of a dry run: its `plan`, or its `error`.
     review: Option<Result<Value, Value>>,
 }
@@ -281,6 +282,7 @@ pub(super) async fn upgrade_command(
             report.backup,
             report.backup_bytes,
             &report.left_stopped,
+            &report.needs_approval,
             report.review,
             running.as_deref(),
         );
@@ -405,6 +407,7 @@ async fn look(
         observed,
         discovered,
         off,
+        waiting,
         backup,
         connection,
         ..
@@ -420,7 +423,11 @@ async fn look(
                 "{module} will start again because CortexKit will restart."
             ));
         }
+        for part in &waiting {
+            out.line(&part.sentence);
+        }
         summary.left_stopped = off.stay_off;
+        summary.needs_approval = waiting;
         out.line(format_args!("Backup size: {} bytes.", backup.bytes));
         return if plan.is_authorized() {
             Ok(())
@@ -716,6 +723,7 @@ async fn apply_command(
         observed,
         plan,
         off,
+        waiting,
         has_vault,
         backup: backup_plan,
         preview,
@@ -786,6 +794,9 @@ async fn apply_command(
             "{module} will start again because CortexKit will restart."
         ));
     }
+    for part in &waiting {
+        out.line(&part.sentence);
+    }
 
     #[cfg(feature = "test-support")]
     if env::var_os("CK_TEST_UPGRADE_APPLY_OK").is_some() {
@@ -837,8 +848,8 @@ async fn apply_command(
     let mut backend = setup::SystemUpgradeBackend::new(
         executable,
         connection_path.clone(),
-        discovered,
-        index,
+        discovered.clone(),
+        index.clone(),
         if json {
             setup::UpgradeOutput::Json
         } else {
@@ -880,6 +891,21 @@ async fn apply_command(
         })
         .map(Some)
     });
+    // Then the service says which new programs it will start, before the first
+    // module stops.
+    let downloads = downloads.and_then(|downloads| {
+        let checked = setup::with_upgrade_output(json, || backend.check_programs(&plan, &observed));
+        checked.map(|()| downloads)
+    });
+    let backup_plan = if backend.leaves_out_for_good(&plan) {
+        // A backup of what stays as it is would only be in the way of an undo.
+        let plan = backend.without_refused(&plan);
+        let connection = connection_path.as_deref();
+        let smaller = setup::plan_backup(&plan, &discovered, &index, connection, false);
+        std::sync::Arc::new(smaller.map_err(CkError::rejected)?)
+    } else {
+        backup_plan
+    };
     let (execution, backend) = match downloads {
         Err(failure) => (
             setup::BackupExecution {
@@ -957,6 +983,10 @@ async fn apply_command(
             summary
                 .left_stopped
                 .extend(report.left_stopped().map(str::to_owned));
+            summary.needs_approval = report.needs_approval().to_vec();
+            for left in report.needs_approval() {
+                out.line(&left.sentence);
+            }
             out.line(if report.nothing_changed() {
                 "Nothing changed."
             } else {
@@ -1007,6 +1037,10 @@ async fn apply_command(
             summary
                 .left_stopped
                 .extend(failure.report.left_stopped().map(str::to_owned));
+            summary.needs_approval = failure.report.needs_approval().to_vec();
+            for left in failure.report.needs_approval() {
+                out.line(&left.sentence);
+            }
             setup::render_execution_report(&failure.report, json);
             if let Some(finished) = finished {
                 eprintln!("{}", backup::undo_line(finished));

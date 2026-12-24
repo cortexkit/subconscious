@@ -2305,6 +2305,13 @@ impl ControlHandler {
         result
     }
 
+    fn module_runs(&self, module_id: &str) -> bool {
+        self.supervisor
+            .get(module_id)
+            .and_then(|module| module.status().ok())
+            .is_some_and(|status| status.process_alive)
+    }
+
     async fn handle_client_control_request(
         &self,
         ctx: &RouteCtx,
@@ -2316,11 +2323,15 @@ impl ControlHandler {
             let module = match &request {
                 ClientControlRequest::SupervisorRestart { module_id, .. }
                 | ClientControlRequest::SupervisorReload { module_id }
-                | ClientControlRequest::SupervisorSwap { module_id, .. }
-                | ClientControlRequest::SupervisorSetEnabled {
+                | ClientControlRequest::SupervisorSwap { module_id, .. } => {
+                    Some(module_id.as_str())
+                }
+                // A module that runs already stays as it is, whatever file
+                // lies on the disk now.
+                ClientControlRequest::SupervisorSetEnabled {
                     module_id,
                     enabled: true,
-                } => Some(module_id.as_str()),
+                } if !self.module_runs(module_id) => Some(module_id.as_str()),
                 _ => None,
             };
             let rescan = matches!(

@@ -235,8 +235,22 @@ impl SetupUpgradeService {
             details.refusal_body = Some(plan_refusal_body(&plan).into());
         }
         details.app_needs_newer_system = observed.app_needs_newer_system.clone();
+        let waiting = if refusal.is_none() {
+            super::needs_approval::waiting_parts(&plan, &observed, &discovered, &index)
+        } else {
+            Vec::new()
+        };
+        let mut rows = plan_rows(&discovered, &observed, &plan);
+        let waits = |row: &PlanRow| {
+            let mut targets = waiting.iter().flat_map(|part| &part.targets);
+            targets.any(|target| row.component == row_name(*target))
+        };
+        for row in rows.iter_mut().filter(|row| waits(row)) {
+            row.what = "not updated · needs an approval first".into();
+            row.replaces = false;
+        }
         let check = UpgradeCheck {
-            rows: plan_rows(&discovered, &observed, &plan),
+            rows,
             refusal,
             stages: plan_stages(&plan),
         };
@@ -250,6 +264,7 @@ impl SetupUpgradeService {
                 &metadata,
                 &index,
             )
+            .map(|preview| preview.with_needs_approval(waiting))
             .ok(),
             plan,
             observed,
@@ -481,6 +496,9 @@ impl SetupUpgradeService {
                 versions.insert(target.label(), to);
             }
         }
+        if let Err(failure) = backend.check_programs(&ready.plan, &ready.observed) {
+            return stopped(failure.to_string());
+        }
         let mut record = |event: UpgradeEvent| {
             if let Some(recorder) = &mut recorder {
                 recorder.event(&event);
@@ -516,8 +534,10 @@ impl SetupUpgradeService {
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
             let refused = report.app_needs_newer_system().map(str::to_owned);
-            for line in app
-                .into_iter()
+            let left_out = report.needs_approval().iter();
+            for line in left_out
+                .map(|left| left.sentence.clone())
+                .chain(app)
                 .chain(refused)
                 .chain(super::waiting_app::place_after_upgrade())
             {
@@ -710,10 +730,8 @@ pub fn plan_rows(
                         .display_name()
                         .unwrap_or(target.label())
                         .to_string()
-                } else if target.is_daemon() {
-                    format!("CortexKit ({target})")
                 } else {
-                    target.to_string()
+                    row_name(target)
                 },
                 installed,
                 new,
@@ -723,6 +741,15 @@ pub fn plan_rows(
             }
         })
         .collect()
+}
+
+/// The name of a program with a known version in the plan's table.
+fn row_name(target: UpgradeTarget) -> String {
+    if target.is_daemon() {
+        format!("CortexKit ({target})")
+    } else {
+        target.to_string()
+    }
 }
 
 /// Why the plan leaves `target` out, when it says so for that target alone.
@@ -836,6 +863,13 @@ pub fn execute_reported(
 impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
     fn module_control_stopped(&self) -> bool {
         self.inner.module_control_stopped()
+    }
+
+    fn needs_approval(
+        &mut self,
+        target: UpgradeTarget,
+    ) -> Option<super::needs_approval::NeedsApproval> {
+        self.inner.needs_approval(target)
     }
 
     fn refresh_plexus_catalog(&mut self, target: UpgradeTarget) -> Result<String, String> {

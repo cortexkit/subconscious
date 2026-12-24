@@ -1,0 +1,30 @@
+{
+  "reply": {
+    "modules": [
+      {
+        "admitted": false,
+        "module_id": "a",
+        "stopped": {
+          "code": "withdrawn_version",
+          "message": "Settings approval is on, and CortexKit withdrew version 1.1.0. To get a newer one, run ck upgrade."
+        }
+      }
+    ],
+    "op": "config.program_check",
+    "stamped": true
+  },
+  "request": {
+    "modules": [
+      {
+        "module_id": "a",
+        "programs": [
+          {
+            "file": "/home/example/downloaded-1.1.0",
+            "path": "/home/example/program"
+          }
+        ]
+      }
+    ],
+    "op": "config.program_check"
+  }
+}

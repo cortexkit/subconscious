@@ -1016,6 +1016,9 @@ mod refused_programs;
 #[path = "release_rule.rs"]
 mod release_rule;
 pub use release_rule::refused_after_restore;
+#[path = "program_check.rs"]
+mod program_check;
+pub use program_check::refused_by_list;
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_observation.rs"]

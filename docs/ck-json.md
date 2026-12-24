@@ -1074,8 +1074,9 @@ codes and phases can come later; ignore what you don't know.
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
-| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. |
-| `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
+| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
+| `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup. `upgrade` is null when there was no run or when it was cut off. |
 
@@ -1328,7 +1329,10 @@ prints one object to stdout once the command has been accepted:
                 reason:string|null},
         stays_off:[{module_id:string, name:string}],
         starts_again:[{module_id:string, name:string}],
-        held:[object], asks_again:boolean, note:string|null}|null,
+        held:[object], asks_again:boolean, note:string|null,
+        needs_approval?:[object]}|null,
+ needs_approval?:[{module_id:string, name:string, code:string,
+                   sentence:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -1343,6 +1347,17 @@ size with `backup:false`. Read the exit status for success or failure, not
 modules that are off now and would stay off; after an upgrade, it lists
 updated modules that were left off. It is empty when there are none or when
 you run `--check`. A temporary stop does not survive a daemon restart.
+
+`needs_approval` names modules whose new version the service won't start.
+Settings approval is on then, and the new file isn't a CortexKit release that
+this computer can check, or it is an older or withdrawn one. Such a module keeps
+running its old version, the others are updated, and the exit status stays 0.
+`sentence` is for the person. `code` is that of `stopped` in `supervisor.list`,
+or `needs_service_update` for a module that needs a new version of the service
+which stays out itself. With `--dry-run`, the list says what would happen, as far
+as the signed release list tells: nothing is downloaded yet, so a file can still
+turn out differently. After an upgrade it says what happened. The member is
+absent when there is no such module, and for `--check`.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is
@@ -1359,7 +1374,8 @@ If `backup.possible` is false, `reason` is a sentence for the person and only
 `--no-backup` works. `stays_off` names parts that are off and stay off, and
 `starts_again` those that start because the service restarts. `held` is the check
 report's. `asks_again` is true when the person will be asked "Verify it's you" a
-second time, after the service has restarted. `note` is a sentence to show, or
+second time, after the service has restarted. `needs_approval` has the rows
+described above; their modules are in `parts` as well. `note` is a sentence to show, or
 null: the last update stopped between two parts, and this one completes it first.
 
 When nothing can be planned, `plan` is null, `error` says why, and the exit

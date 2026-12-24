@@ -70,18 +70,30 @@ impl CurrentLists<'_> {
 
 impl KeptLists {
     pub(crate) fn read(root: &Path) -> Self {
+        Self::of(
+            kept::generation_names(root)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|name| {
+                    before_evidence_read(&root.join(name), "a kept release index pair read");
+                    kept::read_generation(root, name).ok()
+                })
+                .map(|pair| pair.index)
+                .collect(),
+        )
+    }
+
+    /// These lists and `list`, whose signature the caller has checked.
+    pub(crate) fn with(self, list: ReleaseIndex) -> Self {
+        let mut lists = self.lists;
+        lists.push(list);
+        Self::of(lists)
+    }
+
+    fn of(mut lists: Vec<ReleaseIndex>) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
-        let mut lists: Vec<_> = kept::generation_names(root)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|name| {
-                before_evidence_read(&root.join(name), "a kept release index pair read");
-                kept::read_generation(root, name).ok()
-            })
-            .map(|pair| pair.index)
-            .collect();
         lists.sort_by_key(|index| std::cmp::Reverse(index.generated_at_ms));
         let ahead = lists
             .iter()

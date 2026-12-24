@@ -331,38 +331,50 @@ pub fn refused_after_restore(
     lists: &Path,
     saved: impl Fn(&Path) -> Option<std::path::PathBuf>,
 ) -> Vec<(String, StoppedReason)> {
+    refused_with(body, &KeptLists::read(lists), |_, path| {
+        Some(super::program_check::new_file(
+            &saved(Path::new(path))?,
+            path,
+        ))
+    })
+}
+
+/// The modules that the daemon would refuse to start if other files replaced
+/// some of the approved ones, with the reason. `replace` gets an approved
+/// program and its path, and gives what takes its place.
+pub(super) fn refused_with(
+    body: &StoreBody,
+    lists: &KeptLists,
+    replace: impl Fn(&CapturedInput, &str) -> Option<std::result::Result<CapturedInput, StoppedReason>>,
+) -> Vec<(String, StoppedReason)> {
     let Ok(approved) = GateSnapshot::from_store(&body.approved) else {
         return Vec::new();
     };
-    let lists = KeptLists::read(lists);
-    let records = updated_records(body, &lists, None);
-    let restore = |module: &str| -> std::result::Result<(), StoppedReason> {
+    let records = updated_records(body, lists, None);
+    let check = |module: &str| -> std::result::Result<(), StoppedReason> {
         let mut snapshot = approved.clone();
         if cfg!(feature = "dev-placement") {
             placement::overlay_programs(body, module, &mut snapshot);
         }
         let approved = snapshot.programs(module);
-        let mut restored = approved.clone();
-        for input in restored.values_mut() {
+        let mut replaced = approved.clone();
+        for input in replaced.values_mut() {
             let Some(path) = input.program_member("path").map(str::to_owned) else {
                 continue;
             };
-            let Some(copy) = saved(Path::new(&path)) else {
-                continue;
-            };
-            let (_, captured) = crate::config_gate::capture::capture_program(&copy)
-                .map_err(|_| needs_approval())?;
-            *input = captured.with_program_path(&path);
+            if let Some(next) = replace(input, &path) {
+                *input = next?;
+            }
         }
-        if unchanged(&approved, &restored) {
+        if unchanged(&approved, &replaced) {
             return Ok(());
         }
-        judge(&lists, &records, module, &approved, &restored).map(|_| ())
+        judge(lists, &records, module, &approved, &replaced).map(|_| ())
     };
     approved
         .modules()
         .into_iter()
-        .filter_map(|module| Some((module.clone(), restore(&module).err()?)))
+        .filter_map(|module| Some((module.clone(), check(&module).err()?)))
         .collect()
 }
 

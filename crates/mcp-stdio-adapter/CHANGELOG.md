@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.6
+
+- Windows shows this program as "Local MCP servers", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name.
+
 ## 0.11.5
 
 - Linux: if bubblewrap is older than 0.8.0 (Ubuntu 22.04, for example), limited

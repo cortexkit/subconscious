@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- Windows calls the menu "CortexKit menu", with CortexKit's icon, in the notice that it runs when you log in and in Task Manager. It said "ck-menu".
+
 ## 0.1.3
 
 - The menu works on a new computer: it finds `ck` in `cmd/`, where setup installs it. It looked only in `bin/`, so it could show no state, start or stop nothing and offer no update.

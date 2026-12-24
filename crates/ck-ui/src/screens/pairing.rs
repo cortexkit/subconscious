@@ -302,8 +302,10 @@ fn confirmation(flow: &Flow, s: &PairingState) -> Column {
         }
     }
     y += 2;
-    col.put(0, y, " ⏎  Pair ", St::fg(Fg::OnAcc).on(Bg::Acc).bold());
-    col.put(11, y, " esc  Close ", St::bg(Bg::Key));
+    const PAIR: &str = " ⏎  Pair ";
+    col.put(0, y, PAIR, St::fg(Fg::OnAcc).on(Bg::Acc).bold());
+    let close = draw::width(PAIR) as i32 + 2;
+    col.put(close, y, " esc  Close ", St::bg(Bg::Key));
     col.wrap(0, y + 2, "Pairing asks you to verify it's you.", St::D);
     col
 }

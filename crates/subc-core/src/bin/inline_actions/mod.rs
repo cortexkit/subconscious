@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use ck_ui::glyphs;
 use ck_ui::live::actions::{self, ActionSource, Reading};
 use ck_ui::live::{LiveProcess, State};
 use ck_ui::model::ActionKind;
@@ -63,10 +64,10 @@ pub(super) async fn run(
             if inline && text != line && !ck_terminal_confirm::is_asking() {
                 print!(
                     "\r\x1b[2K{}",
-                    ck_ui::draw::trunc(
+                    glyphs::text(&ck_ui::draw::trunc(
                         &text,
                         terminal_size::terminal_size().map_or(100, |(w, _)| w.0 as usize)
-                    )
+                    ))
                 );
                 let _ = io::stdout().flush();
                 line = text;
@@ -88,7 +89,7 @@ pub(super) async fn run(
         Ok(outcome) => outcome,
         Err(error) => {
             if inline {
-                println!("✗ {module}: {error}");
+                println!("{} {module}: {error}", glyphs::text("✗"));
             }
             return Err(error);
         }
@@ -96,7 +97,7 @@ pub(super) async fn run(
     println!(
         "{}",
         if inline {
-            outcome.inline
+            glyphs::text(&outcome.inline).into_owned()
         } else {
             outcome.plain
         }

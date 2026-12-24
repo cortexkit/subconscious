@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use windows_program_info::Program;
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(loom)");
     if std::env::var_os("CARGO_FEATURE_LOOM").is_some() {
@@ -33,6 +35,17 @@ fn main() {
         "cargo:rustc-env=SUBC_BUILD_LOCK_DIGEST={}",
         lock_digest().unwrap_or_else(|| "unavailable".to_string())
     );
+
+    for (file, description) in [
+        ("ck", "CortexKit command line"),
+        ("ck-subc", "CortexKit service"),
+    ] {
+        windows_program_info::embed(&Program {
+            file,
+            description,
+            version: env!("CARGO_PKG_VERSION"),
+        });
+    }
 }
 
 fn git_head_sha() -> Option<String> {

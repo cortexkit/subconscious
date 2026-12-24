@@ -30,6 +30,7 @@ members = [
     "crates/cortexkit-bus-testkit",
     "crates/cortexkit-release-index",
     "crates/subc-mcp",
+    "crates/windows-program-info",
     "crates/mcp-stdio-adapter",
     "crates/agent-token-vectors",
     "cortexkit-release",

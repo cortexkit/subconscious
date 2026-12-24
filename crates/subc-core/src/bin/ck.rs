@@ -3834,7 +3834,7 @@ fn print_quota_account(
         if let Some(detail) = quota_error_text(entry, redact) {
             println!(
                 "      {}",
-                dim_text(&format!("⚠ {}", truncate_cell(&detail)), color_enabled)
+                dim_text(&inline_views::warning(&detail), color_enabled)
             );
         }
     }
@@ -4070,7 +4070,7 @@ fn quota_account_header_extras(entry: &Value, redact: bool) -> Vec<String> {
             } else {
                 "saved resets"
             };
-            let mut segment = format!("✦ {count} {noun}");
+            let mut segment = format!("{} {count} {noun}", ck_ui::glyphs::text("✦"));
             if let Some(expires) = resets
                 .get("soonestExpiresAt")
                 .and_then(Value::as_str)

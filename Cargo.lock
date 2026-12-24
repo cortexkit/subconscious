@@ -661,6 +661,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-program-info",
 ]
 
 [[package]]
@@ -686,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -707,6 +708,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tray-icon",
+ "windows-program-info",
  "windows-sys 0.61.2",
  "winreg",
 ]
@@ -727,11 +729,12 @@ dependencies = [
  "subc-transport",
  "tempfile",
  "tokio",
+ "windows-program-info",
 ]
 
 [[package]]
 name = "ck-ui"
-version = "0.9.52"
+version = "0.9.53"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -2620,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.5"
+version = "0.11.6"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -2641,6 +2644,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-program-info",
 ]
 
 [[package]]
@@ -4264,6 +4268,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "vt100",
+ "windows-program-info",
  "winreg",
  "zip",
 ]
@@ -4367,6 +4372,7 @@ dependencies = [
  "subc-transport",
  "tokio",
  "tracing",
+ "windows-program-info",
 ]
 
 [[package]]
@@ -5283,6 +5289,10 @@ dependencies = [
  "windows-core",
  "windows-link",
 ]
+
+[[package]]
+name = "windows-program-info"
+version = "0.1.0"
 
 [[package]]
 name = "windows-result"

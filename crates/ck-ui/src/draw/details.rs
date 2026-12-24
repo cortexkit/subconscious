@@ -1,9 +1,8 @@
 //! Derived key/value details shared by screens, never serialized JSON.
 
 use serde_json::{Map, Value};
-use unicode_width::UnicodeWidthChar;
 
-use super::{under_home, width};
+use super::{char_width, under_home, width};
 
 /// An object's entries in sorted byte order of their keys. The order is
 /// set here rather than taken from the map, because a map's iteration
@@ -155,7 +154,7 @@ fn break_at(text: &str, n: usize) -> (usize, usize) {
     let mut fits = Vec::new();
     let mut used = 0;
     for (i, ch) in text.char_indices() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        let cw = char_width(ch);
         if used + cw > n {
             break;
         }

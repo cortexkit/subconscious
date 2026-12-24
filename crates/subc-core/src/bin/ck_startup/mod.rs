@@ -1,4 +1,4 @@
-use std::{env, path::Path, sync::Arc, time::Duration};
+use std::{env, io::IsTerminal, path::Path, sync::Arc, time::Duration};
 
 use ck_ui::{model::ServiceStatus, RunExit};
 
@@ -32,9 +32,14 @@ pub(super) fn print_not_set_up_json() {
     );
 }
 
-/// What the system needs before `ck` reads a key or changes an app; today only
-/// macOS does. No step may stop `ck`: most commands work without them.
+/// What `ck` settles before its first output, and what the system needs before
+/// `ck` reads a key or changes an app; only macOS needs something. No step may
+/// stop `ck`: most commands work without them.
 pub(super) fn prepare(argv: &[std::ffi::OsString]) {
+    // Output to a file or another program keeps its usual characters.
+    if std::io::stdout().is_terminal() {
+        ck_ui::glyphs::choose_for_terminal();
+    }
     #[cfg(target_os = "macos")]
     {
         // The install script hands setup /dev/tty.

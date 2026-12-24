@@ -1,0 +1,24 @@
+ ♦  1  2  3  4  5  6  7 Settings                                          20:48 
+──────────────────────══════════────────────────────────────────────────────────
+                                                                                
+  Settings       │  CortexKit 0.20.110 is available         you have 0.20.108   
+  ─────────────  │  Released 2026-10-21 · signed by CortexKit · Enter releas…   
+    Modules      │                                                              
+    Service      │  Component             Installed    New          What happens
+  ► Updates   ●  │  ─────────────────────────────────────────────────────────   
+    About        │  ck                    0.20.108     0.20.110     replace     
+                 │  CortexKit (ck-subc)   0.36.17      0.36.18      replace …   
+                 │  MCP gateway           0.1.40       0.1.40       up to da…   
+                 │  message bus           0.4.8        0.4.8        up to da…   
+                 │                                                              
+                 │  Running Fonsos pause and pick up where they left off. No…   
+                 │                                                              
+                 │                                                              
+                 │   Enter  Upgrade now     l  Later                            
+                 │                                                              
+                 │                                                              
+                 │  Checked 12 minutes ago from releases.cortexkit.io · u si…   
+                 │                                                              
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  Enter  upgrade    l  later    n  release notes     from releases.cortexkit.io 

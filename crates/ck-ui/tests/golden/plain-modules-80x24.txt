@@ -1,0 +1,24 @@
+ ♦  1  2 Modules  3  4  5  6  7                                           20:48 
+───────═════════────────────────────────────────────────────────────────────────
+                                                                                
+  Modules 25                                                       / to filter  
+                                                                                
+    Module              Health      CPU   Memory        Up   Build              
+  ────────────────────────────────────────────────────────────────────────────  
+  ● aft                 ok         9.4%   5.0 GB    8h 18m   0.60.0             
+  ▲ astrocyte           degraded   0.6%   212 MB    1h 42m   0.1.0              
+  × basal               failed     1.1%   188 MB    9h 12m   f416dc16           
+  » broca ↔             starting    14%   576 MB     5h 6m   0.3.226            
+  ○ callosum            stopped    0.4%    64 MB    9h 12m   3fd7f72            
+  ◊ cerebellum          unknown    0.8%   140 MB    4h 30m   b55082b4           
+  ● cingulate           ok         0.2%    38 MB    9h 12m   0.10.0             
+  ● ckbus               ok         0.3%    44 MB    9h 12m   0.4.8              
+  ● claustrum           ok         0.1%    31 MB    9h 12m   6a5603e6           
+  ● condition-runner    ok         0.0%    18 MB    9h 12m   0.2.1              
+  ▲ engram              degraded   3.2%   302 MB       24m   9d8a178c           
+  ● entorhinal          ok         0.7%    96 MB     3h 0m   0.1.39             
+  ● fusiform            ok         0.2%   120 MB     8h 0m   299a69c            
+  ↓ 12 more                                                                     
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  select    r  restart    s  stop    l  logs    e  settings                 

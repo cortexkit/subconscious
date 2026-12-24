@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- Windows shows this program as "Message Bus Engine", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name. On the other systems nothing changes.
+
 ## 0.1.6
 
 - The message hub starts on a nearly full disk. The server allowed its streams together no more than three quarters of the space that was free when it started, although they hardly ever fill what they reserve. On a computer with a few gigabytes left, the hub's streams were refused, and setup ended with "the message hub did not finish starting".

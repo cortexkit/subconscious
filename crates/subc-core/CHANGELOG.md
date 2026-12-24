@@ -9,6 +9,8 @@
 - `ck setup` in the terminal offers the Alfonso app on a computer with a desktop, with the size of the download. With a yes, or with `--yes`, the app is part of the same run. After a No, setup doesn't ask again. Where Linux is too old for the app, setup finds that out with the download once and then says it instead of asking.
 - Setup's last page names `ck setup alfonso-desktop` when Alfonso isn't installed and this computer can have it, and `ck safety set balanced` when nobody was asked for a safety level yet.
 - When the vault can't use the file of `--key-path`, setup says what is wrong with that file and how to make a right one. On Linux it spoke of the computer's keyring instead.
+- Setup, the app and the output of `ck` can be read in the older Windows console, the only one on Windows 10. It showed an empty box for the marker before the chosen safety level, for the key that goes on and for about forty other characters (`ck-ui` 0.9.53).
+- Windows shows `ck` as "CortexKit command line" and the service as "CortexKit service", with CortexKit's icon: in Task Manager, in firewall questions and in its notices. It showed the file names.
 
 ## 0.25.35
 

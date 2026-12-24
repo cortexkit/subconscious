@@ -33,6 +33,7 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-uti
 
 [build-dependencies]
 sha2 = "0.10"
+windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.0"

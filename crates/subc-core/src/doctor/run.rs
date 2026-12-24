@@ -232,6 +232,7 @@ pub(super) struct Limits {
     pub(super) window: Duration,
     pub(super) local: Duration,
     pub(super) modules: Duration,
+    pub(super) network: Duration,
     #[cfg(test)]
     pub(super) budget_override: Option<(Budget, Duration)>,
     #[cfg(test)]
@@ -269,6 +270,7 @@ impl Default for Limits {
             window: Duration::from_secs(3),
             local: Duration::from_secs(5),
             modules: Duration::from_secs(15),
+            network: crate::setup::inspected_network::LIMIT,
             #[cfg(test)]
             budget_override: None,
             #[cfg(test)]
@@ -638,6 +640,10 @@ fn pass(
         let program_deadline = account_deadline - account_checks::ENDING;
         move || host.pending_account_deletion(program_deadline)
     });
+    let network = launch(start + limits.network, {
+        let host = host.clone();
+        move || stack_checks::inspected_network(host.as_ref())
+    });
     let service = launch(start + limits.budget(Budget::Manager), {
         let host = host.clone();
         let use_process = connection_override.is_none();
@@ -753,6 +759,11 @@ fn pass(
     // into a check_failed or timed_out finding.
     if let Check::Finished(Some(execute_after_ms)) = account_deletion.receive() {
         findings.extend(account_checks::finding(execute_after_ms));
+    }
+    // A missing or slow network doesn't mean that connections are inspected, so
+    // an unfinished probe adds no finding.
+    if let Check::Finished(inspected) = network.receive() {
+        findings.extend(inspected);
     }
 
     let WindowFindings {

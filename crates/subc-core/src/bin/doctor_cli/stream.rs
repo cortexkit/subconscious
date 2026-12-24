@@ -491,7 +491,15 @@ impl<'a, W: Write> Check<'a, W> {
                     ))
         });
         self.explained |= explains_from;
-        let plain::Presentation { message, commands } = plain::present(report, row);
+        let plain::Presentation {
+            mut message,
+            hint,
+            commands,
+        } = plain::present(report, row);
+        // `next` holds only commands that an app can offer to run.
+        if let Some(hint) = hint {
+            message = format!("{} {hint}", plain::sentence(&message));
+        }
         let next: Vec<_> = commands
             .into_iter()
             .map(|(label, command)| json!({"label":label,"command":command}))

@@ -4,6 +4,7 @@
 
 - Linux: `ck stack restart` starts CortexKit again. With Third-Party Harnesses installed, it waited a minute, reported `container_unproven` and left everything stopped. When only a module can't be proven gone, a restart now goes on, and `ck stack stop` says in words what may still be running.
 - Alfonso offers updates on a new computer: the service finds `ck` in `cmd/` (`subc-daemon` 0.71.2). So does the CortexKit menu, which could do nothing there (`ck-menu` 0.1.3).
+- `ck doctor` and the last page of `ck setup` say when a program on this computer or in its network inspects encrypted connections, as some antivirus programs and company networks do. Signing in and answers from AI providers fail there, although Setup can download everything. To find out, both ask `cortexkit.io` once whether it can be reached.
 
 ## 0.25.25
 

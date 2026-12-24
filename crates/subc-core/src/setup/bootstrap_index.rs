@@ -46,15 +46,7 @@ impl Source {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .timeout_global(Some(deadline))
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::Rustls)
-                    .root_certs(RootCerts::WebPki)
-                    .unversioned_rustls_crypto_provider(Arc::new(
-                        rustls::crypto::aws_lc_rs::default_provider(),
-                    ))
-                    .build(),
-            )
+            .tls_config(tls_config(RootCerts::WebPki))
             .build();
 
         #[cfg(feature = "test-support")]
@@ -171,6 +163,14 @@ impl Source {
     }
 }
 
+pub(super) fn tls_config(roots: RootCerts) -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(roots)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
+}
+
 fn source_error(error: ureq::Error) -> BootstrapError {
     use ureq::Error;
     let class = match &error {
@@ -213,7 +213,7 @@ pub(super) fn http_uri(url: &str) -> Result<Uri, String> {
 }
 
 #[cfg(feature = "test-support")]
-fn loopback_host(uri: &ureq::http::Uri) -> Option<&str> {
+pub(super) fn loopback_host(uri: &ureq::http::Uri) -> Option<&str> {
     match (uri.scheme_str(), uri.host()?) {
         (Some("http" | "https"), host @ ("127.0.0.1" | "[::1]" | "localhost")) => Some(host),
         _ => None,

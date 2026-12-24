@@ -12,6 +12,10 @@ mod bootstrap_expectation;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "setup_stream/choose.rs"]
 mod choose;
+// Elsewhere the system's own certificate list can't be chosen for one run.
+#[cfg(target_os = "linux")]
+#[path = "setup_stream/inspected_network.rs"]
+mod inspected_network;
 #[path = "setup_stream/operator_prompt.rs"]
 mod operator_prompt;
 

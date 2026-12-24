@@ -350,6 +350,20 @@ pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
         .collect()
 }
 
+pub(super) fn inspected_network(host: &dyn DoctorHost) -> Option<Finding> {
+    use crate::setup::inspected_network::{HINT, SENTENCE};
+
+    host.inspected_network().map(|reason| {
+        Finding::new(
+            "network.inspected",
+            Layer::Service,
+            Severity::Warning,
+            SENTENCE,
+            json!({"hint": HINT, "reason": reason}),
+        )
+    })
+}
+
 pub(super) fn disk(host: &dyn DoctorHost) -> Vec<Finding> {
     let mut findings = Vec::new();
     let data = host.data_directory();

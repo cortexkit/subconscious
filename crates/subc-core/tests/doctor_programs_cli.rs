@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 
+#[cfg(target_os = "linux")]
+#[path = "common/inspecting_program/mod.rs"]
+mod inspecting_program;
+
 const CK: &str = env!("CARGO_BIN_EXE_ck-under-test");
 const FIXTURE: &str = env!("CARGO_BIN_EXE_doctor-module-fixture");
 const FIX_PROMPT: &str = "Apply this fix? [y/N]";
@@ -3213,4 +3217,75 @@ fn doctor_account_deletion_never_appears_in_problem_reports_or_titles() {
             }
         }
     }
+}
+
+/// `ck doctor` with its own client, which doesn't know the test server's
+/// authority, and the real `curl`, which knows it only through `CURL_CA_BUNDLE`.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_names_an_inspected_network_only_when_curl_accepts_its_certificate() {
+    let server = inspecting_program::Server::start(
+        inspecting_program::VALID,
+        "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+    );
+    let rig = Rig::new();
+    let run = |args: &[&str], inspected: bool| {
+        let mut command = rig.command(args);
+        command
+            .env("PATH", "/usr/bin:/bin")
+            .env("CK_TEST_INSPECTED_NETWORK_URL", &server.url);
+        if inspected {
+            command.env(
+                "CURL_CA_BUNDLE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/common/inspecting_program/ca.pem"
+                ),
+            );
+        }
+        command.output().unwrap()
+    };
+    let document = |output: &Output| -> Value { serde_json::from_slice(&output.stdout).unwrap() };
+
+    let direct = run(&["doctor", "--json"], false);
+    assert!(!sorted_doctor_ids(&document(&direct)).contains(&"network.inspected".into()));
+
+    let output = run(&["doctor", "--json"], true);
+    let document = document(&output);
+    let finding = document["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["id"] == "network.inspected")
+        .unwrap_or_else(|| panic!("no finding: {document}"));
+    assert_eq!(finding["layer"], "service");
+    assert_eq!(finding["severity"], "warning");
+    assert!(finding["evidence"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("UnknownIssuer"));
+    assert_eq!(output.status.code(), direct.status.code());
+
+    let sentence = "A program on this computer or in its network inspects encrypted connections. CortexKit doesn't support that yet, so signing in and answers from AI providers fail.";
+    let hint = "Exclude CortexKit's programs from the inspection (antivirus programs call it \"HTTPS scanning\"), or ask your company's IT for an exception.";
+    let plain = run(&["doctor"], true);
+    let shown = text(&plain.stdout);
+    assert!(
+        shown.contains(&format!("  ! {sentence}\n      {hint}\n")),
+        "{shown}"
+    );
+    assert!(!shown.contains("UnknownIssuer"), "{shown}");
+
+    let stream = run(&["doctor", "--json", "--stream"], true);
+    let frames = doctor_stream_frames(&stream.stdout);
+    let finding = frames
+        .iter()
+        .find(|frame| frame["finding"]["id"] == "network.inspected")
+        .unwrap();
+    assert_eq!(finding["group"], "service");
+    assert_eq!(
+        finding["finding"]["sentence"],
+        json!(format!("{sentence} {hint}"))
+    );
+    assert_eq!(finding["finding"]["next"], json!([]));
 }

@@ -92,6 +92,11 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
         None
     }
+    /// The technical reason why CortexKit's connections fail here, if a program
+    /// inspects them: see `setup::inspected_network`.
+    fn inspected_network(&self) -> Option<String> {
+        None
+    }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
@@ -282,6 +287,10 @@ impl DoctorHost for SystemHost {
 
     fn pending_account_deletion(&self, deadline: Instant) -> Option<u64> {
         super::account_checks::pending_deletion(deadline)
+    }
+
+    fn inspected_network(&self) -> Option<String> {
+        setup::inspected_network::find()
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {

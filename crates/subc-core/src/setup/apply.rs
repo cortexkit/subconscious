@@ -213,6 +213,21 @@ struct BootstrapHandoff<'a> {
     allow_test_source: bool,
 }
 
+/// Setup downloads with the system's program and succeeds where the modules it
+/// has just installed can't connect, so its last page has to say so.
+fn note_inspected_network() {
+    use super::{inspected_network, presentation};
+
+    if let Some(reason) = inspected_network::find() {
+        presentation::log(reason);
+        presentation::summary_note(format!(
+            "{} {}",
+            inspected_network::SENTENCE,
+            inspected_network::HINT
+        ));
+    }
+}
+
 fn check_choice_prerequisites(
     paths: &SetupPaths,
     inventory: &Inventory,
@@ -1465,14 +1480,8 @@ impl SetupBackend {
                 || steps.message_bus_changed
                 || steps.plexus_maintenance_changed
         });
-        println!(
-            "{}",
-            if maintenance_only && !maintenance_changed {
-                "Nothing changed."
-            } else {
-                "Done."
-            }
-        );
+        let changed = !maintenance_only || maintenance_changed;
+        println!("{}", if changed { "Done." } else { "Nothing changed." });
         let removal_only = plan
             .operations
             .iter()
@@ -1497,6 +1506,9 @@ impl SetupBackend {
             &mut self.runner,
         ) {
             super::presentation::summary_note(hint.into());
+        }
+        if changed {
+            note_inspected_network();
         }
         Ok(())
     }

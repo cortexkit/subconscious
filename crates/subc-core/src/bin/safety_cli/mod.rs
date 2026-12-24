@@ -426,7 +426,7 @@ pub(super) async fn after_setup(
     explicit: Option<SafetyLevel>,
     interactive: bool,
     session: &SetupSession,
-) -> bool {
+) -> AfterSetup {
     if request.dry_run || request.uninstall {
         return AfterSetup::NOTHING_SAID;
     }

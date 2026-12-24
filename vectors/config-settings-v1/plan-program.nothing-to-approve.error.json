@@ -1,0 +1,10 @@
+{
+  "reply": {
+    "code": "nothing_to_approve",
+    "message": "The program files of this module don't need an approval. They are the approved ones, or a CortexKit release that starts without a question."
+  },
+  "request": {
+    "module_id": "aft",
+    "op": "config.plan_program"
+  }
+}

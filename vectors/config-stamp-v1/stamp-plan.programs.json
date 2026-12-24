@@ -1,0 +1,833 @@
+{
+  "reply": {
+    "op": "config.stamp",
+    "view": {
+      "base_revision": 0,
+      "digest": "sha256:56b07766d7c5f35ee30cb6634c952c6675d929255722082c46663afdb46be12f",
+      "field_directions": [
+        {
+          "direction": "unknown",
+          "module_id": "a",
+          "path": "/limit"
+        },
+        {
+          "direction": "unknown",
+          "module_id": "b",
+          "path": "/credential"
+        },
+        {
+          "direction": "unknown",
+          "module_id": "b",
+          "path": "/limit"
+        },
+        {
+          "direction": "unknown",
+          "module_id": "c",
+          "path": "/limit"
+        },
+        {
+          "direction": "unknown",
+          "module_id": "d",
+          "path": "/limit"
+        }
+      ],
+      "plan": {
+        "active_generations": {},
+        "base_generation": 0,
+        "base_revision": 0,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {},
+            "operation": "stamp",
+            "previous": {},
+            "review": {
+              "supervisor_reconcile": true
+            },
+            "reviewed_programs": {
+              "a": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "b": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "c": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "d": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "aft": {
+                          "enabled": false,
+                          "program": "/home/example/bin/ck-aft",
+                          "registration_channel": true
+                        },
+                        "basal": {
+                          "enabled": false,
+                          "program": "/home/example/bin/ck-basal",
+                          "registration_channel": true
+                        },
+                        "notes": {
+                          "enabled": false,
+                          "program": "/home/example/notes/notes",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"a\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "limit": {
+                            "default": 1,
+                            "description": "Limit",
+                            "type": "integer",
+                            "x-ck-bound": "raise_only"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user",
+                          "workspace",
+                          "project"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/a.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"b\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "credential": {
+                            "description": "Saved key reference",
+                            "type": "object",
+                            "x-ck-kind": "credential_ref",
+                            "x-ck-required": true
+                          },
+                          "limit": {
+                            "default": 1,
+                            "description": "Result limit",
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/b.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"c\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "limit": {
+                            "default": 1,
+                            "description": "Result limit",
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/c.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"d\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "limit": {
+                            "default": 1,
+                            "description": "Result limit",
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/d.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"aft\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "enabled": false,
+                      "program": "/home/example/bin/ck-aft",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"basal\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "enabled": false,
+                      "program": "/home/example/bin/ck-basal",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"notes\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "enabled": false,
+                      "program": "/home/example/notes/notes",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"a\",\"path\":\"/home/example/cortexkit/a.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "limit": 2
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"b\",\"path\":\"/home/example/cortexkit/b.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "credential": {
+                        "digest": "sha256:7629957f018bca4828961072afbfe5f664cca7dc95faf35ad0bdc7e545884eae",
+                        "kind": "redacted",
+                        "redacted": true
+                      },
+                      "limit": 3
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"c\",\"path\":\"/home/example/cortexkit/c.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "limit": 4
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"d\",\"path\":\"/home/example/cortexkit/d.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "limit": 5
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"aft\",\"path\":\"/home/example/bin/ck-aft\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 17,
+                      "path": "/home/example/bin/ck-aft",
+                      "raw": "sha256:81d8408310a5da99e84453f9cdb18ad764179867c6e55dc74724193de0942f23"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"basal\",\"path\":\"/home/example/bin/ck-basal\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/bin/ck-basal",
+                      "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"notes\",\"path\":\"/home/example/notes/notes\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 16,
+                      "path": "/home/example/notes/notes",
+                      "raw": "sha256:a3a8d5ac2a3711469ffd8c12ea267da8671b57964cebdb61f26734441b03c962"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [
+            {
+              "apply": "live",
+              "module_id": "a",
+              "new": {
+                "kind": "value",
+                "value": 2
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": null
+              },
+              "old_source": "default",
+              "path": "/limit",
+              "project_id": null,
+              "reasons": []
+            },
+            {
+              "apply": "live",
+              "module_id": "b",
+              "new": {
+                "digest": "sha256:7629957f018bca4828961072afbfe5f664cca7dc95faf35ad0bdc7e545884eae",
+                "kind": "redacted",
+                "redacted": true
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": null
+              },
+              "old_source": "default",
+              "path": "/credential",
+              "project_id": null,
+              "reasons": []
+            },
+            {
+              "apply": "live",
+              "module_id": "b",
+              "new": {
+                "kind": "value",
+                "value": 3
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": null
+              },
+              "old_source": "default",
+              "path": "/limit",
+              "project_id": null,
+              "reasons": []
+            },
+            {
+              "apply": "live",
+              "module_id": "c",
+              "new": {
+                "kind": "value",
+                "value": 4
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": null
+              },
+              "old_source": "default",
+              "path": "/limit",
+              "project_id": null,
+              "reasons": []
+            },
+            {
+              "apply": "live",
+              "module_id": "d",
+              "new": {
+                "kind": "value",
+                "value": 5
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": null
+              },
+              "old_source": "default",
+              "path": "/limit",
+              "project_id": null,
+              "reasons": []
+            }
+          ],
+          "launch_manifests": {
+            "aft": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "enabled": false,
+                    "program": "/home/example/bin/ck-aft",
+                    "registration_channel": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/bin/ck-aft": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 17,
+                    "path": "/home/example/bin/ck-aft",
+                    "raw": "sha256:81d8408310a5da99e84453f9cdb18ad764179867c6e55dc74724193de0942f23"
+                  }
+                },
+                "old": null
+              }
+            },
+            "basal": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "enabled": false,
+                    "program": "/home/example/bin/ck-basal",
+                    "registration_channel": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/bin/ck-basal": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 15,
+                    "path": "/home/example/bin/ck-basal",
+                    "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                  }
+                },
+                "old": null
+              }
+            },
+            "notes": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "enabled": false,
+                    "program": "/home/example/notes/notes",
+                    "registration_channel": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/notes/notes": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 16,
+                    "path": "/home/example/notes/notes",
+                    "raw": "sha256:a3a8d5ac2a3711469ffd8c12ea267da8671b57964cebdb61f26734441b03c962"
+                  }
+                },
+                "old": null
+              }
+            }
+          },
+          "policy_changes": [
+            {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "aft": {
+                      "enabled": false,
+                      "program": "/home/example/bin/ck-aft",
+                      "registration_channel": true
+                    },
+                    "basal": {
+                      "enabled": false,
+                      "program": "/home/example/bin/ck-basal",
+                      "registration_channel": true
+                    },
+                    "notes": {
+                      "enabled": false,
+                      "program": "/home/example/notes/notes",
+                      "registration_channel": true
+                    }
+                  },
+                  "version": 1
+                }
+              },
+              "old": null,
+              "path": "subc.jsonc"
+            },
+            {
+              "module_id": "a",
+              "new": {
+                "kind": "value",
+                "value": {
+                  "op": "config.declare",
+                  "project_dirs": [],
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "properties": {
+                      "limit": {
+                        "default": 1,
+                        "description": "Limit",
+                        "type": "integer",
+                        "x-ck-bound": "raise_only"
+                      }
+                    },
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user",
+                      "workspace",
+                      "project"
+                    ]
+                  },
+                  "user_file": "/home/example/cortexkit/a.jsonc"
+                }
+              },
+              "old": null,
+              "path": "declaration"
+            },
+            {
+              "module_id": "b",
+              "new": {
+                "kind": "value",
+                "value": {
+                  "op": "config.declare",
+                  "project_dirs": [],
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "properties": {
+                      "credential": {
+                        "description": "Saved key reference",
+                        "type": "object",
+                        "x-ck-kind": "credential_ref",
+                        "x-ck-required": true
+                      },
+                      "limit": {
+                        "default": 1,
+                        "description": "Result limit",
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  },
+                  "user_file": "/home/example/cortexkit/b.jsonc"
+                }
+              },
+              "old": null,
+              "path": "declaration"
+            },
+            {
+              "module_id": "c",
+              "new": {
+                "kind": "value",
+                "value": {
+                  "op": "config.declare",
+                  "project_dirs": [],
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "properties": {
+                      "limit": {
+                        "default": 1,
+                        "description": "Result limit",
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  },
+                  "user_file": "/home/example/cortexkit/c.jsonc"
+                }
+              },
+              "old": null,
+              "path": "declaration"
+            },
+            {
+              "module_id": "d",
+              "new": {
+                "kind": "value",
+                "value": {
+                  "op": "config.declare",
+                  "project_dirs": [],
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "properties": {
+                      "limit": {
+                        "default": 1,
+                        "description": "Result limit",
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  },
+                  "user_file": "/home/example/cortexkit/d.jsonc"
+                }
+              },
+              "old": null,
+              "path": "declaration"
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "built-in-settings-file": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"a\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"aft\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"b\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"basal\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"c\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"d\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"notes\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "programs": [
+        {
+          "bytes": 17,
+          "module_id": "aft",
+          "name": "Agent Foundational Toolkit",
+          "origin": "development",
+          "path": "/home/example/bin/ck-aft",
+          "sha256": "81d8408310a5da99e84453f9cdb18ad764179867c6e55dc74724193de0942f23",
+          "signer": {
+            "state": "not_checked"
+          },
+          "version": null
+        },
+        {
+          "bytes": 15,
+          "module_id": "basal",
+          "name": "Automations",
+          "origin": "release",
+          "path": "/home/example/bin/ck-basal",
+          "sha256": "56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527",
+          "signer": {
+            "state": "not_checked"
+          },
+          "version": "0.1.12"
+        },
+        {
+          "bytes": 16,
+          "module_id": "notes",
+          "name": "notes",
+          "origin": "other",
+          "path": "/home/example/notes/notes",
+          "sha256": "a3a8d5ac2a3711469ffd8c12ea267da8671b57964cebdb61f26734441b03c962",
+          "signer": {
+            "state": "not_checked"
+          },
+          "version": null
+        }
+      ],
+      "unstamped": true
+    }
+  },
+  "request": {
+    "op": "config.stamp"
+  }
+}

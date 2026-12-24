@@ -9,15 +9,17 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+pub use subc_control::config::{
+    ConfigApproval, ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer,
+    ConfigFleetPlan, ConfigFleetSubject, ConfigModule, ConfigNewProgram, ConfigPlanRefusal,
+    ConfigPlanView, ConfigProgram, ConfigProgramChange, ConfigProgramCheck, ConfigProgramOrigin,
+    ConfigProgramSigner, ConfigProgramVerdict, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
+    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote,
+    ConfigSettingsLayer, ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest,
+    FleetRecordState, SafetyLevel,
+};
 use subc_control::config::{
     ConfigControlRequest, ConfigControlResponse, ConfigShowReply, ConfigWatchResponse,
-};
-pub use subc_control::config::{
-    ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigFleetPlan,
-    ConfigFleetSubject, ConfigModule, ConfigPlanRefusal, ConfigPlanView,
-    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote, ConfigSettingsLayer,
-    ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -76,6 +78,17 @@ pub struct ConfigSafetyQuestionResponse {
     pub default: Option<SafetyLevel>,
     /// Lines naming what no level changes. `None` from a daemon that doesn't send them.
     pub never_changes: Option<Vec<String>>,
+}
+
+/// Whether settings approval is on, and whether modules could start with new
+/// program files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConfigProgramCheckResponse {
+    /// Whether settings approval is on. While it's off, every start is admitted.
+    pub stamped: bool,
+    /// One row for each module that was asked about, in the same order.
+    pub modules: Vec<ConfigProgramVerdict>,
 }
 
 /// The admitted module schema, including its settings annotations.
@@ -431,6 +444,72 @@ impl SubcConsumer {
         {
             ConfigControlResponse::PlanLevel { plans } => Ok(plans),
             _ => Err(unexpected("config.plan_level")),
+        }
+    }
+
+    /// Prepare a plan that turns settings approval on and approves everything
+    /// as it is now (`config.stamp`). `programs` in the view names every program
+    /// file that this approves, so tell the person which of them aren't
+    /// CortexKit releases. Only the desktop app can apply it. Sent once, never
+    /// retried.
+    pub async fn config_stamp(&self) -> Result<ConfigPlanView, CallError> {
+        match self
+            .config_request(ConfigControlRequest::Stamp {}, false)
+            .await?
+        {
+            ConfigControlResponse::Stamp { view } => Ok(view),
+            _ => Err(unexpected("config.stamp")),
+        }
+    }
+
+    /// Prepare a plan that turns settings approval off (`config.unstamp`).
+    /// Sent once, never retried.
+    pub async fn config_unstamp(&self) -> Result<ConfigPlanView, CallError> {
+        match self
+            .config_request(ConfigControlRequest::Unstamp {}, false)
+            .await?
+        {
+            ConfigControlResponse::Unstamp { view } => Ok(view),
+            _ => Err(unexpected("config.unstamp")),
+        }
+    }
+
+    /// Prepare a plan that approves the program files of one module as they are
+    /// now, and nothing else (`config.plan_program`). `program_changes` in the
+    /// view has every changed file. A daemon that serves it lists the name in
+    /// `subc_ops` of `server.describe`. Expect `unknown_module`, `not_stamped`
+    /// while settings approval is off, or `nothing_to_approve`. If a file
+    /// changes later, [`Self::config_apply`] refuses with `plan_stale`. Sent
+    /// once, never retried.
+    pub async fn config_plan_program(
+        &self,
+        module_id: impl Into<String>,
+    ) -> Result<ConfigPlanView, CallError> {
+        let module_id = module_id.into();
+        match self
+            .config_request(ConfigControlRequest::PlanProgram { module_id }, false)
+            .await?
+        {
+            ConfigControlResponse::PlanProgram { view } => Ok(view),
+            _ => Err(unexpected("config.plan_program")),
+        }
+    }
+
+    /// Ask whether modules could start with program files that aren't
+    /// installed yet (`config.program_check`). This changes nothing and never
+    /// prompts. With no modules it only tells whether settings approval is on.
+    pub async fn config_program_check(
+        &self,
+        modules: Vec<ConfigProgramCheck>,
+    ) -> Result<ConfigProgramCheckResponse, CallError> {
+        match self
+            .config_request(ConfigControlRequest::ProgramCheck { modules }, true)
+            .await?
+        {
+            ConfigControlResponse::ProgramCheck { stamped, modules } => {
+                Ok(ConfigProgramCheckResponse { stamped, modules })
+            }
+            _ => Err(unexpected("config.program_check")),
         }
     }
 
@@ -859,6 +938,9 @@ mod tests {
         for name in [
             "plan-edit.json",
             "plan-level-stamped.json",
+            "plan-program.changed.json",
+            "plan-program.new-file.json",
+            "plan-program.nothing-to-approve.error.json",
             "project-plan-root-refusals.json",
         ] {
             assert!(
@@ -894,6 +976,10 @@ mod tests {
                         .config_plan_level(level)
                         .await
                         .map(|plans| ConfigControlResponse::PlanLevel { plans }),
+                    ConfigControlRequest::PlanProgram { module_id } => consumer
+                        .config_plan_program(module_id)
+                        .await
+                        .map(|view| ConfigControlResponse::PlanProgram { view }),
                     other => panic!("unexpected plan request: {other:?}"),
                 }
             });
@@ -918,6 +1004,99 @@ mod tests {
             };
             assert_eq!(&reply.unwrap(), expected_reply, "{}", path.display());
         }
+    }
+
+    #[tokio::test]
+    async fn config_approval_calls_replay_the_daemon_samples() {
+        fn sample(folder: &str, name: &str) -> Value {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../vectors")
+                .join(folder)
+                .join(name);
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        }
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move {
+            let on = consumer.config_stamp().await.unwrap();
+            let rows: Vec<_> = on
+                .programs
+                .iter()
+                .map(|row| (row.name.as_str(), row.origin, row.version.as_deref()))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (
+                        "Agent Foundational Toolkit",
+                        ConfigProgramOrigin::Development,
+                        None
+                    ),
+                    ("Automations", ConfigProgramOrigin::Release, Some("0.1.12")),
+                    ("notes", ConfigProgramOrigin::Other, None),
+                ]
+            );
+            let off = consumer.config_unstamp().await.unwrap();
+            assert!(off.programs.is_empty());
+
+            let checked = consumer.config_program_check(vec![]).await.unwrap();
+            assert!(checked.stamped && checked.modules.is_empty());
+            let program = ConfigNewProgram::new("/home/example/program", "/tmp/new");
+            let checked = consumer
+                .config_program_check(vec![ConfigProgramCheck {
+                    module_id: "a".into(),
+                    programs: vec![program],
+                }])
+                .await
+                .unwrap();
+            assert!(!checked.modules[0].admitted);
+            assert_eq!(
+                checked.modules[0].stopped.as_ref().unwrap().code,
+                subc_control::stopped_codes::NEEDS_APPROVAL
+            );
+
+            let approval = consumer.config_status().await.unwrap().approval.unwrap();
+            assert!(!approval.on);
+            assert_eq!(approval.since_ms, Some(1_798_099_343_400));
+            assert_eq!(
+                approval.channel,
+                Some(subc_config::ApprovalChannel::OsPrompt)
+            );
+            let approval = consumer.config_status().await.unwrap().approval.unwrap();
+            assert_eq!(approval, ConfigApproval::new(true, None));
+            // An older daemon says nothing about it.
+            assert_eq!(consumer.config_status().await.unwrap().approval, None);
+
+            let update = consumer.config_status().await.unwrap();
+            assert!(!update.setting_notes["a"].is_empty());
+        });
+        let check = |code: &str| sample("config-program-check-v1", code);
+        let status_update: Value = sample("config-settings-v1", "status-update.reply.json");
+        for (expected, reply) in [
+            ("config-stamp-v1", "stamp-plan.programs.json"),
+            ("config-stamp-v1", "unstamp.json"),
+        ]
+        .map(|(folder, name)| sample(folder, name))
+        .into_iter()
+        .chain([
+            check("approval-on.json"),
+            check("needs-approval.json"),
+            sample("config-stamp-v1", "status.approval-off-by-terminal.json"),
+            sample("config-stamp-v1", "status.approval-unknown-since.json"),
+            sample("config-stamp-v1", "status-stamped.json"),
+            json!({"request": {"op": "config.status"}, "reply": status_update}),
+        ])
+        .map(|sample| (sample["request"].clone(), sample["reply"].clone()))
+        {
+            let command = rx.recv().await.unwrap();
+            let sent: Value = serde_json::from_slice(&command.frame.body).unwrap();
+            assert_eq!(sent["op"], expected["op"]);
+            if expected["modules"] == json!([]) {
+                assert_eq!(sent, expected);
+            }
+            respond(&shared, &command.frame, reply).await;
+        }
+        call.await.unwrap();
     }
 
     #[tokio::test]

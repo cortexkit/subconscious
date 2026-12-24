@@ -134,8 +134,9 @@ async fn program_and_approval_samples_match_real_handler_bytes() {
             "notes": module(json!(home.join("notes/notes")), json!({})),
         })
     });
-    let mut stamp = origins.response(json!({"op":"config.stamp"})).await;
-    let rows = stamp["view"]["programs"].as_array_mut().unwrap();
+    let stamp = origins.response(json!({"op":"config.stamp"})).await;
+    let mut shown = stamp.clone();
+    let rows = shown["view"]["programs"].as_array_mut().unwrap();
     let words: Vec<_> = rows
         .iter()
         .map(|row| [&row["name"], &row["origin"], &row["version"]].map(Value::clone))
@@ -165,7 +166,7 @@ async fn program_and_approval_samples_match_real_handler_bytes() {
         "stamp-plan.programs.json",
         &origins,
         json!({"op":"config.stamp"}),
-        &stamp,
+        &shown,
     );
     origins.apply(&stamp, true, None).await;
     origins.activate_all(1);

@@ -63,8 +63,8 @@ pub(super) fn programs() -> &'static [&'static str] {
         &[
             "alfonso-desktop",
             "alfonso-desktop-page-view",
-            "alfonso-desktop-pdf",
             "alfonso-desktop-bus",
+            "alfonso-desktop-pdf",
         ]
     }
 }
@@ -87,9 +87,9 @@ pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
         .map(|name| (*name, format!("{name} {version}").into_bytes()))
         .collect::<Vec<_>>();
     if let Some(main) = main {
-        // The PDF helper is a program that can run as well.
+        // The PDF helper, always the last one, is a program that can run as well.
         files[0].1 = main.to_vec();
-        files[2].1 = main.to_vec();
+        files.last_mut().unwrap().1 = main.to_vec();
     }
     files.push((
         if cfg!(windows) {

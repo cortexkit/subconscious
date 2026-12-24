@@ -453,9 +453,11 @@ async fn project_edit_late_write_adopts_by_content_after_restart_without_writing
         .unwrap();
     assert_eq!(error.code, "config_unavailable");
     release.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // The write flushes its file to the disk, which can take seconds on a
+    // loaded Windows runner.
+    tokio::time::timeout(Duration::from_secs(30), async {
         while rig.registry.pool.is_busy(&private) {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await

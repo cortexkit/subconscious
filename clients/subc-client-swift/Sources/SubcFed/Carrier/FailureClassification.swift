@@ -501,6 +501,8 @@ extension FedFailure: CustomStringConvertible {
             // re-enrolling a device that has no problem. The strings are
             // pinned producer-side in callosum's test-vectors/fed-wire and
             // vendored in Fixtures/fed-terminal-bye-codes.jsonl.
+            // A device that was revoked before it dialed never gets here: the
+            // computer closes without a byte, to tell a stranger nothing.
             switch byeCode {
             case "fed_tombstoned":
                 return "This device's access was revoked by the remote peer. Reconnecting will not help; re-enroll this device if access should be restored."

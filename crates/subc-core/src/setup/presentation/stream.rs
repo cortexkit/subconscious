@@ -314,11 +314,9 @@ impl SetupStream {
             .iter()
             .enumerate()
             .map(|(index, choice)| {
-                let now = match status {
-                    SafetyStatus::Current(current) if current == index => Some("current"),
-                    SafetyStatus::Custom { nearest } if nearest == Some(index) => Some("closest"),
-                    _ => None,
-                };
+                let now = status
+                    .mark()
+                    .and_then(|(marked, word)| (marked == index).then_some(word));
                 let points = choice
                     .highlight_groups(usize::MAX)
                     .map(|(name, lines)| {
@@ -339,8 +337,8 @@ impl SetupStream {
         let body = [
             SAFETY_QUESTION.to_string(),
             format!(
-                "Now: {}. You can change this later in Settings.",
-                status.now(choices)
+                "{} You can change this later in Settings.",
+                status.sentence(choices)
             ),
         ];
         match self.wait(
@@ -986,14 +984,30 @@ mod tests {
     #[test]
     fn setup_stream_safety_question_has_plain_copy_and_all_setting_details_separately() {
         for (status, body_now, open_now, balanced_now) in [
-            (SafetyStatus::Current(0), "Open", Some("current"), None),
+            (
+                SafetyStatus::Current(0),
+                "Now: Open.",
+                Some("current"),
+                None,
+            ),
             (
                 SafetyStatus::Custom { nearest: Some(1) },
-                "Custom, closest to Balanced",
+                "Now: Custom, closest to Balanced.",
                 None,
                 Some("closest"),
             ),
-            (SafetyStatus::Custom { nearest: None }, "Custom", None, None),
+            (
+                SafetyStatus::Custom { nearest: None },
+                "Now: Custom.",
+                None,
+                None,
+            ),
+            (
+                SafetyStatus::Unanswered { nearest: Some(1) },
+                "Nothing is chosen yet.",
+                None,
+                Some("closest"),
+            ),
         ] {
             assert_eq!(
                 captured_safety_question(status),
@@ -1002,7 +1016,7 @@ mod tests {
                     "kind": "safety_level", "title": "Safety level",
                     "body": [
                         "How careful should CortexKit be on this computer?",
-                        format!("Now: {body_now}. You can change this later in Settings."),
+                        format!("{body_now} You can change this later in Settings."),
                     ],
                     "selected": 1, "leave": "Keep current settings",
                     "choices": [

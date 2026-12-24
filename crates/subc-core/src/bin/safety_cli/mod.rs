@@ -598,7 +598,12 @@ async fn offer_with(
             &status,
             question.as_ref().map_or(&empty_cards, |q| &q.texts),
         );
-        let index = match pick(&choices, selected, text::chooser_status(&status)) {
+        // This question is asked once, before anybody answered it.
+        let now = match text::chooser_status(&status) {
+            SafetyStatus::Custom { nearest } => SafetyStatus::Unanswered { nearest },
+            matching => matching,
+        };
+        let index = match pick(&choices, selected, now) {
             Pick::Level(index) => index,
             Pick::Skip => {
                 record_answer(&mut client, Ok(use_daemon), data_directory, print).await;

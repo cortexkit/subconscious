@@ -20,20 +20,39 @@ pub struct SafetyHighlight {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafetyStatus {
     Current(usize),
-    Custom { nearest: Option<usize> },
+    Custom {
+        nearest: Option<usize>,
+    },
+    /// Nobody was ever asked here. The modules bring settings of their own that may
+    /// match no level, but calling them "Custom" would say that somebody chose them.
+    Unanswered {
+        nearest: Option<usize>,
+    },
 }
 
 impl SafetyStatus {
-    /// Where the settings stand now, such as "Custom, closest to Careful".
-    pub fn now(self, choices: &[SafetyChoice]) -> String {
-        let label = |index: usize| choices.get(index).map(|choice| choice.label.as_str());
+    /// The level that the settings match, or come closest to, and the word for it.
+    pub fn mark(self) -> Option<(usize, &'static str)> {
         match self {
+            Self::Current(index) => Some((index, "current")),
+            Self::Custom { nearest } | Self::Unanswered { nearest } => {
+                nearest.map(|index| (index, "closest"))
+            }
+        }
+    }
+
+    /// Where the settings stand now, such as "Now: Custom, closest to Careful."
+    pub fn sentence(self, choices: &[SafetyChoice]) -> String {
+        let label = |index: usize| choices.get(index).map(|choice| choice.label.as_str());
+        let now = match self {
+            Self::Unanswered { .. } => return "Nothing is chosen yet.".into(),
             Self::Current(index) => label(index).unwrap_or("Custom").into(),
             Self::Custom { nearest } => nearest.and_then(label).map_or_else(
                 || "Custom".into(),
                 |name| format!("Custom, closest to {name}"),
             ),
-        }
+        };
+        format!("Now: {now}.")
     }
 }
 

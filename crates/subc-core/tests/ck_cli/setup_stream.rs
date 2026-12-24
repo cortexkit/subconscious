@@ -1015,6 +1015,10 @@ async fn setup_stream_full_install_answers_search_and_safety() {
     assert_eq!(levels[1]["recommended"], true);
     assert_eq!(levels[1]["now"], "closest");
     assert_eq!(
+        safety_question["body"][1],
+        "Nothing is chosen yet. You can change this later in Settings."
+    );
+    assert_eq!(
         levels[1]["detail"][1],
         "Applying Balanced changes 1 setting here."
     );

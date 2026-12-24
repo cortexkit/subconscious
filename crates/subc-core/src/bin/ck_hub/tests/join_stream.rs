@@ -718,6 +718,23 @@ async fn join_stream_yes_if_empty_still_asks_a_computer_that_has_something() {
     assert_eq!(run.outcome()["changed"], true);
 }
 
+/// `"empty"` in the report tells the app that nothing of this computer comes
+/// into it, so any one of the four lists is enough to say otherwise.
+#[test]
+fn join_stream_report_is_empty_only_without_any_list() {
+    let mut nothing = plain_review(FIRST_DIGEST);
+    let members = ["agents", "projects", "workspaces", "staying"];
+    for member in members {
+        nothing[member] = json!([]);
+    }
+    assert!(stream::is_empty(&nothing));
+    for member in members {
+        let mut report = nothing.clone();
+        report[member] = json!([{"name":"One"}]);
+        assert!(!stream::is_empty(&report), "{member}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn join_stream_yes_if_empty_joins_when_a_retired_fonso_is_all_there_is() {
     let mut calls = Calls::default();

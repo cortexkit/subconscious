@@ -504,7 +504,7 @@ fn report_event(main_computer: &str, report: &Value) -> Value {
 
 /// Whether nothing of this computer is in the report. The registry itself then
 /// joins without waiting for anybody.
-fn is_empty(report: &Value) -> bool {
+pub(super) fn is_empty(report: &Value) -> bool {
     ["agents", "projects", "workspaces", "staying"]
         .iter()
         .all(|member| rows(report, member).is_empty())

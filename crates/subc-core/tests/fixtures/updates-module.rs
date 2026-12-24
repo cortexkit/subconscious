@@ -43,7 +43,9 @@ fn release() -> Value {
         .expect("the test signs this program with a release");
     let digits: Vec<_> = release.bytes().take_while(u8::is_ascii_hexdigit).collect();
     let release: Vec<u8> = digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect();
     serde_json::from_slice(&release).expect("release JSON")

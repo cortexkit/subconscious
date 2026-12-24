@@ -8,6 +8,7 @@ use super::super::{
     components::{component_binaries_for_target, component_optional_binaries_for_target},
     local_mcp, message_plane,
     model::{AlphaTarget, Component},
+    synapse::cuda_bundle,
 };
 use super::*;
 use cortexkit_test_support::ScratchDir;
@@ -84,6 +85,11 @@ fn the_table_names_the_programs_that_setup_installs_on_every_system() {
                     component_binaries_for_target(component, target)
                         .iter()
                         .chain(component_optional_binaries_for_target(component, target))
+                        // Setup brings this one only where NVIDIA's driver is.
+                        .chain(
+                            cuda_bundle::applies(component, target, cuda_bundle::WORKER)
+                                .then_some(&cuda_bundle::WORKER),
+                        )
                 })
                 .copied()
                 .collect();

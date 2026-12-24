@@ -61,7 +61,9 @@ pub(super) fn release_in(program: &[u8]) -> Option<Value> {
     let (_, release) = end.rsplit_once(MARK)?;
     let digits: Vec<_> = release.bytes().take_while(u8::is_ascii_hexdigit).collect();
     let bytes: Option<Vec<u8>> = digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect();
     serde_json::from_slice(&bytes?).ok()

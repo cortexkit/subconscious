@@ -593,8 +593,9 @@ mod tests {
             variant_count(include_str!("../safety_cli/mod.rs"), "Action"),
             "unclassified safety action"
         );
-        // Settings pages and `ck safety` send these requests instead of
-        // `ck config`. Name them so a new request still needs an explicit entry.
+        // Settings pages, `ck safety` and `ck upgrade` send these requests
+        // instead of `ck config`. Name them so a new request still needs an
+        // explicit entry.
         let outside_ck_config = [
             "Modules",
             "Schema",
@@ -605,6 +606,7 @@ mod tests {
             "SafetyQuestion",
             "SafetyAsked",
             "PlanLevel",
+            "ProgramCheck",
             "FleetStatus",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");

@@ -233,12 +233,15 @@ pub fn preflight<R: CommandRunner>(
 /// On a server, everything of the account ends with its last login session unless
 /// the account lingers. With a desktop, that's what a person expects, as on macOS
 /// and Windows. `loginctl enable-linger` needs no administrator for the own account.
+/// A vault with a password asks for it again after the last logout, with a desktop
+/// too, so a person who has just chosen one always gets the hint.
 pub fn linger_hint<R: CommandRunner>(
     platform: RuntimePlatform,
     graphical: bool,
+    vault_password: bool,
     runner: &mut R,
 ) -> Option<&'static str> {
-    if platform != RuntimePlatform::Linux || graphical {
+    if platform != RuntimePlatform::Linux || (graphical && !vault_password) {
         return None;
     }
 
@@ -250,7 +253,11 @@ pub fn linger_hint<R: CommandRunner>(
     ];
     let result = runner.run("loginctl", &args).ok()?;
     (result.success && result.stdout.lines().any(|line| line.trim() == "Linger=no")).then_some(
-        "CortexKit and all its work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger",
+        if vault_password {
+            "CortexKit and all its work stop when you log out of this computer, and your vault asks for its password again. To keep it running, type this once: loginctl enable-linger"
+        } else {
+            "CortexKit and all its work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger"
+        },
     )
 }
 
@@ -2610,31 +2617,41 @@ mod tests {
             calls: 0,
         };
         assert_eq!(
-            linger_hint(RuntimePlatform::Linux, false, &mut disabled),
+            linger_hint(RuntimePlatform::Linux, false, false, &mut disabled),
             Some("CortexKit and all its work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger")
         );
         assert_eq!(disabled.calls, 1);
+        for graphical in [false, true] {
+            assert_eq!(
+                linger_hint(RuntimePlatform::Linux, graphical, true, &mut disabled),
+                Some("CortexKit and all its work stop when you log out of this computer, and your vault asks for its password again. To keep it running, type this once: loginctl enable-linger")
+            );
+        }
 
         let mut enabled = LingerRunner {
             output: "Linger=yes\n".to_string(),
             calls: 0,
         };
         assert_eq!(
-            linger_hint(RuntimePlatform::Linux, false, &mut enabled),
+            linger_hint(RuntimePlatform::Linux, false, false, &mut enabled),
             None
         );
-        assert_eq!(enabled.calls, 1);
+        assert_eq!(
+            linger_hint(RuntimePlatform::Linux, false, true, &mut enabled),
+            None
+        );
+        assert_eq!(enabled.calls, 2);
 
         let mut not_linux = LingerRunner {
             output: "Linger=no\n".to_string(),
             calls: 0,
         };
         assert_eq!(
-            linger_hint(RuntimePlatform::Macos, false, &mut not_linux),
+            linger_hint(RuntimePlatform::Macos, false, true, &mut not_linux),
             None
         );
         assert_eq!(
-            linger_hint(RuntimePlatform::Linux, true, &mut not_linux),
+            linger_hint(RuntimePlatform::Linux, true, false, &mut not_linux),
             None
         );
         assert_eq!(not_linux.calls, 0);

@@ -1113,35 +1113,51 @@ fn render_setup(name: &str, theme: Theme) -> Buffer {
 }
 
 #[test]
-fn setup_confirm_row_and_footer_keys_have_explicit_foregrounds() {
-    let name = "setup-confirm-120x36";
-    for (theme, ink) in [
-        (Theme::light(), Color::Rgb(0, 0, 0)),
-        (Theme::dark(), Color::Rgb(255, 255, 255)),
+fn setup_selected_rows_and_footer_keys_have_explicit_foregrounds() {
+    // The question to install, and the field that takes a password.
+    for (name, selected, keys) in [
+        ("setup-confirm-120x36", "I", &["↑", "↓", "⏎"][..]),
+        ("setup-password-120x36", "•", &["⏎"]),
     ] {
-        let buf = render_setup(name, theme);
-        for cell in buf.content().iter().filter(|cell| cell.bg != Color::Reset) {
-            assert_ne!(cell.fg, Color::Reset, "{:?}: {cell:?}", theme.mode());
-        }
-        for (bg, glyph) in [
-            (Bg::Sel, "I"),
-            (Bg::Key, "↑"),
-            (Bg::Key, "↓"),
-            (Bg::Key, "⏎"),
+        for (theme, ink) in [
+            (Theme::light(), Color::Rgb(0, 0, 0)),
+            (Theme::dark(), Color::Rgb(255, 255, 255)),
         ] {
-            assert!(
-                buf.content().iter().any(|cell| {
-                    cell.bg == theme.bg(bg) && cell.fg == ink && cell.symbol() == glyph
-                }),
-                "{:?}: {glyph} must use palette ink on {bg:?}",
-                theme.mode()
-            );
-        }
+            let buf = render_setup(name, theme);
+            for cell in buf.content().iter().filter(|cell| cell.bg != Color::Reset) {
+                assert_ne!(cell.fg, Color::Reset, "{:?}: {cell:?}", theme.mode());
+            }
+            let keys = keys.iter().map(|key| (Bg::Key, *key));
+            for (bg, glyph) in keys.chain([(Bg::Sel, selected)]) {
+                assert!(
+                    buf.content().iter().any(|cell| {
+                        cell.bg == theme.bg(bg) && cell.fg == ink && cell.symbol() == glyph
+                    }),
+                    "{name}, {:?}: {glyph} must use palette ink on {bg:?}",
+                    theme.mode()
+                );
+            }
 
-        let colorless = render_setup(name, Theme::no_color(theme.mode()));
-        assert!(colorless
-            .content()
-            .iter()
-            .all(|cell| { cell.fg == Color::Reset && cell.bg == Color::Reset }));
+            let colorless = render_setup(name, Theme::no_color(theme.mode()));
+            assert!(colorless
+                .content()
+                .iter()
+                .all(|cell| { cell.fg == Color::Reset && cell.bg == Color::Reset }));
+        }
+    }
+}
+
+/// Even a window that is too short for the text shows both fields and what was
+/// wrong with the entry.
+#[test]
+fn a_short_window_keeps_the_password_fields() {
+    let view = setup_views::view("setup-password-short-80x24");
+    let mut terminal = Terminal::new(TestBackend::new(80, 13)).unwrap();
+    terminal
+        .draw(|f| ck_ui::screens::setup::render(f.buffer_mut(), &view, Theme::test()))
+        .unwrap();
+    let rows = glyph_rows(terminal.backend().buffer()).join("\n");
+    for needed in ["Password: •••••••", "Again:", "Use at least 12 characters."] {
+        assert!(rows.contains(needed), "{needed}:\n{rows}");
     }
 }

@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.48"
+version = "0.9.49"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -752,6 +752,7 @@ dependencies = [
  "subc-transport",
  "tokio",
  "unicode-width 0.2.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -1108,7 +1108,8 @@ esac
     };
     let mut daemon = ScriptedDaemon::start_sessions(
         "setup-stream-secret",
-        (0..=attempts)
+        // One before setup changes anything, then one per restart of the vault.
+        (0..=attempts + 1)
             .map(|_| vec![health_ok("claustrum")])
             .collect(),
     )

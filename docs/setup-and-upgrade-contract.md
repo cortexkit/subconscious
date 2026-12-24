@@ -398,8 +398,52 @@ The command surface is:
   omissions.
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
-  as `ck setup --with striatum --key-path <file>`. Otherwise setup uses the
-  default claustrum key path.
+  as `ck setup --with striatum --key-path <file>`. The key is in plain text in
+  that file, so this is only for people whose own secret store writes it. No
+  message suggests it. Without it, the vault chooses where its key is:
+- **The vault's own key** never lies in plain text on a disk. `ck auth bootstrap`
+  puts it into the desktop's keyring or lets the system encrypt it
+  (`systemd-creds`, on Linux with systemd 256 or newer). If only a password is
+  left, it writes nothing and exits with 50.
+- **The vault's password**, on Linux. Setup first asks
+  `ck auth bootstrap --check --json`, which changes nothing:
+  - A new vault that needs a password (`key_source` is `password`, `existing` is
+    false): with a person at the terminal, setup asks for a new password, twice,
+    in the middle of the run, and hands it to
+    `ck auth bootstrap --password-stdin`. It needs at least 12 characters.
+  - A vault with a password that is already there, for example one that an
+    uninstall kept: if `ck auth key status --json` says that it isn't open, setup
+    asks for that password as often as the person wants, and hands it to
+    `ck auth unlock --password-stdin`. After an empty field the vault's part
+    fails and the vault stays locked.
+  - Everything else, also a `key_source` that setup doesn't know and an older
+    vault that doesn't know `--check`: the plain `ck auth bootstrap`. If that
+    exits with 50, setup asks for a new password only if the check said that
+    there is no vault yet. It never offers a new password for a vault that may
+    exist.
+
+  A password goes through a pipe only: it is never an argument, an environment
+  variable or a line in the setup log. Nothing is downloaded again. Without a
+  person (`--yes`, no terminal, `--stream`, or `ckni`, the `ck` for scripts that
+  never asks) the vault's part fails and says what to do; it rolls back like any
+  other part that fails. Exit 4 of an older vault, whose keyring isn't open, never
+  asks for a password.
+- When a run created the vault's key, the last page says where it is, from
+  `ck auth key status --json`: encrypted for this computer
+  (`system-credential`), or behind a password that is needed after every restart
+  (`password`). It says nothing for the others, nor for a value it doesn't know.
+  After a new password, and while the account doesn't linger, the hint about
+  `loginctl enable-linger` also says that the vault asks for its password again
+  after the last logout.
+- **A locked vault.** A vault with a password is locked after a restart of the
+  computer; its health says `locked: "password_needed"`. `ck setup` (also with
+  `--choose`) and `ck upgrade` need it open, so they look before they change
+  anything. With a person at the terminal they ask for the password, up to three
+  times, hand it to `ck auth unlock --password-stdin` and wait until the vault
+  isn't locked any more. Without one they stop with a sentence that names
+  `ck auth unlock`, and have changed nothing; a stream ends with the error code
+  `vault_locked`. A dry run, `ck setup --uninstall`, `ck upgrade --check` and
+  `ck upgrade --undo` work with a locked vault.
   Per-module settings (such as `broca.jsonc` and `cerebellum.jsonc`) live
   under the config home's `cortexkit/` directory, alongside `subc.jsonc`.
   Setup does not overwrite existing settings files. On every platform a new
@@ -519,7 +563,11 @@ The command surface is:
 - `ck setup --uninstall` prints a removal plan, deregisters only manifest-owned
   runtime registrations, removes manifest-owned links and binaries, and leaves
   user configuration and stores on disk with a retention note. It keeps the
-  `bus-trust` row, the NATS directory and both bus module entries.
+  `bus-trust` row, the NATS directory and both bus module entries. The vault's
+  data and the folder with its own key, `claustrum-key/` beside it in the data
+  folder, stay together: one is of no use without the other. Only the rollback
+  of a first bootstrap that failed removes them, and only what that bootstrap
+  created.
 
 Before planning installation, setup inspects existing unowned binary
 destinations and reads `--version` with a two-second deadline. A newer binary,

@@ -56,6 +56,7 @@ mod log_tail;
 mod module_list_cli;
 mod module_status;
 mod stop_for_update;
+mod vault_lock;
 use stop_for_update::local_clock_time;
 mod policy_root_cli;
 mod response_budget;

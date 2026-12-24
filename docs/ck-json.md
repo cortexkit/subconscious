@@ -534,8 +534,8 @@ or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
 
-`account.deletion_pending` (when present) comes first in `findings`. The other
-findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
+`account.deletion_pending` (when present) comes first in `findings`, then
+`vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
 `module`, with worst severity first within a layer. The owner is `ck`, except
 for findings about an identified module, where it is that module's id. Evidence
 uses the following fields (`?` here denotes an optional key):
@@ -551,6 +551,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
+| `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `daemon.not_running`, `daemon.unreachable` | `manager:Manager`, `manager_error:string\|null`, `recorded_pid:number\|null`, `process_entry:{pid:number,start_time_ms:number\|null}\|null`, `connection_pid_hint:number\|null`, `override_path:string\|null`; the connection pid is a hint, not an identity |
 | `daemon.resources`, `daemon.cpu_high` | `cpu_ms:number\|null`, `elapsed_ms:number\|null`, `cores:number\|null`, `memory_bytes:number\|null`, `memory_kind:MemoryKind\|null`, `reason:string\|null`; `reason` is set when resources were not measured |
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
@@ -883,7 +884,9 @@ The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
 opt-in `every_setting` diagnostics, the stream's texts are written for a person
-in the app and name no command, flag, raw setting or terminal. Titles and choice
+in the app and name no command, flag, raw setting or terminal. Only a vault that
+needs a password sends the person to a terminal, because the stream never takes
+that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
 
@@ -934,7 +937,9 @@ sentence names the parts, `retry` is false, and setup asks again with a new `id`
 and the original starting ticks),
 `not_installed` (finish setup first; `retry` is false),
 `daemon_not_running` (start CortexKit and try again; `retry` is true),
-`needs_repair` (use Repair with setup; `retry` is false), and
+`needs_repair` (use Repair with setup; `retry` is false),
+`vault_locked` (the vault waits for its password since the computer started, and
+nothing was changed; `retry` is true once it is open), and
 `vault_restart_failed` (setup could not restart the Credential Vault after
 an interrupted recovery-word import). Show unknown codes using
 their `sentence` and `retry` fields. Setup keeps the same install lock behavior
@@ -1102,6 +1107,7 @@ repaired release can replace it.
 | `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. |
 | `upgrade_running` | Another run goes on. This is the first line, with `seq` 0 and the `run_id`, `phase` and `component` of that run, which may be null. The lines of that run follow from its first one. |
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
+| `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
 | `download_failed` | Nothing was changed. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |

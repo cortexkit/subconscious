@@ -81,7 +81,7 @@ impl ListError {
 /// that a chat goes on in another one. A runner that somebody else wrote gets nothing here.
 pub(super) const RUNNER_KEYS: &str = "llm-runner";
 
-pub(super) fn component_grants(component: Component) -> &'static [Grant] {
+pub(in crate::setup) fn component_grants(component: Component) -> &'static [Grant] {
     match component {
         Component::Astrocyte => &[("reserved:astrocyte", "category", "llm-provider", "list")],
         Component::Striatum => &[

@@ -28,6 +28,7 @@ use super::{
 
 pub(super) const LIST: &str = "supervisor.list";
 pub(super) const HEALTH: &str = "supervisor.health";
+pub(super) const VAULT_LOCKED: &str = "vault.locked";
 const TERMINALS: &str = "supervisor.terminals";
 const TAIL: &str = "supervisor.stderr_tail";
 const LOG_FALLBACK: &str = "log fallback";
@@ -107,6 +108,36 @@ pub(super) fn settings_view_problems(
         ));
     }
     findings
+}
+
+/// The vault's own health metric says that it waits for its password. That is
+/// one problem of this computer, and the modules that read the vault follow from
+/// it.
+pub(super) fn locked_vault(
+    modules: &[SupervisorEntry],
+    health: &[SupervisorHealthReport],
+) -> Option<Finding> {
+    const COMMAND: &str = "ck auth unlock";
+    let vault = Component::Claustrum.module_id()?;
+    modules
+        .iter()
+        .find(|module| module.module_id == vault && module.enabled && module.live)?;
+    let report = health
+        .iter()
+        .map(SupervisorHealthReport::entry)
+        .find(|entry| entry.module_id == vault)?;
+    let locked = report.metrics.as_ref()?.get("locked")?;
+    (locked == "password_needed").then(|| {
+        Finding::new(
+            VAULT_LOCKED,
+            Layer::Service,
+            Severity::Error,
+            format!(
+                "Your vault is locked since this computer started. Enter its password: `{COMMAND}`"
+            ),
+            json!({"locked": locked, "command": COMMAND}),
+        )
+    })
 }
 
 pub(super) fn missing_hub(

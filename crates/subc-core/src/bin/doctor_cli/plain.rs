@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     io::{self, Write},
 };
@@ -20,8 +20,16 @@ pub(super) fn write_summary(
 ) -> io::Result<()> {
     writeln!(out, "ck doctor · this computer · {local_time}\n")?;
 
-    let (notes, attention): (Vec<_>, Vec<_>) =
-        report.findings.iter().partition(|f| section(f) == "fine");
+    let waiting = if options.verbose {
+        BTreeSet::new()
+    } else {
+        waiting_for_vault(report)
+    };
+    let (notes, attention): (Vec<_>, Vec<_>) = report
+        .findings
+        .iter()
+        .filter(|finding| !follows_from_locked_vault(finding, &waiting))
+        .partition(|f| section(f) == "fine");
     match attention.len() {
         0 => (),
         1 => writeln!(out, "1 thing needs attention")?,
@@ -111,6 +119,41 @@ pub(super) fn write_summary(
         }
     }
     Ok(())
+}
+
+/// The modules that can't work before the person opens the locked vault: each
+/// needs the vault and reports a health problem. Empty when the vault is open.
+fn waiting_for_vault(report: &DoctorReport) -> BTreeSet<&str> {
+    if !report.findings.iter().any(|f| f.id == "vault.locked") {
+        return BTreeSet::new();
+    }
+    report
+        .findings
+        .iter()
+        .filter(|finding| is_health_problem(finding))
+        .map(|finding| finding.owner.as_str())
+        .filter(|owner| super::setup::vault_password::waits_for_vault(owner))
+        .collect()
+}
+
+fn is_health_problem(finding: &Finding) -> bool {
+    finding.layer == Layer::Module
+        && matches!(
+            finding.id.as_str(),
+            "module.degraded"
+                | "module.unhealthy"
+                | "module.observed_unhealthy"
+                | "module.not_serving"
+        )
+}
+
+/// Whether a finding isn't a problem of its own for the person: a waiting
+/// module's health, and what its own check found without a way to fix it.
+fn follows_from_locked_vault(finding: &Finding, waiting: &BTreeSet<&str>) -> bool {
+    waiting.contains(finding.owner.as_str())
+        && finding.severity != Severity::Info
+        && (is_health_problem(finding)
+            || (finding.layer == Layer::ModuleProgram && finding.stream_fix().is_none()))
 }
 
 /// The name for module `id` when no catalog names were read: ck's built-in
@@ -436,6 +479,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             };
             P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
         }
+        (Layer::Service, "vault.locked") => P::say("Your vault is locked since this computer started").command("Enter its password", text("command").unwrap_or("ck auth unlock")),
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

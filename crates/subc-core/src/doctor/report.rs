@@ -334,11 +334,16 @@ impl Finding {
         });
     }
 
-    fn sort_key(&self) -> (bool, Layer, Severity, &str, &str, &str, &str, Option<&str>) {
+    fn sort_key(&self) -> (u8, Layer, Severity, &str, &str, &str, &str, Option<&str>) {
         (
             // A pending account deletion leads the report so a reader sees it
-            // before ordinary stack problems.
-            self.id != super::account_checks::FINDING_ID,
+            // before ordinary stack problems. A locked vault comes next, because
+            // other problems follow from it.
+            match self.id.as_str() {
+                super::account_checks::FINDING_ID => 0,
+                super::module_checks::VAULT_LOCKED => 1,
+                _ => 2,
+            },
             self.layer,
             self.severity,
             &self.id,

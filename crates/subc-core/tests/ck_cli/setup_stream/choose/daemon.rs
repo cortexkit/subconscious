@@ -149,6 +149,11 @@ async fn serve(
                 }
                 json!({"op":"supervisor.set_enabled","applied":true})
             }
+            // Setup asks whether the vault is locked before it changes anything.
+            "supervisor.health_probe" => {
+                assert_eq!(module, "claustrum");
+                json!({"op":"supervisor.health_probe","module_id":module,"status":"ok"})
+            }
             _ if request == authorize => no_approval,
             _ => panic!("unexpected choose fixture request: {request}"),
         };

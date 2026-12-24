@@ -863,6 +863,127 @@ mod tests {
         assert!(!issue_text.contains("--cancel"), "{issue_text}");
     }
 
+    fn locked_vault_run() -> DoctorRun {
+        use subc_core::doctor::{Finding, Layer, Severity};
+        let row = |id: &str, layer, severity, owner: &str, evidence| {
+            Finding::sample_observation(
+                id,
+                layer,
+                severity,
+                owner,
+                &format!("{owner} says {id}"),
+                evidence,
+            )
+        };
+        let health = serde_json::json!({"health": "degraded", "summary": "Waits for the vault"});
+        let mut run = diagnostic(1);
+        run.document.findings = vec![
+            row(
+                "vault.locked",
+                Layer::Service,
+                Severity::Error,
+                "ck",
+                serde_json::json!({"command": "ck auth unlock"}),
+            ),
+            row(
+                "module.degraded",
+                Layer::Module,
+                Severity::Warning,
+                "claustrum",
+                health.clone(),
+            ),
+            row(
+                "module.degraded",
+                Layer::Module,
+                Severity::Warning,
+                "broca",
+                health.clone(),
+            ),
+            row(
+                "broca.no_key",
+                Layer::ModuleProgram,
+                Severity::Error,
+                "broca",
+                serde_json::json!([]),
+            ),
+            // This one doesn't read the vault.
+            row(
+                "module.degraded",
+                Layer::Module,
+                Severity::Warning,
+                "insula",
+                health,
+            ),
+            // This one has a problem that no password solves.
+            row(
+                "module.crash_loop",
+                Layer::Module,
+                Severity::Error,
+                "plexus",
+                serde_json::json!({}),
+            ),
+        ];
+        run
+    }
+
+    fn shown(run: DoctorRun, json: bool, verbose: bool) -> String {
+        let mut out = Vec::new();
+        let output =
+            JsonOutput::for_command(&Command::Doctor(Options::default()), json, false).unwrap();
+        complete(
+            Completion {
+                run,
+                issues: None,
+                interrupt: None,
+                plain: plain::Options {
+                    verbose,
+                    ..plain::Options::default()
+                },
+            },
+            None,
+            output,
+            &mut out,
+            &mut Vec::new(),
+            |_, _| unreachable!("no report target"),
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_locked_vault_leads_the_plain_text_and_hides_what_waits_for_it() {
+        let text = shown(locked_vault_run(), false, false);
+        assert!(
+            text.contains(
+                "3 things need attention\n  ! Your vault is locked since this computer started.\n      Enter its password: ck auth unlock\n  ! "
+            ),
+            "{text}"
+        );
+        for hidden in ["Model Runner", "Credential Vault", "broca"] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
+        assert!(text.contains("Waits for the vault"), "insula stays: {text}");
+        assert!(text.contains("has crashed at least three times"), "{text}");
+        assert!(!text.contains("--fix"), "{text}");
+
+        let all = shown(locked_vault_run(), false, true);
+        assert!(all.contains("6 things need attention"), "{all}");
+        assert!(
+            all.contains("Model Runner") && all.contains("Credential Vault"),
+            "{all}"
+        );
+        let document: Value =
+            serde_json::from_str(&shown(locked_vault_run(), true, false)).unwrap();
+        assert_eq!(document["findings"].as_array().unwrap().len(), 6);
+        assert_eq!(document["findings"][0]["id"], "vault.locked");
+
+        // With an open vault, the same modules have problems of their own.
+        let mut open = locked_vault_run();
+        open.document.findings.remove(0);
+        let text = shown(open, false, false);
+        assert!(text.contains("5 things need attention"), "{text}");
+    }
+
     #[tokio::test]
     async fn precheck_refusals_do_not_create_a_report() {
         let dir = ScratchDir::new("doctor-argument-refusals");

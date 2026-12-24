@@ -1,11 +1,11 @@
 //! The setup screen's golden frames: one view per frame, as the setup
 //! command fills it from the engine's events.
 
-use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupView, Tone};
+use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, SetupView, Tone};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 19] = [
+pub const FRAMES: [&str; 24] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -19,6 +19,11 @@ pub const FRAMES: [&str; 19] = [
     "setup-join-pair-120x36",
     "setup-join-choose-hub-120x36",
     "setup-join-hub-120x36",
+    "setup-password-120x36",
+    "setup-password-80x24",
+    "setup-password-short-80x24",
+    "setup-unlock-120x36",
+    "setup-kept-vault-120x36",
     "setup-checklist-tick-100x30",
     "setup-checklist-untick-100x30",
     "setup-checklist-locked-100x30",
@@ -191,6 +196,44 @@ pub fn view(name: &str) -> SetupView {
                     &["Any language (recommended) — about 2.4 GB", "English only, smaller — about 900 MB", "Not now — search by exact words"],
                 ));
             }
+        }
+        "setup-password-120x36" | "setup-password-80x24" | "setup-password-short-80x24" => {
+            view.rows = rows([
+                running,
+                (Working, "protecting credentials"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+            ]);
+            let mut form = PasswordForm::choose_for_vault();
+            form.paste("correct");
+            if name != "setup-password-short-80x24" {
+                form.paste(" horse");
+            }
+            form.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            if name != "setup-password-short-80x24" {
+                form.paste("corr");
+            }
+            view.password = Some(form.page());
+        }
+        "setup-unlock-120x36" => {
+            view.header.clear();
+            let form = PasswordForm::unlock_vault().with_status(ck_ui::setup::PASSWORD_WRONG);
+            view.password = Some(form.page());
+        }
+        "setup-kept-vault-120x36" => {
+            view.rows = rows([
+                running,
+                (Working, "protecting credentials"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+            ]);
+            let mut form = PasswordForm::unlock_kept_vault();
+            form.paste("correct horse");
+            view.password = Some(form.page());
         }
         other => panic!("no setup frame named {other}"),
     }

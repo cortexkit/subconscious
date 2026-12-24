@@ -22,7 +22,8 @@ use subc_core::setup::{
 
 use super::{
     ck_hub_setup, connection_choice::SupervisedRoster, discover_connection_file,
-    fetch_supervised_roster, CkClient, CkError, Command, ResolvedConnection, UPGRADE_HELP,
+    fetch_supervised_roster, vault_lock, CkClient, CkError, Command, ResolvedConnection,
+    UPGRADE_HELP,
 };
 
 mod backup;
@@ -253,6 +254,8 @@ pub(super) async fn upgrade_command(
     let mut running = None;
     let result = if options.check || options.dry_run {
         look(executable, subc, options, &mut report).await
+    } else if let Err(refusal) = open_vault(subc).await {
+        Err(refusal)
     } else {
         match stream::begin() {
             Some(Begin::Running(seen)) => {
@@ -295,6 +298,17 @@ pub(super) async fn upgrade_command(
         println!("{output}");
     }
     result
+}
+
+/// Get a locked vault open before the run begins, if a person can enter its
+/// password.
+async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
+    let prompt = vault_lock::upgrade_prompt();
+    match vault_lock::open(subc, prompt.as_ref()).await {
+        Ok(_) => Ok(()),
+        Err(vault_lock::Refusal::Say(sentence)) => Err(CkError::rejected(sentence)),
+        Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::LOCKED.into())),
+    }
 }
 
 /// Upgrade, then clean up and tell the service, whatever came out.
@@ -667,6 +681,16 @@ async fn apply_command(
     } = options;
     let Applying { run, approved } = applying;
     let out = out(options);
+    if let (Some(run), Some(approved)) = (run, approved) {
+        // Nobody is there to enter the password.
+        if vault_lock::look(subc).await == vault_lock::Vault::Locked {
+            run.start(Some(approved), None);
+            // The app shows this sentence, and shows no backticks.
+            let sentence = vault_lock::LOCKED.replace('`', "");
+            run.stop("vault_locked", &sentence, true, None);
+            return Err(CkError::RenderedExit { exit_code: 2 });
+        }
+    }
     let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
     let request = Request {
         executable,

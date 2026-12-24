@@ -102,6 +102,8 @@ pub mod upgrade_preview;
 mod upgrade_verification;
 mod validation;
 #[doc(hidden)]
+pub mod vault_password;
+#[doc(hidden)]
 pub mod waiting_app;
 pub mod wizard;
 

@@ -99,7 +99,7 @@ impl Install {
         self.json(index, &["--json", "upgrade", "--dry-run"])
     }
 
-    fn digest(&self, index: &SignedIndex) -> String {
+    pub(super) fn digest(&self, index: &SignedIndex) -> String {
         let review = self.review(index);
         review["plan"]["digest"]
             .as_str()
@@ -113,7 +113,7 @@ impl Install {
         last["run"].clone()
     }
 
-    fn stream(&self, index: &SignedIndex, digest: &str, backup: &str) -> Command {
+    pub(super) fn stream(&self, index: &SignedIndex, digest: &str, backup: &str) -> Command {
         self.command(index, &["upgrade", "--stream", "--plan", digest, backup])
     }
 

@@ -2,6 +2,10 @@
 
 ## 0.25.24
 
+- Linux: on a server where neither a keyring nor the system can keep the vault's own key safe, `ck setup` asks you to choose a password for it. Before, it told you to log out and log in again, which never helped there. The password goes to the vault only, and into no log. The last page says when you need it again, and how to keep the vault open after you log out (`loginctl enable-linger`). When you install CortexKit again and the vault from before is still there, `ck setup` asks for its password instead of a new one.
+- `ck setup` and `ck upgrade` ask for the vault's password when the vault is locked since the computer started, before they change anything. Without a person at the terminal they stop and name `ck auth unlock`.
+- `ck doctor` says first that the vault is locked, and leaves out the modules that only wait for it. `--verbose` and `--json` still show them.
+- No message suggests a key file in plain text for the vault any more. `ck setup --key-path` works as before.
 - With settings approval on, `ck upgrade` asks the service about every new program before it stops the first module. A module whose new file the service wouldn't start keeps running its old version, `ck` says why, and the others are updated. Until now such a module stayed off after a wait of three minutes. The exit status stays 0; `ck --json upgrade`, its review and `ck upgrade --stream` name the module in `needs_approval`.
 - The review before an update names such a module already, as far as the signed release list tells. This includes `ck upgrade --dry-run`, the plan in the app and the full-screen `ck`.
 - The message bus server is updated only together with the service. If the service wouldn't start the new server, all of CortexKit's own programs keep their old version. Modules that only the new service admits are updated in the same run.

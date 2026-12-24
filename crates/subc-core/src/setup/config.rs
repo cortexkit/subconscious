@@ -375,6 +375,12 @@ pub(super) fn claustrum_data_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("claustrum")
 }
 
+/// Where the vault keeps its own key, encrypted by the system or with a
+/// password. It's beside the vault's data, never inside it.
+pub(super) fn claustrum_key_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("claustrum-key")
+}
+
 enum SavedVaultKey<'a> {
     Missing {
         saved: &'a str,

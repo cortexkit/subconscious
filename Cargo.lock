@@ -4371,7 +4371,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "cortexkit-test-support",
  "libc",

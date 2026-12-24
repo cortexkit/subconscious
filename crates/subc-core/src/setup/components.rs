@@ -518,18 +518,28 @@ impl ReleaseArtifactSource {
                 redraw_terminal: false,
             });
         };
-        if show_progress {
-            progress(0);
-        }
-        release_index::download(&asset.url, &archive)
-            .map_err(|raw| self.network_download_error(binary, &raw))?;
-        file_modes::set_new_file_mode(&archive, 0o600)?;
         let expected = asset.sha256.to_ascii_lowercase();
-        let actual = digest_file(&archive)?;
-        if actual != expected {
-            return Err(format!(
-                "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
-            ));
+        let download = || -> Result<Option<String>, String> {
+            if show_progress {
+                progress(0);
+            }
+            release_index::download(&asset.url, &archive)
+                .map_err(|raw| self.network_download_error(binary, &raw))?;
+            file_modes::set_new_file_mode(&archive, 0o600)?;
+            let actual = digest_file(&archive)?;
+            Ok((actual != expected).then(|| {
+                format!(
+                    "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
+                )
+            }))
+        };
+        // A download can arrive damaged. One more try then saves the person a
+        // whole new run; a file that is wrong at its source fails again.
+        if let Some(damaged) = download()? {
+            super::presentation::log(format!("{damaged}. Downloading it again."));
+            if let Some(damaged) = download()? {
+                return Err(damaged);
+            }
         }
         let archive_bytes = fs::metadata(&archive)
             .map_err(|error| format!("could not inspect {archive_name}: {error}"))?

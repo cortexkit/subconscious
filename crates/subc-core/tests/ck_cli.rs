@@ -2476,6 +2476,9 @@ fn serve_signed_index_versions(
 
 type FixtureRelease = (Value, BTreeMap<String, Vec<u8>>);
 
+/// Before an asset's path: what the server sends for its first request only.
+const FIRST_ANSWER: &str = "first:";
+
 fn serve_signed_index_observed(
     index_delay: Duration,
     build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
@@ -2507,6 +2510,7 @@ fn serve_signed_index_observed(
     let stopped = server.stopped.clone();
     std::thread::spawn(move || {
         let mut served_index = false;
+        let mut assets = assets;
         for stream in listener.incoming() {
             if stopped.load(std::sync::atomic::Ordering::Acquire) {
                 break;
@@ -2524,6 +2528,8 @@ fn serve_signed_index_observed(
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
             observe(path);
+            // What the first request for this file gets instead.
+            let first = assets.remove(&format!("{FIRST_ANSWER}{path}"));
             let (response, signature_header) = if path == "/index.json" {
                 if !index_delay.is_zero() {
                     std::thread::sleep(index_delay);
@@ -2535,7 +2541,7 @@ fn serve_signed_index_observed(
                         (body, signature)
                     });
                 (body, Some(signature.as_str()))
-            } else if let Some(asset) = assets.get(path) {
+            } else if let Some(asset) = first.as_ref().or_else(|| assets.get(path)) {
                 (asset, None)
             } else {
                 let response = b"not found".to_vec();

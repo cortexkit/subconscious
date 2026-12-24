@@ -540,6 +540,40 @@ fn setup_stream_failed_part_keeps_the_exact_cause_in_the_log() {
     assert!(fs::read_to_string(start["log_path"].as_str().unwrap())
         .unwrap()
         .contains("digest mismatch"));
+    // One more try, and not more.
+    assert_eq!(downloads(&index, "/ck-mc.zip"), 2);
+}
+
+fn downloads(index: &SignedIndex, path: &str) -> usize {
+    let requests = index.requests.lock().unwrap();
+    requests.iter().filter(|request| *request == path).count()
+}
+
+#[test]
+fn setup_stream_downloads_a_damaged_archive_once_more() {
+    let fixture = installed("setup-stream-damaged-download");
+    let archive = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+    let index = serve_signed_index(|base| {
+        let (document, mut assets) = setup_index(base, Some(&archive));
+        let mut damaged = archive.clone();
+        damaged[0] ^= 1;
+        assets.insert(format!("{FIRST_ANSWER}/ck-mc.zip"), damaged);
+        (document, assets)
+    });
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--stream", "--first-computer"],
+    ));
+    let start = run.next();
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    run.until(|value| value["type"] == "summary");
+    assert_eq!(downloads(&index, "/ck-mc.zip"), 2);
+    let log = fs::read_to_string(start["log_path"].as_str().unwrap()).unwrap();
+    assert_eq!(log.matches("digest mismatch").count(), 1, "{log}");
+    assert!(log.contains("Downloading it again."), "{log}");
+    assert!(log.contains("downloaded and verified ck-mc"), "{log}");
 }
 
 #[test]

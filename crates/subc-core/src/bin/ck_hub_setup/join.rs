@@ -1,8 +1,10 @@
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     io::{self, BufRead, Write},
     path::Path,
     process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ck_ui::{computer::Rendezvous, setup::Question};
@@ -17,6 +19,10 @@ pub(in super::super) const JOIN_REMINDER: &str =
     "Join your other computers: run `ck setup join` in a terminal.";
 const DONE: &str = "Joined your other computers.";
 const CANDIDATES_READ: &str = "callosum.pairing_candidates_read";
+/// How many computers the list shows at a time. With the two other choices, the
+/// panel then fits a terminal of 24 rows.
+const LISTED: usize = 6;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Deserialize)]
 struct Candidate {
@@ -24,6 +30,9 @@ struct Candidate {
     name: String,
     platform: String,
     state: String,
+    /// Absent means "not known", for example from an older Connected Devices.
+    online: Option<bool>,
+    last_seen_ms: Option<u64>,
 }
 
 fn body(reply: &Value) -> &Value {
@@ -52,6 +61,8 @@ trait Join {
     fn ask(&mut self, question: Question) -> Option<usize>;
     fn run(&mut self, lead_in: &str, args: &[&str]) -> Option<i32>;
     fn notice(&mut self, line: &str);
+    /// Why nobody can confirm a pairing on this computer, if that is so.
+    fn cannot_confirm(&mut self) -> Option<String>;
 }
 
 struct Session<'a> {
@@ -91,15 +102,24 @@ impl Join for Session<'_> {
     }
 
     fn run(&mut self, lead_in: &str, args: &[&str]) -> Option<i32> {
+        let full_screen = self.ui.screen().is_some();
         let run = self.ui.with_terminal(|| {
             {
                 let mut out = io::stdout().lock();
                 writeln!(out, "{lead_in}")?;
                 out.flush()?;
             }
-            run_command(self.program, self.subc, args)
+            let code = run_command(self.program, self.subc, args)?;
+            // The command has just said why it failed, and the full screen would
+            // cover that at once.
+            if full_screen && code != Some(0) {
+                print!("\nPress Enter to go on. ");
+                io::stdout().flush()?;
+                io::stdin().lock().read_line(&mut String::new())?;
+            }
+            Ok(code)
         });
-        match run.and_then(|status| status) {
+        match run.and_then(|status: io::Result<Option<i32>>| status) {
             Ok(code) => code,
             Err(error) => {
                 super::presentation::log(format!("Join command could not run: {error}"));
@@ -110,6 +130,10 @@ impl Join for Session<'_> {
 
     fn notice(&mut self, line: &str) {
         self.ui.important(line);
+    }
+
+    fn cannot_confirm(&mut self) -> Option<String> {
+        subc_core::setup::operator_prompt::missing().map(|missing| missing.prompt.message)
     }
 }
 
@@ -167,11 +191,50 @@ fn sign_in_question() -> Question {
     )
 }
 
+/// What the list says about a computer besides its name, so that a person can
+/// tell one that will answer from an old entry.
+fn seen(row: &Candidate, now_ms: u64) -> String {
+    match (row.online, row.last_seen_ms) {
+        (Some(true), _) => ", connected now".into(),
+        (Some(false), Some(at)) => match now_ms.saturating_sub(at) / DAY_MS {
+            0 => ", last seen today".into(),
+            1 => ", last seen yesterday".into(),
+            days => format!(", last seen {days} days ago"),
+        },
+        (Some(false), None) => ", not connected".into(),
+        (None, _) => String::new(),
+    }
+}
+
+fn choose_computer_question(computers: &[String], more: bool, paired_one: bool) -> Question {
+    let mut question = Question::new(
+        "Pair with a computer",
+        &[if paired_one {
+            "Do you want to pair with another computer?"
+        } else {
+            "Which of your computers do you want to pair with? Choose one that you can use now."
+        }],
+        &[],
+    );
+    question.choices = computers.to_vec();
+    if more {
+        question.choices.push("Show more computers".into());
+    }
+    question
+        .choices
+        .push(if paired_one { "No, go on" } else { "None now" }.into());
+    if paired_one {
+        question.selected = question.choices.len() - 1;
+    }
+    question
+}
+
 fn pair_question(
     name: &str,
     platform: &str,
     fingerprint: Option<&String>,
     own_name: &str,
+    other: &str,
 ) -> Question {
     let which = fingerprint.map_or_else(String::new, |fingerprint| {
         format!(" Another computer has the same name; this one's fingerprint is {fingerprint}.")
@@ -182,7 +245,7 @@ fn pair_question(
             &format!("Pair with {name} ({platform}) now?{which}"),
             &format!("On {name}, open the Alfonso app's Computers screen or run `ck callosum pair --computer {own_name}`, then confirm the same 6-digit code on both computers."),
         ],
-        &["Pair now", "Skip"],
+        &["Pair now", other],
     )
 }
 
@@ -248,6 +311,8 @@ fn login_feedback(code: Option<i32>) -> &'static str {
     }
 }
 
+/// `pairing` names the computers whose pairing failed. It's `None` when this
+/// computer isn't paired with any and nobody tried.
 fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: bool) -> String {
     let mut left = Vec::new();
     if sign_in {
@@ -310,59 +375,40 @@ async fn join(flow: &mut impl Join) -> String {
     });
     let own_account_name = own.and_then(|own| own["account_name"].as_str());
     let mut paired = BTreeMap::new();
-    let mut left = Vec::new();
-    let mut paired_now = false;
-    let mut available = false;
+    let mut open = Vec::new();
     for row in rows.iter().flatten() {
-        let name = terminal_safe_string(&row.name);
-        // A computer that was set up again stays in the account under its old
-        // entry, so a name alone can stand for several.
-        let repeated = own_account_name == Some(row.name.as_str())
+        match row.state.as_str() {
+            "paired" => {
+                paired.insert(row.fingerprint.clone(), terminal_safe_string(&row.name));
+            }
+            "available" => open.push(row),
+            _ => {}
+        }
+    }
+    let available = !open.is_empty();
+    // A computer that was set up again stays in the account under its old entry,
+    // so a name alone can stand for several.
+    let repeated = |row: &Candidate| {
+        own_account_name == Some(row.name.as_str())
             || rows
                 .iter()
                 .flatten()
                 .filter(|other| other.name == row.name)
                 .count()
-                > 1;
-        let label = if repeated {
-            format!("{name} ({})", row.fingerprint)
-        } else {
-            name.clone()
-        };
-        match row.state.as_str() {
-            "paired" => {
-                paired.insert(row.fingerprint.clone(), name);
-            }
-            "available" => {
-                available = true;
-                let platform = terminal_safe_string(ck_ui::computer::platform(&row.platform));
-                if let Some(own_name) = &own_name {
-                    if flow.ask(pair_question(
-                        &name,
-                        &platform,
-                        repeated.then_some(&row.fingerprint),
-                        own_name,
-                    )) == Some(0)
-                    {
-                        let code = flow.run(
-                            &format!("Starting pairing with {label}…"),
-                            &["callosum", "pair", "--computer", &row.fingerprint],
-                        );
-                        match code {
-                            Some(0) => {
-                                paired.insert(row.fingerprint.clone(), name);
-                                paired_now = true;
-                                continue;
-                            }
-                            Some(2) => flow.notice(&format!("Not paired with {label}. Run `ck setup join` to try again.")),
-                            _ => flow.notice(&format!("Pairing with {label} isn't finished. Run `ck setup join` to finish it.")),
-                        }
-                    }
-                }
-                left.push(label);
-            }
-            _ => {}
-        }
+                > 1
+    };
+    let mut left = Vec::new();
+    let mut paired_now = false;
+    let unconfirmed = if available {
+        flow.cannot_confirm()
+    } else {
+        None
+    };
+    if let Some(reason) = &unconfirmed {
+        flow.notice(&format!("You can't pair this computer yet. {reason}"));
+    }
+    if let (Some(own_name), None) = (&own_name, &unconfirmed) {
+        (left, paired_now) = pair(flow, open, repeated, own_name, &mut paired).await;
     }
     if paired_now || devices.is_none() {
         devices = flow.read(callosum::DEVICES_READ).await.or(devices);
@@ -377,12 +423,122 @@ async fn join(flow: &mut impl Join) -> String {
         .as_ref()
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
     let joined = hub.joined || join_hub(flow, &paired, known);
+    let nobody_tried = available && left.is_empty() && paired.is_empty();
     summary(
         false,
-        rows.as_ref().map(|_| left.as_slice()),
+        rows.as_ref()
+            .filter(|_| !nobody_tried)
+            .map(|_| left.as_slice()),
         rows.is_some() && !available && paired.is_empty(),
         !joined,
     )
+}
+
+/// Lets the person pair with computers of the account, one after the other, and
+/// adds these to `paired`. Returns the names of those where it failed, and
+/// whether one was paired.
+async fn pair(
+    flow: &mut impl Join,
+    mut open: Vec<&Candidate>,
+    repeated: impl Fn(&Candidate) -> bool,
+    own_name: &str,
+    paired: &mut BTreeMap<String, String>,
+) -> (Vec<String>, bool) {
+    // Only a connected computer can answer. The others stay in the order of
+    // their names, unless it's known when they were last there.
+    open.sort_by_key(|row| (row.online != Some(true), Reverse(row.last_seen_ms)));
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_millis() as u64);
+    let only_one = open.len() == 1;
+    let mut left: Vec<String> = Vec::new();
+    let mut paired_now = false;
+    let mut first = 0;
+    while !open.is_empty() {
+        if first >= open.len() {
+            first = 0;
+        }
+        let page: Vec<&Candidate> = open.iter().skip(first).take(LISTED).copied().collect();
+        let index = if only_one {
+            0
+        } else {
+            let more = open.len() > LISTED;
+            let lines: Vec<String> = page
+                .iter()
+                .map(|row| {
+                    let platform = terminal_safe_string(ck_ui::computer::platform(&row.platform));
+                    let which = if repeated(row) {
+                        format!(" · {}…", &row.fingerprint[..8])
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{} ({platform}){}{which}",
+                        terminal_safe_string(&row.name),
+                        seen(row, now_ms)
+                    )
+                })
+                .collect();
+            match flow.ask(choose_computer_question(&lines, more, paired_now)) {
+                Some(index) if index < page.len() => index,
+                Some(index) if more && index == page.len() => {
+                    first += LISTED;
+                    continue;
+                }
+                _ => break,
+            }
+        };
+        let row = page[index];
+        let name = terminal_safe_string(&row.name);
+        let label = if repeated(row) {
+            format!("{name} ({})", row.fingerprint)
+        } else {
+            name.clone()
+        };
+        let agreed = flow.ask(pair_question(
+            &name,
+            &terminal_safe_string(ck_ui::computer::platform(&row.platform)),
+            repeated(row).then_some(&row.fingerprint),
+            own_name,
+            if only_one {
+                "Skip"
+            } else {
+                "Choose another computer"
+            },
+        ));
+        if agreed == Some(0) {
+            let code = flow.run(
+                &format!("Starting pairing with {label}…"),
+                &["callosum", "pair", "--computer", &row.fingerprint],
+            );
+            left.retain(|failed| *failed != label);
+            match code {
+                Some(0) => {
+                    paired.insert(row.fingerprint.clone(), name);
+                    paired_now = true;
+                    let done = row.fingerprint.clone();
+                    open.retain(|row| row.fingerprint != done);
+                    first = 0;
+                }
+                Some(2) => {
+                    flow.notice(&format!(
+                        "Not paired with {label}. Run `ck setup join` to try again."
+                    ));
+                    left.push(label);
+                }
+                _ => {
+                    flow.notice(&format!(
+                        "Pairing with {label} isn't finished. Run `ck setup join` to finish it."
+                    ));
+                    left.push(label);
+                }
+            }
+        }
+        if only_one || agreed.is_none() {
+            break;
+        }
+    }
+    (left, paired_now)
 }
 
 fn join_hub(

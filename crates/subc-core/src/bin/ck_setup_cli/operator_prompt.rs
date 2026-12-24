@@ -1,4 +1,5 @@
-//! Setup's last part: let CortexKit ask whether it's you, on Linux.
+//! Let CortexKit ask whether it's you, on Linux. Setup's last part, except that a
+//! computer that joins others in the terminal does it before the pairing.
 
 use ck_ui::setup::Question;
 use subc_control::operator_prompt::{OperatorPromptState, NO_POLKIT, SETUP_COMMAND};
@@ -58,8 +59,16 @@ pub(super) async fn finish(session: &SetupSession, planned: Option<Missing>, may
     if session.stream().is_some() {
         in_the_app(session, &missing);
     } else {
-        in_the_terminal(session, &missing, may_ask);
+        let line = in_the_terminal(session, &missing, may_ask);
+        presentation::emit(SetupEvent::SummaryNote { line });
     }
+}
+
+/// Ask before this computer is paired with another one, because a person has to
+/// confirm the pairing here. Returns what became of it, or `None` if nothing was
+/// missing.
+pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
+    missing().map(|missing| in_the_terminal(session, &missing, true))
 }
 
 fn in_the_app(session: &SetupSession, planned: &Missing) {
@@ -127,15 +136,15 @@ fn app_sentence(missing: &Missing) -> &'static str {
     }
 }
 
-fn in_the_terminal(session: &SetupSession, planned: &Missing, may_ask: bool) {
-    let note = |line: String| presentation::emit(SetupEvent::SummaryNote { line });
+/// Returns the line for the run's summary.
+fn in_the_terminal(session: &SetupSession, planned: &Missing, may_ask: bool) -> String {
     if !planned.rule {
-        return note(format!("{NAME}: {}", planned.prompt.message));
+        return format!("{NAME}: {}", planned.prompt.message);
     }
     let later = |why: &str| {
-        note(format!(
+        format!(
             "{NAME}: {why}. Do it later with `{SETUP_COMMAND}`. It needs the administrator password once."
-        ));
+        )
     };
     if !may_ask {
         return later("not set up yet");
@@ -158,8 +167,8 @@ fn in_the_terminal(session: &SetupSession, planned: &Missing, may_ask: bool) {
         return later("not set up, because Linux didn't allow it");
     }
     match missing() {
-        None => note(format!("{NAME}: set up")),
-        Some(left) => note(format!("{NAME}: {}", left.prompt.message)),
+        None => format!("{NAME}: set up"),
+        Some(left) => format!("{NAME}: {}", left.prompt.message),
     }
 }
 

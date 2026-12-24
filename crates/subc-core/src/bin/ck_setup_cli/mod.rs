@@ -317,7 +317,7 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
-    let operator_prompt = operator_prompt::plan(request, session);
+    let mut operator_prompt = operator_prompt::plan(request, session);
     let started = backend.presentation_start(&observed, &plan, request);
     let parts = match &started {
         SetupEvent::Started { parts, .. } => parts.clone(),
@@ -392,6 +392,10 @@ async fn run_setup(
                 let recovery_done =
                     !has_vault || recovery.at_vault_boundary(vault_installed, joining)?;
                 if joining {
+                    if may_join && stream.is_none() {
+                        // Pairing needs it: a person confirms it on this computer.
+                        operator_prompt::finish(session, operator_prompt.take(), true).await;
+                    }
                     join_summary(session, program, may_join).await;
                 } else if request.computer.is_none() && !may_ask {
                     ck_hub_setup::run_automatic(
@@ -524,6 +528,10 @@ async fn run_setup(
         }
         match computer {
             Some(setup::SetupComputer::Additional) => {
+                if may_join && stream.is_none() {
+                    // Pairing needs it: a person confirms it on this computer.
+                    operator_prompt::finish(session, operator_prompt.take(), true).await;
+                }
                 join_summary(session, program, may_join).await;
             }
             None if !may_ask => {
@@ -1015,6 +1023,9 @@ pub(super) async fn join_command(
         setup::presentation::SetupSession::start(false, full_screen).map_err(CkError::Message)?;
     {
         let _events = session.event_scope();
+        if let Some(line) = operator_prompt::before_pairing(&session) {
+            session.important(&line);
+        }
         let line = ck_hub_setup::join_other_computers(&session, program, subc).await;
         session.important(&line);
     }

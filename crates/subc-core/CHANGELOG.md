@@ -3,6 +3,10 @@
 ## 0.25.31
 
 - When Local AI Engine can't run yet for a reason that a person can change, Setup says it in the engine's own words, for example that the computer has to be restarted after a driver update. It said "This computer has no graphics hardware Local AI Engine can use".
+- A further computer that has only a terminal can be paired inside Setup. On Linux, pairing needs a rule that lets CortexKit ask whether it's you, and Setup offered that rule only at its end, so every pairing before it was refused. It comes first now, also in `ck setup join`. Where nobody can confirm anything, Setup says why and doesn't offer the pairing.
+- Setup shows your other computers in one list, those that are connected first, and says when the others were last there, if Connected Devices knows it. It asked about each one separately. A computer that you don't choose no longer counts as unfinished.
+- When a step in the terminal fails during Setup, its reason stays on the screen until you press Enter.
+- A part that arrives damaged is downloaded once more before Setup or an update gives up.
 
 ## 0.25.30
 

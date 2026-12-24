@@ -207,7 +207,7 @@ impl Run {
         let grant = grants::bus_module_grant(&self.names(), &user).unwrap();
         let jwt = self.user_jwt(&user, "dead-letter-row-bus", &grant).await;
         NatsBroker::new(self.server.url.clone(), self.credentials.clone())
-            .connect_box(&jwt, &user, bootstrap::plane::Reconnect::Unlimited)
+            .connect_box(&jwt, &user, bootstrap::plane::Reconnect::WhileOwned)
             .await
             .unwrap_or_else(|error| panic!("the bus-module user connects: {error}"))
     }

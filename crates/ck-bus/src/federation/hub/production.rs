@@ -328,6 +328,7 @@ impl NatsHubServer {
             self.admin_user.get()?.clone(),
             OpenClient {
                 client: open.client.clone(),
+                owner: open.owner.clone(),
                 connections: open.connections.clone(),
                 gave_up: open.gave_up.clone(),
             },

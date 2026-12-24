@@ -189,7 +189,7 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
         .connect_box(
             &box_jwt.jwt,
             &box_user,
-            bootstrap::plane::Reconnect::Unlimited,
+            bootstrap::plane::Reconnect::WhileOwned,
         )
         .await
         .unwrap();

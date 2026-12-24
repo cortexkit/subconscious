@@ -479,10 +479,10 @@ pub async fn apply_account_jwt(
 /// What a client does after it loses its connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reconnect {
-    /// Reconnect for as long as it takes. For connections that live as long as their
-    /// owner and must ride out a server restart; a renewal task keeps their JWT current,
-    /// so a reconnect presents a valid one.
-    Unlimited,
+    /// Reconnect for as long as the owner keeps [`OpenClient::owner`]. For connections
+    /// that must ride out a server restart; a renewal task keeps their JWT current, so a
+    /// reconnect presents a valid one.
+    WhileOwned,
     /// Try one reconnect, and if it fails, end the client and log one WARN line. For
     /// short-lived connections whose JWT nobody renews: the owner opens a fresh
     /// connection with a fresh JWT when it next needs one. Left unlimited, such a client
@@ -497,15 +497,37 @@ impl Reconnect {
     /// and so is `Some(0)`, which async-nats stores as `None`.
     fn max_reconnects(self) -> Option<usize> {
         match self {
-            Self::Unlimited => None,
+            Self::WhileOwned => None,
             Self::Once => Some(1),
         }
+    }
+}
+
+/// How long a client waits before a reconnect attempt that nobody wants any more. No
+/// attempt follows in practice, and the waiting client costs one idle task.
+const ABANDONED: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// The wait before the given reconnect attempt, counted from 1. While somebody owns the
+/// connection, these are the waits async-nats uses by itself: none, then doubling up to
+/// four seconds.
+fn reconnect_delay(attempt: usize, owned: bool) -> Duration {
+    if !owned {
+        return ABANDONED;
+    }
+    match attempt {
+        0 | 1 => Duration::ZERO,
+        _ => Duration::from_millis(1 << (attempt - 1).min(12)).min(Duration::from_secs(4)),
     }
 }
 
 /// A connected client and what it reports about itself.
 pub(crate) struct OpenClient {
     pub(crate) client: async_nats::Client,
+    /// Kept for as long as the connection is wanted. async-nats goes on reconnecting even
+    /// after every handle to the client is dropped, and by then the owner has forgotten
+    /// the user's key or stopped renewing its JWT. Without this, such a client would
+    /// present a refused credential every four seconds until the process ends.
+    pub(crate) owner: Arc<()>,
     /// Counts successful connects, reconnects included. The sender is dropped once the
     /// client has ended, so `changed()` then fails.
     pub(crate) connections: watch::Receiver<u64>,
@@ -541,6 +563,9 @@ impl NatsBroker {
         // The most recent failed connect attempt, which is why a client gives up.
         let last_error = Arc::new(std::sync::Mutex::new(None::<String>));
         let connection_name = name.to_string();
+        let owner = Arc::new(());
+        // A `Reconnect::Once` client ends by itself, so it needs no owner.
+        let owned = (reconnect == Reconnect::WhileOwned).then(|| Arc::downgrade(&owner));
         // Every connect, reconnects included, presents the user's current JWT: the
         // renewal task replaces it before `exp`, so the reconnect nats-server forces at
         // expiry uses the renewed one (R16).
@@ -609,12 +634,17 @@ impl NatsBroker {
         })
         .name(name)
         .max_reconnects(reconnect.max_reconnects())
+        .reconnect_delay_callback(move |attempt| {
+            let owned = owned.as_ref().is_none_or(|owner| owner.strong_count() > 0);
+            reconnect_delay(attempt, owned)
+        })
         .connection_timeout(REQUEST_TIMEOUT)
         .connect(&self.url)
         .await
         .map_err(|error| PlaneError::new(format!("connect as {name} to {}: {error}", self.url)))?;
         Ok(OpenClient {
             client,
+            owner,
             connections,
             gave_up,
         })
@@ -634,12 +664,13 @@ impl Broker for NatsBroker {
                 jwt,
                 user_public,
                 "ckbus-system",
-                Reconnect::Unlimited,
+                Reconnect::WhileOwned,
                 server_errors,
             )
             .await?;
         Ok(Arc::new(NatsSystem {
             client: open.client,
+            _owner: Some(open.owner),
         }))
     }
 
@@ -652,6 +683,7 @@ impl Broker for NatsBroker {
         let (server_errors, _) = broadcast::channel(SERVER_ERROR_BACKLOG);
         let OpenClient {
             client,
+            owner,
             connections,
             ..
         } = self
@@ -674,18 +706,24 @@ impl Broker for NatsBroker {
             jetstream,
             link,
             connections,
+            _owner: owner,
         }))
     }
 }
 
 pub struct NatsSystem {
     client: async_nats::Client,
+    /// See [`OpenClient::owner`]. A client of somebody else has none here.
+    _owner: Option<Arc<()>>,
 }
 
 impl NatsSystem {
     /// A system plane over an already connected system-account client.
     pub fn from_client(client: async_nats::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            _owner: None,
+        }
     }
 
     async fn request(&self, subject: String, payload: Vec<u8>) -> Result<Vec<u8>, PlaneError> {
@@ -899,6 +937,8 @@ pub struct NatsBox {
     /// Changes on every completed connect, even if the disconnect/reconnect was too
     /// brief to see through `Client::connection_state()`.
     connections: watch::Receiver<u64>,
+    /// See [`OpenClient::owner`].
+    _owner: Arc<()>,
 }
 
 #[async_trait]
@@ -1418,4 +1458,15 @@ impl NatsBox {
             .map(|_| ())
             .map_err(|error| PlaneError::new(format!("create stream {name}: {error}")))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_owned_connection_waits_as_async_nats_does_by_itself() {
+    let millis = |attempt| reconnect_delay(attempt, true).as_millis();
+    assert_eq!(
+        [1, 2, 3, 4, 12, 13, 14, 1000].map(millis),
+        [0, 2, 4, 8, 2048, 4000, 4000, 4000]
+    );
+    assert_eq!(reconnect_delay(1, false), ABANDONED);
 }

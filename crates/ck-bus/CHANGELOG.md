@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.90
+
+- A connection that nobody uses any more stops reconnecting. async-nats goes on trying
+  after every handle to a client is dropped, so the hand-off mover, or a start that failed
+  halfway, could leave a client behind that presented a refused credential every four
+  seconds until ck-bus ended. Connections in use still ride out every restart of the
+  message server, with the same waits as before.
+
 ## 0.13.89
 
 - No change in behaviour: its dependencies are newer.

@@ -377,7 +377,7 @@ async fn plane_with(
         .connect_box(
             &box_jwt.jwt,
             &box_user,
-            bootstrap::plane::Reconnect::Unlimited,
+            bootstrap::plane::Reconnect::WhileOwned,
         )
         .await
         .unwrap_or_else(|error| panic!("bus-module user connects: {error}"));

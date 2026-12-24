@@ -533,7 +533,9 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     binds the answer to that `module_id` and to the live generation the spawn stream
     shows for it. A body field claiming another id is ignored. A `Direct` caller gets
     the named refusal `ckbus_principal_direct` and nothing else. A caller whose module id
-    has no live generation gets `ckbus_generation_not_live`.
+    has no live generation gets `ckbus_generation_not_live`. The daemon lists a process
+    only when it has finished starting it, so ck-bus waits up to three seconds for a
+    module that isn't listed yet.
   - Every subc-wire spawn receives a nonce whether or not it is declared `reserved`, so
     a participant qualifies by presenting its consumer identity. No participant needs
     `reserved: true`.

@@ -440,7 +440,14 @@ fn module_app_launch_refuses_names_it_cannot_read() {
     let closed = check(&program);
     icacls(&outer, &["/remove:d", "*S-1-1-0"]);
     icacls(&inner, &["/remove:d", "*S-1-1-0"]);
-    assert_eq!(closed, if reads_everything { Ok(()) } else { Err(UNREAD) });
+    assert_eq!(
+        closed,
+        if reads_everything {
+            Ok(())
+        } else {
+            Err(UNREAD)
+        }
+    );
 }
 
 #[test]

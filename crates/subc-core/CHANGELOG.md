@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.37
+
+- `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
+
 ## 0.25.36
 
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.

@@ -50,7 +50,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("stack start", "", "start the stack and wait for health", true, [
         value("--timeout", "secs", "wait this long for health (default: 120 s)"),
     ], detail = START_HELP),
-    command!("stack restart", "", "restart the stack and wait for health", true, [
+    command!("stack restart", "", "restart CortexKit and wait until it is healthy", true, [
         value("--timeout", "secs", "bound the start leg (default: 120 s)"),
     ], detail = RESTART_HELP),
     command!("stack status", "", "report stack status, even offline", true, [

@@ -1149,7 +1149,7 @@ fn restart_prompts_once_and_refuses_before_checking_the_window_or_changing_state
             });
         assert_eq!(
             presence.texts,
-            ["Allow `ck stack restart` to restart the stack?"]
+            ["Allow `ck stack restart` to restart CortexKit?"]
         );
         assert_eq!(result.exit, 2);
         if refusal.is_null() {
@@ -1269,7 +1269,7 @@ fn restart_uses_a_separate_stop_budget_and_keeps_stale_marker() {
             });
         assert_eq!(
             presence.texts,
-            ["Allow `ck stack restart` to restart the stack?"]
+            ["Allow `ck stack restart` to restart CortexKit?"]
         );
         assert_eq!(result.exit, 0, "{platform:?}: {result:?}");
         assert_eq!(result.not_health_checked, ["unchecked"]);
@@ -2380,8 +2380,11 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
         assert_eq!(presence.texts, [STOP_PROMPT, START_PROMPT]);
         assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "marker");
     }
-    assert_eq!(STOP_PROMPT, "Allow `ck stack stop` to stop the stack? Modules will be told to stop and give up long-running work.");
-    assert_eq!(START_PROMPT, "Allow `ck stack start` to start the stack?");
+    assert_eq!(
+        STOP_PROMPT,
+        "Allow `ck stack stop` to stop CortexKit? Its parts stop and give up long-running work."
+    );
+    assert_eq!(START_PROMPT, "Allow `ck stack start` to start CortexKit?");
 }
 
 #[test]

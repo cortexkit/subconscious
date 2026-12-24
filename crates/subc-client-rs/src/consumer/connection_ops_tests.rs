@@ -547,7 +547,7 @@ async fn app_confirm_drop_cancels_only_accepted_requests_even_with_a_full_writer
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_confirm_uses_290_second_deadline_and_cancels_on_timeout() {
+async fn app_confirm_outlasts_the_question_and_cancels_on_timeout() {
     use subc_control::AppConfirmAction::DeleteAccount;
 
     let (consumer, mut rx) = fake_consumer();
@@ -558,7 +558,7 @@ async fn app_confirm_uses_290_second_deadline_and_cancels_on_timeout() {
     };
     let key = request.pending.unwrap();
     assert!(consumer.shared.mark_pending_accepted(key));
-    tokio::time::advance(Duration::from_secs(289)).await;
+    tokio::time::advance(Duration::from_secs(294)).await;
     std::future::poll_fn(|cx| {
         assert!(std::future::Future::poll(call.as_mut(), cx).is_pending());
         std::task::Poll::Ready(())

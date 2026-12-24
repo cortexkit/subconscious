@@ -40,14 +40,21 @@ impl RuntimeOwner {
                     .collect::<BTreeMap<_, _>>(),
             )
         };
-        if !stamped {
-            return Ok(());
-        }
         let Ok(mut watch) = self.refused_program_watch.lock() else {
             return Ok(());
         };
         let lists = Some((release_rule::list_names(), revision));
         let new_lists = watch.lists != lists;
+        if !stamped {
+            // Without settings approval no module is refused, so there is
+            // nothing to look up. The service still notes the newest list,
+            // because that limits which release may replace the service.
+            if new_lists {
+                self.note_newest_list(&release_rule::kept_lists());
+                watch.lists = lists;
+            }
+            return Ok(());
+        }
         let changed: Vec<_> = refused
             .iter()
             .filter(|(module, seen)| new_lists || watch.refused.get(*module) != Some(*seen))

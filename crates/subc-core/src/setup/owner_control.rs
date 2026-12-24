@@ -383,6 +383,32 @@ impl ModuleControl {
         self.authorize().map_err(|error| format!("Only the CortexKit service and its configured modules were started; nothing else was done.\n{error}"))
     }
 
+    /// Run `ask`, in which the service may ask the person over another
+    /// connection than this one, and tell whoever follows the run.
+    pub(super) fn asking<T>(
+        &self,
+        ask: impl FnOnce() -> T,
+        ended: impl FnOnce(&T) -> PromptEvent,
+    ) -> T {
+        let (watcher, path) = {
+            let session = self.session.lock().expect("module control state");
+            (session.watcher.clone(), session.path.clone())
+        };
+        // The person's yes to the update itself isn't enough here: the service
+        // asks for each of its own replacements on such a computer.
+        let asks = service_setting(path.as_deref(), "confirm_module_control") == Some(true);
+        let watcher = watcher.filter(|_| asks);
+        let _asking = asks.then(super::presentation::terminal_for_question);
+        if let Some(watcher) = &watcher {
+            watcher(PromptEvent::Asking { again: false });
+        }
+        let answer = ask();
+        if let Some(watcher) = &watcher {
+            watcher(ended(&answer));
+        }
+        answer
+    }
+
     fn try_connect(&self, wait: Option<Duration>) -> Result<(), String> {
         let mut session = self.session.lock().expect("module control state");
         self.block(session.connect(wait))
@@ -852,7 +878,9 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
         serde_json::from_str(&json).map_err(|error| error.to_string())?;
     for (key, value) in &layer {
         let valid = match key.as_str() {
-            "confirm_module_control" | "confirm_update_undo" => value.is_boolean(),
+            "confirm_module_control" | "confirm_update_undo" | "question_details" => {
+                value.is_boolean()
+            }
             "settings_changes" => matches!(
                 value.as_str(),
                 Some("no_prompt" | "prompt_loosening" | "prompt_always")

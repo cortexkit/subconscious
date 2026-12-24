@@ -95,6 +95,28 @@ pub(crate) fn local_authentication_outcome(success: bool, error: Option<(&str, i
     }
 }
 
+/// `text` as the reason in the macOS prompt. macOS writes "<program> is trying
+/// to " in front of a reason and a period behind it, so a sentence loses its
+/// capital letter and its closing period or question mark there. A first word
+/// with more capitals, like a product's name, stays as it is.
+///
+/// Linux and Windows show a text as a sentence of its own, unchanged.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn reason_behind_program_name(text: &str) -> String {
+    let text = text.strip_suffix(['.', '?']).unwrap_or(text);
+    let word = text.split(char::is_whitespace).next().unwrap_or_default();
+    let mut letters = word.chars();
+    let sentence_case = letters.next().is_some_and(char::is_uppercase)
+        && word.chars().nth(1).is_some_and(char::is_lowercase)
+        && !letters.any(char::is_uppercase);
+    if !sentence_case {
+        return text.to_owned();
+    }
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_lowercase);
+    first.chain(rest).collect()
+}
+
 /// What it means that Windows refused the password typed into its credential
 /// prompt. `error` is the Win32 error code of that sign-in, if it had one.
 ///
@@ -102,13 +124,18 @@ pub(crate) fn local_authentication_outcome(success: bool, error: Option<(&str, i
 /// the person rightly types nothing, and answers with an error of its own. That is
 /// not a "no". The same error also stands for other restrictions of an account,
 /// for example the hours in which it may sign in, but Windows checks those only
-/// after the right password. So the error alone proves nothing after somebody
-/// typed something.
+/// after the right password. So the error alone proves nothing, and
+/// `error_with_nothing` asks Windows about a sign-in with an empty password: an
+/// account that has one is refused for the wrong password then. It's asked only
+/// if it can decide, because such a refusal counts as a failed sign-in.
 #[cfg(any(windows, test))]
-pub(crate) fn refused_password_outcome(error: Option<u32>, typed_nothing: bool) -> Outcome {
+pub(crate) fn refused_password_outcome(
+    error: Option<u32>,
+    error_with_nothing: impl FnOnce() -> Option<u32>,
+) -> Outcome {
     // Written out, so that this compiles and is tested without the Windows bindings.
-    const ERROR_ACCOUNT_RESTRICTION: u32 = 1327;
-    if typed_nothing && error == Some(ERROR_ACCOUNT_RESTRICTION) {
+    const ERROR_ACCOUNT_RESTRICTION: Option<u32> = Some(1327);
+    if error == ERROR_ACCOUNT_RESTRICTION && error_with_nothing() == ERROR_ACCOUNT_RESTRICTION {
         Outcome::ProviderErrorWithReason {
             reason: ACCOUNT_WITHOUT_PASSWORD,
         }
@@ -148,13 +175,16 @@ fn may_ask() -> bool {
     may
 }
 
-/// Show the exact sentence and wait for the OS result without an app owner.
+/// Show the sentence and wait for the OS result without an app owner. Write it
+/// as a sentence of its own, with a capital letter. macOS puts "<program> is
+/// trying to" in front of it, and there this function adapts the first letter
+/// and the closing mark.
 /// Use [`prompt_with_owner`] to associate the prompt with a Windows app window.
 pub fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
     prompt_with_owner(text, None, publish)
 }
 
-/// Show the exact sentence and wait for the OS result. The optional Windows
+/// Like [`prompt`], for an app that has a window. The optional Windows
 /// HWND is borrowed; the caller keeps it alive, and presence never destroys it.
 /// Other platforms ignore it. No result is cached; `publish` runs at most once.
 pub fn prompt_with_owner(
@@ -260,6 +290,37 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_reads_on_behind_the_program_name_that_macos_writes() {
+        for (text, reason) in [
+            (
+                "Update the CortexKit service without a restart — requested by ~/.local/bin/ck",
+                "update the CortexKit service without a restart — requested by ~/.local/bin/ck",
+            ),
+            (
+                "Allow ~/.local/bin/ck to restart modules, until it disconnects?",
+                "allow ~/.local/bin/ck to restart modules, until it disconnects",
+            ),
+            (
+                "Trust an app.\nApp: ~/Alfonso.app\nOnly approve your own",
+                "trust an app.\nApp: ~/Alfonso.app\nOnly approve your own",
+            ),
+            ("Über alles entscheiden.", "über alles entscheiden"),
+            ("CortexKit asks", "CortexKit asks"),
+            ("USB access", "USB access"),
+            ("", ""),
+        ] {
+            assert_eq!(reason_behind_program_name(text), reason);
+        }
+    }
+
+    #[test]
+    fn a_modules_question_keeps_its_words_on_macos() {
+        let text =
+            "approve a request from Notes: Delete Every note. Really? (requested by Alfonso)";
+        assert_eq!(reason_behind_program_name(text), text);
+    }
+
+    #[test]
     fn windows_precheck_covers_all_four_combinations() {
         assert!(no_presence(false, false));
         assert!(!no_presence(false, true));
@@ -270,7 +331,7 @@ mod tests {
     #[test]
     fn windows_refusing_an_empty_password_by_rule_means_there_is_no_password() {
         assert_eq!(
-            refused_password_outcome(Some(1327), true),
+            refused_password_outcome(Some(1327), || Some(1327)),
             Outcome::ProviderErrorWithReason {
                 reason: "account_without_password"
             }
@@ -278,24 +339,31 @@ mod tests {
     }
 
     #[test]
-    fn every_other_password_that_windows_refuses_stays_a_decline() {
-        for (case, error, typed_nothing) in [
-            ("a restricted account, right password", Some(1327), false),
-            ("wrong password", Some(1326), false),
-            ("nothing typed, but there is a password", Some(1326), true),
-            ("sign-in hours", Some(1328), true),
-            ("expired password", Some(1330), true),
-            ("disabled account", Some(1331), true),
-            ("expired account", Some(1793), true),
-            ("password must be changed", Some(1907), true),
-            ("locked account", Some(1909), true),
-            ("no Win32 code", None, true),
-        ] {
+    fn a_restricted_account_that_has_a_password_stays_a_decline() {
+        for (case, with_nothing) in [("wrong password", Some(1326)), ("no Win32 code", None)] {
             assert_eq!(
-                refused_password_outcome(error, typed_nothing),
+                refused_password_outcome(Some(1327), || with_nothing),
                 Outcome::Declined,
                 "{case}"
             );
+        }
+    }
+
+    #[test]
+    fn every_other_password_that_windows_refuses_stays_a_decline() {
+        for (case, error) in [
+            ("wrong password", Some(1326)),
+            ("sign-in hours", Some(1328)),
+            ("expired password", Some(1330)),
+            ("disabled account", Some(1331)),
+            ("expired account", Some(1793)),
+            ("password must be changed", Some(1907)),
+            ("locked account", Some(1909)),
+            ("no Win32 code", None),
+        ] {
+            // A second failed sign-in could lock the account.
+            let outcome = refused_password_outcome(error, || panic!("{case}: asked again"));
+            assert_eq!(outcome, Outcome::Declined, "{case}");
         }
     }
 

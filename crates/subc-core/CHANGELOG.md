@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.25.35
+
+- Windows without Windows Hello: the right password confirms "Verify it's you" also on a newer Windows, where it always counted as a "no" (`subc-presence` 0.2.12).
+- If an update of the service is cut off right after the new one was started, the next command goes back to the old version and waits until it answers. Before, it could end with an error and leave the update unfinished.
+- `ck hub join <computer> --stream` joins another computer's hub for an app: JSON lines on stdout, answers on stdin, as with `ck setup --stream`. It says what this computer has, asks before anything changes, and names the Fonsos that come along, get a new name or stay behind. `--yes-if-empty` doesn't ask on a computer that has nothing of its own, and settles which one stays when two such computers join each other. `--resume` goes on with a join that waits or runs.
+- `ck doctor` no longer says on a slow or busy computer that the service didn't answer while it runs well. It waits five seconds for the answer, no longer two.
+- `ck setup` and `ck upgrade` read a `daemon.jsonc` with the new `question_details` setting also while the service doesn't run.
+- "Verify it's you" shows no checksums and no process numbers any more, unless `question_details` is on (`subc-daemon` 0.72.0). On macOS, the questions of `ck` read on from the system's own words (`subc-presence` 0.2.12).
+- Setup on a new computer says "Nothing is chosen yet." above the safety levels, no longer "Now: Custom, closest to Balanced", marks no level as the closest one, and calls the way out "Decide later" (`ck-ui` 0.9.52). Its last page says once that the level can be changed.
+- macOS and Linux: `ck upgrade` replaces the running service without stopping it, so chats go on through an update and running answers aren't cut. Nobody is asked for it, because the service checks that the new program is a published CortexKit release; a computer that confirms every start and stop asks as before. The first update to this version still restarts the service, because the version before can't do this yet.
+- Where the service can't hand over, it is restarted once, as before. If nothing proves how a hand-over ended, `ck` waits for evidence and never starts a second service.
+- `ck upgrade --undo` goes the same way when it puts back only CortexKit's own programs.
+- The review of an update (`ck --json upgrade --dry-run`) has `in_place: true` when the service can do this, and the terminal says that chats go on.
+- Linux: when Setup needs the administrator's password, the system's window names CortexKit Setup and what the password is for. It showed a piece of shell code. Before polkit 123 (Debian 12, Ubuntu 22.04) the window still names only `/bin/sh`.
+- Windows: after a restart of the computer, `ck stack` no longer takes one of Windows' own protected services for a module that still runs, when that service got the module's old process number.
+- Windows: `ck upgrade` works after a fresh install. It refused with "ck setup did not install these … ckni.exe", because setup had recorded that file under the long spelling of its path (`\\?\C:\…`). An installation that has this row already is repaired by a newer `ck`: run the install line once, then `ck upgrade`.
+
 ## 0.25.34
 
 - Windows: `ck setup alfonso-desktop` and `ck upgrade` install Alfonso again. They refused its package because of the license file in it.

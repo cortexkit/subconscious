@@ -23,7 +23,8 @@ use crate::{
     run_dir_lock::{RunDirLock, RUN_DIR_LOCK_FILE_NAME},
     supervise::{
         handover::{
-            self, Cohort, Handover, HexBytes, LockPaths, LockRole, StreamWitness, VerifiedImage,
+            self, Cohort, Handover, HexBytes, LockPaths, LockRole, ReleaseChain, StreamWitness,
+            VerifiedImage,
         },
         live_upgrade::{
             reconcile_child_with_container, reconcile_child_with_unrecorded_fence,
@@ -375,6 +376,14 @@ impl Resume {
     /// hash this process computed, never the value the old daemon handed over.
     pub(super) fn measured_digest(&self) -> HexBytes<32> {
         self.measured_sha256
+    }
+
+    /// What the previous daemon remembered about releases, and its program.
+    pub(super) fn release_chain(&self) -> (Option<ReleaseChain>, HexBytes<32>) {
+        (
+            self.handover.release_chain.clone(),
+            self.handover.old_image_sha256,
+        )
     }
 
     pub(super) fn reconcile(mut self, owner: &RunDirLock) -> Result<AdoptionPlan, BootstrapError> {

@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subc_control::{
-    ClientControlRequest, DaemonCommitUpgradeRequest, DaemonPrepareUpgradeReply,
-    DaemonPrepareUpgradeRequest,
+    upgrade_in_place::RELEASE_UPGRADE_CAPABILITY, ClientControlRequest, DaemonCommitUpgradeRequest,
+    DaemonPrepareUpgradeReply, DaemonPrepareUpgradeRequest,
 };
 use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -165,6 +165,10 @@ pub(in super::super::super) async fn prepare(
         )
     });
     check_capabilities(&description)?;
+    // A service that doesn't know releases would ask the person instead.
+    if options.request.is_release() && !takes_releases(&description) {
+        return Err(Failure::refused("staged_upgrade_unsupported"));
+    }
     let identity = identity.ok_or_else(|| Failure::refused("invalid_daemon_identity"))?;
     client.check_record()?;
     let frame = client.request_frame(&options.request)?;
@@ -180,6 +184,25 @@ pub(in super::super::super) async fn prepare(
         identity,
         approval,
     })
+}
+
+/// Ask the service at `path` what it is, without changing anything.
+pub(super) async fn describe(path: PathBuf) -> Result<(Value, Option<StartupIdentity>), Failure> {
+    let mut client = PinnedClient::connect(path).await?;
+    let describe = client.request_frame(&ClientControlRequest::ServerDescribe {})?;
+    let reply = round_trip(&mut client.stream, &describe, CONTROL_RESPONSE_TIMEOUT).await?;
+    let description = decode_description(&reply)?;
+    let identity = startup_identity(&description, client.info.pid);
+    Ok((description, identity))
+}
+
+pub(super) fn takes_releases(description: &Value) -> bool {
+    check_capabilities(description).is_ok()
+        && description["capabilities"].as_array().is_some_and(|names| {
+            names
+                .iter()
+                .any(|name| name.as_str() == Some(RELEASE_UPGRADE_CAPABILITY))
+        })
 }
 
 fn decode_description(reply: &Frame) -> Result<Value, Failure> {

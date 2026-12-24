@@ -1085,6 +1085,7 @@ async fn run_with_config_inner(
                         boot,
                         required: crate::supervise::handover::required_lock_roles(&config),
                         hooks,
+                        release_chain: resume.as_ref().map(resume::Resume::release_chain),
                     })
                 }
                 Err(error) => {
@@ -1929,7 +1930,11 @@ async fn serve_bound_daemon(
                     supervisor.retained_children(),
                     startup.hooks,
                 )
-                .with_listeners(&tcp_listeners),
+                .with_listeners(&tcp_listeners)
+                .with_releases(crate::control::upgrade_in_place::Releases::new(
+                    control.newest_release_list(),
+                    startup.release_chain,
+                )),
             );
             control.upgrade = Some(runtime.clone());
             (control, Some(runtime), None)

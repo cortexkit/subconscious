@@ -1,0 +1,5 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"empty":false,"items":[{"count":3,"kind":"fonsos","names":["Local head","Robin","Wren"]},{"count":2,"kind":"projects","names":["Local project","Side project"]},{"count":1,"kind":"workspaces","names":["Work"]},{"count":4,"kind":"workspace_memories","names":["Work"]},{"count":1,"kind":"permissions"}],"schema":"ck.hub.join.event/v1","seq":2,"type":"before"}
+{"phase":"waiting_for_computer","schema":"ck.hub.join.event/v1","seq":3,"text":"Waiting for Studio to say which main computer it uses.","type":"phase"}
+{"changed":false,"code":"hub_not_named","next":"Check that it's on and connected, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Studio hasn't said yet which main computer it uses.","seq":4,"type":"failed"}
+{"exit_code":1,"schema":"ck.hub.join.event/v1","seq":5,"type":"end"}

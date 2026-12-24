@@ -361,7 +361,7 @@ impl SubcConsumer {
     }
 
     /// Ask the person at this computer to confirm an action from trusted Alfonso
-    /// Desktop. This waits up to 290 seconds, independent of `call_timeout`.
+    /// Desktop. This waits up to 295 seconds, independent of `call_timeout`.
     /// Use `AppConfirmAction::ApproveForComputer` before each approval signature
     /// for a summary request from another computer, `AppConfirmAction::ApproveReview`
     /// for a full review from another computer, or `AppConfirmAction::ApproveGrant`

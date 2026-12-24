@@ -48,6 +48,11 @@ struct Shared {
 
 struct State {
     out: Option<Box<dyn Write + Send>>,
+    schema: &'static str,
+    /// What `start` says in a stream of another command. Setup's own is `None`.
+    start_fields: Option<Value>,
+    /// What `stopping` says besides that.
+    stop_fields: Value,
     log: Option<SetupLog>,
     removing: bool,
     dry_run: bool,
@@ -160,6 +165,9 @@ impl SetupStream {
         Self(Arc::new(Shared {
             state: Mutex::new(State {
                 out: Some(Box::new(out)),
+                schema: "ck.setup.event/v1",
+                start_fields: None,
+                stop_fields: json!({}),
                 log,
                 removing,
                 dry_run,
@@ -179,6 +187,51 @@ impl SetupStream {
             }),
             input: Condvar::new(),
         }))
+    }
+
+    /// The stream of another command. It shares setup's envelope, questions and
+    /// input lines, and has its own `schema` and its own fields in `start`.
+    pub fn for_command(
+        out: impl Write + Send + 'static,
+        schema: &'static str,
+        start: Value,
+    ) -> Self {
+        let stream = Self::new(out, None, false, false);
+        {
+            let mut state = stream.state();
+            state.schema = schema;
+            state.start_fields = Some(start);
+        }
+        stream
+    }
+
+    /// Start a stream made with [`for_command`](Self::for_command), now that more
+    /// is known than when it was made.
+    pub fn start_with(&self, start: Value) {
+        let mut state = self.state();
+        state.start_fields = Some(start);
+        state.start(None);
+    }
+
+    /// Write an event of a command that isn't setup.
+    pub fn send(&self, kind: &'static str, fields: Value) {
+        self.state().event(kind, fields);
+    }
+
+    /// What a `stop` from now on says in its `stopping` line.
+    pub fn set_stop_fields(&self, fields: Value) {
+        self.state().stop_fields = fields;
+    }
+
+    /// End the stream as a `stop` line does, for Ctrl-C. Nothing can be written
+    /// while `exit` runs, and it doesn't run when the stream has ended already.
+    pub fn interrupt(&self, exit: impl FnOnce()) {
+        let mut state = self.state();
+        if !state.ended && !state.stopping {
+            state.begin_stop();
+            state.end(130);
+            exit();
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -314,11 +367,9 @@ impl SetupStream {
             .iter()
             .enumerate()
             .map(|(index, choice)| {
-                let now = match status {
-                    SafetyStatus::Current(current) if current == index => Some("current"),
-                    SafetyStatus::Custom { nearest } if nearest == Some(index) => Some("closest"),
-                    _ => None,
-                };
+                let now = status
+                    .mark()
+                    .and_then(|(marked, word)| (marked == index).then_some(word));
                 let points = choice
                     .highlight_groups(usize::MAX)
                     .map(|(name, lines)| {
@@ -339,8 +390,8 @@ impl SetupStream {
         let body = [
             SAFETY_QUESTION.to_string(),
             format!(
-                "Now: {}. You can change this later in Settings.",
-                status.now(choices)
+                "{} You can change this later in Settings.",
+                status.sentence(choices)
             ),
         ];
         match self.wait(
@@ -349,7 +400,7 @@ impl SetupStream {
             json!({
                 "kind": "safety_level", "title": "Safety level", "body": sentences(&body),
                 "choices": rows, "selected": selected.min(choices.len().saturating_sub(1)),
-                "leave": "Keep current settings",
+                "leave": status.leave(),
             }),
         ) {
             Some(Reply::Choice(index)) => Ok(Some(index)),
@@ -554,7 +605,8 @@ impl State {
 
     fn begin_stop(&mut self) {
         self.start(None);
-        self.event("stopping", json!({}));
+        let fields = self.stop_fields.clone();
+        self.event("stopping", fields);
         self.stopping = true;
     }
 
@@ -612,14 +664,14 @@ impl State {
             return;
         }
         self.started = true;
-        self.write(
-            "start",
+        let fields = self.start_fields.take().unwrap_or_else(|| {
             json!({
                 "mode": if self.removing { "remove" } else { "install" },
                 "dry_run": self.dry_run, "version": version,
                 "log_path": self.log.as_ref().map(SetupLog::path),
-            }),
-        );
+            })
+        });
+        self.write("start", fields);
         for (kind, fields) in std::mem::take(&mut self.queued) {
             self.write(kind, fields);
         }
@@ -652,7 +704,7 @@ impl State {
             return;
         };
         self.seq += 1;
-        fields["schema"] = json!("ck.setup.event/v1");
+        fields["schema"] = json!(self.schema);
         fields["seq"] = json!(self.seq);
         fields["type"] = json!(kind);
         // The entire envelope and all nested objects sort even if another
@@ -786,7 +838,9 @@ pub(in crate::setup) fn sorted(value: Value) -> Value {
     }
 }
 
-pub(in crate::setup) fn plain(text: &str, max_chars: usize) -> String {
+/// One line of text for a person: no backticks, no control characters, and at
+/// most `max_chars` characters.
+pub fn plain(text: &str, max_chars: usize) -> String {
     let text = text.replace('`', "");
     let text = text
         .split_whitespace()
@@ -986,14 +1040,30 @@ mod tests {
     #[test]
     fn setup_stream_safety_question_has_plain_copy_and_all_setting_details_separately() {
         for (status, body_now, open_now, balanced_now) in [
-            (SafetyStatus::Current(0), "Open", Some("current"), None),
+            (
+                SafetyStatus::Current(0),
+                "Now: Open.",
+                Some("current"),
+                None,
+            ),
             (
                 SafetyStatus::Custom { nearest: Some(1) },
-                "Custom, closest to Balanced",
+                "Now: Custom, closest to Balanced.",
                 None,
                 Some("closest"),
             ),
-            (SafetyStatus::Custom { nearest: None }, "Custom", None, None),
+            (
+                SafetyStatus::Custom { nearest: None },
+                "Now: Custom.",
+                None,
+                None,
+            ),
+            (
+                SafetyStatus::Unanswered,
+                "Nothing is chosen yet.",
+                None,
+                None,
+            ),
         ] {
             assert_eq!(
                 captured_safety_question(status),
@@ -1002,9 +1072,10 @@ mod tests {
                     "kind": "safety_level", "title": "Safety level",
                     "body": [
                         "How careful should CortexKit be on this computer?",
-                        format!("Now: {body_now}. You can change this later in Settings."),
+                        format!("{body_now} You can change this later in Settings."),
                     ],
-                    "selected": 1, "leave": "Keep current settings",
+                    "selected": 1,
+                    "leave": if status == SafetyStatus::Unanswered { "Decide later" } else { "Keep current settings" },
                     "choices": [
                         {
                             "label": "Open", "tone": null,

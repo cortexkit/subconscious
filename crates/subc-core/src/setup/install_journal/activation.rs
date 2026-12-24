@@ -459,10 +459,16 @@ pub(in crate::setup) fn undo(
                     return Ok(());
                 }
             }
-            if control
-                .verify(module, expected)
-                .map_err(|error| refusal(step, &message(&error)))?
-            {
+            let restored = match control.verify(module, expected) {
+                // On macOS, putting the service's registration back has just
+                // started it, and it doesn't answer yet.
+                Err(error) if module.is_none() && expected.is_some() => {
+                    wait_for_build(step, control, module, expected, &message(&error))
+                        .map(|()| true)?
+                }
+                result => result.map_err(|error| refusal(step, &message(&error)))?,
+            };
+            if restored {
                 // A stop can change the enabled bit before the original
                 // process has exited. Restore that bit even if the old image
                 // is still live, so a timed-out stop does not leave it disabled.

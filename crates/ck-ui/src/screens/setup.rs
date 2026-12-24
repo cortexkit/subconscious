@@ -12,8 +12,8 @@ use ratatui::buffer::Buffer;
 use crate::draw::{footer_fit, frame_end, keys, trunc, width, Canvas};
 use crate::screens::upgrade::wrap_verbatim;
 use crate::setup::{
-    KeyOutcome, Mark, PasswordPage, Question, Row, SafetyChoice, SafetyQuestion, SafetyStatus,
-    SetupView, Tone, CLOSE_LINE, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN, TITLE,
+    KeyOutcome, Mark, PasswordPage, Question, Row, SafetyChoice, SafetyQuestion, SetupView, Tone,
+    CLOSE_LINE, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN, TITLE,
 };
 use crate::theme::{Bg, St, Theme};
 
@@ -314,7 +314,12 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
         }
         STACKED_HINTS
     };
-    safety_footer(c, hints);
+    let leave = question.status.leave().to_lowercase();
+    let mut hints: Vec<(&str, &str)> = hints.to_vec();
+    if let Some(last) = hints.last_mut() {
+        last.1 = &leave;
+    }
+    safety_footer(c, &hints);
 }
 
 const LEVEL_WIDTH: i32 = 24;
@@ -345,9 +350,9 @@ impl SafetyPreview {
         let w = (columns - 4).min(LEVEL_WIDTH + PANE_GAP + MAX_PREVIEW_INNER + 4);
         let right_width = w - LEVEL_WIDTH - PANE_GAP;
         let inner = (right_width - 4) as usize;
-        let now = question.status.now(&question.choices);
+        let now = question.status.sentence(&question.choices);
         let status = wrap_verbatim(
-            &format!("Now: {now}. You can change this later with ck safety."),
+            &format!("{now} You can change this later with ck safety."),
             w as usize,
         );
         let top = 4 + status.len() as i32;
@@ -410,11 +415,8 @@ impl SafetyPreview {
         c.boxed(self.x, self.top, LEVEL_WIDTH, self.height, "Level");
         for (index, choice) in question.choices.iter().enumerate() {
             let row = self.top + 2 + index as i32;
-            let tag = match question.status {
-                SafetyStatus::Current(current) if index == current => "current",
-                SafetyStatus::Custom {
-                    nearest: Some(closest),
-                } if index == closest => "closest",
+            let tag = match question.status.mark() {
+                Some((marked, tag)) if index == marked => tag,
                 _ => "",
             };
             c.put(self.x + 7 + width(&choice.label) as i32, row, tag, St::D);

@@ -47,6 +47,8 @@ A computer that's already in the fleet must be awake and connected for the join 
 
 If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status` to see its progress.
 
+Programs can run the join with `--stream`: `ck` then prints one JSON object a line and reads the answers from its input. The [output reference](https://github.com/cortexkit/subconscious/blob/HEAD/docs/ck-json.md#ckhubjoineventv1) describes it.
+
 To cancel a join you confirmed, run this on the joining computer and confirm when asked:
 
 ```sh

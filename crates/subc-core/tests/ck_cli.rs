@@ -45,6 +45,8 @@ mod command_json;
 mod doctor_agent;
 #[path = "ck_cli/doctor_log_files.rs"]
 mod doctor_log_files;
+#[path = "ck_cli/hub_join_stream.rs"]
+mod hub_join_stream;
 mod inline_actions;
 mod inline_views;
 #[path = "common/inspecting_program/mod.rs"]
@@ -78,6 +80,9 @@ mod store_formats;
 mod upgrade_backup;
 #[path = "ck_cli/upgrade_contract.rs"]
 mod upgrade_contract;
+#[cfg(target_os = "linux")]
+#[path = "ck_cli/upgrade_in_place.rs"]
+mod upgrade_in_place;
 #[path = "ck_cli/upgrade_record.rs"]
 mod upgrade_record;
 #[path = "ck_cli/upgrade_report.rs"]
@@ -89,6 +94,9 @@ mod upgrade_run;
 mod upgrade_run_service;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "ck_cli/upgrade_whole.rs"]
+mod upgrade_whole;
 #[path = "ck_cli/ux.rs"]
 mod ux;
 #[cfg(unix)]

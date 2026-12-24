@@ -220,6 +220,43 @@ async fn ingress_without_runtime_refuses_before_prompt() {
     staged.assert_unchanged(BOOT);
 }
 
+#[tokio::test]
+async fn technical_details_show_the_candidates_checksum() {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Declined, false, false, Duration::ZERO);
+    let mut staged = Staged::new(Arc::new(provider.clone()), true).await;
+    let _settings = settings_fixture(&mut staged.service.f, &json!({"question_details":true}));
+    let (handler, ctx, request, task) = staged.inputs(10);
+    let options = ReviewOptions::default();
+    let prepare = handler.review_staged_prepare(&ctx, &request, &task, &options);
+    tokio::pin!(prepare);
+    let (_, offer) = tokio::select! {
+        ready = staged.service.opening() => ready,
+        result = &mut prepare => panic!("review should wait for a person: {result:?}"),
+    };
+    let Event::Shown(text) = event(&mut events).await else {
+        panic!("local prompt did not open")
+    };
+    let checksum = format!("Requester-supplied SHA-256, not yet verified: {CANDIDATE}");
+    assert!(text.contains(&checksum), "{text}");
+    let document = verify_canonical_review(
+        offer["review"].as_str().unwrap(),
+        offer["review_digest"].as_str().unwrap(),
+        offer["request_id"].as_str().unwrap(),
+        offer["expires_at_ms"].as_u64().unwrap(),
+        "Prepare CortexKit service update",
+    )
+    .unwrap()
+    .review;
+    let candidate = &document.sections[1];
+    assert_eq!(candidate.heading, "Candidate (not the running image)");
+    let entry = &candidate.entries[0];
+    assert_eq!(entry.label, "Requester-supplied, not yet verified SHA-256");
+    assert_eq!(entry.detail.as_deref(), Some(CANDIDATE));
+    provider.release();
+    refusal(prepare.await.unwrap(), error_codes::OPERATOR_DECLINED);
+}
+
 async fn confirm_stalled(paired: bool, elapsed: u64) {
     use crate::forwarding::{DataRoute, DataRouteState, RequestAdmission};
 
@@ -239,11 +276,9 @@ async fn confirm_stalled(paired: bool, elapsed: u64) {
     let Event::Shown(text) = event(&mut events).await else {
         panic!("local prompt did not open")
     };
-    assert!(
-        text.contains(&format!(
-            "Requester-supplied SHA-256, not yet verified: {CANDIDATE}"
-        )),
-        "{text}"
+    assert_eq!(
+        text,
+        "Prepare an update of the CortexKit service — requested by a program that CortexKit can't identify"
     );
     let document = verify_canonical_review(
         offer["review"].as_str().unwrap(),
@@ -254,13 +289,8 @@ async fn confirm_stalled(paired: bool, elapsed: u64) {
     )
     .unwrap()
     .review;
-    assert_eq!(
-        document.sections[1].heading,
-        "Candidate (not the running image)"
-    );
-    let entry = &document.sections[1].entries[0];
-    assert_eq!(entry.label, "Requester-supplied, not yet verified SHA-256");
-    assert_eq!(entry.detail.as_deref(), Some(CANDIDATE));
+    assert_eq!(document.sections.len(), 2);
+    assert!(!format!("{document:?}").contains(&CANDIDATE[..12]));
 
     // Admission and read-only guards are usable while neither surface has answered.
     let forwarding = &staged.service.f.forwarding;

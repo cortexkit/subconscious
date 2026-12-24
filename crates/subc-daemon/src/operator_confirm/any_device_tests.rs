@@ -460,13 +460,47 @@ async fn any_device_local_provider_failure_is_not_final_while_remote_pending() {
     }
 }
 
+/// Nobody was at this computer, and nobody answered on a phone: the module hears
+/// that nobody answered. What the person can set up here stays the reason.
 #[tokio::test]
-async fn any_device_remote_deadline_keeps_existing_local_failure() {
-    let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
+async fn any_device_remote_deadline_says_that_nobody_answered() {
+    for (local, reason) in [
+        (ProviderResult::NoPresence, "timeout"),
+        (ProviderResult::Unavailable, "timeout"),
+        (
+            ProviderResult::SetupRequired,
+            "operator_prompt_setup_required",
+        ),
+        (ProviderResult::UnsupportedPlatform, "unsupported_platform"),
+    ] {
+        remote_deadline(local, reason).await;
+    }
+}
+
+/// Connected Devices can end the question a moment earlier, by its own clock.
+#[tokio::test]
+async fn any_device_reply_that_nobody_answered_counts_like_the_deadline() {
     let f = Fixture::new(
-        Arc::new(Immediate(ProviderResult::SetupRequired)),
+        Arc::new(Immediate(ProviderResult::NoPresence)),
         OperatorLimits::default(),
     );
+    let mut relay = register(&f).await;
+    let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+    assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+    let outbound = relay.request().await;
+    let reply = PresenceReply::new(PresenceOutcome::Unavailable, Some("timed_out".into()));
+    let reply = frame(
+        FrameType::Response,
+        outbound.header.corr,
+        serde_json::to_value(reply).unwrap(),
+    );
+    relay.reply(&f, reply).await;
+    assert_unavailable(&receive(&mut asker.rx).await, "timeout");
+}
+
+async fn remote_deadline(local: ProviderResult, reason: &str) {
+    let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
+    let f = Fixture::new(Arc::new(Immediate(local)), OperatorLimits::default());
     let mut relay = register(&f).await;
     let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
     assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
@@ -480,23 +514,21 @@ async fn any_device_remote_deadline_keeps_existing_local_failure() {
             .is_none_or(Active::local_finished)
     })
     .await;
-    let deadline = confirms
-        .lock()
-        .prompt
-        .as_ref()
-        .unwrap()
-        .request
-        .delivery_deadline;
+    let (arrived, deadline) = {
+        let state = confirms.lock();
+        let request = &state.prompt.as_ref().unwrap().request;
+        (request.arrived, request.question_deadline)
+    };
+    // Modules in use give up 290 seconds after they asked.
+    assert_eq!(deadline - arrived, Duration::from_secs(285));
     tokio::time::pause();
     tokio::time::advance(
         deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
     )
     .await;
     relay.assert_cancel(outbound.header.corr).await;
-    assert_unavailable(
-        &receive(&mut asker.rx).await,
-        "operator_prompt_setup_required",
-    );
+    tokio::time::resume();
+    assert_unavailable(&receive(&mut asker.rx).await, reason);
     assert_audit(
         &logs.lock().unwrap(),
         "asked",

@@ -90,7 +90,7 @@ pub enum OperatorAnswer {
     },
     /// Return `unsupported_control_frame`, as a daemon without this op would.
     UnknownOp,
-    /// Receive the request but never reply. To test the normal 290-second
+    /// Receive the request but never reply. To test the normal 295-second
     /// deadline quickly, enable Tokio's dev-only `test-util` feature and use a
     /// paused clock (`#[tokio::test(start_paused = true)]` / `time::advance`).
     /// The harness does not change the production helper's timeout.

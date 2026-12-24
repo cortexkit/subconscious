@@ -244,9 +244,7 @@ final class FedCatalogTests: XCTestCase {
             helloPolicy: try FedHelloPolicy(), connectionAttemptID: String(repeating: "c", count: 32)
         ))
         let establish = Task { try await engine.establish() }
-        try await waitUntil {
-            try await transport.sentFrames(negotiationComplete: false).contains { $0.knownType == .hello }
-        }
+        // A computer sends its hello before it has read anything.
         let hello = FedHelloCodec.buildLocalHello(
             policy: try FedHelloPolicy(features: features.sorted()), incarnation: incarnation,
             ledgerEpoch: "00000000-0000-4000-8000-0000000000bb", connectionAttemptID: String(repeating: "d", count: 32)

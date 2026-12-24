@@ -219,5 +219,15 @@ mod tests {
         assert_eq!(row.1, crate::parent_pid(pid));
         assert!(!row.2.is_empty());
         assert_eq!(process.observe().unwrap().start_time, before);
+        assert_eq!(crate::listed_start_time(pid).unwrap(), Some(before));
+    }
+
+    /// Windows' own first process, which no program may open to end it.
+    #[test]
+    fn the_start_time_of_a_process_that_cannot_be_opened_is_listed() {
+        assert!(crate::Process::open(4).is_err());
+        assert!(crate::listed_start_time(4).unwrap().is_some());
+        // Every number is a multiple of four.
+        assert_eq!(crate::listed_start_time(3).unwrap(), None);
     }
 }

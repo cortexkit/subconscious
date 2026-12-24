@@ -121,7 +121,8 @@ impl UndoCandidate {
         )
     }
 
-    pub fn prompt(&self, windows: bool, person_stopped: bool) -> String {
+    /// `in_place` says that the running service hands over to the earlier one.
+    pub fn prompt(&self, windows: bool, person_stopped: bool, in_place: bool) -> String {
         let intent = if windows {
             "Modules will be told to stop and give up long-running work."
         } else {
@@ -130,6 +131,8 @@ impl UndoCandidate {
         let title = self.title().escape_debug().to_string();
         let mut text = if person_stopped {
             format!("Undo {title}? CortexKit will remain stopped.")
+        } else if in_place {
+            format!("Undo {title}? Your chats go on.")
         } else {
             format!("Undo {title} and restart the stack? {intent}")
         };
@@ -266,7 +269,7 @@ impl Windows {
         match candidate {
             Ok(candidate) => {
                 let mut restored = Vec::new();
-                let mut result = self.undo_revert(&candidate, &mut restored);
+                let mut result = self.undo_revert(&candidate, None, &mut restored);
                 result.set_undo_title(candidate.title());
                 for path in restored {
                     if !result.report.restored.contains(&path) {
@@ -297,14 +300,28 @@ impl UndoReport {
     }
 
     pub fn run(connection: Option<&Path>, action: UndoAction) -> Self {
+        Self::run_with(connection, action, None)
+    }
+
+    /// With `in_place`, an undo of CortexKit's own programs doesn't stop the
+    /// service if it can take the earlier version over.
+    pub fn run_with(
+        connection: Option<&Path>,
+        action: UndoAction,
+        in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
+    ) -> Self {
         let mut report = Self::new(action);
-        if let Err(error) = report.execute(connection) {
+        if let Err(error) = report.execute(connection, in_place) {
             report.refuse("refused", error);
         }
         report
     }
 
-    fn execute(&mut self, connection: Option<&Path>) -> Result<(), String> {
+    fn execute(
+        &mut self,
+        connection: Option<&Path>,
+        in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
+    ) -> Result<(), String> {
         let root = setup::data_directory()?;
         let candidates;
         let windows = match root.symlink_metadata() {
@@ -337,7 +354,7 @@ impl UndoReport {
         match self.action {
             UndoAction::Undo => {
                 require_installer_idle(windows.root())?;
-                let result = windows.undo_revert(newest, &mut self.restored);
+                let result = windows.undo_revert(newest, in_place, &mut self.restored);
                 if result.exit() != 0 {
                     self.refuse(
                         "refused",

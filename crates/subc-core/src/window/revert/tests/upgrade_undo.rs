@@ -706,3 +706,158 @@ fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
         assert!(!rig.env.happened("stop/restart"));
     }
 }
+
+/// Files that a running service holds, or that a module runs from, need a stop.
+#[cfg(unix)]
+#[test]
+fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
+    let earlier = |more: Option<&str>, change_too: Option<ChangeAction>| {
+        let rig = Rig::new();
+        let (daemon, _) = daemon_update(&rig, Some("0.60.1"));
+        let saved = format!("{:x}", {
+            use sha2::{Digest, Sha256};
+            let plan = rig.windows.undo_candidates().unwrap().remove(0);
+            let dir = journal::dir(rig.windows.root(), &plan.snapshot.id).unwrap();
+            Sha256::digest(fs::read(super::super::placement::saved(&dir, 1)).unwrap())
+        });
+        if let Some(more) = more {
+            let path = rig.windows.root().join(more);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let step = rig.file(&path, Some(b"old"), Some(b"new"), None, None);
+            update(
+                &rig,
+                vec![
+                    journaled(1, ChangeState::Done),
+                    // Every update of the service writes this down.
+                    change(
+                        ChangeAction::Restart {
+                            module: "daemon".into(),
+                        },
+                        ChangeState::Done,
+                    ),
+                    journaled(step, ChangeState::Done),
+                ],
+            );
+        }
+        if let Some(action) = change_too {
+            update(
+                &rig,
+                vec![
+                    journaled(1, ChangeState::Done),
+                    change(action, ChangeState::Done),
+                ],
+            );
+        }
+        let plan = rig.windows.undo_candidates().unwrap().remove(0);
+        let dir = journal::dir(rig.windows.root(), &plan.snapshot.id).unwrap();
+        let earlier = super::super::in_place::earlier(
+            rig.windows.root(),
+            &dir,
+            &plan.snapshot,
+            plan.metadata.as_ref(),
+            &daemon,
+        );
+        earlier.map(|earlier| {
+            assert_eq!(earlier.sha256, saved);
+        })
+    };
+    for own in [
+        None,
+        Some("bin/ck"),
+        Some("bin/ck-nats-server"),
+        Some("licenses/core/ck-subc.md"),
+    ] {
+        assert!(earlier(own, None).is_some(), "{own:?}");
+    }
+    for other in [
+        "bin/ck-aft",
+        "aft/state.sqlite",
+        "config-store/approved.json",
+        "subc.jsonc",
+        "licenses/aft/ck-aft.md",
+        "elsewhere/ck",
+    ] {
+        assert!(earlier(Some(other), None).is_none(), "{other}");
+    }
+    // A database that comes back, or one that the update made and that goes.
+    for database in [
+        ChangeAction::Snapshot {
+            index: 1,
+            captured_ms: 0,
+            module: "aft".into(),
+        },
+        ChangeAction::AbsentStore {
+            data_folder: "/kit".into(),
+            relative: "aft/state.sqlite".into(),
+            module: "aft".into(),
+            captured_ms: 0,
+            anchor: None,
+        },
+    ] {
+        assert!(earlier(None, Some(database)).is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_in_place_stops_nothing_and_says_that_chats_go_on() {
+    let rig = Rig::new();
+    let (daemon, _) = daemon_update(&rig, Some("0.60.1"));
+    let installed = fs::read(&daemon).unwrap();
+    rig.env.hand_over.set(Some(Ended::Done));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert_ne!(fs::read(daemon).unwrap(), installed);
+    assert!(rig.env.happened("hand-back"));
+    assert!(!rig.env.happened("stop/restart"));
+    assert!(!rig.env.happened("start"));
+    let prompt = rig.env.prompt.borrow().clone().unwrap();
+    assert!(prompt.contains("Your chats go on."), "{prompt}");
+    assert!(!prompt.contains("restart"), "{prompt}");
+
+    // The same undo where the service can't take the earlier version.
+    let rig = Rig::new();
+    daemon_update(&rig, Some("0.60.1"));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert!(!rig.env.happened("ask-in-place"));
+    assert!(rig.env.happened("stop/restart"));
+    let prompt = rig.env.prompt.borrow().clone().unwrap();
+    assert!(!prompt.contains("chats go on"), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_whose_hand_over_fails_restarts_once_and_an_unknown_one_starts_nothing() {
+    let rig = Rig::new();
+    daemon_update(&rig, Some("0.60.1"));
+    rig.env.hand_over.set(Some(Ended::Restart));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    let events = rig.env.events.borrow().clone();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "stop/restart")
+            .count(),
+        1,
+        "{events:?}"
+    );
+
+    let rig = Rig::new();
+    daemon_update(&rig, Some("0.60.1"));
+    rig.env.hand_over.set(Some(Ended::Unknown));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::StoppedPartWay);
+    assert!(!rig.env.happened("stop/restart"));
+    assert!(!rig.env.happened("start"));
+
+    // The next undo finds the newer version running beside the older files.
+    rig.env.hand_over.set(None);
+    rig.env.runs_earlier.set(Some(false));
+    rig.env.events.borrow_mut().clear();
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert!(!rig.env.happened("ask-in-place"));
+    assert!(rig.env.happened("stop/restart"));
+}

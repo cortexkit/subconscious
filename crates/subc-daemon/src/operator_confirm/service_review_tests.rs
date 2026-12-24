@@ -58,7 +58,8 @@ async fn service_review_paired_approval_runs_restart_and_withdraws_the_local_pro
     assert_eq!(
         event(&mut events).await,
         Event::Shown(
-            "Restart module held-target — requested by an unidentified local process".into()
+            "Restart module held-target — requested by a program that CortexKit can't identify"
+                .into()
         )
     );
     assert!(!task.is_finished());
@@ -102,7 +103,8 @@ async fn service_review_without_an_eligible_surface_keeps_the_legacy_prompt() {
     assert_eq!(
         event(&mut events).await,
         Event::Shown(
-            "Restart module held-target — requested by an unidentified local process".into()
+            "Restart module held-target — requested by a program that CortexKit can't identify"
+                .into()
         )
     );
     expect_quiet(&mut relay.rx).await;
@@ -330,6 +332,50 @@ async fn expect_desktop_ended_and_reply(
     );
 }
 
+/// The question that a paired device shows must not call the asking computer
+/// "this computer". The prompt on that computer has a text of its own.
+#[tokio::test]
+async fn service_review_names_the_asking_computer_to_other_devices() {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+    let mut service = ServiceFixture::new(Arc::new(provider.clone())).await;
+    service.f.handler = Arc::new(
+        (*service.f.handler)
+            .clone()
+            .with_caller_lookup_for_test(|_| {
+                crate::caller_identity::CallerIdentity::from_lookup_result(Some(
+                    subc_os::socket_peer::SocketPeer {
+                        pid: 55005,
+                        executable: "/opt/tools/ck".into(),
+                    },
+                ))
+            }),
+    );
+    let task = service.request(restart(9));
+    let (_, offer) = service.opening().await;
+    let computer = offer["computer_name"].as_str().unwrap();
+    assert_eq!(offer["opened_by"], format!("a program on {computer}"));
+    let header = verify_canonical_review(
+        offer["review"].as_str().unwrap(),
+        offer["review_digest"].as_str().unwrap(),
+        offer["request_id"].as_str().unwrap(),
+        offer["expires_at_ms"].as_u64().unwrap(),
+        offer["summary"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(header.opened_by, format!("a program on {computer}"));
+    let asked = &header.review.sections[1].entries[0];
+    assert_eq!(asked.label, format!("A program on {computer}"));
+    assert_eq!(asked.detail.as_deref(), Some("/opt/tools/ck"));
+    assert!(!format!("{offer} {header:?}").contains("this computer"));
+    assert_eq!(
+        event(&mut events).await,
+        Event::Shown("Restart module held-target — requested by /opt/tools/ck".into())
+    );
+    provider.release();
+    decision(task).await;
+}
+
 const SERVICE_SAMPLES: &str =
     include_str!("../../../../vectors/operator-review-v1/service-samples.json");
 
@@ -419,7 +465,7 @@ async fn service_review_samples_replay_against_daemon_handlers() {
                 }),
                 &[
                     offer["summary"].as_str().unwrap(),
-                    "unidentified local process",
+                    "CortexKit can't identify",
                 ],
             )
             .await;

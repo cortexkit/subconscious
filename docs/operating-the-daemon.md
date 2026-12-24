@@ -165,10 +165,11 @@ in both authority lists; config load refuses an overlap and names the module.
 
 ### Safety levels and live daemon settings
 
-The six live approval settings belong to the built-in settings id `daemon`,
-not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
+The live settings of the CortexKit service belong to the built-in settings id
+`daemon`, not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
 Workspace and project files cannot set them. Inspect the active settings with
-`ck config show daemon`. The defaults match Balanced.
+`ck config show daemon`. A safety level sets the six approval settings below, and
+their defaults match Balanced. No level touches `question_details`.
 
 | Setting | Default | Open | Balanced | Careful | Locked |
 | --- | --- | --- | --- | --- | --- |
@@ -221,6 +222,14 @@ Workspace and project files cannot set them. Inspect the active settings with
   prompt. Use the local desktop app or a paired device instead. This includes
   enrollment: pairing a computer or phone from the terminal is refused at
   Locked.
+
+- **`question_details`** (`true` or `false`, default `false`) decides only what
+  "Verify it's you" and the reviews of the service's own questions show, on this
+  computer and on a paired phone. By default they name the program that asks by
+  its path, without the checksum of a new program and without process numbers.
+  `true` shows both again. The audit and the logs always hold both. The
+  fingerprint of a policy trust root and the check code of a review are shown
+  either way, because you compare them.
 
 Approving a project folder or installing from the catalog through `ck` still
 requires the computer's check at every level. So does `ck app trust`; device
@@ -656,7 +665,7 @@ In `store_missing` or `store_unverified`, supervised modules do not start.
 Recovery uses default listener and authorization settings. The phone surface
 is unavailable because its supervised relay cannot start; recover by an
 approved re-stamp through the desktop app, or an OS-approved unstamp described
-as “Config files become authoritative again”. Restore denied key access before
+as “Make the config files authoritative again”. Restore denied key access before
 either exit can write a sealed store.
 
 The keys and their limits are in [`daemon-config.md`](daemon-config.md).

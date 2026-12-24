@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.19
+
+- `DaemonPrepareUpgradeRequest` has the optional member `release` (`as_release`, `is_release`): the candidate is a published CortexKit release, and the service checks that instead of asking the person. Send it only to a service whose `server.describe` lists `release-upgrade/v1` (`RELEASE_UPGRADE_CAPABILITY`), because an older one ignores the member.
+- Add the refusal `UPGRADE_RELEASE_REFUSED` (`upgrade_release_refused`) with its reasons in `release_refusals`.
+
 ## 0.52.18
 
 - `ConfigSettingNote` has the optional members `layer` and `warning`, and the codes `unknown`, `invalid`, `not_allowed` and `more`: which pieces of a project's settings file aren't used, in `config.show` for a project and in `config.status`. The last has them with settings approval off, too.

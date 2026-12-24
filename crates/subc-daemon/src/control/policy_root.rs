@@ -204,7 +204,7 @@ impl ControlHandler {
         let decision = self
             .forwarding
             .operator_confirms()
-            .approve_config_gate(ctx, frame, review, caller.description(), key)
+            .approve_config_gate(ctx, frame, review.into(), caller.description(), key)
             .await;
         use crate::config_gate::PresenceDecision;
         match PresenceDecision::from_operator_outcome(&decision) {

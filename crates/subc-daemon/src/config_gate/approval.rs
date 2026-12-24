@@ -1,5 +1,5 @@
 use crate::caller_identity::CallerIdentity;
-use crate::privileged_prompt::gate_prompt_text;
+use crate::privileged_prompt::{gate_prompt_text, gate_question, Question};
 use subc_config::{Digest, RecordedValue};
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
@@ -77,10 +77,14 @@ pub enum ApprovalChallenge {
     Desktop {
         attempt: u64,
         prompt: String,
+        /// What the audit keeps: `prompt` with checksum and process number.
+        record: String,
     },
     OsPrompt {
         attempt: u64,
         prompt: String,
+        /// As in `Desktop`.
+        record: String,
     },
     Phone {
         attempt: u64,
@@ -100,6 +104,17 @@ impl ApprovalChallenge {
     pub fn prompt(&self) -> Option<&str> {
         match self {
             Self::Desktop { prompt, .. } | Self::OsPrompt { prompt, .. } => Some(prompt),
+            Self::Phone { .. } => None,
+        }
+    }
+    pub(crate) fn question(&self) -> Option<Question> {
+        match self {
+            Self::Desktop { prompt, record, .. } | Self::OsPrompt { prompt, record, .. } => {
+                Some(Question {
+                    shown: prompt.clone(),
+                    record: record.clone(),
+                })
+            }
             Self::Phone { .. } => None,
         }
     }
@@ -254,9 +269,15 @@ impl PendingPlan {
                 .any(|field| field.module_id == "callosum")
     }
 
-    fn small_prompt(&self, caller: &CallerIdentity) -> Option<String> {
+    fn small_question(&self, caller: &CallerIdentity, details: bool) -> Option<Question> {
         if self.recovery && self.kind == PlanKind::Unstamp {
-            return gate_prompt_text("Config files become authoritative again", &[], caller);
+            return gate_question(
+                "Make the config files authoritative again",
+                None,
+                &[],
+                caller,
+                details,
+            );
         }
         let changes = &self.view.plan.changeset;
         if self.kind != PlanKind::Change
@@ -312,7 +333,15 @@ impl PendingPlan {
             new_source.as_str()?,
             effect.as_str()?
         );
-        gate_prompt_text(&description, &[&field.module_id, &field.path], caller)
+        // The values are what the person decides about, so they are shown even
+        // if one is a checksum.
+        gate_question(
+            &description,
+            None,
+            &[&field.module_id, &field.path],
+            caller,
+            details,
+        )
     }
 }
 
@@ -414,6 +443,7 @@ impl ConfigGate {
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
         let id = self.next_attempt;
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
+        let details = daemon_settings::question_details(self.daemon_view.as_ref());
         let (surface, challenge) = if wire_apply
             && plan.governed()
             && plan.user_layer_only()
@@ -440,28 +470,37 @@ impl ConfigGate {
                 if !facts.os_prompt_available {
                     return Err(unavailable());
                 }
-                let prompt = if let Some(change) = plan
+                let question = if let Some(change) = plan
                     .edits
                     .as_ref()
                     .and_then(|edit| edit.policy_root.as_ref())
                 {
-                    change.review.clone()
+                    // The key's fingerprint stays in either case: the person
+                    // compares it with the one in the plan.
+                    change.review.clone().into()
                 } else {
-                    gate_prompt_text(&format!("Approve config plan {digest}"), &[], &facts.caller)
-                        .ok_or_else(unavailable)?
+                    gate_question(
+                        &format!("Approve config plan {digest}"),
+                        Some("Approve the settings change"),
+                        &[],
+                        &facts.caller,
+                        details,
+                    )
+                    .ok_or_else(unavailable)?
                 };
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
                         attempt: id,
-                        prompt,
+                        prompt: question.shown,
+                        record: question.record,
                     }),
                 )
             }
         } else if plan.desktop_only() {
             return Err(unavailable());
-        } else if let Some(prompt) = (!facts.caller.is_daemon_settings())
-            .then(|| plan.small_prompt(&facts.caller))
+        } else if let Some(question) = (!facts.caller.is_daemon_settings())
+            .then(|| plan.small_question(&facts.caller, details))
             .flatten()
         {
             if !facts.os_prompt_available {
@@ -471,7 +510,8 @@ impl ConfigGate {
                 Surface::Os,
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
-                    prompt,
+                    prompt: question.shown,
+                    record: question.record,
                 }),
             )
         } else {

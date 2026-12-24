@@ -2,7 +2,7 @@ use super::{
     review::ServiceReview, ClientPrompt, DeclineKey, OperatorConfirms, Outcome, Request,
     RequestKind,
 };
-use crate::{router::RouteCtx, Frame};
+use crate::{privileged_prompt::Question, router::RouteCtx, Frame};
 use std::sync::Arc;
 
 const APPROVAL_WINDOW_NS: u64 = 300_000_000_000;
@@ -32,6 +32,11 @@ impl Clock {
         u64::try_from(subc_uptime::suspend_inclusive_now().as_nanos()).ok()
     }
 
+    /// When an approval given now expires.
+    pub(crate) fn approval_expiry(&self) -> Option<u64> {
+        self.now()?.checked_add(APPROVAL_WINDOW_NS)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(read: impl Fn() -> Option<u64> + Send + Sync + 'static) -> Self {
         Self {
@@ -49,7 +54,7 @@ impl Request {
         else {
             return None;
         };
-        clock.now()?.checked_add(APPROVAL_WINDOW_NS)
+        clock.approval_expiry()
     }
 }
 
@@ -59,7 +64,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
         review: ServiceReview,
@@ -69,7 +74,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             subc_control::ops::DAEMON_PREPARE_UPGRADE,
-            text,
+            question,
             caller,
             key,
             None,

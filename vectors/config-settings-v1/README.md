@@ -28,7 +28,7 @@ invented. The credential reference is a reference, never a secret.
 | `schema-setting-levels.request.json` | Read the invented module whose settings have technical levels |
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-safety-marks.request.json` | Read the built-in daemon schema |
-| `schema-safety-marks.reply.json` | The daemon's six marked settings and their level values and lines |
+| `schema-safety-marks.reply.json` | The daemon's six marked settings with their level values and lines, and `question_details`, which no level sets |
 | `schema-mcp-access.request.json` | Read the MCP stdio adapter's schema |
 | `schema-mcp-access.reply.json` | Per-server Access's ordered raising bound and the subset-only selected folder list |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |

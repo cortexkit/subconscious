@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde_json::Value;
@@ -42,6 +42,7 @@ pub(in super::super::super) enum Completion {
 
 /// What a matching receipt promised: the build to expect, and every module the
 /// service was keeping or restarting when it handed over.
+#[derive(Clone)]
 struct Promise {
     build: DaemonUpgradeExpectedBuild,
     cohort: BTreeSet<String>,
@@ -60,30 +61,65 @@ struct Commit<'a> {
     promise: Option<Promise>,
 }
 
+/// A commit whose result isn't known yet, for a caller that can wait longer
+/// than one round of polls.
+pub(super) struct Sent {
+    path: PathBuf,
+    attempt_id: String,
+    digest: String,
+    original: StartupIdentity,
+    called_at_ms: u64,
+    promise: Option<Promise>,
+}
+
+impl Sent {
+    /// Read the reply. A final one says all there is to know.
+    pub(super) async fn after_dispatch(
+        mut prepared: Prepared,
+        commit_corr: u64,
+        called_at_ms: u64,
+    ) -> Result<Self, Completion> {
+        let attempt_id = prepared.approval.attempt_id().to_owned();
+        let reply = receive_reply(&mut prepared.client.stream, commit_corr, &attempt_id).await;
+        let promise = match reply {
+            Some(ReplyEvidence::Final(completion)) => return Err(completion),
+            Some(ReplyEvidence::Receipt(promise)) => Some(promise),
+            None => None,
+        };
+        Ok(Self {
+            path: prepared.client.path().to_owned(),
+            attempt_id,
+            digest: prepared.approval.executable_sha256().to_owned(),
+            original: prepared.identity,
+            called_at_ms,
+            promise,
+        })
+    }
+
+    /// One round of polls, about a minute.
+    pub(super) async fn poll(&self) -> Completion {
+        let commit = Commit {
+            attempt_id: &self.attempt_id,
+            digest: &self.digest,
+            original: &self.original,
+            called_at_ms: self.called_at_ms,
+            promise: self.promise.clone(),
+        };
+        poll_until(&self.path, &commit).await
+    }
+}
+
 /// Reconcile once the commit write may have begun, even when it returned an error.
 /// `called_at_ms` is the wall-clock time recorded immediately before the sole write.
 pub(in super::super::super) async fn after_dispatch(
-    mut prepared: Prepared,
+    prepared: Prepared,
     commit_corr: u64,
     called_at_ms: u64,
 ) -> Completion {
-    let attempt_id = prepared.approval.attempt_id();
-    let reply = receive_reply(&mut prepared.client.stream, commit_corr, attempt_id).await;
-    let promise = match reply {
-        Some(ReplyEvidence::Final(completion)) => return completion,
-        Some(ReplyEvidence::Receipt(promise)) => Some(promise),
-        None => None,
-    };
-    let path = prepared.client.path().to_owned();
-    drop(prepared.client);
-    let commit = Commit {
-        attempt_id,
-        digest: prepared.approval.executable_sha256(),
-        original: &prepared.identity,
-        called_at_ms,
-        promise,
-    };
-    poll_until(&path, &commit).await
+    match Sent::after_dispatch(prepared, commit_corr, called_at_ms).await {
+        Ok(sent) => sent.poll().await,
+        Err(completion) => completion,
+    }
 }
 
 async fn receive_reply(

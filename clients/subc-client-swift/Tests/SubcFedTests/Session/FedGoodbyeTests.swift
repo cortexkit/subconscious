@@ -72,6 +72,29 @@ final class FedGoodbyeTests: XCTestCase {
         }
     }
 
+    /// A computer that restarts while the app connects says goodbye in the place
+    /// of its catalog. The app connects again by itself. A computer that has
+    /// taken away the phone's access says so, and the app doesn't try again.
+    func testAGoodbyeWhileConnecting() async throws {
+        for code in ["fed_shutdown", "fed_rekey", "fed_rekey_needed"] {
+            let h = try await Harness.make()
+            await h.peer.refuse(code)
+            try? await h.client.connect()
+            // The failed attempt shows for a moment before the next one is planned.
+            try await require {
+                if case .reconnectWaiting = await h.client.state { return true }
+                return false
+            }
+        }
+        let h = try await Harness.make()
+        await h.peer.refuse("fed_tombstoned")
+        do { try await h.client.connect(); XCTFail("connected") } catch {
+            XCTAssertEqual(error as? FedFailure, .protocolViolation(byeCode: "fed_tombstoned"))
+        }
+        let state = await h.client.state
+        XCTAssertEqual(state, .disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned")))
+    }
+
     func testAMutationWhoseWriteHasStartedIsIndeterminateAndGoesOutBeforeTheGoodbye() async throws {
         for ending in Ending.allCases {
             let h = try await Harness.connected()
@@ -240,13 +263,15 @@ final class FedGoodbyeTests: XCTestCase {
             transport: transport, clock: FedFakeClock(), store: FedMemoryStateStore())
         let establishing = Finished { try? await engine.establish() }
         let answers = [
-            (phase: FedSessionEngine.Phase.negotiating, frame: try FedFrameCodec.encode(
+            // The phone writes nothing before the computer's hello, and then its
+            // own hello and catalog.
+            (phase: FedSessionEngine.Phase.negotiating, sent: 0, frame: try FedFrameCodec.encode(
                 GoodbyePeer.hello(), negotiationComplete: false)),
-            (phase: .exchangingCatalog, frame: try FedFrameCodec.encode(
+            (phase: .exchangingCatalog, sent: 2, frame: try FedFrameCodec.encode(
                 GoodbyePeer.catalog, negotiationComplete: true, negotiatedFeatures: GoodbyePeer.features)),
         ]
-        for (index, answer) in answers.enumerated() {
-            try await require { await transport.sent.count == index + 1 }
+        for answer in answers {
+            try await require { await transport.sent.count == answer.sent }
             let before = await engine.currentPhase
             XCTAssertEqual(before, answer.phase)
             let goodbye = await engine.disconnectSayingGoodbye(reason: .suspended)
@@ -569,6 +594,11 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
     private var receiveNonce: UInt64 = 0
     private var inbound: [Data] = []
     private var reader: CheckedContinuation<Data, Error>?
+    private var helloSent = false
+    /// The code of a goodbye in the place of its catalog.
+    private var refusal: String?
+
+    func refuse(_ code: String) { refusal = code }
 
     var types: [String] { read.compactMap(\.typeName) }
     var isHolding: Bool { held != nil }
@@ -596,10 +626,8 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
         }
         read.append(frame)
         switch type {
-        case "hello":
-            try pushHello(negotiated: false)
         case "catalog":
-            try push(Self.catalog)
+            try push(refusal.map { FedFrame(type: "bye", fields: ["code": .string($0)]) } ?? Self.catalog)
         default: break
         }
     }
@@ -619,6 +647,12 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
 
     func receiveNoiseMessage() async throws -> Data {
         if closes > 0 { throw FedNoiseError.transportClosed }
+        // A computer sends its hello right behind the handshake, before it has
+        // read anything. The phone waits for it.
+        if !helloSent {
+            helloSent = true
+            try pushHello(negotiated: false)
+        }
         if !inbound.isEmpty { return inbound.removeFirst() }
         return try await withCheckedThrowingContinuation { reader = $0 }
     }

@@ -27,6 +27,14 @@ For a request that fits in a short summary, CortexKit asks you to verify it's yo
 approve a request from <module>: <what it wants to do> (requested by <caller>)
 ```
 
+When the CortexKit service itself asks, the prompt says what will happen and shows the path of the program that asks. `~` stands for your home folder:
+
+```text
+Update the CortexKit service without a restart — requested by ~/.local/bin/ck
+```
+
+On macOS, the system writes "Subconscious is trying to" in front of the text.
+
 | Platform | What you see |
 | --- | --- |
 | macOS | The system authentication prompt. Use Touch ID, or your account password. |
@@ -40,6 +48,16 @@ ck setup operator-prompt
 ```
 
 `ck setup` offers it at its end. It installs a polkit policy for your user with `sudo`. If Alfonso is installed and your system lets programs change each other, it also offers [the setting that Alfonso needs](../getting-started/install-linux.md#the-setting-that-alfonso-needs). Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
+
+### Show technical details
+
+Most people can't check a program's checksum or a process number, so the prompts leave them out. To see them, turn on "Show technical details in questions" for the CortexKit service, or write this in `daemon.jsonc`:
+
+```json
+"question_details": true
+```
+
+It counts from the next question on, without a restart. It changes only what you read, here and in the review on your phone. CortexKit's log always records both. Two things are always shown, because you compare them with a second copy: the fingerprint of a policy trust root and the check code of a review.
 
 ### On a Linux server
 

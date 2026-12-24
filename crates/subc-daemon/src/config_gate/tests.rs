@@ -650,7 +650,9 @@ fn approval_os_prompt_exact_boundary_and_lossless_sanitizer() {
             .gate
             .begin_approval(&preliminary.digest, &mut rig.store, &rig.current, &caller)
             .unwrap();
-        let base_len = challenge.prompt().unwrap().chars().count();
+        // The limit counts for the wording with technical details, so that a
+        // setting which only adds words doesn't decide what fits.
+        let base_len = challenge.question().unwrap().record.chars().count();
         rig.edit(layer("a", "user"), json!("x".repeat(length - base_len)));
         let view = rig.change(true);
         if length == 200 {
@@ -979,7 +981,7 @@ fn approval_recovery_unstamp_uses_fixed_os_sentence_without_a_phone() {
     assert!(challenge
         .prompt()
         .unwrap()
-        .starts_with("Config files become authoritative again"));
+        .starts_with("Make the config files authoritative again"));
     assert_eq!(
         rig.gate
             .finish_approval(
@@ -1032,5 +1034,5 @@ fn config_recovery_desktop_unstamp_still_uses_the_fixed_os_sentence() {
     assert!(challenge
         .prompt()
         .unwrap()
-        .starts_with("Config files become authoritative again"));
+        .starts_with("Make the config files authoritative again"));
 }

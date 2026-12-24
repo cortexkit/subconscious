@@ -491,6 +491,22 @@ fn offline_daemon_settings_validate_screen_reader_actions() {
 }
 
 #[test]
+fn offline_daemon_settings_validate_question_details() {
+    for value in [true, false] {
+        let layer = json!({"question_details":value, "confirm_module_control":true});
+        assert_eq!(
+            module_control_in_layer(layer.to_string().as_bytes()),
+            Ok(true)
+        );
+    }
+    let layer = json!({"question_details":"yes"});
+    assert_eq!(
+        module_control_in_layer(layer.to_string().as_bytes()),
+        Err("invalid service setting question_details".into())
+    );
+}
+
+#[test]
 fn undo_skips_only_for_an_active_false_from_the_owner_local_daemon() {
     let root = ScratchDir::new("oc-undo");
     let conn = root.join("connection.json");

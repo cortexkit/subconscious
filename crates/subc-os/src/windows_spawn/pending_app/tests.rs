@@ -206,3 +206,83 @@ fn pending_app_held_image_refuses_both_names_of_a_hard_link() {
         assert_eq!(error.to_string(), "hard-linked app images are not allowed");
     }
 }
+
+/// The names that Windows' own tool lists, without the drive letter.
+fn listed_by_fsutil(path: &Path) -> Vec<String> {
+    let output = std::process::Command::new("fsutil.exe")
+        .args(["hardlink", "list"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "fsutil failed: {output:?}");
+    let mut names: Vec<_> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim().to_lowercase())
+        .filter(|line| !line.is_empty())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn pending_app_names_match_the_names_that_windows_lists() {
+    let scratch = ScratchDir::new("pending-app-names");
+    let one = scratch.join("one.exe");
+    fs::write(&one, b"name check fixture").unwrap();
+    fs::create_dir(scratch.join("A Folder")).unwrap();
+    let two = scratch.join("two.exe");
+    fs::write(&two, b"name check fixture").unwrap();
+    fs::hard_link(&two, scratch.join("A Folder").join("Another Name.exe")).unwrap();
+    fs::hard_link(&two, scratch.join("A Folder").join("n")).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let own: Vec<_> = ["notepad.exe", "mspaint.exe", "cmd.exe", "whoami.exe"]
+        .iter()
+        .map(|name| system.join(name))
+        .filter(|path| path.exists())
+        .collect();
+
+    let mut with_several = 0;
+    for (path, count) in [(&one, Some(1)), (&two, Some(3))]
+        .into_iter()
+        .chain(own.iter().map(|path| (path, None)))
+    {
+        let image = HeldImage::open_with_any_names(path).unwrap();
+        // An NT path starts with the volume, `\Device\HarddiskVolume3`.
+        let mut names: Vec<_> = image
+            .names()
+            .unwrap()
+            .0
+            .iter()
+            .map(|name| {
+                let name = name.to_str().unwrap().to_lowercase();
+                let rest = name.strip_prefix(r"\device\").unwrap();
+                rest[rest.find('\\').unwrap()..].to_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, listed_by_fsutil(path));
+        if let Some(count) = count {
+            assert_eq!(names.len(), count, "{names:?}");
+        } else if names.len() > 1 {
+            eprintln!("{} has the names {names:?}", path.display());
+            with_several += 1;
+        }
+    }
+    assert!(
+        with_several > 0,
+        "none of these programs has a second name: {own:?}"
+    );
+}
+
+#[test]
+fn pending_app_names_refuse_a_folder_that_cannot_be_opened() {
+    let scratch = ScratchDir::new("pending-app-unknown-folder");
+    let path = scratch.join("app.exe");
+    fs::write(&path, b"name check fixture").unwrap();
+    let image = HeldImage::open_with_any_names(&path).unwrap();
+    let missing = LinkName {
+        parent: i64::MAX,
+        leaf: "app.exe".encode_utf16().collect(),
+    };
+    assert!(image.link_path(&missing).is_err());
+}

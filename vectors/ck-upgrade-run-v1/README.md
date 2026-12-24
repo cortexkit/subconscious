@@ -50,6 +50,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `review-needs-approval.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
 | `review-asks.json` | same | The person will be asked "Verify it's you" before anything changes (`asks`). |
 | `review-asks-again.json` | same | The person will be asked twice. |
+| `review-in-place.json` | same | The running service hands over to its new version, so chats go on (`in_place`). |
 | `review-no-backup.json` | same | There isn't enough free space for the backup. |
 | `review-up-to-date.json` | same | Nothing to update. |
 | `review-finishes-last.json` | same | The last update stopped between two parts, and this one completes it first (`note`). |

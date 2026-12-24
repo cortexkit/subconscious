@@ -219,7 +219,7 @@ async fn module_control_grant_audits_each_change_and_expires_on_time_or_disconne
     let reply = body(&authorize(&f, &client, 1).await);
     assert_eq!(reply["required"], true);
     assert!((1_790_000..=1_800_000).contains(&reply["expires_in_ms"].as_u64().unwrap()));
-    assert_eq!(prompts.shown.lock().unwrap()[0], "Allow process 4321 (/bin/ck?) to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?");
+    assert_eq!(prompts.shown.lock().unwrap()[0], "Allow /bin/ck? to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?");
     let confirms = f.forwarding.operator_confirms();
     let grant = confirms.module_control_grant(client.connection_id).unwrap();
     let (trace, records) = covered_operations();

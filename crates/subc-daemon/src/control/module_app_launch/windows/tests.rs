@@ -247,39 +247,15 @@ async fn module_app_launch_hello_with_manager_still_requires_verified_registrati
     }
 }
 
-#[tokio::test]
-async fn module_app_launch_tcp_nonce_registration_without_pipe_birth_is_refused() {
-    use super::super::tests::hello_frame;
+/// Start a process that may ask for app launches: a supervised child with the
+/// Browser and Computer Use module's ID.
+async fn start_requester(
+    handler: &ControlHandler,
+    root: &Path,
+) -> (crate::supervise::SupervisedModule, Arc<RegistrationSpawn>) {
     use crate::{
-        local_listener::{bind_named_pipe, LOCAL_ENDPOINT_CLIENTS_ONLY},
-        server::{serve_listener, serve_local_listener, ServerAuth},
         supervise::{RestartPolicy, Supervisor},
-        ModuleOverlap, ModuleSpec, Router,
-    };
-    use subc_protocol::session::APP_LAUNCH_SUSPENDED_CAPABILITY;
-    use subc_protocol::{ErrorBody, FrameType, ModuleHelloAckBody};
-    use subc_transport::{authenticate_client, read_frame, write_frame, ConnectionInfo};
-    use tokio::io::{AsyncRead, AsyncWrite};
-    use tokio::net::{windows::named_pipe::ClientOptions, TcpListener, TcpStream};
-
-    async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), frame: &Frame) -> Frame {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            write_frame(stream, frame).await.unwrap();
-            read_frame(stream)
-                .await
-                .unwrap()
-                .expect("server closed without replying")
-        })
-        .await
-        .expect("timed out waiting for a control reply")
-    }
-
-    let root = ScratchDir::new("app-current-nonce");
-    let handler = ControlHandler {
-        pending_app_launches: Some(Arc::new(
-            PendingLaunches::open(root.join("pending"), Vec::new()).unwrap(),
-        )),
-        ..ControlHandler::default()
+        ModuleOverlap, ModuleSpec,
     };
     handler.supervisor.capture_registration_channels_for_test();
     let supervisor = Supervisor::new_for_test(handler.registry.clone(), RestartPolicy::default())
@@ -311,6 +287,239 @@ async fn module_app_launch_tcp_nonce_registration_without_pipe_birth_is_refused(
         .unwrap();
     assert!(spawn.launch_ready());
     assert!(spawn.app_launch_caller.get().is_some());
+    (module, spawn)
+}
+
+fn refused_folders(root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let folders = vec![
+        ("user temp folder", root.join("tmp")),
+        ("CortexKit staging folder", root.join("stage")),
+        ("requesting module data folder", root.join("requester")),
+        ("CortexKit data folder", root.join("data")),
+        ("CortexKit config folder", root.join("config")),
+    ];
+    for (_, folder) in &folders {
+        fs::create_dir(folder).unwrap();
+    }
+    folders
+}
+
+/// Request a launch of the program that sleeps, in the requester's name.
+/// `before_start` runs between the first check of the folders and the start.
+fn launch(
+    manager: &Arc<PendingLaunches>,
+    caller: &RegistrationSpawn,
+    program: &Path,
+    before_start: impl Fn(),
+) -> Result<AppLaunchSuspendedReply, LaunchError> {
+    let request = AppLaunchSuspended {
+        image: program.to_str().unwrap().to_owned(),
+        arguments: ["--ignored", "--exact", FIXTURE].map(Into::into).to_vec(),
+        working_directory: program.parent().unwrap().to_str().unwrap().to_owned(),
+    };
+    pending_app::test_support::within_parent_job(|| {
+        manager.launch(request, ConnectionId::new(1), caller, || {
+            before_start();
+            true
+        })
+    })
+}
+
+#[tokio::test]
+async fn module_app_launch_starts_a_program_only_if_all_its_names_are_allowed() {
+    let root = ScratchDir::new("app-names");
+    let folders = refused_folders(&root);
+    let manager = Arc::new(PendingLaunches::open(root.join("pending"), folders.clone()).unwrap());
+    let handler = ControlHandler::default();
+    let (module, caller) = start_requester(&handler, &root).await;
+
+    let apps = root.join("apps");
+    fs::create_dir(&apps).unwrap();
+    let program = apps.join("app.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    fs::hard_link(&program, root.join("Second Name.exe")).unwrap();
+    for (rule, folder) in &folders {
+        let other = folder.join("other.exe");
+        fs::hard_link(&program, &other).unwrap();
+        let refused = launch(&manager, &caller, &program, || {
+            panic!("the first check let a name in the {rule} through")
+        });
+        assert_eq!(refused.unwrap_err(), ("image_not_allowed", *rule));
+        fs::remove_file(other).unwrap();
+    }
+
+    let started = launch(&manager, &caller, &program, || ()).unwrap();
+    let process = subc_os::Process::open(started.pid).unwrap().unwrap();
+    assert!(!process.wait_for_exit(Duration::ZERO).unwrap());
+    manager
+        .settle(
+            ConnectionId::new(1),
+            AppLaunchSettled {
+                launch_id: started.launch_id,
+                outcome: AppLaunchOutcome::Terminated,
+            },
+        )
+        .unwrap();
+    module.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn module_app_launch_finds_a_name_added_after_the_first_check() {
+    let root = ScratchDir::new("app-late-name");
+    let folders = refused_folders(&root);
+    let manager = Arc::new(PendingLaunches::open(root.join("pending"), folders.clone()).unwrap());
+    let handler = ControlHandler::default();
+    let (module, caller) = start_requester(&handler, &root).await;
+
+    let program = root.join("app.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let (rule, folder) = &folders[3];
+    let late = folder.join("late.exe");
+    let refused = launch(&manager, &caller, &program, || {
+        assert!(!late.exists(), "the launch went on after the second check");
+        fs::hard_link(&program, &late).unwrap();
+    });
+    assert_eq!(refused.unwrap_err(), ("image_not_allowed", *rule));
+    assert!(late.exists(), "the refusal came from the first check");
+    assert!(
+        manager
+            .for_connection(ConnectionId::new(1), None)
+            .is_empty(),
+        "a refused launch stayed pending"
+    );
+    module.stop().await.unwrap();
+}
+
+#[test]
+fn module_app_launch_refuses_names_it_cannot_read() {
+    const UNREAD: LaunchError = (
+        "image_not_allowed",
+        "could not verify every name of the app image",
+    );
+    let root = ScratchDir::new("app-unread-names");
+    let manager = PendingLaunches::open(root.join("pending"), refused_folders(&root)).unwrap();
+    let check = |path: &Path| manager.check_floor(&HeldImage::open_with_any_names(path).unwrap());
+
+    let many = root.join("many.exe");
+    fs::write(&many, "placeholder for a floor check").unwrap();
+    for number in 2..=64 {
+        fs::hard_link(&many, root.join(format!("many-{number}.exe"))).unwrap();
+    }
+    assert_eq!(check(&many), Ok(()));
+    fs::hard_link(&many, root.join("many-65.exe")).unwrap();
+    assert_eq!(check(&many), Err(UNREAD));
+
+    // Reading a folder's attributes is allowed to whoever may list the folder
+    // above it, so both must be closed.
+    let outer = root.join("closed");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    let program = root.join("app.exe");
+    fs::write(&program, "placeholder for a floor check").unwrap();
+    fs::hard_link(&program, inner.join("app.exe")).unwrap();
+    assert_eq!(check(&program), Ok(()));
+    let icacls = |folder: &Path, arguments: &[&str]| {
+        let output = std::process::Command::new("icacls.exe")
+            .arg(folder)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "icacls failed: {output:?}");
+    };
+    // Git's own shell turns the right to make backups on for an administrator, and
+    // every program it starts has it, too. No folder is closed to those.
+    let rights = std::process::Command::new("whoami.exe")
+        .args(["/priv", "/fo", "csv"])
+        .output()
+        .unwrap();
+    let reads_everything = String::from_utf8_lossy(&rights.stdout)
+        .lines()
+        .any(|line| line.contains("SeBackupPrivilege") && line.contains("Enabled"));
+    icacls(&inner, &["/deny", "*S-1-1-0:(RA)"]);
+    icacls(&outer, &["/deny", "*S-1-1-0:(RD)"]);
+    let closed = check(&program);
+    icacls(&outer, &["/remove:d", "*S-1-1-0"]);
+    icacls(&inner, &["/remove:d", "*S-1-1-0"]);
+    assert_eq!(
+        closed,
+        if reads_everything {
+            Ok(())
+        } else {
+            Err(UNREAD)
+        }
+    );
+}
+
+#[test]
+fn module_app_launch_allows_a_program_that_comes_with_windows() {
+    let root = ScratchDir::new("app-of-windows");
+    let data = daemon_config::default_data_home().join("cortexkit");
+    let folders = vec![
+        ("user temp folder", std::env::temp_dir()),
+        (
+            "requesting module data folder",
+            data.join(APP_LAUNCH_MODULE),
+        ),
+        ("CortexKit data folder", data),
+        (
+            "CortexKit config folder",
+            daemon_config::default_config_home().join("cortexkit"),
+        ),
+    ];
+    let manager = PendingLaunches::open(root.join("pending"), folders).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let mut with_several = Vec::new();
+    for name in ["notepad.exe", "mspaint.exe", "cmd.exe", "whoami.exe"] {
+        let path = system.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let image = HeldImage::open_with_any_names(&path).unwrap();
+        assert_eq!(manager.check_floor(&image), Ok(()), "{name}");
+        if image.require_single_link().is_err() {
+            with_several.push(name);
+        }
+    }
+    assert!(
+        !with_several.is_empty(),
+        "none of these programs has a second name"
+    );
+}
+
+#[tokio::test]
+async fn module_app_launch_tcp_nonce_registration_without_pipe_birth_is_refused() {
+    use super::super::tests::hello_frame;
+    use crate::{
+        local_listener::{bind_named_pipe, LOCAL_ENDPOINT_CLIENTS_ONLY},
+        server::{serve_listener, serve_local_listener, ServerAuth},
+        Router,
+    };
+    use subc_protocol::session::APP_LAUNCH_SUSPENDED_CAPABILITY;
+    use subc_protocol::{ErrorBody, FrameType, ModuleHelloAckBody};
+    use subc_transport::{authenticate_client, read_frame, write_frame, ConnectionInfo};
+    use tokio::io::{AsyncRead, AsyncWrite};
+    use tokio::net::{windows::named_pipe::ClientOptions, TcpListener, TcpStream};
+
+    async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), frame: &Frame) -> Frame {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            write_frame(stream, frame).await.unwrap();
+            read_frame(stream)
+                .await
+                .unwrap()
+                .expect("server closed without replying")
+        })
+        .await
+        .expect("timed out waiting for a control reply")
+    }
+
+    let root = ScratchDir::new("app-current-nonce");
+    let handler = ControlHandler {
+        pending_app_launches: Some(Arc::new(
+            PendingLaunches::open(root.join("pending"), Vec::new()).unwrap(),
+        )),
+        ..ControlHandler::default()
+    };
+    let (module, _spawn) = start_requester(&handler, &root).await;
     let nonce = handler
         .supervisor
         .spawn_launch_nonce_for(APP_LAUNCH_MODULE)

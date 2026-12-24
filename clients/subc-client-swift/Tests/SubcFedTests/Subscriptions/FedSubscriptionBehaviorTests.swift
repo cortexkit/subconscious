@@ -14,6 +14,7 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
     private var sent: [FedFrame] = []
     private var observers: [(String, Int, CheckedContinuation<FedFrame, Never>)] = []
     private var closed = false
+    private var helloSent = false
     private var holdSubscribe = false
     private var held: CheckedContinuation<Void, Never>?
     private var autoOpenAfterFirst = false
@@ -38,13 +39,7 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
         let ready = observers.filter { type, count, _ in sent.filter { $0.typeName == type }.count >= count }
         observers.removeAll { type, count, _ in sent.filter { $0.typeName == type }.count >= count }
         for (type, count, waiter) in ready { waiter.resume(returning: sent.filter { $0.typeName == type }[count - 1]) }
-        if frame.knownType == .hello {
-            let hello = FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(features: features.sorted()),
-                incarnation: "00000000-0000-4000-8000-0000000000aa", ledgerEpoch: "test", connectionAttemptID: nil)
-            var fields = hello.header.dictionary
-            if features.contains("subscribe-v1") { fields["max_subscriptions"] = .integer(cap) }
-            try push([FedFrame(header: FedJSONObject(fields))])
-        } else if frame.knownType == .catalog {
+        if frame.knownType == .catalog {
             if !holdCatalog { try releaseCatalog() }
         } else if frame.typeName == "subscribe" {
             if autoOpenAfterFirst, try SubscriptionHarness.id(frame) > 1 {
@@ -60,9 +55,22 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
     }
 
     static let catalog = #"{"modules":[{"module_id":"prefrontal-core","management":{"operations":[{"name":"agent.watch","kind":"query","delivery":"watch"},{"name":"read","kind":"query"},{"name":"future","kind":"query","delivery":"future"},{"name":"bad","kind":"query","delivery":17},{"name":"mutate.watch","kind":"mutate","delivery":"watch"}]}}]}"#
+    /// A computer sends its hello right behind the handshake, before it has
+    /// read anything. The phone waits for it.
+    private func sendHelloOnce() throws {
+        guard !helloSent else { return }
+        helloSent = true
+        let hello = FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(features: features.sorted()),
+            incarnation: "00000000-0000-4000-8000-0000000000aa", ledgerEpoch: "test", connectionAttemptID: nil)
+        var fields = hello.header.dictionary
+        if features.contains("subscribe-v1") { fields["max_subscriptions"] = .integer(cap) }
+        try push([FedFrame(header: FedJSONObject(fields))])
+    }
+
     func receive() async throws -> Data {
         receiveCalls += 1
         if closed { callsAfterClose += 1; throw FedFailure.disconnected }
+        try sendHelloOnce()
         if !inbound.isEmpty { return inbound.removeFirst() }
         if closed { throw FedFailure.disconnected }
         return try await withCheckedThrowingContinuation { readers.append($0) }

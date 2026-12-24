@@ -9,7 +9,12 @@ use super::{
     StackResult, StopIntent, WindowCheck, Windows,
 };
 use crate::{
-    setup::runtime,
+    setup::{
+        in_place::{
+            prepare, Approved, Asked, Ended, HandOver, InPlaceService, Refused, RunningService,
+        },
+        runtime,
+    },
     stack::{LockedStack, Stack, Survivor, SurvivorState},
     window::journal::{
         self, content, Action, Activation, Floor, Locked, Role, SnapshotTransfer, State, Step,
@@ -53,6 +58,29 @@ struct Fake {
     fail_integrity: Cell<bool>,
     fail_store_at: Cell<Option<&'static str>>,
     data: PathBuf,
+    /// What the hand-over to the earlier service ends with, where the service
+    /// can take it.
+    hand_over: Cell<Option<Ended>>,
+    /// Whether the service runs the earlier program already.
+    runs_earlier: Cell<Option<bool>>,
+}
+
+/// A service that approves everything.
+struct Approving;
+
+impl InPlaceService for Approving {
+    fn running(&mut self) -> Option<RunningService> {
+        None
+    }
+    fn prepare(&mut self, _: &str) -> Result<(), Refused> {
+        Ok(())
+    }
+    fn commit(&mut self) -> HandOver {
+        unreachable!("the test says how it ends")
+    }
+    fn look_again(&mut self) -> HandOver {
+        unreachable!("the test says how it ends")
+    }
 }
 
 type Change = RefCell<Option<Box<dyn FnOnce()>>>;
@@ -113,6 +141,29 @@ impl Environment for Fake {
         // Model a revert process that has exited before the next invocation.
         owner.start_time += 1;
         Ok(owner)
+    }
+    fn earlier_service(
+        &self,
+        root: &Path,
+        dir: &Path,
+        snapshot: &super::Snapshot,
+        metadata: Option<&crate::window::update::UpdateMetadata>,
+    ) -> Option<super::in_place::Earlier> {
+        super::in_place::earlier(root, dir, snapshot, metadata, &root.join("bin/ck-subc"))
+    }
+    fn takes_back(&self, _: &super::in_place::Earlier) -> bool {
+        self.hand_over.get().is_some()
+    }
+    fn runs_already(&self, _: &super::in_place::Earlier) -> Option<bool> {
+        self.runs_earlier.get()
+    }
+    fn ask_in_place(&self, earlier: &super::in_place::Earlier) -> Asked {
+        self.event("ask-in-place");
+        prepare(&mut Approving, &earlier.sha256)
+    }
+    fn hand_back(&self, _: &super::in_place::Earlier, _: Approved) -> Ended {
+        self.event("hand-back");
+        self.hand_over.get().expect("a service that takes it")
     }
     fn definition_path(&self) -> Option<&Path> {
         self.real_stack.as_ref().map(Stack::definition_path)

@@ -5,8 +5,14 @@
 //!
 //! The JSON object has these members:
 //!
-//! - `format`: unsigned integer, 4 for writers when the recipient supports it,
-//!   otherwise 3. Format 2 is read-only.
+//! - `format`: unsigned integer, the newest of 5, 4 and 3 that the recipient
+//!   supports. Format 2 is read-only.
+//! - `release_chain`: object, only in format 5 and required there. What this
+//!   daemon and the ones it took over from remember about releases that replaced
+//!   them without a question: `unasked_at_ms` (array of u64, when each such
+//!   upgrade started, in ms on the clock that counts sleep), `last_check_failed`
+//!   (boolean, an upgrade found another file at the last check before exec) and
+//!   `newest_list_ms` (u64, the date of the newest release list seen).
 //! - `old_image_sha256`: string, 64 lowercase hex characters of the old image's digest.
 //! - `verified_image`: object with `sha256` (64 lowercase hex characters), and on
 //!   macOS `cdhash` (40 lowercase hex characters), of the verified replacement.
@@ -23,7 +29,7 @@
 //!   string). Names the inherited IPv4 loopback listener, followed by the IPv6
 //!   loopback listener if present. Both use the same port. Format 2 omits this.
 //! - `children`: array of carried child witnesses, each with:
-//!   - `unstamped_origin`: optional launch evidence, only in format 4. It has
+//!   - `unstamped_origin`: optional launch evidence, from format 4 on. It has
 //!     a pid, start time, executable device/inode and SHA-256, the original
 //!     resolved program path (base64 Unix bytes), the loader-variable check,
 //!     and optionally the development placement record. It contains no verdict.
@@ -92,14 +98,20 @@ use crate::bootstrap::BootstrapConfig;
 
 pub(crate) const FORMAT: u32 = 3;
 pub(crate) const ORIGIN_FORMAT: u32 = 4;
+pub(crate) const RELEASE_CHAIN_FORMAT: u32 = 5;
 // Keep reading format 2 for upgrades from daemons that predate listener handover.
 // Remove that reader once no such daemons are running.
 const PRE_LISTENER_FORMAT: u32 = 2;
-pub(crate) const HANDOVER_VERSIONS: &[u32] = &[PRE_LISTENER_FORMAT, FORMAT, ORIGIN_FORMAT];
+pub(crate) const HANDOVER_VERSIONS: &[u32] = &[
+    PRE_LISTENER_FORMAT,
+    FORMAT,
+    ORIGIN_FORMAT,
+    RELEASE_CHAIN_FORMAT,
+];
 pub(crate) const HANDOVER_FILE_NAME: &str = "daemon-upgrade.handover";
 
 pub(crate) fn write_format(supported: &[u32]) -> Option<u32> {
-    [ORIGIN_FORMAT, FORMAT]
+    [RELEASE_CHAIN_FORMAT, ORIGIN_FORMAT, FORMAT]
         .into_iter()
         .find(|version| supported.contains(version))
 }
@@ -133,6 +145,29 @@ pub(crate) struct Handover {
     pub(crate) listeners: Option<Vec<ListenerWitness>>,
     #[serde(rename = "children")]
     pub(crate) children: Vec<ChildWitness>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_release_chain"
+    )]
+    pub(crate) release_chain: Option<ReleaseChain>,
+}
+
+/// What a chain of in-place upgrades remembers since its last cold start, so
+/// that an upgrade can't make the daemon forget why it stopped taking releases
+/// without a question.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReleaseChain {
+    pub(crate) unasked_at_ms: Vec<u64>,
+    pub(crate) last_check_failed: bool,
+    pub(crate) newest_list_ms: u64,
+}
+
+fn present_release_chain<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReleaseChain>, D::Error> {
+    ReleaseChain::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,7 +205,7 @@ impl Handover {
     fn check_schema(&self) -> Result<(), HandoverError> {
         match (self.format, self.listeners.as_deref()) {
             (PRE_LISTENER_FORMAT, None) => {}
-            (FORMAT | ORIGIN_FORMAT, Some([v4, rest @ ..]))
+            (FORMAT | ORIGIN_FORMAT | RELEASE_CHAIN_FORMAT, Some([v4, rest @ ..]))
                 if v4.address.ip() == Ipv4Addr::LOCALHOST && v4.address.port() != 0 =>
             {
                 let expected = SocketAddrV6::new(Ipv6Addr::LOCALHOST, v4.address.port(), 0, 0);
@@ -182,8 +217,10 @@ impl Handover {
             }
             _ => return Err(HandoverError::Payload),
         }
-        if self.format != ORIGIN_FORMAT
-            && self.children.iter().any(|c| c.unstamped_origin.is_some())
+        if self.release_chain.is_some() != (self.format == RELEASE_CHAIN_FORMAT) {
+            return Err(HandoverError::Payload);
+        }
+        if self.format < ORIGIN_FORMAT && self.children.iter().any(|c| c.unstamped_origin.is_some())
         {
             return Err(HandoverError::Payload);
         }
@@ -325,7 +362,7 @@ fn present_unstamped_origin<'de, D: serde::Deserializer<'de>>(
 impl ChildWitness {
     pub(crate) fn for_format(&self, format: u32) -> Self {
         let mut witness = self.clone();
-        if format != ORIGIN_FORMAT {
+        if format < ORIGIN_FORMAT {
             witness.unstamped_origin = None;
         }
         witness
@@ -567,7 +604,10 @@ fn check_declarations(handover: &Handover) -> Result<(), HandoverError> {
 
 /// Encode a complete handover envelope. The caller owns the file and key pipe.
 pub(crate) fn encode(handover: &Handover, key: &[u8; 32]) -> Result<Vec<u8>, HandoverError> {
-    if !matches!(handover.format, FORMAT | ORIGIN_FORMAT) {
+    if !matches!(
+        handover.format,
+        FORMAT | ORIGIN_FORMAT | RELEASE_CHAIN_FORMAT
+    ) {
         return Err(HandoverError::Format(handover.format));
     }
     handover.check_schema()?;
@@ -928,7 +968,34 @@ mod tests {
                     unstamped_origin: None,
                 },
             ],
+            release_chain: None,
         }
+    }
+
+    #[test]
+    fn the_release_chain_belongs_to_format_five_only() {
+        assert_eq!(write_format(HANDOVER_VERSIONS), Some(RELEASE_CHAIN_FORMAT));
+        let mut handover = sample();
+        handover.format = RELEASE_CHAIN_FORMAT;
+        assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
+        handover.release_chain = Some(ReleaseChain {
+            unasked_at_ms: vec![7, 9],
+            last_check_failed: true,
+            newest_list_ms: 11,
+        });
+        let wire = encode(&handover, KEY).unwrap();
+        assert_eq!(decode(&wire, KEY).unwrap(), handover);
+        for older in [FORMAT, ORIGIN_FORMAT] {
+            handover.format = older;
+            assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
+        }
+        let mut body = serde_json::to_value(sample()).unwrap();
+        body["format"] = RELEASE_CHAIN_FORMAT.into();
+        body["release_chain"] = serde_json::Value::Null;
+        assert_eq!(
+            decode(&signed(&body.to_string()), KEY),
+            Err(HandoverError::Payload)
+        );
     }
 
     #[test]
@@ -949,7 +1016,7 @@ mod tests {
             loader_variables_clear: true,
             placement: None,
         });
-        new.format = write_format(HANDOVER_VERSIONS).unwrap();
+        new.format = write_format(&[2, 3, 4]).unwrap();
         assert_eq!(new.format, 4);
         let wire = encode(&new, &key).unwrap();
         assert_eq!(decode(&wire, &key).unwrap(), new);
@@ -1068,8 +1135,8 @@ mod tests {
     fn version_is_checked_after_authentication_before_schema() {
         assert_eq!(decode(LEGACY, KEY), Err(HandoverError::Format(1)));
         assert_eq!(
-            decode(&signed(r#"{"format":5,"future_member":true}"#), KEY),
-            Err(HandoverError::Format(5)),
+            decode(&signed(r#"{"format":6,"future_member":true}"#), KEY),
+            Err(HandoverError::Format(6)),
         );
         let false_version =
             std::str::from_utf8(GOLDEN)

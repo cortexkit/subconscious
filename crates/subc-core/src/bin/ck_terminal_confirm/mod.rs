@@ -170,6 +170,18 @@ pub(super) fn why_not_asked(detail: Option<&serde_json::Value>) -> Option<String
     })
 }
 
+/// The `reason` that a refusal would name, for a module that leaves it out.
+pub(super) fn reason_here() -> Option<String> {
+    let here = missing_here()?;
+    match here.state {
+        OperatorPromptState::SetupRequired => Some("operator_prompt_setup_required".to_owned()),
+        OperatorPromptState::PasswordMissing => {
+            Some(operator_prompt::ACCOUNT_WITHOUT_PASSWORD.to_owned())
+        }
+        _ => here.reason,
+    }
+}
+
 #[cfg(not(test))]
 fn missing_here() -> Option<OperatorPrompt> {
     super::setup::operator_prompt::missing().map(|missing| missing.prompt)

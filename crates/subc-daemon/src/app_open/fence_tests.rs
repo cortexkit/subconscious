@@ -150,7 +150,9 @@ impl Service {
 async fn waiting_connections_stay_older_than_the_launch_that_asks_for_a_number() {
     for resumed in [false, true] {
         let service = Service::start(resumed, |_, _| {});
-        let accepted = service.connect();
+        // A pause ends every connection that hasn't signed in yet, so this one
+        // has to be through before it.
+        let accepted = service.number(service.connect()).await;
         service.pause(Admission::ListenersPaused);
         let waiting: Vec<_> = (0..20).map(|_| service.connect()).collect();
         let fence: &AcceptFence = &service.handler.launch_table.accept_fence;
@@ -161,7 +163,8 @@ async fn waiting_connections_stay_older_than_the_launch_that_asks_for_a_number()
         let (number, ()) = tokio::join!(fence.raise(), raised);
         let number = number.expect("the accept loop answers");
         let later = service.connect();
-        for earlier in [accepted].into_iter().chain(waiting) {
+        assert!(accepted < number);
+        for earlier in waiting {
             assert!(service.number(earlier).await < number);
         }
         assert!(service.number(later).await >= number);

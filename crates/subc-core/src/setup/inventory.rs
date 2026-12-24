@@ -737,14 +737,34 @@ fn update_rows(
     replacing || mutations.len() != before
 }
 
+/// The ordinary spelling of `\\?\C:\…`. Windows gives this verbatim form when a
+/// program asks for its own canonical path, so setup knows the running `ck`
+/// by it and everything else by the ordinary one. Other verbatim and device
+/// paths stay as they are: there `/`, `.` and `..` are names like any other.
+fn ordinary_drive_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let mut parts = rest.split('\\');
+    let drive = parts.next()?.as_bytes();
+    let ordinary = |part: &str| {
+        !part.contains('/') && !part.is_empty() && !part.ends_with('.') && !part.ends_with(' ')
+    };
+    (matches!(drive, [letter, b':'] if letter.is_ascii_alphabetic()) && parts.all(ordinary))
+        .then_some(rest)
+}
+
 /// Ordinary Windows paths accept either separator. Do not rewrite recorded
-/// strings, fold case, resolve symlinks or normalize verbatim/device paths.
+/// strings, fold case, resolve symlinks or normalize device paths.
 fn entry_has_path(entry: &Value, path: &str, windows_separators: bool) -> bool {
     let Some(recorded) = entry.get("path").and_then(Value::as_str) else {
         return false;
     };
+    if !windows_separators {
+        return recorded == path;
+    }
+    let recorded = ordinary_drive_path(recorded).unwrap_or(recorded);
+    let path = ordinary_drive_path(path).unwrap_or(path);
     let exact_prefix = |path: &str| path.starts_with(r"\\?\") || path.starts_with(r"\\.\");
-    if !windows_separators || exact_prefix(recorded) || exact_prefix(path) {
+    if exact_prefix(recorded) || exact_prefix(path) {
         return recorded == path;
     }
     let separator = |byte| if byte == b'/' { b'\\' } else { byte };
@@ -1113,6 +1133,33 @@ mod tests {
     }
 
     #[test]
+    fn a_path_and_its_verbatim_spelling_are_one_path_on_windows() {
+        let root = fixture_path("inventory-verbatim-path");
+        let ordinary = Path::new(r"C:\Users\alex\AppData/Local\cortexkit\cmd\ckni.exe");
+        let verbatim = Path::new(r"\\?\C:\Users\alex\AppData\Local\cortexkit\cmd\ckni.exe");
+        for platform in ["windows-x64", "windows-arm64"] {
+            for (recorded, asked) in [(verbatim, ordinary), (ordinary, verbatim)] {
+                let mut inventory =
+                    Inventory::load(root.join(format!("{platform}.json")), platform).unwrap();
+                inventory.record("managed-link", recorded, Map::new());
+                assert!(inventory.owns_path("managed-link", asked));
+                inventory.record("managed-link", asked, Map::new());
+                assert_eq!(inventory.paths_for_kind("managed-link"), [recorded]);
+                inventory.remove_owned_path("managed-link", asked);
+                assert!(inventory.paths_for_kind("managed-link").is_empty());
+            }
+            for other in [
+                r"\\?\C:\cmd\..\ck.exe",
+                r"\\?\C:\cmd\ck.exe ",
+                r"\\?\UNC\C:\cmd\ck.exe",
+                r"\\.\C:\cmd\ck.exe",
+            ] {
+                assert_eq!(ordinary_drive_path(other), None, "{other}");
+            }
+        }
+    }
+
+    #[test]
     fn separator_matching_does_not_grant_other_paths_ownership() {
         let root = fixture_path("inventory-path-boundaries");
         let recorded = Path::new(r"C:\Users\alex\.local/share/cortexkit\bin\ck-subc.exe");
@@ -1143,6 +1190,9 @@ mod tests {
         for platform in ["linux-x64", "darwin-arm64"] {
             let mut inventory =
                 Inventory::load(root.join(format!("{platform}.json")), platform).unwrap();
+            let verbatim = Path::new(r"\\?\C:\bin\ck.exe");
+            inventory.record("managed-binary", verbatim, Map::new());
+            assert!(!inventory.owns_path("managed-binary", Path::new(r"C:\bin\ck.exe")));
             inventory.record("managed-binary", Path::new(r"bin\ck-subc"), Map::new());
             assert!(inventory.owns_path("managed-binary", Path::new(r"bin\ck-subc")));
             assert!(!inventory.owns_path("managed-binary", Path::new("bin/ck-subc")));

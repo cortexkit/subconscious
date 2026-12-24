@@ -30,13 +30,16 @@ final class FedSessionEngineTests: XCTestCase {
         ))
 
         let establish = Task { try await engine.establish() }
-        // Wait until local hello is sent.
+        // The computer's hello comes first, and ours only then. A catalog
+        // before the hello would be a protocol violation.
+        try await feed(transport, frame: remoteHelloFrame(), negotiationComplete: false)
         try await waitUntil {
-            let sent = try await transport.sentFrames(negotiationComplete: false)
-            return sent.contains { $0.knownType == .hello }
+            try await !transport.sentFrames(negotiationComplete: true, features: ["mgmt-v1", "effects-v1"]).isEmpty
         }
 
-        let localHello = try await transport.sentFrames(negotiationComplete: false).first { $0.knownType == .hello }!
+        let localHello = try await transport.sentFrames(
+            negotiationComplete: true, features: ["mgmt-v1", "effects-v1"]
+        ).first { $0.knownType == .hello }!
         XCTAssertEqual(localHello.header["versions"], .array([.integer(1)]))
         // Additive features are advertised by default but used only when both
         // hellos carry them. An origin announces no serving subscription cap.
@@ -60,9 +63,6 @@ final class FedSessionEngineTests: XCTestCase {
             XCTFail("missing ledger_epoch")
         }
 
-        // Peer must send hello first; a catalog first is a protocol violation.
-        // Feed a valid remote hello, then catalog.
-        try await feed(transport, frame: remoteHelloFrame(), negotiationComplete: false)
         try await waitUntil {
             let sent = try await transport.sentFrames(
                 negotiationComplete: true,
@@ -161,12 +161,12 @@ final class FedSessionEngineTests: XCTestCase {
                 XCTAssertEqual(try? JSONDecoder().decode(FedFailure.self, from: JSONEncoder().encode(failure)), failure)
             }
         }
-        // Another refusal in place of a hello stays what it was.
+        // Another refusal in place of a hello keeps its reason.
         var gate = FedHelloGate()
         XCTAssertThrowsError(try gate.acceptRemote(
             frame: FedFrame(type: "bye", fields: ["code": .string("fed_tombstoned")]), localPolicy: try FedHelloPolicy(),
             localIncarnation: peerIncarnation, localLedgerEpoch: peerLedgerEpoch, connectionAttemptID: nil, hasUnresolvedEffects: false
-        )) { XCTAssertEqual($0 as? FedFailure, .protocolViolation(byeCode: "fed_bad_frame")) }
+        )) { XCTAssertEqual($0 as? FedFailure, .protocolViolation(byeCode: "fed_tombstoned")) }
     }
 
     func testRemoteCatalogFilteringDropsInvalidAndDuplicateRules() throws {
@@ -426,10 +426,6 @@ final class FedSessionEngineTests: XCTestCase {
         ))
 
         let establish = Task { try await engine.establish() }
-        try await waitUntil {
-            let sent = try await transport.sentFrames(negotiationComplete: false)
-            return !sent.isEmpty
-        }
         try await feed(transport, frame: remoteHelloFrame(), negotiationComplete: false)
         try await waitUntil {
             let sent = try await transport.sentFrames(
@@ -589,10 +585,7 @@ final class FedSessionEngineTests: XCTestCase {
         modulesJSON: String = #"{"modules":[]}"#,
         features: [String] = ["mgmt-v1", "effects-v1"]
     ) async throws {
-        try await waitUntil {
-            let sent = try await transport.sentFrames(negotiationComplete: false)
-            return sent.contains { $0.knownType == .hello }
-        }
+        // A computer sends its hello before it has read anything.
         try await feed(transport, frame: remoteHelloFrame(features: features), negotiationComplete: false)
         try await waitUntil {
             let sent = try await transport.sentFrames(

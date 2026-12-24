@@ -40,7 +40,8 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    *privileged* in section 2 change what runs. With
    `privileged_operator_prompt: "enforce"` in the daemon config the daemon asks
    the person at the machine to approve each one before acting, naming the
-   operation and the requesting process. With the default, `"log"`, it logs
+   operation and the path of the requesting program (see
+   [What a question shows](#what-a-question-shows)). With the default, `"log"`, it logs
    that a prompt would have been shown and proceeds. Some operations, such as
    in-place daemon upgrade, always enforce. The live `confirm_module_control`
    setting can also require Verify it's you regardless of the legacy mode
@@ -48,6 +49,39 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    `privileged_operator_prompt_defaults_to_log_and_accepts_both_modes` (`crates/subc-daemon/src/daemon_config.rs`),
    `privileged_restart_approval_holds_dispatch_until_provider_approves` (`crates/subc-daemon/src/operator_confirm/tests.rs`) and
    `privileged_restart_decline_never_dispatches` (`crates/subc-daemon/src/operator_confirm/tests.rs`).
+
+### What a question shows
+
+The daemon's own questions, in the system's prompt as well as in an operator
+review, leave out what people can't check: checksums, code hashes and process
+numbers. They name the requesting program by its path, with `~` for the
+person's home folder, because a bare name is a claim that anybody can choose.
+If the system didn't name it, the text says "a program that CortexKit can't
+identify". An example:
+
+```text
+Update the CortexKit service without a restart — requested by ~/.local/bin/ck
+```
+
+The live setting [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings)
+adds the checksum of a new program and the process number of the requesting one.
+It changes only the words, never which question is asked or where. The audit and
+the logs hold both facts either way.
+
+Two facts stay visible without the setting, because the person compares them
+with a second copy: the fingerprint of a Fonso policy trust root, and the check
+code of an operator review. Don't hide them. A value in a settings change is
+shown as it is, too.
+
+The text is a sentence of its own on Linux (window or terminal) and Windows.
+macOS writes "Subconscious is trying to " in front of it and a period behind it,
+so there the first letter becomes small and a closing period or question mark is
+left out. Text from a module is never changed.
+Tests:
+`questions_show_no_checksum_and_no_process_number_by_default` (`crates/subc-daemon/src/privileged_prompt.rs`),
+`a_change_of_question_details_counts_for_the_next_question` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`),
+`the_facts_that_a_person_compares_stay_without_the_setting` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`) and
+`a_reason_reads_on_behind_the_program_name_that_macos_writes` (`crates/subc-presence/src/lib.rs`).
 
 ## 2. Client requests
 
@@ -472,7 +506,8 @@ The `config.settings.projects/v1` capability
 adds workspace and project settings. These operations remain on channel 0 with
 their existing admission checks; a `project_id` selects settings, not caller authority.
 
-`daemon` is the built-in settings id for live approval settings in `daemon.jsonc`.
+`daemon` is the built-in settings id for the live settings of the CortexKit
+service in `daemon.jsonc`.
 It is listed by `config.modules` and can be read and edited like other settings,
 but it has no declaring connection or pending delivery. External declarations
 of this id are refused with `reserved_module`. It is not the `subc.jsonc`
@@ -1057,7 +1092,7 @@ unaltered, with no sanitizer substitutions or target truncation, in the 200-char
 summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you alone. Stamp, ordinary unstamp, rollback,
 declaration changes and program changes are never small. Recovery unstamp is
-the exception, using the fixed sentence “Config files become authoritative again”. No legacy
+the exception, using the fixed sentence “Make the config files authoritative again”. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
 plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
@@ -1997,7 +2032,8 @@ trust too. An untrusted copy of Alfonso can ask for trust over its owner-local
 connection; its `connection.describe` reports `dev_build.status: "untrusted"`
 both before approval and on that same connection afterwards. The Verify it's
 you prompt names the app bundle path, requesting program and executable path,
-version, build time and first 16 hex digits of the code hash. It says "Only
+version and build time. With [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings),
+it also shows the first 16 hex digits of the code hash. It says "Only
 approve a build you just built or installed." An approval does not upgrade
 already-open connections. Reconnect to receive the stamp. Any owner-local
 program can untrust a build without a prompt: removal can deny access, never
@@ -2015,8 +2051,8 @@ or recognize trusted dev builds. There is no file fallback.
 On Windows choose `Alfonso.exe`, not the launcher. On Linux choose the app
 executable. The daemon opens the file and hashes the held bytes. The Verify
 it's you prompt (Windows Hello or polkit) names the path, requesting program,
-size, version and build time when available, and the first 16 hex characters
-of the SHA-256. It ends with `Only approve a build you just built or installed`.
+size, and version and build time when available. With `question_details`, it also
+shows the first 16 hex characters of the SHA-256. It ends with `Only approve a build you just built or installed`.
 The size and digest come from the held bytes. The version and build time are
 what the file reports about itself, read from its path, so they describe the
 build without proving it.
@@ -2030,7 +2066,7 @@ on those platforms.
 On the first open of each trusted path and checksum after the daemon starts,
 the daemon verifies the launched image and asks you to verify it's you through Windows Hello or
 polkit before recognising the process as Alfonso Desktop. The prompt names the
-program path and shows the first 12 hex characters of its SHA-256. Approval
+program path and, with `question_details`, shows the first 12 hex characters of its SHA-256. Approval
 lasts until the daemon restarts or the record is removed or changed. Opens of
 the same build share any prompt in progress. If approval is refused, times
 out, or is unavailable, the app still runs but is not recognised as Alfonso
@@ -2150,7 +2186,7 @@ or malformed action field receives `invalid_control_body`. Those refusals show
 no prompt.
 
 The daemon owns the prompt text. For `approve_for_computer`, it shows
-`approve a request from {computer}: {summary}`. For `approve_grant`, it shows
+`Approve a request from {computer}: {summary}`. For `approve_grant`, it shows
 `Approve on this computer: {summary}`, `Approve on every computer: {summary}`,
 `Approve on {A}, {B} and {C}: {summary}`, or
 `Approve on the {count} computers listed in the app: {summary}`. For
@@ -2563,7 +2599,8 @@ connection and correlation:
 returns `operator_presence_unavailable` and preserves the optional `reason`.
 An error, malformed reply, missing handler or lost connection also fails
 closed (`phone_path_unavailable` if no reason was supplied); deadline expiry
-uses `timeout`. Neither eligible route falls back to the computer prompt.
+uses `timeout`. The deadline is 285 seconds after the request arrived, so that a
+module that waits 290 seconds, as older SDKs do, still gets this answer. Neither eligible route falls back to the computer prompt.
 A request with [`answer_at`](#asking-only-at-this-computer) is never sent to
 `callosum`; it goes to this computer's prompt on these routes too.
 The daemon withdraws a pending request with an empty channel-0 `CANCEL` on
@@ -2639,7 +2676,9 @@ nothing. If the local provider cannot answer, the daemon waits for the paired
 devices if they are still being asked. If they cannot answer or were never
 asked, the local outcome and its reason stand as before, including
 `operator_presence_unavailable` with `detail.reason: "no_presence"` when there
-is no local session. The per-module
+is no local session. If the devices were asked and nobody answered in time,
+`no_presence` and `provider_error` become `timeout`, because a device could have
+answered; a reason that names something to set up here stays. The per-module
 and queue limits (`module_limit`, `queue_full`, `queue_wait`) apply to the
 whole confirmation, not to each place. Shortcuts that confirm declared
 operations without a prompt are decided before either place is asked, as
@@ -2860,6 +2899,77 @@ approval means no placement; no uncertainty authorizes retry, undo, launch,
 or restart. The isolated test driver in `crates/subc-core/tests/common/staged_parent.rs`
 uses private fixtures, not a deployment script.
 
+### A release replaces the service without a question (Linux and macOS)
+
+`ck upgrade` and `ck upgrade --undo` run the same prepare and commit in their own
+process, without the two pipes. They send `daemon.prepare_upgrade` with
+`"release": true`. The service then looks the digest up in the signed release
+lists it keeps and asks nobody, because a published CortexKit release is what the
+person started the update for. A service that takes such a request lists
+`release-upgrade/v1` in `server.describe.capabilities`. Send the member only then:
+an older service ignores it and asks the person.
+
+A release is admitted when all of this is true:
+
+- a release list with a valid signature names the digest as the service program
+  (`ck-subc`) of the core release for this kind of computer;
+- a current list knows the version, and none has withdrawn it. "Current" is
+  relative to the newest list the service has seen since its cold start, so
+  deleting that list doesn't bring an older one back;
+- the version is newer than that of the running service, or the program is
+  exactly the one that handed over to it, which is an undo.
+  `counters.replaced_executable_sha256` names that program.
+
+Anything else is refused with `upgrade_release_refused`, which is final, and never
+turned into a question. `detail.reason` is `not_listed`, `not_newer`, `withdrawn`,
+`no_current_list`, `too_many` or `last_check_failed`. Where
+`confirm_module_control` is on, an admitted release is still asked about, as
+every start and stop is there. At its startup path the service accepts the
+requested release as well as its own program, so a commit that was refused as
+busy can be prepared and tried again after placement. The checks of the file at
+commit are the same as for every other upgrade.
+
+**What this gives a program of the same user, and what bounds it.** Such a
+program can already stop the service, replace its program and start it cold. What
+a hand-over would give it on top is the connections of the carried modules, and
+only if it wins the race described above, between the last check and the start.
+Nobody is asked now, so the number of tries is limited:
+
+- After three releases have replaced the service without a question within 24
+  hours, further ones are refused (`too_many`).
+- After an upgrade that found another file at the last check, or whose start
+  failed, all are refused (`last_check_failed`).
+
+Both are part of the hand-over record and pass from one service to the next, also
+through upgrades that a person confirmed. Only a cold start begins again at zero.
+While either applies, the service doesn't list the capability. A withdrawal that
+is in no list on this computer isn't known here.
+
+**When `ck` restarts the service instead.** It does so once, and through the
+service manager, which ends the old process first:
+
+- no service answers, or it doesn't list the capability;
+- the new program would lie at another path than the running one, the service
+  manager needs another definition, or the message server's settings change;
+- prepare or commit is refused with a final code. `upgrade_busy` is tried again
+  for two minutes first;
+- the hand-over failed and the old service goes on, or the new one can't settle a
+  module's old process (`blocked`).
+
+If the person says no or can't be asked, the update ends, and the service isn't
+restarted instead. If nothing proves how a hand-over ended, `ck` looks for
+evidence for up to 15 minutes. Then it stops with an error, having started
+nothing, and the next `ck upgrade` finds out what happened.
+
+An undo goes this way only if it puts back nothing but programs of the service's
+own release, their notices, the records and the release list. For databases,
+settings, the service definition or the program of a module it stops the service
+first, because the service holds those files.
+
+The message servers `nats-server` and `nats-hub` are carried over with the program
+they were started from. When the update replaced that program, `ck` restarts them
+after the hand-over.
+
 ## 5. Module requests to the daemon
 
 A module sends these on the connection it registered with `HELLO`; the same
@@ -2961,10 +3071,14 @@ image through `ProcessImageFileMapping` using its own executable handle with
 `FILE_EXECUTE | SYNCHRONIZE` access. Application policy remains with the
 module. The daemon refuses an image in the user's temp folder, CortexKit's data,
 config or staging folders, or the requesting module's data folder with
-`image_not_allowed` naming the matching rule. It also refuses files with more
-than one hard link: the held handle reports the opened name, not all its aliases.
-It checks final paths and confirms that the held executable is the image actually
-mapped into the suspended process.
+`image_not_allowed` naming the matching rule. A program file may have several
+names (hard links), as most programs that come with Windows do: one in
+`System32` and one below `WinSxS`. The daemon then reads all of them, and every
+name must lie outside those folders. It refuses the file if it has more than 64
+names, if a name can't be read, or if the names don't add up to the file's link
+count. It checks final paths, before the start and again once the suspended
+process exists, and confirms that the held executable is the image actually
+mapped into that process.
 
 The folder check is narrow, not a guarantee. On Windows, modules run with the
 person's own account rights, so a compromised Browser and Computer Use could save
@@ -3290,8 +3404,11 @@ unchanged.
 **Daemon-authored reviews.** The daemon uses the same canonical and delivery
 formats when it asks for its own privileged operation or module-control grant.
 Only these reviews carry the display name `CortexKit` in `asked_by`. The title
-names the operation, and the entries identify its target and the OS-resolved
-requesting process when known. A grant also names its scope and lifetime.
+names the operation, and the entries identify its target and the path of the
+requesting program when known ([What a question shows](#what-a-question-shows)).
+`opened_by` and the entry about the requester name the computer as
+`computer_name` does ("a program on <computer name>"), never "this computer":
+the desktop app and paired devices show the same bytes. A grant also names its scope and lifetime.
 The requested operation still receives its regular control response, not an
 `operator.confirm` reply. With no eligible review surface, the regular local
 OS prompt can still answer a daemon-authored review; it cannot substitute for

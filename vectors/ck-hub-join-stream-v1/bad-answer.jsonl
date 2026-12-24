@@ -1,0 +1,8 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"empty":false,"items":[{"count":3,"kind":"fonsos","names":["Local head","Robin","Wren"]},{"count":2,"kind":"projects","names":["Local project","Side project"]},{"count":1,"kind":"workspaces","names":["Work"]},{"count":4,"kind":"workspace_memories","names":["Work"]},{"count":1,"kind":"permissions"}],"schema":"ck.hub.join.event/v1","seq":2,"type":"before"}
+{"body":["Studio is then the main computer.","This computer's projects and Fonsos come along."],"choices":[{"detail":[],"label":"Join","tone":null},{"detail":[],"label":"Not now","tone":null}],"id":1,"kind":"confirm_join","leave":"Not now","schema":"ck.hub.join.event/v1","selected":0,"seq":3,"title":"Join Studio?","type":"question"}
+{"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":4,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":5,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":6,"type":"error"}
+{"changed":false,"schema":"ck.hub.join.event/v1","seq":7,"text":"Nothing has changed.","type":"not_now"}
+{"exit_code":0,"schema":"ck.hub.join.event/v1","seq":8,"type":"end"}

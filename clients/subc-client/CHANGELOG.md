@@ -12,6 +12,8 @@
   package, asks the daemon for a planned restart with `declaration_changed`.
   `true` means that it is scheduled, `false` that the daemon is too old. Don't
   use it to get rid of a fault: exit instead, so that the daemon counts it.
+- `confirmOperator` and `confirmOperatorReview` wait 295 seconds instead of 290,
+  so that the service's answer that nobody answered arrives before they give up.
 - The manifest accepts `hooks`: what the module does in chats, for the person to
   allow before anything happens. `connect()` refuses a wrong shape with code
   `invalid_manifest` and says which entry is wrong.

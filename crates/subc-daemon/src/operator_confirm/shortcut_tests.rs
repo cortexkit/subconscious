@@ -45,7 +45,8 @@ async fn config_gate_prompt_with_legacy_authority(attested: bool) {
     }
     let challenge = crate::config_gate::ApprovalChallenge::Desktop {
         attempt: 1,
-        prompt: "Approve config plan sha256:0123456789abcdef".into(),
+        prompt: "Approve the settings change".into(),
+        record: "Approve config plan sha256:0123456789abcdef".into(),
     };
     let decision = f
         .handler
@@ -388,7 +389,7 @@ async fn deadline_answers_during_held_append_then_records_timeout() {
         let mut running = f.start(privileged).await;
         entered(&hold).await;
         tokio::time::pause();
-        tokio::time::advance(OperatorLimits::default().delivery_budget()).await;
+        tokio::time::advance(OperatorLimits::default().question_budget()).await;
         tokio::time::resume();
         assert_eq!(running.answer().await["detail"]["reason"], "timeout");
         hold.release.notify_one();
@@ -617,7 +618,7 @@ async fn cancellation_or_deadline_after_append_before_commit_wins() {
                     .cancel(running.module.ctx.connection_id, 91);
             } else {
                 tokio::time::pause();
-                tokio::time::advance(OperatorLimits::default().delivery_budget()).await;
+                tokio::time::advance(OperatorLimits::default().question_budget()).await;
                 tokio::time::resume();
             }
             assert_eq!(
@@ -667,12 +668,12 @@ async fn near_deadline_handoff_preserves_identity_arrival_and_deadline() {
                     request.id,
                     request.frame.header.corr,
                     request.arrived,
-                    request.delivery_deadline,
+                    request.question_deadline,
                 )
             };
             tokio::time::pause();
             tokio::time::advance(
-                OperatorLimits::default().delivery_budget() - Duration::from_secs(1),
+                OperatorLimits::default().question_budget() - Duration::from_secs(1),
             )
             .await;
             tokio::time::resume();
@@ -687,7 +688,7 @@ async fn near_deadline_handoff_preserves_identity_arrival_and_deadline() {
                         request.id,
                         request.frame.header.corr,
                         request.arrived,
-                        request.delivery_deadline
+                        request.question_deadline
                     ),
                     original
                 );
@@ -1550,7 +1551,7 @@ async fn withdrawal_and_deadline_do_not_cancel_an_append_already_waiting_for_the
                     .cancel(running.module.ctx.connection_id, 91);
             } else {
                 tokio::time::pause();
-                tokio::time::advance(OperatorLimits::default().delivery_budget()).await;
+                tokio::time::advance(OperatorLimits::default().question_budget()).await;
                 tokio::time::resume();
             }
             assert_eq!(

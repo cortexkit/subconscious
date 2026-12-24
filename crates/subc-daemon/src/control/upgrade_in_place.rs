@@ -544,7 +544,7 @@ impl ControlHandler {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(runtime) = &self.upgrade {
             return runtime
-                .start(self, ctx, frame, &executable_sha256, None)
+                .start(self, ctx, frame, &executable_sha256, None, false)
                 .map(|reply| reply.into_iter().collect());
         }
         let _ = (ctx, executable_sha256);
@@ -571,7 +571,7 @@ pub(crate) use unix::prepare_image;
 ))]
 pub(crate) use unix::Hooks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use unix::{witness, BootImage, Runtime, UpgradeStartup};
+pub(crate) use unix::{releases::Releases, witness, BootImage, Runtime, UpgradeStartup};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
@@ -583,7 +583,8 @@ mod unix {
         forwarding::CloseReason,
         supervise::{
             handover::{
-                self, Handover, HexBytes, ListenerWitness, LockRole, LockWitness, VerifiedImage,
+                self, Handover, HexBytes, ListenerWitness, LockRole, LockWitness, ReleaseChain,
+                VerifiedImage,
             },
             live_upgrade::{ParkedChild, UpgradeAttempt, UpgradeBusy},
         },
@@ -616,6 +617,8 @@ mod unix {
 
     #[path = "prepare_image.rs"]
     pub(crate) mod prepare_image;
+    #[path = "releases.rs"]
+    pub(crate) mod releases;
 
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const PROBE_LIMIT: u64 = 64 * 1024;
@@ -632,6 +635,8 @@ mod unix {
         pub(crate) boot: BootImage,
         pub(crate) required: &'static [LockRole],
         pub(crate) hooks: Hooks,
+        /// What the previous daemon left when it handed over.
+        pub(crate) release_chain: Option<(Option<ReleaseChain>, HexBytes<32>)>,
     }
 
     #[derive(Default)]
@@ -680,6 +685,7 @@ mod unix {
         shutdown: tokio::sync::watch::Sender<bool>,
         running: tokio::sync::watch::Sender<Option<Arc<()>>>,
         last_failure: std::sync::Mutex<Option<serde_json::Value>>,
+        releases: releases::Releases,
         listeners: Vec<Weak<TcpListener>>,
         hooks: Hooks,
         #[cfg(test)]
@@ -796,6 +802,7 @@ mod unix {
                 shutdown: Default::default(),
                 running: Default::default(),
                 last_failure: Default::default(),
+                releases: Default::default(),
                 listeners: Vec::new(),
                 hooks,
                 #[cfg(test)]
@@ -807,6 +814,11 @@ mod unix {
 
         pub(crate) fn with_listeners(mut self, listeners: &[Arc<TcpListener>]) -> Self {
             self.listeners = listeners.iter().map(Arc::downgrade).collect();
+            self
+        }
+
+        pub(crate) fn with_releases(mut self, releases: releases::Releases) -> Self {
+            self.releases = releases;
             self
         }
 
@@ -888,6 +900,12 @@ mod unix {
                     }),
                 );
             }
+            if let Some(replaced) = self.releases.replaced() {
+                counters.insert(
+                    "replaced_executable_sha256".into(),
+                    replaced.to_string().into(),
+                );
+            }
             if let Some(report) = self
                 .last_failure
                 .lock()
@@ -896,6 +914,18 @@ mod unix {
             {
                 counters.insert("last_upgrade".into(), report);
             }
+        }
+
+        pub(in crate::control) fn core_version(&self) -> &str {
+            &self.boot.core_version
+        }
+
+        pub(in crate::control) fn release_refusal(&self) -> Option<&'static str> {
+            self.releases.refusal()
+        }
+
+        pub(in crate::control) fn replaced_program(&self) -> Option<HexBytes<32>> {
+            self.releases.replaced()
         }
 
         pub(in crate::control) async fn wait_for_identity(&self) -> bool {
@@ -995,6 +1025,7 @@ mod unix {
             frame: Frame,
             expected: &str,
             prepared_id: Option<HexBytes<16>>,
+            unasked: bool,
         ) -> Result<Option<Frame>, RouterError> {
             let refuse = |body| upgrade_rejection(&frame, body, prepared_id).map(Some);
             let Some(checksum) = HexBytes::from_hex(expected.as_bytes()) else {
@@ -1054,6 +1085,7 @@ mod unix {
                         locks,
                         checksum,
                         prepared_id,
+                        unasked,
                     )
                     .await;
             });
@@ -1136,6 +1168,7 @@ mod unix {
             locks: Vec<LockWitness>,
             checksum: HexBytes<32>,
             prepared_id: Option<HexBytes<16>>,
+            unasked: bool,
         ) {
             let admitted = std::time::Instant::now();
             let candidate = match self
@@ -1228,10 +1261,14 @@ mod unix {
                     id,
                     started_at_ms,
                     phases,
+                    unasked,
                     &mut progress,
                 )
                 .await;
             warn!(attempt_id = ?id, stage = stage.name(), %error, "daemon upgrade unwinding");
+            if matches!(stage, Stage::Rehash | Stage::Exec) {
+                self.releases.last_check_failed();
+            }
             drop(std::mem::take(&mut progress.parked));
             let shutdown = *self.shutdown.borrow();
             forwarding.upgrade_refusals.take();
@@ -1308,6 +1345,7 @@ mod unix {
             id: HexBytes<16>,
             started_at_ms: u64,
             phases: PhaseLog,
+            unasked: bool,
             progress: &mut Progress,
         ) -> (Stage, io::Error) {
             match self.prepare(attempt, forwarding, progress).await {
@@ -1439,6 +1477,9 @@ mod unix {
                             .iter()
                             .map(|child| child.witness.for_format(candidate.handover_format))
                             .collect(),
+                        release_chain: (candidate.handover_format
+                            == handover::RELEASE_CHAIN_FORMAT)
+                            .then(|| self.releases.chain_after(unasked)),
                     };
                     let shutdown = self.shutdown.borrow();
                     if *shutdown {

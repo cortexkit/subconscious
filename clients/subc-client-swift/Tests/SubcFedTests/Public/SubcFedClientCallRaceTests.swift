@@ -685,9 +685,7 @@ final class SubcFedClientCallRaceTests: XCTestCase {
     }
 
     private func driveHandshake(transport: GatedMgmtTransport) async throws {
-        try await waitForCondition {
-            (try await transport.sentFrames(negotiationComplete: false)).contains { $0.knownType == .hello }
-        }
+        // A computer sends its hello before it has read anything.
         try await feed(transport, frame: remoteHelloFrame(), negotiationComplete: false)
         try await waitForCondition {
             (try await transport.sentFrames(

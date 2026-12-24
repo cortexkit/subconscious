@@ -78,7 +78,7 @@ use crate::{
     observability::{
         ROUTE_OPEN_REFUSED_DECLARED_NOT_READY, ROUTE_OPEN_REFUSED_REQUIRED_CAPABILITY_UNPROVIDED,
     },
-    privileged_prompt::{module_control_prompt_text, prompt_text, PrivilegedOperation},
+    privileged_prompt::{module_control_question, operation_question, PrivilegedOperation},
     provenance::{
         process_start_time, spawned_file_identity, ExecutableIdentityProbe, SpawnedFileIdentity,
     },
@@ -2076,11 +2076,19 @@ impl ControlHandler {
             .map(|owner| owner.active_daemon_settings())
     }
 
+    /// Whether questions to the person show checksums and process numbers.
+    pub(crate) fn question_details(&self) -> bool {
+        self.config_runtime
+            .as_ref()
+            .is_some_and(|owner| owner.active_question_details())
+    }
+
     fn service_review(
         &self,
         connection: ConnectionId,
         operation: Option<PrivilegedOperation<'_>>,
         caller: &CallerIdentity,
+        details: bool,
     ) -> crate::operator_confirm::review::ServiceReview {
         use crate::cortexkit_modules::{display_name, presented_name};
         use crate::registry::CatalogModule;
@@ -2105,6 +2113,7 @@ impl ControlHandler {
             self.connection_operator_app(stamps.get(&connection))
                 .is_some_and(|app| app.app == "alfonso-desktop")
         };
+        let computer = self.forwarding.operator_confirms().review_computer_name();
         // Daemon control requests arrive on channel zero, not on the bound
         // module routes that can carry a paired-device harness and fingerprint.
         let opened_by = if marked_desktop {
@@ -2125,7 +2134,7 @@ impl ControlHandler {
                 .unwrap_or(crate::cortexkit_modules::GENERIC_MODULE_DISPLAY_NAME)
                 .to_owned()
         } else {
-            "a program on this computer".into()
+            crate::privileged_prompt::program_on(&computer)
         };
         crate::operator_confirm::review::ServiceReview {
             // The replacement image is verified in Runtime::start, after
@@ -2134,6 +2143,8 @@ impl ControlHandler {
                 operation,
                 target_name.as_deref(),
                 caller,
+                &computer,
+                details,
             ),
             opened_by,
             forwarding: Arc::downgrade(&self.forwarding),
@@ -2162,16 +2173,17 @@ impl ControlHandler {
             .is_some_and(|settings| settings.confirm_module_control)
         {
             let caller = self.resolve_caller(ctx.connection_id).await;
+            let details = self.question_details();
             let outcome = self
                 .forwarding
                 .operator_confirms()
                 .approve_module_control_grant(
                     ctx,
                     frame,
-                    module_control_prompt_text(&caller),
+                    module_control_question(&caller, details),
                     caller.description(),
                     crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id),
-                    self.service_review(ctx.connection_id, None, &caller),
+                    self.service_review(ctx.connection_id, None, &caller, details),
                 )
                 .await;
             let Some(grant) = outcome.module_control_grant else {
@@ -2207,7 +2219,8 @@ impl ControlHandler {
             }
         }
         let caller = self.resolve_caller(ctx.connection_id).await;
-        let text = prompt_text(operation, &caller);
+        let details = self.question_details();
+        let question = operation_question(operation, &caller, details);
         let settings = self.active_daemon_settings();
         let module_control_check = operation.is_module_control()
             && settings.is_some_and(|settings| settings.confirm_module_control);
@@ -2220,7 +2233,7 @@ impl ControlHandler {
         } {
             PrivilegedOperatorPrompt::Log => {
                 info!(target: "subc_daemon::privileged_prompt", operation = op,
-                    target = ?operation, caller = %caller.description(), summary = %text,
+                    target = ?operation, caller = %caller.description(), summary = %question.record,
                     "privileged request would prompt the operator");
             }
             PrivilegedOperatorPrompt::Enforce => {
@@ -2229,7 +2242,7 @@ impl ControlHandler {
                     .then(|| confirms.module_control_grant(ctx.connection_id))
                     .flatten()
                 {
-                    grant.audit_operation(op, &text, &caller.description());
+                    grant.audit_operation(op, &question.record, &caller.description());
                 } else {
                     let key =
                         crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
@@ -2251,11 +2264,16 @@ impl ControlHandler {
                             ctx,
                             frame,
                             op,
-                            text,
+                            question,
                             caller.description(),
                             key,
                             shortcut,
-                            Some(self.service_review(ctx.connection_id, Some(operation), &caller)),
+                            Some(self.service_review(
+                                ctx.connection_id,
+                                Some(operation),
+                                &caller,
+                                details,
+                            )),
                         )
                         .await;
                     if outcome.code != "confirmed" {

@@ -626,7 +626,8 @@ mod tests {
         // the report but are not `ck --json` forms: apps read them from
         // `ck doctor --json --stream` and its modes, so no command case above
         // names them. The upgrade schemas apply to `ck --json upgrade`, not ckni.
-        // The setup stream is read the same way, from `ck setup --stream`.
+        // The setup stream is read the same way, from `ck setup --stream`, and the
+        // guided join from `ck hub join --stream`.
         // `ck app open --after-setup` and `ck app place-waiting` are commands of
         // `ck app`, not of ckni.
         for schema in [
@@ -637,6 +638,7 @@ mod tests {
             "ck.upgrade.check/v1",
             "ck.upgrade.undo/v1",
             "ck.setup.event/v1",
+            "ck.hub.join.event/v1",
             "ck.app.open_after_setup/v1",
             "ck.app.place/v1",
         ] {

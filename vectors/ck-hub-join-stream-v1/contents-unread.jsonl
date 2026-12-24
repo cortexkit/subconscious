@@ -1,0 +1,3 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"changed":false,"code":"contents_unread","next":"Wait a moment, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"CortexKit couldn't read which Fonsos and projects this computer has.","seq":2,"type":"failed"}
+{"exit_code":1,"schema":"ck.hub.join.event/v1","seq":3,"type":"end"}

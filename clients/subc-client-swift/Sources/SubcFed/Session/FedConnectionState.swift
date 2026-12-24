@@ -61,6 +61,11 @@ public struct FedHelloPolicy: Sendable, Equatable {
     public var keepaliveIntervalMs: UInt64
     public var deviceName: String
     public var features: [String]
+    /// Whether sessions answer a computer that offers the quantum-safe
+    /// exchange. On by default. Off makes this device look like an older
+    /// version: it connects, and only the handshake's own key exchange protects
+    /// the session. It never enters the hello.
+    public var quantumSafeLink = true
 
     public static let defaultMaxBodyBytes: UInt64 = 16_777_216
     public static let defaultMaxInFlight: UInt64 = 64

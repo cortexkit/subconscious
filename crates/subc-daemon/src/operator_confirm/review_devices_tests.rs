@@ -219,7 +219,8 @@ async fn local_review_binds_answer_to_original_relay_and_correlation() {
     ask(&f, &asker, 3).await;
     let request = relay.offer().await;
     let offer = body(&request);
-    assert_offer(&offer, "a program on this computer", None);
+    let computer = any_device::computer_name().unwrap_or_else(|| "Unnamed computer".into());
+    assert_offer(&offer, &format!("a program on {computer}"), None);
 
     let decline = answer(&offer, "declined", DEVICE);
     send(

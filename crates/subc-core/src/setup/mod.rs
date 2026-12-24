@@ -23,6 +23,8 @@ mod desktop_session;
 pub(crate) mod file_modes;
 #[doc(hidden)]
 pub mod first_app;
+#[doc(hidden)]
+pub mod in_place;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;
 #[doc(hidden)]
@@ -165,9 +167,9 @@ pub use upgrade::{
     authorize_cli_upgrade, current_install, dashboard_installed_binaries, discover_cli_upgrade,
     discover_current_upgrade_targets, lock_and_discover_upgrade_targets,
     lock_and_discover_upgrade_targets_with_catalog, module_is_switched_off,
-    observed_upgrade_targets, render_execution_report, upgrade_ownership_outcomes,
-    DaemonCatalogBuild, ManagedUpgradeTarget, Recovered, SystemUpgradeBackend, UpgradeDiscovery,
-    UpgradeOutput,
+    observed_upgrade_targets, render_execution_report, replaces_service_in_place,
+    upgrade_ownership_outcomes, DaemonCatalogBuild, ManagedUpgradeTarget, Recovered,
+    SystemUpgradeBackend, UpgradeDiscovery, UpgradeOutput,
 };
 // Production announces completion from inside the executor after verification;
 // only the fixture CLI's simulated apply renders the completion line directly.

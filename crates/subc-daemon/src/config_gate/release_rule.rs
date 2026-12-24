@@ -491,6 +491,7 @@ impl RuntimeOwner {
     /// counts as seen from then on.
     pub(super) fn note_releases(&self) -> Result<()> {
         let lists = kept_lists();
+        self.note_newest_list(&lists);
         let mut state = self.lock()?;
         if state.store.loaded_admission_state().0 != StoreState::Stamped {
             return Ok(());

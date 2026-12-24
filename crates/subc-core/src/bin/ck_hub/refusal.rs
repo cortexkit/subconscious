@@ -1,0 +1,504 @@
+//! What a refused join says. Every refusal has two texts: the one for a terminal
+//! names the command that helps, and the one for the Alfonso app says the same
+//! to a person who has no terminal in front of them. The app shows its text as
+//! it is, so no command, option or module ID belongs there. It says "main
+//! computer" for the hub.
+
+use subc_control::operator_prompt;
+
+use super::super::ck_terminal_confirm::{reason_here, why_not_asked};
+use super::join::{Name, Stop};
+use super::{message, CallFailure, CkError, ErrorBody};
+
+/// A refusal for the app.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    pub(super) code: &'static str,
+    pub(super) sentence: String,
+    /// What the person can do.
+    pub(super) next: String,
+    /// Whether the same command can succeed later.
+    pub(super) retry: bool,
+}
+
+const TRY_AGAIN: &str = "Wait a moment, then try again.";
+const UP_TO_DATE: &str =
+    "Check that CortexKit is up to date on all your computers, then try again.";
+const REPORT_IT: &str = "Send a problem report, so that we can help.";
+/// The join itself says where it stands, so a second start is always safe.
+const GOES_ON: &str = "Wait a moment, then try again. It goes on where it stopped.";
+
+fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String>) -> Refusal {
+    Refusal {
+        code,
+        sentence: sentence.into(),
+        next: next.into(),
+        retry: true,
+    }
+}
+
+fn never(code: &'static str, sentence: impl Into<String>, next: impl Into<String>) -> Refusal {
+    Refusal {
+        retry: false,
+        ..later(code, sentence, next)
+    }
+}
+
+pub(super) fn refused(terminal: CkError, app: Refusal) -> Stop {
+    Stop::Refused {
+        terminal: Box::new(terminal),
+        app: Box::new(app),
+    }
+}
+
+pub(super) fn bad_args() -> Refusal {
+    never(
+        "bad_args",
+        "This version of CortexKit doesn't understand the request.",
+        "Update CortexKit and Alfonso, then try again.",
+    )
+}
+
+pub(super) fn ckni() -> Refusal {
+    never(
+        "ckni",
+        "Joining asks questions, and the program for scripts can't ask any.",
+        "Join from Alfonso instead.",
+    )
+}
+
+pub(super) fn not_installed() -> Refusal {
+    never(
+        "not_installed",
+        "CortexKit isn't set up on this computer yet.",
+        "Finish setup first, then join.",
+    )
+}
+
+pub(super) fn service_not_running() -> Refusal {
+    later(
+        "service_not_running",
+        "The CortexKit service isn't running on this computer.",
+        "Start it, then try again.",
+    )
+}
+
+pub(super) fn devices_unavailable() -> Refusal {
+    later(
+        "devices_unavailable",
+        "Connected Devices didn't answer on this computer.",
+        TRY_AGAIN,
+    )
+}
+
+pub(super) fn contents_unread() -> Refusal {
+    later(
+        "contents_unread",
+        "CortexKit couldn't read which Fonsos and projects this computer has.",
+        TRY_AGAIN,
+    )
+}
+
+pub(super) fn not_paired() -> Refusal {
+    never(
+        "not_paired",
+        "That computer isn't paired with this one.",
+        "Pair the two computers first, then join.",
+    )
+}
+
+pub(super) fn several_computers() -> Refusal {
+    never(
+        "several_computers",
+        "More than one paired computer has that name.",
+        "Give one of them another name, then try again.",
+    )
+}
+
+pub(super) fn hub_unknown(name: &str) -> Refusal {
+    later(
+        "hub_unknown",
+        format!("{name} didn't say clearly which main computer it uses."),
+        UP_TO_DATE,
+    )
+}
+
+pub(super) fn hub_not_named(name: &str) -> Refusal {
+    later(
+        "hub_not_named",
+        format!("{name} hasn't said yet which main computer it uses."),
+        "Check that it's on and connected, then try again.",
+    )
+}
+
+pub(super) fn hub_changed(name: &str) -> Refusal {
+    later(
+        "hub_changed",
+        format!("{name} uses another main computer now than when the question came."),
+        "Try again and look at the question once more.",
+    )
+}
+
+pub(super) fn pair_with_hub(name: Option<&str>) -> Refusal {
+    match name {
+        Some(name) => never(
+            "pair_with_hub",
+            format!("The main computer is {name}, and this computer isn't paired with it."),
+            format!("Pair with {name} first, then join."),
+        ),
+        None => never(
+            "pair_with_hub",
+            "This computer isn't paired with the main computer of your other computers.",
+            "Pair with that one first, then join.",
+        ),
+    }
+}
+
+pub(super) fn old_hub_unknown() -> Refusal {
+    later(
+        "old_hub_unknown",
+        "This computer couldn't say which main computer it uses now.",
+        TRY_AGAIN,
+    )
+}
+
+/// Why Connected Devices didn't change the hub.
+pub(super) fn hub_change(error: &CallFailure, name: &str) -> Refusal {
+    let refusal = match error {
+        CallFailure::Refused(refusal) => refusal,
+        CallFailure::RouteUnavailable => return devices_unavailable(),
+        CallFailure::NoReply => {
+            return later(
+                "hub_change_unconfirmed",
+                "It isn't clear whether this computer uses the other main computer now.",
+                GOES_ON,
+            )
+        }
+    };
+    let detail = refusal.detail.as_ref();
+    match refusal.code.as_str() {
+        "fed_operator_confirmation_refused" => {
+            match detail.and_then(|detail| detail["reason"].as_str()) {
+                None | Some("declined") => declined(),
+                reason => cannot_verify(reason),
+            }
+        }
+        "fed_operator_confirmation_backoff" => later(
+            "asked_too_often",
+            "The question was declined a moment ago, so this computer doesn't ask again yet.",
+            match detail.and_then(|detail| detail["retry_after_ms"].as_u64()) {
+                Some(ms) => format!("Try again in {} seconds.", ms.div_ceil(1000)),
+                None => TRY_AGAIN.into(),
+            },
+        ),
+        "fed_operator_app_only" => app_only(),
+        "fed_not_ready" => devices_unavailable(),
+        "fed_not_paired" => not_paired(),
+        "fed_target_unavailable" => later(
+            "computer_unavailable",
+            format!("{name} can't be reached right now."),
+            "Check that it's on and connected, then try again.",
+        ),
+        _ => later(
+            "hub_change_refused",
+            "Connected Devices didn't let this computer use the other main computer.",
+            UP_TO_DATE,
+        ),
+    }
+}
+
+/// Whether nobody was asked because another question is open on this computer.
+pub(super) fn is_busy(refusal: &ErrorBody) -> bool {
+    refusal.code == "operator_confirmation_busy"
+        || refusal
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail["reason"] == "busy")
+}
+
+fn declined() -> Refusal {
+    later(
+        "declined",
+        "It wasn't confirmed that it's you.",
+        "To join, try again and verify it's you when this computer asks.",
+    )
+}
+
+fn app_only() -> Refusal {
+    never(
+        "app_only",
+        "This computer's safety level doesn't allow the join from here.",
+        "Choose another safety level in Settings, then try again.",
+    )
+}
+
+/// Why the computer didn't ask whether it's you. `None` when the module left the
+/// reason out and nothing on this computer explains it.
+fn cannot_verify(reason: Option<&str>) -> Refusal {
+    let here = reason.is_none().then(reason_here).flatten();
+    let (sentence, next) = match reason.or(here.as_deref()) {
+        Some("app_only") => return app_only(),
+        Some("setup_required" | "operator_prompt_setup_required") => (
+            "This computer isn't set up yet to ask whether it's you.",
+            "Go through setup once more and choose \"Do it now\" for \"Verify it's you\", then try again.",
+        ),
+        Some(operator_prompt::NO_POLKIT) => (
+            "The part of Linux that asks whether it's you isn't running on this computer.",
+            "Ask the administrator to install polkit, then try again.",
+        ),
+        Some(operator_prompt::ROOT_USER) => (
+            "The CortexKit service runs as root here, and then nobody can be asked whether it's you.",
+            "Let the service use your own account, then try again.",
+        ),
+        Some(operator_prompt::ACCOUNT_WITHOUT_PASSWORD) => (
+            "This account has no password, and \"Verify it's you\" needs one.",
+            "Set a password for your account in the system's settings, then try again.",
+        ),
+        Some("no_presence") => (
+            "This computer couldn't show the question whether it's you.",
+            "Unlock its screen, then try again there.",
+        ),
+        Some("timeout" | "timed_out") => (
+            "Nobody answered the question whether it's you.",
+            "Try again and answer it on this computer.",
+        ),
+        Some("busy") => (
+            "This computer is asking another question right now.",
+            "Answer that one first, then try again.",
+        ),
+        _ => (
+            "This computer couldn't verify that it's you.",
+            "Try again when you're at this computer.",
+        ),
+    };
+    later("cannot_verify", sentence, next)
+}
+
+pub(super) fn still_connecting(name: &str) -> Refusal {
+    later(
+        "still_connecting",
+        format!("This computer is still connecting to {name}."),
+        format!("Check that {name} is on and connected, then try again."),
+    )
+}
+
+pub(super) fn status_unread() -> Refusal {
+    later(
+        "status_unread",
+        "CortexKit couldn't check whether a join is waiting.",
+        TRY_AGAIN,
+    )
+}
+
+pub(super) fn report_unreadable() -> Refusal {
+    later(
+        "report_unreadable",
+        "CortexKit couldn't read what comes along.",
+        TRY_AGAIN,
+    )
+}
+
+pub(super) fn report_of_another_hub() -> Refusal {
+    later(
+        "report_of_another_hub",
+        "The list of what comes along is for another main computer.",
+        TRY_AGAIN,
+    )
+}
+
+pub(super) fn report_timeout(name: &str) -> Refusal {
+    later(
+        "report_timeout",
+        format!("This computer uses {name} as its main computer now, but none of your other computers has let it in yet."),
+        format!("Check that {name} is awake and connected, then try again."),
+    )
+}
+
+pub(super) fn hub_unavailable(name: &str) -> Refusal {
+    later(
+        "hub_unavailable",
+        format!("{name} didn't answer."),
+        "Check that it's on and connected, then try again.",
+    )
+}
+
+pub(super) fn join_unconfirmed() -> Refusal {
+    later(
+        "join_unconfirmed",
+        "It isn't clear whether the join has begun.",
+        GOES_ON,
+    )
+}
+
+pub(super) fn unconfirmed() -> Stop {
+    refused(
+        message("Could not confirm the join. Check `ck hub status` before retrying."),
+        join_unconfirmed(),
+    )
+}
+
+pub(super) fn apply_failure(error: CallFailure, previous: Option<&Name>) -> Stop {
+    let CallFailure::Refused(refusal) = error else {
+        return unconfirmed();
+    };
+    let detail = refusal.detail.as_ref();
+    let (terminal, app) = match refusal.code.as_str() {
+        "pending_writes" => return pending_writes(&refusal, previous),
+        "no_join_pending" => (
+            "No join is waiting for confirmation. Run `ck hub status` to check the hub.".into(),
+            later(
+                "no_join_pending",
+                "No join is waiting for you any more.",
+                "Try again to begin a new one.",
+            ),
+        ),
+        "join_report_changed" => (
+            "The join report changed again. Run `ck hub join` again to review it.".into(),
+            later(
+                "report_changed",
+                "What comes along changed once more in the meantime.",
+                "Try again and look at the new list.",
+            ),
+        ),
+        "operator_declined" => (
+            "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.".into(),
+            declined(),
+        ),
+        "operator_presence_unavailable" => (
+            match why_not_asked(detail) {
+                Some(why) => format!("Not joined: {why}. Run `ck hub join` again when you can verify it's you on this computer."),
+                None => "Not joined. Verifying it's you didn't complete. Try again when you can verify it's you on this computer.".into(),
+            },
+            cannot_verify(detail.and_then(|detail| detail["reason"].as_str())),
+        ),
+        "operator_confirmation_busy" => {
+            return refused(
+                message("Could not confirm the join. Check `ck hub status` before retrying."),
+                cannot_verify(Some("busy")),
+            )
+        }
+        code => return join_refusal(code).unwrap_or_else(unconfirmed),
+    };
+    refused(message(terminal), app)
+}
+
+pub(super) fn join_refusal(code: &str) -> Option<Stop> {
+    let (terminal, app) = match code {
+        "join_residence_unknown" => (
+            "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly.",
+            later(
+                "join_residence_unknown",
+                "This computer hasn't confirmed yet where its Fonsos run.",
+                TRY_AGAIN,
+            ),
+        ),
+        "join_agent_retired_in_fleet" => (
+            "A Fonso that's live on this computer is already retired in the selected fleet.",
+            later(
+                "join_agent_retired_in_fleet",
+                "A Fonso that is active on this computer is retired on your other computers.",
+                "A retired Fonso can't come back, so retire it on this computer too. Then try again.",
+            ),
+        ),
+        "join_agent_conflict" => (
+            "A Fonso's role or relationships conflict with the selected fleet's records.",
+            never(
+                "join_agent_conflict",
+                "A Fonso has another role or other relationships here than on your other computers.",
+                REPORT_IT,
+            ),
+        ),
+        "join_agent_held_in_fleet" => (
+            "Another computer in the selected fleet already holds a Fonso this computer would carry.",
+            never(
+                "join_agent_held_in_fleet",
+                "A Fonso that would come along runs on another of your computers already.",
+                REPORT_IT,
+            ),
+        ),
+        "join_agent_name_unavailable" => (
+            "There is no available name for one of the Fonsos in the selected fleet.",
+            later(
+                "join_agent_name_unavailable",
+                "One of this computer's Fonsos has a name that your other computers use too, and no free one was found.",
+                "Give that Fonso another name on this computer, then try again.",
+            ),
+        ),
+        "join_record_refused" => (
+            "The selected fleet would not accept one of this computer's records.",
+            never(
+                "join_record_refused",
+                "Your other computers wouldn't accept something that this computer brings along.",
+                REPORT_IT,
+            ),
+        ),
+        "join_hub_replaced" => (
+            "The hub has changed, so switch back to the hub this join was for before trying again.",
+            later(
+                "join_hub_replaced",
+                "This computer uses another main computer now than the one that this join was for.",
+                "Choose the earlier one again, then try once more.",
+            ),
+        ),
+        "join_not_cancellable" => (
+            "The join has already started changing this computer and can only finish.",
+            later(
+                "join_not_cancellable",
+                "The join has already begun and can only finish.",
+                GOES_ON,
+            ),
+        ),
+        "join_member_removed" => (
+            "This computer was removed from that fleet and must be readmitted there before it can join.",
+            later(
+                "join_member_removed",
+                "This computer was removed from your other computers earlier.",
+                "Let it in again on one of them, then try again.",
+            ),
+        ),
+        _ => return None,
+    };
+    Some(refused(message(terminal), app))
+}
+
+pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> Stop {
+    let count = refusal
+        .detail
+        .as_ref()
+        .and_then(|detail| detail["count"].as_u64());
+    let shown = count.map_or_else(String::new, |count| format!("{count} "));
+    let switch_back = match previous {
+        Some(previous) => format!(
+            "Switch back to it with `ck callosum hub set {}`",
+            previous.terminal
+        ),
+        None => "Switch back to the computer that was its hub before with `ck callosum hub set`"
+            .to_owned(),
+    };
+    let terminal = message(format!("This computer has {shown}changes its previous hub hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."));
+
+    let changes = match count {
+        Some(1) => "1 change that isn't".to_owned(),
+        Some(count) => format!("{count} changes that aren't"),
+        None => "changes that aren't".to_owned(),
+    };
+    let next = match previous {
+        Some(previous) if previous.this_computer => {
+            "Make this computer its own main computer again, wait a moment, then join once more."
+                .to_owned()
+        }
+        Some(previous) => format!(
+            "Choose {} as the main computer again, wait a moment, then join once more.",
+            previous.app
+        ),
+        None => "Choose the computer again that was the main computer before, wait a moment, then join once more.".to_owned(),
+    };
+    refused(
+        terminal,
+        later(
+            "pending_writes",
+            format!("This computer has {changes} saved yet with the main computer it used before."),
+            next,
+        ),
+    )
+}

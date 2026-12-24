@@ -414,9 +414,8 @@ final class NetworkDialFactoryTests: XCTestCase {
         try await carrier.sendNoiseMessage(message2)
         let session = try FedNoiseRecordSession(transportMaterial: material, carrier: carrier)
 
-        // Hello exchange. The origin sends its hello first.
+        // Hello exchange. The computer sends its hello right behind message 2.
         var decoder = FedFrameStreamDecoder(negotiationComplete: false)
-        _ = try decoder.append(try await session.receiveTransportPayload())
         let responderHello = FedHelloCodec.buildLocalHello(
             policy: try FedHelloPolicy(features: ["mgmt-v1", "effects-v1", "effects-v2"]),
             incarnation: "00000000-0000-4000-8000-00000000aaaa",
@@ -426,6 +425,7 @@ final class NetworkDialFactoryTests: XCTestCase {
         try await session.sendTransportPayload(
             try FedFrameCodec.encode(responderHello, negotiationComplete: false)
         )
+        _ = try decoder.append(try await session.receiveTransportPayload())
 
         // Catalog exchange. Receive the origin's empty catalog, answer with ours.
         decoder.setNegotiation(complete: true, features: ["mgmt-v1", "effects-v1"])

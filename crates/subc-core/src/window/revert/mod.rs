@@ -1,6 +1,7 @@
 mod approved_programs;
 mod files;
 mod floors;
+mod in_place;
 mod placement;
 mod report;
 mod store;
@@ -11,7 +12,10 @@ mod tests;
 
 pub use report::{Outcome, RevertResult};
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
 
 use super::{
     journal::{self, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
@@ -19,7 +23,11 @@ use super::{
     Windows,
 };
 use crate::{
-    setup::{install_journal::Journal, runtime::RuntimePlatform},
+    setup::{
+        in_place::{Approved, Asked, Ended, InPlaceService},
+        install_journal::Journal,
+        runtime::RuntimePlatform,
+    },
     stack::{self, LockedStack, RosterError, Stack, StackResult, StopIntent, WindowCheck},
 };
 use store::Store;
@@ -33,6 +41,7 @@ impl Windows {
             &System {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
+                in_place: RefCell::new(None),
             },
         )
     }
@@ -59,6 +68,7 @@ impl Windows {
     pub(super) fn undo_revert(
         &self,
         plan: &UndoCandidate,
+        in_place: Option<Box<dyn InPlaceService>>,
         restored: &mut Vec<PathBuf>,
     ) -> RevertResult {
         self.undo_revert_with(
@@ -66,6 +76,7 @@ impl Windows {
             &System {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
+                in_place: RefCell::new(in_place),
             },
             restored,
         )
@@ -81,6 +92,8 @@ impl Windows {
             &System {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
+                // Nothing is handed over here, and no check asks for it.
+                in_place: RefCell::new(None),
             },
         )
     }
@@ -155,12 +168,27 @@ impl Windows {
             env.confirm(&prompt(plan, platform))?;
         }
         let stack = env.lock_for(update.is_some())?;
+        // The service program of the version before, if it can take over while
+        // the service runs. The question for the person and the undo itself
+        // both follow from this one answer.
+        let mut earlier = None;
+        let mut takes_back = false;
         let person_stopped = if let Some(update) = update {
             let person_stopped = env.person_stopped_for_upgrade()?;
+            if !person_stopped {
+                let dir = journal::dir(&self.root, &plan.id)?;
+                earlier = env.earlier_service(&self.root, &dir, plan, update.metadata.as_ref());
+                // An undo that was cut off finishes the simple way.
+                takes_back = plan.revert_owner.is_none()
+                    && plan.restored.is_none()
+                    && earlier.as_ref().is_some_and(|it| env.takes_back(it));
+            }
             if env.undo_needs_confirmation() {
-                env.confirm_undo(
-                    &update.prompt(platform == RuntimePlatform::Windows, person_stopped),
-                )?;
+                env.confirm_undo(&update.prompt(
+                    platform == RuntimePlatform::Windows,
+                    person_stopped,
+                    takes_back,
+                ))?;
             }
             person_stopped
         } else {
@@ -229,6 +257,14 @@ impl Windows {
             }
             floors::check(&data, &dir, &current, metadata)?;
         }
+        let approved = match earlier.as_ref().filter(|_| takes_back) {
+            None => None,
+            Some(earlier) => match env.ask_in_place(earlier) {
+                Asked::Approved(approved) => Some(approved),
+                Asked::NotPossible => None,
+                Asked::NotConfirmed => return Err(in_place::NOT_CONFIRMED.into()),
+            },
+        };
         env.checkpoint("before-revert-start")?;
         let owner = env.owner()?;
         if let Some(native) = native.as_ref().filter(|_| current.restored.is_none()) {
@@ -244,7 +280,7 @@ impl Windows {
         let restored = match &current.restored {
             Some(targets) => targets.clone(),
             None => {
-                if !person_stopped {
+                if !person_stopped && approved.is_none() {
                     let stopped = stack.stop(intent);
                     let failed = stopped.exit != 0;
                     result.read_stack(stopped, true);
@@ -300,6 +336,16 @@ impl Windows {
         }
         if person_stopped {
             result.report.message = Some(crate::setup::protected::NEXT_START.into());
+        } else if self.hand_back(
+            earlier.as_ref(),
+            approved,
+            current.restored.is_some(),
+            env,
+            stack.as_ref(),
+            result,
+        )? {
+            // The earlier service has taken over.
+            read_start(stack.running_health(), true, result)?;
         } else {
             // A retry can reuse a running daemon only after the restored
             // files have already been committed.
@@ -326,6 +372,47 @@ impl Windows {
         append(&mut locked, Record::RevertEnd, result)?;
         result.set_outcome(Outcome::Reverted);
         Ok(())
+    }
+
+    /// Whether the running service has become the earlier version. `false` means
+    /// that the stack has to start now, and nothing of it runs then that an
+    /// undo in place left running.
+    fn hand_back(
+        &self,
+        earlier: Option<&in_place::Earlier>,
+        approved: Option<Approved>,
+        restored_before: bool,
+        env: &impl Environment,
+        stack: &dyn StackOps,
+        result: &mut RevertResult,
+    ) -> Result<bool, String> {
+        let Some(earlier) = earlier else {
+            return Ok(false);
+        };
+        let ended = match approved {
+            Some(approved) => {
+                env.checkpoint("before-undo-hand-over")?;
+                env.hand_back(earlier, approved)
+            }
+            // An undo that was cut off before its hand-over left the newer
+            // version running beside the files of the earlier one.
+            None if restored_before && env.runs_already(earlier) == Some(false) => Ended::Restart,
+            None => return Ok(false),
+        };
+        match ended {
+            Ended::Done => Ok(true),
+            Ended::Restart => {
+                let stopped = stack.stop(StopIntent::Restart);
+                let failed = stopped.exit != 0;
+                result.read_stack(stopped, true);
+                if failed {
+                    return Err(result.stack_message("could not stop the running service"));
+                }
+                Ok(false)
+            }
+            Ended::NotConfirmed => Err(in_place::NOT_CONFIRMED_LATER.into()),
+            Ended::Unknown => Err(in_place::UNKNOWN.into()),
+        }
     }
 
     fn restart_restored_stack(
@@ -356,33 +443,42 @@ impl Windows {
             }
             stack.start(&|| self.stack_check(Some(id)))
         };
-        let failed = started.exit != 0
-            && (started.exit != 1
-                || started.unhealthy.is_empty()
-                || started.daemon_unreachable
-                || started.manager_error.is_some());
-        result.read_stack(started, false);
-        if failed {
-            if upgrade {
-                let reason = result
+        read_start(started, upgrade, result)
+    }
+}
+
+/// Take over what a start or a health check of the stack says.
+fn read_start(
+    started: StackResult,
+    upgrade: bool,
+    result: &mut RevertResult,
+) -> Result<(), String> {
+    let failed = started.exit != 0
+        && (started.exit != 1
+            || started.unhealthy.is_empty()
+            || started.daemon_unreachable
+            || started.manager_error.is_some());
+    result.read_stack(started, false);
+    if failed {
+        if upgrade {
+            let reason = result
+                .report
+                .manager_error
+                .as_deref()
+                .or(result.report.message.as_deref())
+                .or(result
                     .report
-                    .manager_error
-                    .as_deref()
-                    .or(result.report.message.as_deref())
-                    .or(result
-                        .report
-                        .daemon_unreachable
-                        .then_some("the service did not answer health checks"))
-                    .map(|reason| format!(": {reason}"))
-                    .unwrap_or_default();
-                return Err(format!(
+                    .daemon_unreachable
+                    .then_some("the service did not answer health checks"))
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default();
+            return Err(format!(
                     "Undo put the previous files back, but the service didn't start{reason}\nRun: ck upgrade --undo (only retries starting the stack)"
                 ));
-            }
-            return Err(result.stack_message("could not start the stack"));
         }
-        Ok(())
+        return Err(result.stack_message("could not start the stack"));
     }
+    Ok(())
 }
 
 fn check_restored(
@@ -521,6 +617,28 @@ trait Environment {
     fn owner(&self) -> Result<Owner, String>;
     fn liveness(&self, owner: &Owner) -> Liveness;
     fn recheck_protection(&self) -> Result<(), String>;
+    /// See [`in_place::earlier`].
+    fn earlier_service(
+        &self,
+        _root: &Path,
+        _dir: &Path,
+        _snapshot: &Snapshot,
+        _metadata: Option<&super::update::UpdateMetadata>,
+    ) -> Option<in_place::Earlier> {
+        None
+    }
+    fn takes_back(&self, _earlier: &in_place::Earlier) -> bool {
+        false
+    }
+    fn runs_already(&self, _earlier: &in_place::Earlier) -> Option<bool> {
+        None
+    }
+    fn ask_in_place(&self, _earlier: &in_place::Earlier) -> Asked {
+        Asked::NotPossible
+    }
+    fn hand_back(&self, _earlier: &in_place::Earlier, _approved: Approved) -> Ended {
+        Ended::Restart
+    }
     /// Validate the strict roster and give the root that contains module data.
     fn roster(&self) -> Result<PathBuf, RosterError>;
     fn integrity(&self, path: &Path) -> Result<(), String> {
@@ -541,6 +659,7 @@ trait StackOps {
 struct System<'a> {
     windows: &'a Windows,
     stack: Result<Stack, String>,
+    in_place: RefCell<Option<Box<dyn InPlaceService>>>,
 }
 
 impl Environment for System<'_> {
@@ -592,6 +711,29 @@ impl Environment for System<'_> {
             return Ok(false);
         }
         Ok(crate::setup::protected::current(self.windows.root())?.person_stopped())
+    }
+    fn earlier_service(
+        &self,
+        root: &Path,
+        dir: &Path,
+        snapshot: &Snapshot,
+        metadata: Option<&super::update::UpdateMetadata>,
+    ) -> Option<in_place::Earlier> {
+        self.in_place.borrow().as_ref()?;
+        let service = self.stack.as_ref().ok()?.daemon_path();
+        in_place::earlier(root, dir, snapshot, metadata, service)
+    }
+    fn takes_back(&self, earlier: &in_place::Earlier) -> bool {
+        System::takes_back(self, earlier)
+    }
+    fn runs_already(&self, earlier: &in_place::Earlier) -> Option<bool> {
+        System::runs_already(self, earlier)
+    }
+    fn ask_in_place(&self, earlier: &in_place::Earlier) -> Asked {
+        System::ask_in_place(self, earlier)
+    }
+    fn hand_back(&self, earlier: &in_place::Earlier, approved: Approved) -> Ended {
+        System::hand_back(self, earlier, approved)
     }
     fn owner(&self) -> Result<Owner, String> {
         Owner::current()

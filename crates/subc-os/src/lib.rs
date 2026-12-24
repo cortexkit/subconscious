@@ -98,6 +98,8 @@ pub use detached::spawn_detached;
 mod readable_lock;
 pub use readable_lock::{hold_readable_lock, is_readable_lock_held};
 mod durable_replace;
+#[cfg(any(windows, test))]
+mod hard_link_names;
 #[cfg(target_os = "linux")]
 pub mod linux_app_child;
 #[cfg(any(unix, windows))]
@@ -345,6 +347,19 @@ pub enum Signal {
     Terminate,
     /// SIGKILL: ends the process; it cannot be handled or ignored.
     Kill,
+}
+
+/// The start time of the process holding `pid` from the system's own list, which
+/// needs no right to open the process. `Ok(None)` means that no process holds
+/// `pid`. Windows gives the numbers of ended processes to new ones, also to its
+/// protected services, which nobody may open. This tells such a service from a
+/// recorded process that hides itself.
+#[cfg(windows)]
+pub fn listed_start_time(pid: u32) -> std::io::Result<Option<u64>> {
+    Ok(windows::process_entries()?
+        .into_iter()
+        .find(|entry| entry.0 == pid)
+        .map(|entry| entry.3))
 }
 
 /// The kernel start time of the process holding `pid`, or `None` if there is

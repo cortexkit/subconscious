@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.5
+
+- Linux: if bubblewrap is older than 0.8.0 (Ubuntu 22.04, for example), limited
+  Access now says so (`bubblewrap_too_old`). It named blocked user namespaces
+  before, or no reason at all.
+- Linux: a server with limited Access also starts on kernels from 5.13 to 6.1,
+  no longer fails when a file is replaced at that moment, and can move files
+  between its folders on Linux 6.12 and newer (`cortexkit-sandbox` 0.3.9).
+
 ## 0.11.3
 
 - No change in behaviour: its dependencies are newer.

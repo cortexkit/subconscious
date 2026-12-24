@@ -2,6 +2,7 @@
 
 use super::{spawn_app_with_jobs, Child, Environment};
 use crate::{
+    hard_link_names::{self, LinkName},
     windows_image::{image_mismatch, mapped_image_status},
     SpawnedImage,
 };
@@ -9,7 +10,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io,
-    mem::size_of,
+    mem::{size_of, size_of_val},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::OpenOptionsExt,
@@ -18,29 +19,35 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
-use windows_sys::Win32::{
-    Foundation::{
-        DuplicateHandle, DUPLICATE_CLOSE_SOURCE, ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND,
-        FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    },
-    Globalization::{CompareStringOrdinal, CSTR_EQUAL},
-    Storage::FileSystem::{
-        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
-        FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_NT,
-    },
-    System::{
-        JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+use windows_sys::{
+    Wdk::Storage::FileSystem::{FileHardLinkInformation, NtQueryInformationFile},
+    Win32::{
+        Foundation::{
+            DuplicateHandle, DUPLICATE_CLOSE_SOURCE, ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND,
+            FILETIME, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
-        Threading::{
-            GetCurrentProcess, GetProcessIdOfThread, GetProcessTimes, GetThreadId, GetThreadTimes,
-            OpenProcess, OpenThread, ResumeThread, SuspendThread, TerminateProcess,
-            WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, PROCESS_DUP_HANDLE,
-            PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            PROCESS_TERMINATE, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+        Globalization::{CompareStringOrdinal, CSTR_EQUAL},
+        Storage::FileSystem::{
+            FileIdType, GetFileInformationByHandle, GetFinalPathNameByHandleW, OpenFileById,
+            BY_HANDLE_FILE_INFORMATION, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_NT,
+        },
+        System::{
+            JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
+            Threading::{
+                GetCurrentProcess, GetProcessIdOfThread, GetProcessTimes, GetThreadId,
+                GetThreadTimes, OpenProcess, OpenThread, ResumeThread, SuspendThread,
+                TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
+                PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, THREAD_QUERY_LIMITED_INFORMATION,
+                THREAD_SUSPEND_RESUME,
+            },
+            IO::IO_STATUS_BLOCK,
         },
     },
 };
@@ -48,6 +55,9 @@ use windows_sys::Win32::{
 const PROCESS_RIGHTS: u32 =
     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
 const THREAD_RIGHTS: u32 = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME;
+
+/// More names than programs have in practice. Windows allows 1,024.
+const MAX_NAMES: u32 = 64;
 
 /// A resolved executable held without write or delete sharing. The NT volume
 /// name is used for policy; the Win32 path is used by CreateProcessW.
@@ -57,7 +67,20 @@ pub struct HeldImage {
 }
 
 impl HeldImage {
+    /// Hold an image that has only one name. An image with several is refused
+    /// here, so a caller that looks only at `path` or `is_beneath` cannot
+    /// overlook another name.
     pub fn open(path: &Path) -> io::Result<Self> {
+        let image = Self::open_with_any_names(path)?;
+        image.require_single_link()?;
+        Ok(image)
+    }
+
+    /// Hold an image that may have several names, as most programs that come
+    /// with Windows do: one in `System32` and one below `WinSxS`. `path` and
+    /// `is_beneath` cover only the name that was opened, so a caller that
+    /// refuses folders must check [`names`](Self::names) instead.
+    pub fn open_with_any_names(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::Error::other("the image path must be absolute"));
         }
@@ -71,9 +94,7 @@ impl HeldImage {
             return Err(io::Error::other("the image must be a regular file"));
         }
         let path = final_path(&file, VOLUME_NAME_DOS)?;
-        let image = Self { file, path };
-        image.require_single_link()?;
-        Ok(image)
+        Ok(Self { file, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -83,12 +104,7 @@ impl HeldImage {
     /// The final name identifies the link used to open the file, not its other
     /// names. An additional hard link could put the same file under a refused root.
     pub fn require_single_link(&self) -> io::Result<()> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: The held executable is live and the output structure is writable.
-        if unsafe { GetFileInformationByHandle(self.file.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if info.nNumberOfLinks > 1 {
+        if self.link_count()? > 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "hard-linked app images are not allowed",
@@ -97,14 +113,125 @@ impl HeldImage {
         Ok(())
     }
 
+    /// Every name the file has now. The held handle stops anyone from removing
+    /// or renaming a name, but another can still be added, or a folder moved.
+    /// A caller that refuses folders must therefore read the names again once
+    /// the process exists.
+    ///
+    /// A file with more than 64 names is an error, and so is a list that
+    /// doesn't agree with the file's link count or a name whose folder can't
+    /// be opened: the unknown name could lie in a refused folder.
+    pub fn names(&self) -> io::Result<ImageNames> {
+        match self.link_count()? {
+            0 => Err(io::Error::other("the image no longer has a name")),
+            // File systems without hard links can't list names, but they always
+            // report one link, and then the opened name is the only one.
+            1 => Ok(ImageNames(vec![final_path(&self.file, VOLUME_NAME_NT)?])),
+            links if links > MAX_NAMES => Err(io::Error::other(format!(
+                "the image has {links} names, more than the {MAX_NAMES} that are checked"
+            ))),
+            links => self
+                .links(links)?
+                .iter()
+                .map(|link| self.link_path(link))
+                .collect::<io::Result<_>>()
+                .map(ImageNames),
+        }
+    }
+
+    /// Whether the name that was opened lies below `root`. See
+    /// [`names`](Self::names) for an image with several.
     pub fn is_beneath(&self, root: &Path) -> io::Result<bool> {
-        let path = final_path(&self.file, VOLUME_NAME_NT)?;
+        ImageNames(vec![final_path(&self.file, VOLUME_NAME_NT)?]).any_beneath(root)
+    }
+
+    fn link_count(&self) -> io::Result<u32> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The held executable is live and the output structure is writable.
+        if unsafe { GetFileInformationByHandle(self.file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.nNumberOfLinks)
+    }
+
+    /// Ask through the held handle, not through the path: a drive letter can be
+    /// pointed somewhere else between the open and this call.
+    fn links(&self, links: u32) -> io::Result<Vec<LinkName>> {
+        // 64 KiB hold MAX_NAMES entries of the longest name, 255 characters.
+        // The structure needs the alignment of a 64-bit number.
+        let mut list = vec![0u64; 8 * 1024];
+        let bytes = size_of_val(list.as_slice());
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: The held file is live and was opened for synchronous use, so
+        // the call is finished when it returns. The list is writable for the
+        // given number of bytes.
+        let status = unsafe {
+            NtQueryInformationFile(
+                self.file.as_raw_handle(),
+                &mut io_status,
+                list.as_mut_ptr().cast(),
+                bytes as u32,
+                FileHardLinkInformation,
+            )
+        };
+        // A list that didn't fit is a warning status, so only zero will do.
+        if status != 0 {
+            return Err(io::Error::other(format!(
+                "could not list the image's names (NTSTATUS 0x{status:08x})"
+            )));
+        }
+        // SAFETY: The list is initialized for its whole length, and any byte
+        // is a valid u8.
+        let list = unsafe { std::slice::from_raw_parts(list.as_ptr().cast::<u8>(), bytes) };
+        hard_link_names::parse(list, links).map_err(io::Error::other)
+    }
+
+    /// The final NT path of one name: that of its folder, opened by its file
+    /// ID on the held file's volume, and the name itself.
+    fn link_path(&self, link: &LinkName) -> io::Result<PathBuf> {
+        let folder = FILE_ID_DESCRIPTOR {
+            dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+            Type: FileIdType,
+            Anonymous: FILE_ID_DESCRIPTOR_0 {
+                FileId: link.parent,
+            },
+        };
+        // SAFETY: The held file names the volume, and the descriptor carries a
+        // 64-bit file ID as its type says.
+        let folder = unsafe {
+            OpenFileById(
+                self.file.as_raw_handle(),
+                &folder,
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                FILE_FLAG_BACKUP_SEMANTICS,
+            )
+        };
+        if folder == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenFileById returned a new owned handle.
+        let folder = unsafe { File::from_raw_handle(folder) };
+        let mut path = final_path(&folder, VOLUME_NAME_NT)?.into_os_string();
+        path.push("\\");
+        path.push(OsString::from_wide(&link.leaf));
+        Ok(path.into())
+    }
+}
+
+/// All names of a held image as final NT paths, from [`HeldImage::names`].
+#[derive(Debug)]
+pub struct ImageNames(Vec<PathBuf>);
+
+impl ImageNames {
+    /// Whether at least one of the names lies below `root`.
+    pub fn any_beneath(&self, root: &Path) -> io::Result<bool> {
         let root = final_root(root)?;
-        let mut parts = path.components();
-        Ok(root.components().all(|part| {
-            parts
-                .next()
-                .is_some_and(|candidate| equal_ordinal(part.as_os_str(), candidate.as_os_str()))
+        Ok(self.0.iter().any(|name| {
+            hard_link_names::is_beneath(name.components(), root.components(), |left, right| {
+                equal_ordinal(left.as_os_str(), right.as_os_str())
+            })
         }))
     }
 }
@@ -225,12 +352,15 @@ impl PendingApp {
             &job,
             JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         )?;
+        let creation_flags = CREATE_BREAKAWAY_FROM_JOB;
+        #[cfg(any(test, feature = "test-support"))]
+        let creation_flags = test_support::creation_flags(creation_flags);
         let child = spawn_app_with_jobs(
             program,
             args,
             environment,
             directory,
-            CREATE_BREAKAWAY_FROM_JOB,
+            creation_flags,
             &[job.as_raw_handle()],
         )?;
         let process = child.process.as_raw_handle();

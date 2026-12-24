@@ -1,12 +1,55 @@
 //! Operator prompt summaries naming the daemon operation, its target, and the
 //! OS-resolved process that requested it, within the prompt's text budget.
+//!
+//! People can't check a program's checksum or a process number, so a question
+//! leaves both out unless the live `question_details` setting asks for them.
+//! The audit always gets them.
 
 use crate::caller_identity::CallerIdentity;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use subc_protocol::operator_review::{OperatorReview, OperatorReviewEntry, OperatorReviewSection};
 
 const SUMMARY_LIMIT: usize = 200;
 const TARGET_LIMIT: usize = 64;
+const UNIDENTIFIED_PROGRAM: &str = "a program that CortexKit can't identify";
+
+/// One question to the person, in the words they read and in the words that the
+/// audit keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Question {
+    pub(crate) shown: String,
+    /// Always holds the checksum and the process number, if the question is
+    /// about any.
+    pub(crate) record: String,
+}
+
+impl Question {
+    /// `text` words the question with (`true`) or without the technical details.
+    pub(crate) fn new(details: bool, text: impl Fn(bool) -> String) -> Self {
+        Self {
+            shown: text(details),
+            record: text(true),
+        }
+    }
+}
+
+/// A text without technical details, or one that a module or an app supplied.
+/// It is never changed.
+impl From<String> for Question {
+    fn from(text: String) -> Self {
+        Self {
+            record: text.clone(),
+            shown: text,
+        }
+    }
+}
+
+impl From<&str> for Question {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
 
 /// Operation facts selected by the daemon's control dispatcher. There is no
 /// free-form summary or caller description for a client to supply.
@@ -59,7 +102,7 @@ impl<'a> PrivilegedOperation<'a> {
     }
 
     fn description(self) -> String {
-        let description = self.description_with(None);
+        let description = self.description_with(None, true);
         match self {
             Self::UpgradeInPlace {
                 executable_sha256: Some(digest),
@@ -71,9 +114,14 @@ impl<'a> PrivilegedOperation<'a> {
         }
     }
 
-    fn description_with(self, display_name: Option<&str>) -> String {
+    fn description_with(self, display_name: Option<&str>, details: bool) -> String {
         let (verb, target) = match self {
-            Self::UpgradeInPlace { .. } => return "Upgrade the CortexKit service in place".into(),
+            Self::UpgradeInPlace { .. } if details => {
+                return "Upgrade the CortexKit service in place".into()
+            }
+            Self::UpgradeInPlace { .. } => {
+                return "Update the CortexKit service without a restart".into()
+            }
             Self::Restart { module_id } => ("Restart module", module_id),
             Self::Swap { module_id } => ("Swap module", module_id),
             Self::Reload { module_id } => ("Reload module", module_id),
@@ -99,10 +147,21 @@ impl<'a> PrivilegedOperation<'a> {
     }
 }
 
+/// How a review names a program that nothing more is known of. The review is also
+/// shown on other devices, where "this computer" would be another one.
+pub(crate) fn program_on(computer: &str) -> String {
+    format!("a program on {}", sanitize(computer))
+}
+
+/// The whole review of a service question, for the desktop app and for paired
+/// devices alike: all of them show the same bytes. `computer` is the name
+/// in the review's title.
 pub(crate) fn service_review_document(
     operation: Option<PrivilegedOperation<'_>>,
     target_name: Option<&str>,
     caller: &CallerIdentity,
+    computer: &str,
+    details: bool,
 ) -> OperatorReview {
     fn entry(label: &str, detail: String) -> OperatorReviewEntry {
         OperatorReviewEntry {
@@ -115,7 +174,7 @@ pub(crate) fn service_review_document(
         || "Authorize module control".into(),
         |operation| {
             operation
-                .description_with(target_name)
+                .description_with(target_name, details)
                 .trim_end()
                 .to_owned()
         },
@@ -124,9 +183,12 @@ pub(crate) fn service_review_document(
         label: title.clone(),
         detail: None,
     }];
-    if let Some(PrivilegedOperation::UpgradeInPlace {
-        executable_sha256: Some(digest),
-    }) = operation
+    if let (
+        true,
+        Some(PrivilegedOperation::UpgradeInPlace {
+            executable_sha256: Some(digest),
+        }),
+    ) = (details, operation)
     {
         entries.push(entry(
             "SHA-256 of the new program",
@@ -164,15 +226,21 @@ pub(crate) fn service_review_document(
     // The program's own name would be a claim that anybody can choose, so only
     // its whole path is shown.
     let requester = match caller.pid().zip(caller.executable()) {
-        Some((pid, path)) => {
-            let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
-            entry(
-                "A program on this computer",
-                format!("{path} (process {pid})"),
-            )
-        }
+        Some((pid, path)) => entry(
+            &format!("A program on {}", sanitize(computer)),
+            if details {
+                let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
+                format!("{path} (process {pid})")
+            } else {
+                shown_path(path, home_folders(), SUMMARY_LIMIT)
+            },
+        ),
         None => OperatorReviewEntry {
-            label: caller.description(),
+            label: if details || caller.is_daemon_settings() {
+                caller.description()
+            } else {
+                "A program that CortexKit can't identify".into()
+            },
             detail: None,
         },
     };
@@ -191,9 +259,82 @@ pub(crate) fn service_review_document(
     )
 }
 
-/// Build a summary from a typed operation and an OS-resolved connection caller.
-/// The path, rather than the operation or pid, pays for the 200-scalar budget.
-pub fn prompt_text(operation: PrivilegedOperation<'_>, caller: &CallerIdentity) -> String {
+/// The question whether `caller` may have `operation` done.
+pub(crate) fn operation_question(
+    operation: PrivilegedOperation<'_>,
+    caller: &CallerIdentity,
+    details: bool,
+) -> Question {
+    Question::new(details, |details| {
+        if details {
+            prompt_text(operation, caller)
+        } else {
+            plain_request(
+                &operation.description_with(None, false),
+                caller,
+                home_folders(),
+            )
+            .expect("every operation leaves room for the requester")
+        }
+    })
+}
+
+/// `<description> — requested by <path>`, or `None` if `description` leaves no
+/// room for that.
+fn plain_request(description: &str, caller: &CallerIdentity, homes: &[PathBuf]) -> Option<String> {
+    let prefix = format!("{description} — requested by ");
+    let budget = SUMMARY_LIMIT.checked_sub(prefix.chars().count())?;
+    let requester = match caller.executable() {
+        Some(path) if budget >= 3 => shown_path(path, homes, budget),
+        Some(_) => return None,
+        // The shorter words are those of the question with details. They keep a
+        // long description from fitting only with that setting on.
+        None => [UNIDENTIFIED_PROGRAM, "an unidentified local process"]
+            .into_iter()
+            .find(|name| name.chars().count() <= budget)?
+            .to_owned(),
+    };
+    Some(format!("{prefix}{requester}"))
+}
+
+/// The person's home folder, as the environment names it and as the system
+/// resolves it. Both can appear in a program's path, for example where `/home`
+/// is a link.
+pub(crate) fn home_folders() -> &'static [PathBuf] {
+    static HOMES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    HOMES.get_or_init(|| {
+        let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let Some(home) = std::env::var_os(name).map(PathBuf::from) else {
+            return Vec::new();
+        };
+        // Without a name it would be the root folder, and every path is below that.
+        if !home.is_absolute() || home.file_name().is_none() {
+            return Vec::new();
+        }
+        let resolved = std::fs::canonicalize(&home).ok();
+        std::iter::once(home).chain(resolved).collect()
+    })
+}
+
+/// `path` with `~` for the person's home folder.
+pub(crate) fn path_from_home(path: &Path, homes: &[PathBuf]) -> PathBuf {
+    homes
+        .iter()
+        .find_map(|home| path.strip_prefix(home).ok())
+        .map_or_else(|| path.to_owned(), |below| Path::new("~").join(below))
+}
+
+fn shown_path(path: &Path, homes: &[PathBuf], budget: usize) -> String {
+    shorten_path(
+        &sanitize(&path_from_home(path, homes).to_string_lossy()),
+        budget,
+    )
+}
+
+/// Build a summary with checksum and process number from a typed operation and
+/// an OS-resolved connection caller. The path, rather than the operation or
+/// pid, pays for the 200-scalar budget.
+fn prompt_text(operation: PrivilegedOperation<'_>, caller: &CallerIdentity) -> String {
     match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => resolved_prompt_text(operation, pid, path),
         None => format!(
@@ -203,9 +344,20 @@ pub fn prompt_text(operation: PrivilegedOperation<'_>, caller: &CallerIdentity) 
     }
 }
 
-pub(crate) fn module_control_prompt_text(caller: &CallerIdentity) -> String {
+pub(crate) fn module_control_question(caller: &CallerIdentity, details: bool) -> Question {
+    Question::new(details, |details| {
+        module_control_text(caller, home_folders(), details)
+    })
+}
+
+fn module_control_text(caller: &CallerIdentity, homes: &[PathBuf], details: bool) -> String {
     const TAIL: &str = " to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?";
     match caller.pid().zip(caller.executable()) {
+        Some((_, path)) if !details => {
+            let budget = SUMMARY_LIMIT - "Allow ".len() - TAIL.chars().count();
+            format!("Allow {}{TAIL}", shown_path(path, homes, budget))
+        }
+        None if !details => format!("Allow {UNIDENTIFIED_PROGRAM}{TAIL}"),
         Some((pid, path)) => {
             let prefix = format!("Allow process {pid} (");
             let budget = SUMMARY_LIMIT - prefix.chars().count() - 1 - TAIL.chars().count();
@@ -237,6 +389,26 @@ fn sanitize(text: &str) -> String {
     text.chars()
         .map(|c| if forbidden(c) { '?' } else { c })
         .collect()
+}
+
+/// A settings question or an update's question. `plain` words the description
+/// without a checksum, if `description` holds one. `None` means that the
+/// question can't be asked in the system's prompt. `details` never decides that:
+/// the text without them fits wherever the other one does.
+pub(crate) fn gate_question(
+    description: &str,
+    plain: Option<&str>,
+    targets: &[&str],
+    caller: &CallerIdentity,
+    details: bool,
+) -> Option<Question> {
+    let record = gate_prompt_text(description, targets, caller)?;
+    let shown = if details {
+        record.clone()
+    } else {
+        plain_request(plain.unwrap_or(description), caller, home_folders())?
+    };
+    Some(Question { shown, record })
 }
 
 /// Gate descriptions must survive the legacy sanitizer and target limit intact.
@@ -327,6 +499,239 @@ mod tests {
                 "U+{:04X}",
                 scalar as u32
             );
+        }
+    }
+
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PID: u32 = 55005;
+
+    fn asked_by(path: &str) -> CallerIdentity {
+        CallerIdentity::from_lookup_result(Some(subc_os::socket_peer::SocketPeer {
+            pid: PID,
+            executable: path.into(),
+        }))
+    }
+
+    fn operations() -> Vec<PrivilegedOperation<'static>> {
+        use PrivilegedOperation::*;
+        let module_id = "aft";
+        let all = vec![
+            UpgradeInPlace {
+                executable_sha256: Some(DIGEST),
+            },
+            Restart { module_id },
+            Swap { module_id },
+            Reload { module_id },
+            Rescan,
+            SetEnabled {
+                module_id,
+                enabled: true,
+            },
+            SetEnabled {
+                module_id,
+                enabled: false,
+            },
+            ReleaseReserved { module_id },
+        ];
+        for operation in &all {
+            // A new operation must join the list above.
+            match operation {
+                UpgradeInPlace { .. }
+                | Restart { .. }
+                | Swap { .. }
+                | Reload { .. }
+                | Rescan
+                | SetEnabled { .. }
+                | ReleaseReserved { .. } => {}
+            }
+        }
+        all
+    }
+
+    /// Every question that this file writes, as text or as the whole review.
+    fn all_questions(caller: &CallerIdentity, details: bool) -> Vec<(bool, String)> {
+        let review = |operation| {
+            serde_json::to_string(&service_review_document(
+                operation,
+                None,
+                caller,
+                "Ada's laptop",
+                details,
+            ))
+            .unwrap()
+        };
+        let gate = |description: &str, plain| {
+            gate_question(description, plain, &[], caller, details)
+                .unwrap()
+                .shown
+        };
+        let mut questions = vec![
+            (false, module_control_question(caller, details).shown),
+            (false, review(None)),
+            (
+                true,
+                gate(
+                    &format!("Approve config plan sha256:{DIGEST}"),
+                    Some("Approve the settings change"),
+                ),
+            ),
+            (false, gate("Set aft /limit from 1 to 2; live", None)),
+        ];
+        for operation in operations() {
+            let has_checksum = matches!(operation, PrivilegedOperation::UpgradeInPlace { .. });
+            questions.push((
+                has_checksum,
+                operation_question(operation, caller, details).shown,
+            ));
+            questions.push((has_checksum, review(Some(operation))));
+        }
+        questions
+    }
+
+    fn longest_hex_run(text: &str) -> usize {
+        text.split(|c: char| !c.is_ascii_hexdigit())
+            .map(str::len)
+            .max()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn questions_show_no_checksum_and_no_process_number_by_default() {
+        for caller in [asked_by("/opt/tools/ck"), CallerIdentity::default()] {
+            for (_, text) in all_questions(&caller, false) {
+                assert!(!text.contains(&PID.to_string()), "{text}");
+                assert!(longest_hex_run(&text) < 12, "{text}");
+                assert!(!text.contains("process") && !text.contains("SHA"), "{text}");
+                let requester = if caller.executable().is_some() {
+                    "/opt/tools/ck"
+                } else {
+                    "program that CortexKit can't identify"
+                };
+                assert!(text.contains(requester), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn technical_details_show_checksum_and_process_number_again() {
+        let caller = asked_by("/opt/tools/ck");
+        for (has_checksum, text) in all_questions(&caller, true) {
+            assert!(text.contains(&format!("process {PID}")), "{text}");
+            assert!(text.contains("/opt/tools/ck"), "{text}");
+            assert_eq!(text.contains(DIGEST), has_checksum, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_record_for_the_audit_never_loses_checksum_and_process_number() {
+        let caller = asked_by("/opt/tools/ck");
+        for operation in operations() {
+            let plain = operation_question(operation, &caller, false);
+            assert_eq!(plain.record, prompt_text(operation, &caller));
+            assert_ne!(plain.record, plain.shown);
+        }
+        let grant = module_control_question(&caller, false);
+        assert!(grant.record.contains(&format!("process {PID}")));
+        let plan = format!("Approve config plan sha256:{DIGEST}");
+        let gate = gate_question(&plan, Some("Approve"), &[], &caller, false).unwrap();
+        assert!(gate.record.contains(DIGEST) && gate.record.contains(&PID.to_string()));
+    }
+
+    #[test]
+    fn a_review_names_the_computer_that_asks() {
+        for operation in operations().into_iter().map(Some).chain([None]) {
+            for details in [false, true] {
+                let caller = asked_by("/opt/tools/ck");
+                let review =
+                    service_review_document(operation, None, &caller, "Ada's laptop", details);
+                assert_eq!(
+                    review.sections[1].entries[0].label,
+                    "A program on Ada's laptop"
+                );
+                let text = serde_json::to_string(&review).unwrap();
+                assert!(!text.contains("this computer"), "{text}");
+            }
+        }
+        assert_eq!(program_on("Ada's laptop"), "a program on Ada's laptop");
+    }
+
+    #[test]
+    fn an_update_reads_as_one_plain_sentence() {
+        let operation = PrivilegedOperation::UpgradeInPlace {
+            executable_sha256: Some(DIGEST),
+        };
+        let text = plain_request(
+            &operation.description_with(None, false),
+            &asked_by("/Users/ada/.local/bin/ck"),
+            &["/Users/ada".into()],
+        );
+        let shown = below_home(".local/bin/ck");
+        assert_eq!(
+            text.unwrap(),
+            format!("Update the CortexKit service without a restart — requested by {shown}")
+        );
+    }
+
+    /// The tilde is joined with the system's own separator.
+    fn below_home(rest: &str) -> String {
+        format!("~{}{rest}", std::path::MAIN_SEPARATOR)
+    }
+
+    #[test]
+    fn only_a_path_below_the_home_folder_starts_with_a_tilde() {
+        let homes = ["/home/ada".into(), "/var/home/ada".into()];
+        for (path, shown) in [
+            ("/home/ada/.local/bin/ck", below_home(".local/bin/ck")),
+            ("/var/home/ada/bin/ck", below_home("bin/ck")),
+            ("/home/adam/bin/ck", "/home/adam/bin/ck".into()),
+            ("/usr/bin/ck", "/usr/bin/ck".into()),
+        ] {
+            assert_eq!(shown_path(Path::new(path), &homes, 200), shown);
+            assert_eq!(
+                plain_request("Restart module aft", &asked_by(path), &homes).unwrap(),
+                format!("Restart module aft — requested by {shown}")
+            );
+            assert!(module_control_text(&asked_by(path), &homes, false)
+                .starts_with(&format!("Allow {shown} to restart, stop, start,")));
+        }
+        assert_eq!(
+            shown_path(Path::new("/usr/bin/ck"), &[], 200),
+            "/usr/bin/ck"
+        );
+    }
+
+    #[test]
+    fn a_question_without_details_keeps_the_limits_and_the_replaced_characters() {
+        let (target, path) = oversized_facts();
+        let caller = asked_by(&path);
+        let restart = PrivilegedOperation::Restart { module_id: &target };
+        for question in [
+            operation_question(restart, &caller, false),
+            module_control_question(&caller, false),
+        ] {
+            assert_eq!(question.shown.chars().count(), 200);
+            assert!(question.shown.contains("…"));
+            assert!(question.shown.contains("?/bin/node"), "{}", question.shown);
+            assert!(!question.shown.chars().any(forbidden));
+        }
+    }
+
+    /// The setting changes words, never which questions this computer can ask.
+    #[test]
+    fn details_do_not_decide_whether_a_settings_question_fits() {
+        for caller in [
+            CallerIdentity::default(),
+            asked_by("/opt/tools/ck"),
+            asked_by("/a"),
+        ] {
+            for length in 100..=SUMMARY_LIMIT {
+                let description = "x".repeat(length);
+                let fits = |details| gate_question(&description, None, &[], &caller, details);
+                assert_eq!(fits(false).is_some(), fits(true).is_some(), "{length}");
+                if let Some(question) = fits(false) {
+                    assert!(question.shown.chars().count() <= SUMMARY_LIMIT);
+                }
+            }
         }
     }
 

@@ -166,7 +166,8 @@ mod linux {
     /// The rule comes as text, not as a file to copy. Any program of this account
     /// could exchange such a file while Linux waits for the password, and its
     /// own rule would then count for the whole computer.
-    pub(in crate::setup) const SCRIPT: &str = r#"set -e
+    pub(in crate::setup) const SCRIPT: &str = r#"# CortexKit Setup turns on
+set -e
 umask 022
 if [ -n "$1" ]; then printf '%s' "$1" >"$2.new"; mv -f "$2.new" "$2"; fi
 if [ -z "$3" ]; then exit; fi

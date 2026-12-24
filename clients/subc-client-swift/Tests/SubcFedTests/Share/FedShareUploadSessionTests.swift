@@ -11,6 +11,7 @@ actor UploadTestServer: FedSessionByteTransport {
     var calls: [Data] = []
     var frames: [FedFrame] = []
     var closed = false
+    private var helloSent = false
 
     init(v2: Bool = true, maximum: UInt64 = 16_777_216, drop: Bool = false,
          outcomes: [FedShareOutcome] = [], afterResult: (@Sendable () -> Void)? = nil) {
@@ -26,9 +27,6 @@ actor UploadTestServer: FedSessionByteTransport {
             negotiatedFeatures: v2 ? ["share-v1", "share-v2"] : ["share-v1"])
         switch frame.typeName {
         case "hello":
-            try enqueue(FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(maxBodyBytes: maximum,
-                features: v2 ? ["share-v1", "share-v2"] : ["share-v1"]),
-                incarnation: "11111111-1111-4111-8111-111111111111", ledgerEpoch: "computer-epoch", connectionAttemptID: nil))
             try enqueue(FedFrame(type: "share_ready"))
         case "share_call":
             calls.append(bytes); frames.append(frame)
@@ -43,6 +41,14 @@ actor UploadTestServer: FedSessionByteTransport {
     }
 
     func receive() async throws -> Data {
+        // A computer sends its hello right behind the handshake, before it has
+        // read anything. The phone waits for it.
+        if !helloSent {
+            helloSent = true
+            try enqueue(FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(maxBodyBytes: maximum,
+                features: v2 ? ["share-v1", "share-v2"] : ["share-v1"]),
+                incarnation: "11111111-1111-4111-8111-111111111111", ledgerEpoch: "computer-epoch", connectionAttemptID: nil))
+        }
         guard !closed, !queue.isEmpty else { throw FedFailure.disconnected }
         let bytes = queue.removeFirst()
         if queue.isEmpty, !calls.isEmpty { afterResult?() }

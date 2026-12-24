@@ -80,9 +80,9 @@ impl PhoneContext {
             self.device.clone(),
             request.summary.clone(),
             self.asked_by.clone(),
-            expires_at_ms(request.delivery_deadline)?,
+            expires_at_ms(request.question_deadline)?,
         );
-        let reply = exchange(forwarding, connection, request.delivery_deadline, &body).await?;
+        let reply = exchange(forwarding, connection, request.question_deadline, &body).await?;
         Some(match reply {
             ModuleControlRpcOutcome::RawResponse(bytes) => {
                 match serde_json::from_slice::<PresenceReply>(&bytes) {
@@ -316,7 +316,7 @@ impl OperatorConfirms {
             let outcome = tokio::select! {
                 biased;
                 _ = cancelled => return,
-                result = timeout_at(request.delivery_deadline, exchange) => {
+                result = timeout_at(request.question_deadline, exchange) => {
                     result.unwrap_or_else(|_| Outcome::unavailable("timeout"))
                 }
             };
@@ -334,7 +334,7 @@ impl OperatorConfirms {
                         let mut state = this.lock();
                         let outcome = if binding.is_none() {
                             Outcome::declined("route_closed")
-                        } else if Instant::now() >= request.delivery_deadline {
+                        } else if Instant::now() >= request.question_deadline {
                             Outcome::unavailable("timeout")
                         } else {
                             outcome

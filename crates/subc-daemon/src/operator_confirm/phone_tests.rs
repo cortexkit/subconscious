@@ -188,7 +188,7 @@ async fn phone_vectors_match_real_handler_exchange_with_shortcut_off() {
         assert_eq!(sent.asked_by, display.unwrap_or("workspace-tools"));
         assert_eq!(sent.request_id.len(), 32);
         assert!(ids.insert(sent.request_id));
-        let budget = limits.delivery_budget().as_millis() as u64;
+        let budget = limits.question_budget().as_millis() as u64;
         assert!(((before + budget - 1)..=(now_ms() + budget)).contains(&sent.expires_at_ms));
 
         let reply = frame(
@@ -415,7 +415,7 @@ async fn phone_route_only_direct_route_still_prompts_on_computer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn phone_delivery_deadline_cancels_without_the_computer_prompt_timer() {
+async fn phone_question_deadline_cancels_without_the_computer_prompt_timer() {
     let limits = OperatorLimits {
         queue_wait: Duration::from_secs(2),
         prompt_timeout: Duration::from_secs(1),
@@ -431,7 +431,7 @@ async fn phone_delivery_deadline_cancels_without_the_computer_prompt_timer() {
     assert!(asker.rx.try_recv().is_err());
     assert!(phone.rx.try_recv().is_err());
     assert_reason(&f.request(&asker, 8, SUMMARY).await[0], "module_limit");
-    tokio::time::advance(limits.delivery_budget() - limits.prompt_timeout).await;
+    tokio::time::advance(limits.question_budget() - limits.prompt_timeout).await;
     phone.assert_cancel(outbound.header.corr).await;
     assert_unavailable(&receive(&mut asker.rx).await, "timeout");
     assert_eq!(prompts.load(Ordering::SeqCst), 0);

@@ -179,6 +179,8 @@ With `--json`, progress lines (including the printed report) are suppressed.
 Once the hub change was accepted or a pending join was found, one final
 [join object](#ckhubjoinv1) goes to stdout. Errors and notices go to stderr.
 
+An app drives the same join with [`--stream`](#ckhubjoineventv1).
+
 ## Other completion reports
 
 `stack stop`, `stack start`, and `stack restart` are exceptions to the rule
@@ -292,6 +294,139 @@ The state describes where the command stopped, not the state of the report.
 Before the link has been confirmed, `hub_id` is null. The completed result
 lists changed IDs; a Fonso (your long-lived AI partner) ID appears only if the Fonso was merged into the
 fleet's Fonso.
+
+### `ck.hub.join.event/v1`
+
+```text
+ck hub join <computer> --stream [--yes-if-empty]
+ck hub join --stream --resume
+```
+
+The join for the Alfonso app. It asks before it changes anything, says what comes
+along, and follows the join to its end. `<computer>` is the name or the fingerprint
+of a paired computer. Pass the fingerprint, because two computers can have the same
+name. `--resume` takes no computer and goes on with the join that waits or runs on
+this computer, for example after the app was closed. A second start for the same
+computer goes on with that join too. No other argument is allowed but `--subc`
+before the command. `--json` and `--cancel` are refused.
+
+The envelope and the input are those of [the setup stream](#cksetupeventv1): sorted
+JSON Lines with `schema: "ck.hub.join.event/v1"`, `seq` and `type`, first `start`
+and last `end`. `question`, `prompt`, `prompt_end`, `error` and `end` have the same
+members, and stdin takes the same `answer` and `stop` lines. A line that isn't
+valid gives an `error` with the code `bad_command`, and the question stays open.
+The `sentence` of that `error` is about the app's line and isn't for the person.
+Stdin that ends counts as "Not now" for a question that is open or still comes.
+`stop` and Ctrl-C end the stream with exit code 130. A join that was confirmed goes
+on after that. Exit 2 with empty stdout indicates an older `ck` without the stream.
+Ignore types, members, phases and codes that you don't know.
+
+The texts are written for a person in the app. They say "main computer" for the hub
+and name no command and no module ID.
+
+| Type | Fields and meaning |
+|---|---|
+| `start` | `version` (of `ck`) and `computer`, the name of the other computer. With `--resume`, that is the computer that this one has chosen, or null. |
+| `before` | What this computer has of its own, read on this computer alone, before anything changes: `empty` and `items`. Not with `--resume`. |
+| `phase` | `phase` and `text`, when a step begins. A phase can repeat. |
+| `question` | `kind` is `confirm_join` or `confirm_report`. The choices are "Join" and "Not now". |
+| `prompt`, `prompt_end` | The step can ask "Verify it's you" on this computer. The question may not come, depending on the settings of this computer. The `text` of the phase before says who asks. |
+| `report` | What the join does, once it is known. See below. |
+| `stopping` | `changed`, as for `failed`. An `end` with exit code 130 follows. |
+
+Just before `end` stands one line that says how it ended:
+
+| Type | Fields and meaning | `exit_code` |
+|---|---|---|
+| `done` | The join is finished: `text`, `result` and `id_changes` as in [`ck.hub.join/v1`](#ckhubjoinv1). `result` is `joined`, or `arrived` when this computer had nothing to bring along and there was no report. A Fonso with a new name has a change of the kind `agent_name`, `{kind, agent_id, old_name, new_name}`. | 0 |
+| `stays` | `text`. The other computer has joined this one, so this one is the main computer. | 0 |
+| `already_joined` | `text`. Both computers share one main computer already. | 0 |
+| `continues` | `text`. The time limit of 15 minutes was reached. The join goes on by itself, and `--resume` follows it. | 0 |
+| `not_now` | `text` and `changed`. The person chose "Not now". | 0 |
+| `nothing_to_join` | `text`. `--resume` found no join. | 0 |
+| `failed` | `code`, `sentence` (what happened), `next` (what the person can do), `retry` (whether the same command can succeed later) and `changed`. | 1, or 2 for `bad_args` and `ckni` |
+
+`changed` is false only when it is certain that this computer still uses the main
+computer it used before. When it is true, this computer uses the other one already
+or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
+
+**`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
+`count` can be larger than the number of names. New kinds can come later.
+
+| `kind` | Counted |
+|---|---|
+| `fonsos` | Active Fonsos. Always there, also with 0. |
+| `projects` | Projects. Always there. |
+| `workspaces` | Workspaces. Always there. |
+| `workspace_memories` | Memories of the workspaces, which go out of sight after the join. `names` are the workspaces that have some. Left out at 0, and when Context and Memory Manager isn't there or doesn't answer within 5 seconds. |
+| `permissions` | Lasting permissions, which are asked again after the join. It has no `names`. `count` is null when a module couldn't list its own. Left out at 0, and when Approvals isn't there or doesn't answer within 5 seconds. |
+
+`empty` is true when this computer has no Fonso, project or workspace at all. The
+join then needs no review. A retired Fonso isn't counted, but it makes `empty`
+false. The other kinds never do. If the Fonsos, projects and workspaces can't be
+read, the stream ends with `failed`, code `contents_unread`.
+
+**Questions.** `confirm_join` comes before the hub is chosen. "Not now" there leaves
+everything as it was. `--yes-if-empty` leaves the question out when `empty` is true.
+`confirm_report` comes after the report, and only when
+
+- a Fonso stays behind or becomes one with another, which nobody could know before;
+  the `body` has a sentence for each,
+- or nobody has said yes yet: with `--resume`, on a hub that was chosen earlier, or
+  when a computer that was empty has something now.
+
+A new name alone doesn't ask. If the report changes before it is confirmed, the new
+report comes, and a question by the same rule. If it changes once more, the stream
+ends with `report_changed`.
+
+**`report`** has `main_computer` (its name), `empty` (no row in `agents`, `staying`,
+`projects` or `workspaces`), `fonsos`, `staying`, `projects` and `report`.
+`fonsos` come along: `{name, renamed_to, merged, returning}`, where `renamed_to` is
+null for a name that stays, `merged` says that the Fonso becomes one with one that is
+there, and `returning` that it was there before. The names in `done` are the final
+ones. `staying` are the Fonsos that stay behind: `{name, runs_on}`, where `runs_on`
+is the name of a computer or null. `projects` is `{count, changing_place}`, with the
+names of those that change place. `report` is the `JoinReport` of
+[`ck.hub.join/v1`](#ckhubjoinv1) as the module wrote it, with every member that this
+version of `ck` doesn't know. Its `summary` is written for a terminal and has IDs.
+
+| `phase` | When |
+|---|---|
+| `waiting_for_computer` | The other computer hasn't said yet which main computer it uses. At most 60 seconds, or 20 if this computer is its own. |
+| `waiting_to_be_joined` | Two computers settle it alone, and this one waits for the other. At most 20 seconds. |
+| `choosing_hub` | This computer chooses the other main computer. Connected Devices can ask "Verify it's you". |
+| `stepping_back` | Both chose each other, and this one goes back to itself. |
+| `connecting` | |
+| `reading_report` | At most three minutes. |
+| `joining` | The join is confirmed. CortexKit can ask "Verify it's you". |
+| `finishing` | At most 15 minutes, then `continues`. |
+
+**Two computers that both have nothing** can join each other at the same moment. With
+`--yes-if-empty` and `empty: true`, both come to the same answer: the one that joined
+the account later joins, by `account_joined_ms` of Connected Devices. When a time is
+missing or both are the same, the one with the greater fingerprint joins. The other
+one waits up to 20 seconds and ends with `stays`. If nobody has joined it by then, it
+joins itself. If both have chosen each other after all, the one that was to stay
+steps back and ends with `stays`. This run doesn't ask "Verify it's you" when a
+person has just confirmed the pairing and Connected Devices provides
+`hub-set-after-pairing/v1`. If Connected Devices wants the question all the same,
+`choosing_hub` comes again, with a `prompt`.
+
+| `failed` code | Meaning |
+|---|---|
+| `bad_args`, `ckni`, `not_installed`, `service_not_running` | Nothing was started. `ckni` means that `ckni`, the `ck` for scripts that never asks anything, was called. |
+| `not_paired`, `several_computers`, `pair_with_hub` | The named computer isn't paired, its name isn't unique, or the main computer it uses is another one that this computer isn't paired with. |
+| `hub_not_named`, `hub_unknown`, `hub_changed` | The other computer hasn't said which main computer it uses, said it unclearly, or has changed it since the question came. |
+| `devices_unavailable`, `old_hub_unknown`, `status_unread`, `contents_unread`, `report_unreadable` | A part of CortexKit on this computer didn't answer. |
+| `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
+| `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
+| `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. |
+| `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
+| `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
+| `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
+
+Recorded samples are in
+[`vectors/ck-hub-join-stream-v1/`](../vectors/ck-hub-join-stream-v1/README.md).
 
 ### `ck.hub.join.cancel/v1`
 
@@ -903,7 +1038,8 @@ characters; truncation ends in `…`.
 
 Each `safety_level` choice also has `recommended` (whether Balanced is the
 recommended level), `now` (`"current"` for an exact match, `"closest"` for the
-closest level to custom settings, or null), `points`, and `every_setting`.
+closest level to settings that a person changed, or null), `points`, and `every_setting`.
+On a computer where nobody has chosen a level yet, `now` is null for every level.
 `points` groups the level's plain-language highlights as objects with a module
 `name` and an array of `lines`. `every_setting` is the complete, opt-in raw
 settings detail for a reader that offers a technical view; `detail` remains the
@@ -1355,6 +1491,7 @@ prints one object to stdout once the command has been accepted:
         stays_off:[{module_id:string, name:string}],
         starts_again:[{module_id:string, name:string}],
         held:[object], asks:boolean, asks_again:boolean, note:string|null,
+        in_place?:true,
         needs_approval?:[object]}|null,
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
@@ -1402,7 +1539,13 @@ report's. `asks` is true when the person will be asked "Verify it's you" before
 anything changes. That depends on this computer's `confirm_module_control`, which
 only the safety level Locked turns on: an update installs only programs that
 CortexKit has signed. `asks_again` is true when the question comes a second time,
-after the service has restarted. Older versions of `ck` leave `asks` out. `needs_approval` has the rows
+after the service has restarted or handed over. Older versions of `ck` leave
+`asks` out. `in_place` is there, and true, only when the update has a new version
+of the service and the running service said just now that it can hand over to it.
+Chats go on then: running answers aren't cut, and modules that can be carried
+over keep running. Without the member, the service restarts, or the update has
+no new version of it. If the service can't hand over after all, it restarts,
+once. `needs_approval` has the rows
 described above; their modules are in `parts` as well. `note` is a sentence to show, or
 null: the last update stopped between two parts, and this one completes it first.
 

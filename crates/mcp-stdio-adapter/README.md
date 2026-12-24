@@ -15,7 +15,7 @@ says why.
 - On Linux, a limited server can't list a folder that directly contains a private
   one, such as the home folder, and can't read a file created directly in such a
   folder until the server restarts.
-- Linux needs bubblewrap at `/usr/bin/bwrap` and unprivileged user namespaces.
+- Linux needs bubblewrap 0.8.0 or newer at `/usr/bin/bwrap` and unprivileged user namespaces.
 - Windows refuses both choices.
 
 ## Testing the real sandbox

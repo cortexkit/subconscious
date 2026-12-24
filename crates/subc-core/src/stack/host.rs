@@ -187,6 +187,14 @@ pub(crate) fn process(pid: u32) -> ProcessReading {
             }
             ProcessReading::Unreadable
         }
+        // Whoever compares this start time with a recorded one then sees that a
+        // process that nobody may open is another one.
+        #[cfg(windows)]
+        Err(_) => match subc_os::listed_start_time(pid) {
+            Ok(Some(start_time)) => ProcessReading::Alive(start_time),
+            Ok(None) => ProcessReading::Gone,
+            Err(_) => ProcessReading::Unreadable,
+        },
         _ => ProcessReading::Unreadable,
     }
 }

@@ -19,6 +19,35 @@ import XCTest
 /// by hand here.)
 final class FedURLSessionWebSocketStreamTests: XCTestCase {
 
+    /// The relay's connection belongs to URLSession, which offers no setting for
+    /// TCP_NODELAY. This looks at the real socket, so a system that stops
+    /// setting it shows up here: small Noise messages would then be held back.
+    func testURLSessionSendsSmallPacketsAtOnce() async throws {
+        let server = try await ManualWebSocketEchoServer.start()
+        defer { server.stop() }
+        let url = URL(string: "ws://127.0.0.1:\(server.port)/")!
+        let stream = try await fedTestWithTimeout {
+            try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: "test-device-token")
+        }
+
+        var settings: [Int32] = []
+        for descriptor in 0..<min(getdtablesize(), 4_096) {
+            var peer = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let result = withUnsafeMutablePointer(to: &peer) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(descriptor, $0, &length) }
+            }
+            guard result == 0, peer.sin_family == sa_family_t(AF_INET), UInt16(bigEndian: peer.sin_port) == server.port else { continue }
+            var value: Int32 = 0
+            var size = socklen_t(MemoryLayout<Int32>.size)
+            XCTAssertEqual(getsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &value, &size), 0)
+            settings.append(value)
+        }
+        await stream.close()
+        guard !settings.isEmpty else { throw XCTSkip("this system doesn't show URLSession's sockets") }
+        XCTAssertFalse(settings.contains(0), "\(settings)")
+    }
+
     func testTextAndBinaryMessagesEchoOverRealSocket() async throws {
         let server = try await ManualWebSocketEchoServer.start()
         defer { server.stop() }

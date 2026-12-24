@@ -43,6 +43,10 @@ pub trait UpgradeDaemon: Send + Sync + 'static {
     {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// The connection that can replace the running service while it runs.
+    fn in_place(&self) -> Option<Box<dyn super::in_place::InPlaceService>> {
+        None
+    }
 }
 
 /// The setup engine behind Settings → Updates.
@@ -485,6 +489,7 @@ impl SetupUpgradeService {
         }
         backend.set_lifecycle_decision(decision);
         backend.set_module_control(Some(control));
+        backend.set_in_place(self.daemon.in_place());
         backend.set_supervised_modules(ready.observed.supervised_modules.clone());
         let mut versions = BTreeMap::new();
         let mut previous = BTreeMap::new();

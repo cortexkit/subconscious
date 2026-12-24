@@ -129,6 +129,16 @@ fn safety_level_two_pane_and_fallback_golden_frames() {
 }
 
 #[test]
+fn before_the_first_answer_nothing_is_called_the_persons_own_choice() {
+    let first = view(&choices(), SafetyStatus::Unanswered);
+    let screen = frame(&first, 120, 32, Theme::light());
+    assert!(screen.contains("Nothing is chosen yet. You can change this later with ck safety."));
+    assert!(!screen.contains("Custom"));
+    assert!(!screen.contains("closest"));
+    assert!(screen.contains("esc/q  decide later"));
+}
+
+#[test]
 fn safety_level_panes_fit_the_taller_content_before_paging() {
     let mut balanced = view(&choices(), CUSTOM);
     assert_eq!(
@@ -237,10 +247,10 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
             "    Fonso names go with the audio for better transcripts\n",
             "    Voice messages and dictation use cloud speech engines\n",
             "  + 2 more (press ?)\n",
-            "Choose a level [1-4], ? <number> for details, or Enter to keep current settings: Careful details:\n",
+            "Choose a level [1-4], ? <number> for details, or Enter to decide later: Careful details:\n",
             "  Settings\\u202E /key\\u202E: \"a\\u000A\\u202E\" → \"b\" — Text setting\n",
             "  Files /allow: [\"b\",\"a\"] → [\"a\",\"b\"] (unchanged) — Files allowed\n",
-            "Choose a level [1-4], ? <number> for details, or Enter to keep current settings: ",
+            "Choose a level [1-4], ? <number> for details, or Enter to decide later: ",
         )
     );
     for mut skipped in [&b"\n"[..], &b"q\n"[..], &b"\x1b\n"[..]] {

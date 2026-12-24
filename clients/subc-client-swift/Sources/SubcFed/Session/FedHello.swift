@@ -213,7 +213,8 @@ public enum FedHelloCodec {
     }
 }
 
-/// Tracks hello-first ordering for one direction of a new session.
+/// Tracks that both hellos have gone before anything else. The computer's hello
+/// is read completely before ours is sent.
 public struct FedHelloGate: Sendable {
     public private(set) var localHelloSent = false
     public private(set) var remoteHelloReceived = false
@@ -240,11 +241,8 @@ public struct FedHelloGate: Sendable {
         guard !remoteHelloReceived else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
         }
-        // A computer that shares no version with our hello refuses it instead of
-        // sending its own, so nobody knows which side is the older one.
-        if frame.knownType == .bye, frame.byeCode == "fed_version_unsupported" {
-            throw FedFailure.noCommonVersion(older: .unknown)
-        }
+        // A computer can end the session instead of sending its hello.
+        if let ended = frame.endOfOpening { throw ended }
         // First remote frame must be hello.
         guard frame.knownType == .hello else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")

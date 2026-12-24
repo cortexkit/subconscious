@@ -264,7 +264,7 @@ Inside a provider handler, pass its route handle to
 `review.title` as the summary and returns the confirmed `request_id` and
 `review_digest`, along with the answering surface and device when supplied. Apply
 only the unchanged write that was reviewed, and only once. The helper waits up
-to 290 seconds; allow at least 300 seconds on the initiating consumer call.
+to 295 seconds; allow at least 300 seconds on the initiating consumer call.
 
 `provider.supportsOperatorReview()` reads the current connection's advertisement.
 `provider.operatorReviewReady()` reports whether Desktop and paired-device

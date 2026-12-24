@@ -2389,7 +2389,7 @@ impl ControlHandler {
         frame: &Frame,
         challenge: &ApprovalChallenge,
     ) -> PresenceDecision {
-        let Some(text) = challenge.prompt() else {
+        let Some(question) = challenge.question() else {
             return PresenceDecision::Unavailable;
         };
         let caller = self.resolve_caller(ctx.connection_id).await;
@@ -2400,7 +2400,7 @@ impl ControlHandler {
         let outcome = self
             .forwarding
             .operator_confirms()
-            .approve_config_gate(ctx, frame, text.to_owned(), caller.description(), key)
+            .approve_config_gate(ctx, frame, question, caller.description(), key)
             .await;
         PresenceDecision::from_operator_outcome(&outcome)
     }

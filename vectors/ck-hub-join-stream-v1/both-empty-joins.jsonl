@@ -1,0 +1,7 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"empty":true,"items":[{"count":0,"kind":"fonsos","names":[]},{"count":0,"kind":"projects","names":[]},{"count":0,"kind":"workspaces","names":[]}],"schema":"ck.hub.join.event/v1","seq":2,"type":"before"}
+{"phase":"choosing_hub","schema":"ck.hub.join.event/v1","seq":3,"text":"Choosing Studio as the main computer.","type":"phase"}
+{"phase":"connecting","schema":"ck.hub.join.event/v1","seq":4,"text":"Connecting to Studio.","type":"phase"}
+{"phase":"reading_report","schema":"ck.hub.join.event/v1","seq":5,"text":"Finding out what comes along.","type":"phase"}
+{"id_changes":[],"result":"arrived","schema":"ck.hub.join.event/v1","seq":6,"text":"Studio is the main computer now. Your computers share their projects and Fonsos.","type":"done"}
+{"exit_code":0,"schema":"ck.hub.join.event/v1","seq":7,"type":"end"}

@@ -296,7 +296,8 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
         transport: EstablishmentTransport, clock: FedFakeClock, holdAssertionSend: Bool, client: SubcFedClient
     ) async throws {
         try await waitUntil("receive peer hello") { await transport.receiveCount == 1 }
-        if holdAssertionSend { await transport.loopback.setHoldNextSend() }
+        // The assertion is the first frame behind our hello.
+        if holdAssertionSend { await transport.holdSend(number: 2) }
         clock.advance(byMilliseconds: 120)
         try await sendPeerHello(to: transport)
         if holdAssertionSend {
@@ -368,8 +369,16 @@ private actor EstablishmentTransport: FedSessionByteTransport {
     let loopback = FedLoopbackByteTransport()
     private(set) var receiveCount = 0
     private(set) var isClosed = false
+    private var sendCount = 0
+    private var heldSend: Int?
 
-    func send(_ bytes: Data) async throws { try await loopback.send(bytes) }
+    func holdSend(number: Int) { heldSend = number }
+
+    func send(_ bytes: Data) async throws {
+        sendCount += 1
+        if sendCount == heldSend { await loopback.setHoldNextSend() }
+        try await loopback.send(bytes)
+    }
 
     func receive() async throws -> Data {
         receiveCount += 1

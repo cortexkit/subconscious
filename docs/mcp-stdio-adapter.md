@@ -185,6 +185,11 @@ row or an Access choice changes, and the same facts have the same version after 
 computer can take seconds. The reply waits for it at most two seconds, then leaves the member out,
 which means "not known yet", and a watcher hears when it is known.
 
+The reasons are `windows_runs_as_you` (Windows can't limit a server), `bubblewrap_missing`,
+`bubblewrap_too_old` (before 0.8.0, as on Ubuntu 22.04), `user_namespaces_blocked` (this computer's
+settings don't let bubblewrap work), `landlock_unavailable`, `launcher_missing` and
+`network_off_unenforceable`. New ones can be added, so show an unknown one neutrally.
+
 There is one row per configured server, whether or not it runs:
 
 | Member | Meaning |

@@ -22,6 +22,8 @@ mod phone_tests;
 #[cfg(target_os = "linux")]
 #[path = "program_tests.rs"]
 mod program_tests;
+#[path = "question_details_tests.rs"]
+mod question_details_tests;
 #[path = "review_devices_tests.rs"]
 mod review_devices_tests;
 #[path = "review_tests.rs"]
@@ -1584,7 +1586,7 @@ async fn privileged_restart_approval_holds_dispatch_until_provider_approves() {
     };
     assert_eq!(
         text,
-        "Restart module held-target — requested by an unidentified local process"
+        "Restart module held-target — requested by a program that CortexKit can't identify"
     );
     assert!(
         !task.is_finished(),
@@ -2102,7 +2104,7 @@ async fn privileged_applying_rescan_reads_after_approval_and_keeps_enforce_until
     let Event::Shown(text) = event(&mut events).await else {
         panic!("rescan prompt")
     };
-    assert_eq!(text, "Apply the service config file as it reads when approved (rescan) — requested by an unidentified local process");
+    assert_eq!(text, "Apply the service config file as it reads when approved (rescan) — requested by a program that CortexKit can't identify");
     assert!(f.supervisor.get("edited-after-prompt").is_none());
     std::fs::write(&path, r#"{"version":1,"privileged_operator_prompt":"log","modules":{"edited-after-prompt":{"program":"never-executed","enabled":false}}}"#).unwrap();
     provider.release();
@@ -2298,7 +2300,7 @@ async fn scripted_privileged_restart(result: &str, expected_code: &str, expected
     assert_eq!(events[0]["event"], "prompt_shown");
     assert_eq!(
         events[0]["text"],
-        "Restart module held-target — requested by an unidentified local process"
+        "Restart module held-target — requested by a program that CortexKit can't identify"
     );
     assert_eq!(events[1]["event"], "provider_returned");
 }
@@ -2749,7 +2751,10 @@ async fn privileged_three_person_declines_from_one_executable_start_a_ten_minute
     // Another caller is not under this executable's cooldown.
     let text =
         approved_after_prompt(restart_from(&f, None, 904, 904), &provider, &mut events).await;
-    assert!(text.ends_with("an unidentified local process"), "{text}");
+    assert!(
+        text.ends_with("a program that CortexKit can't identify"),
+        "{text}"
+    );
 
     // Refusals near the end do not extend the cooldown, which ends ten
     // minutes after the third decline.
@@ -2762,10 +2767,9 @@ async fn privileged_three_person_declines_from_one_executable_start_a_ten_minute
         &mut events,
     )
     .await;
-    assert!(
-        text.contains(&format!("process {}", caller.child.id())),
-        "{text}"
-    );
+    let program = caller.executable.file_name().unwrap().to_string_lossy();
+    assert!(text.ends_with(&*program), "{text}");
+    assert!(!text.contains(&caller.child.id().to_string()), "{text}");
     assert_eq!(
         crate::router::test_log::captured_logs(&logs)
             .matches(COOLDOWN_WARNING)
@@ -2877,7 +2881,10 @@ async fn privileged_cooldown_refuses_queued_requests_from_that_executable_only()
         assert_reason(&answer, "backoff");
     }
     let text = approved_after_prompt(queued_other, &provider, &mut events).await;
-    assert!(text.ends_with("an unidentified local process"), "{text}");
+    assert!(
+        text.ends_with("a program that CortexKit can't identify"),
+        "{text}"
+    );
     assert!(
         events.try_recv().is_err(),
         "queued requests from the cooled-down executable are never shown"
@@ -2985,6 +2992,7 @@ async fn config_gate_queue_uses_strict_presence_provider_not_legacy_policy_grant
     let challenge = crate::config_gate::ApprovalChallenge::OsPrompt {
         attempt: 1,
         prompt: "Set a /v from 10 to 11; live.".into(),
+        record: "Set a /v from 10 to 11; live.".into(),
     };
     assert_eq!(
         f.handler

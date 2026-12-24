@@ -194,7 +194,9 @@ use tokio_util::{
 
 const AUTH_DEADLINE: Duration = Duration::from_secs(2);
 const CATALOG_UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
-const OPERATOR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(290);
+/// The service ends a question after at most 290 seconds. Waiting a little longer
+/// leaves time for the answer that nobody answered.
+const OPERATOR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(295);
 const OPERATOR_CONFIRM_OP: &str = "operator.confirm";
 const EGRESS_BUFFER: usize = 64;
 const HANDLER_TASK_CAPACITY: usize = 64;
@@ -1385,7 +1387,7 @@ impl ModuleHandle {
     ///
     /// A consumer call that may trigger confirmation must set
     /// [`CallOptions::timeout`] to at least 300 seconds. This helper waits up to
-    /// 290 seconds, including egress backpressure, and dropping it withdraws an
+    /// 295 seconds, including egress backpressure, and dropping it withdraws an
     /// accepted request.
     pub async fn confirm_operator(
         &self,
@@ -1414,7 +1416,7 @@ impl ModuleHandle {
     ///
     /// A consumer call that may trigger confirmation must set
     /// [`CallOptions::timeout`] to at least 300 seconds. This helper waits up to
-    /// 290 seconds, including egress backpressure, and dropping it withdraws an
+    /// 295 seconds, including egress backpressure, and dropping it withdraws an
     /// accepted request.
     pub async fn confirm_operation(
         &self,
@@ -1449,7 +1451,7 @@ impl ModuleHandle {
     ///
     /// A consumer call that may trigger confirmation must set
     /// [`CallOptions::timeout`] to at least 300 seconds. This helper waits up to
-    /// 290 seconds, including egress backpressure, and dropping it withdraws an
+    /// 295 seconds, including egress backpressure, and dropping it withdraws an
     /// accepted request.
     pub async fn confirm_enrollment(
         &self,

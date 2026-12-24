@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     caller_identity::CallerIdentity,
     forwarding::{ModuleEndpointId, ModuleRouteKey, RouteBinding},
+    privileged_prompt::Question,
     router::RouteCtx,
     ConnectionId, Frame,
 };
@@ -218,7 +219,16 @@ impl Default for OperatorLimits {
     }
 }
 
+/// A module waits [`OperatorLimits::delivery_budget`] for the answer, counted from
+/// when it asks, which is earlier than the service's count. So the question ends
+/// this much before, or the module would never hear that nobody answered.
+const ANSWER_MARGIN: Duration = Duration::from_secs(5);
+
 impl OperatorLimits {
+    fn question_budget(self) -> Duration {
+        self.delivery_budget() - ANSWER_MARGIN
+    }
+
     fn delivery_budget(self) -> Duration {
         self.queue_wait + self.prompt_timeout + self.stuck_grace + Duration::from_secs(10)
     }
@@ -868,14 +878,17 @@ struct Request {
     program_of: Option<ConnectionId>,
     id: u64,
     module_id: String,
+    /// A module's own words, or what the audit keeps of the service's question.
     summary: String,
     principal: String,
+    /// What the system's prompt shows.
     text: String,
     kind: RequestKind,
     ctx: RouteCtx,
     frame: Frame,
     arrived: Instant,
-    delivery_deadline: Instant,
+    /// When the question ends without an answer.
+    question_deadline: Instant,
     // A handoff reserves its queue position before its outcome append finishes.
     prompt_ready: std::sync::atomic::AtomicBool,
     shortcut_audit: bool,
@@ -1278,7 +1291,7 @@ impl OperatorConfirms {
             ctx: ctx.clone(),
             frame,
             arrived: now,
-            delivery_deadline: now + state.limits.delivery_budget(),
+            question_deadline: now + state.limits.question_budget(),
             prompt_ready: true.into(),
             shortcut_audit: shortcut.is_some(),
             phone,
@@ -1307,7 +1320,7 @@ impl OperatorConfirms {
         ctx: &RouteCtx,
         frame: &Frame,
         operation: &str,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
@@ -1317,7 +1330,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             operation,
-            text,
+            question,
             caller,
             key,
             shortcut,
@@ -1331,7 +1344,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
         review: review::ServiceReview,
@@ -1340,7 +1353,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             subc_control::ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL,
-            text,
+            question,
             caller,
             key,
             None,
@@ -1367,7 +1380,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
     ) -> Outcome {
@@ -1376,7 +1389,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             "config.apply",
-            text,
+            question,
             caller,
             key,
             None,
@@ -1391,7 +1404,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
     ) -> Outcome {
@@ -1401,7 +1414,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             subc_control::ops::APP_TRUST,
-            text,
+            question,
             caller,
             key,
             None,
@@ -1416,14 +1429,14 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: &CallerIdentity,
     ) -> Outcome {
         self.approve_client(
             ctx,
             frame,
             subc_control::ops::APP_OPEN,
-            text,
+            question,
             caller.description(),
             DeclineKey::for_caller(caller, ctx.connection_id),
             None,
@@ -1437,7 +1450,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
     ) -> Outcome {
@@ -1446,7 +1459,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             subc_control::ops::APP_CONFIRM,
-            text,
+            question,
             caller,
             key,
             None,
@@ -1462,7 +1475,7 @@ impl OperatorConfirms {
         ctx: &RouteCtx,
         frame: &Frame,
         operation: &str,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
@@ -1494,7 +1507,7 @@ impl OperatorConfirms {
             if let Some(outcome) = refusal {
                 audit(
                     operation,
-                    &text,
+                    &question.record,
                     &caller,
                     &outcome,
                     Duration::ZERO,
@@ -1510,9 +1523,9 @@ impl OperatorConfirms {
             let pending = Arc::new(Request {
                 id,
                 module_id: operation.into(),
-                summary: text.clone(),
+                summary: question.record,
                 principal: caller,
-                text,
+                text: question.shown,
                 gate_presence: matches!(prompt, ClientPrompt::Presence),
                 program_of: Some(ctx.connection_id),
                 kind: RequestKind::Privileged {
@@ -1523,7 +1536,7 @@ impl OperatorConfirms {
                 ctx: ctx.clone(),
                 frame: frame.clone(),
                 arrived: now,
-                delivery_deadline: now + state.limits.delivery_budget(),
+                question_deadline: now + state.limits.question_budget(),
                 prompt_ready: true.into(),
                 shortcut_audit: shortcut.is_some(),
                 phone: None,
@@ -1587,6 +1600,9 @@ impl OperatorConfirms {
         shown: bool,
         presence: PresenceAudit<'_>,
     ) {
+        if let Some(unanswered) = presence.any_device.unanswered(&outcome) {
+            outcome = unanswered;
+        }
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);
         let prompt = started.map(|at| now.duration_since(at)).unwrap_or_default();
@@ -1663,7 +1679,8 @@ impl OperatorConfirms {
         }
         tokio::spawn(async move {
             let answer = outcome.frame(&request.frame);
-            match timeout_at(request.delivery_deadline, request.ctx.egress.send(answer)).await {
+            let deadline = request.question_deadline + ANSWER_MARGIN;
+            match timeout_at(deadline, request.ctx.egress.send(answer)).await {
                 Ok(Ok(())) => {}
                 result => {
                     tracing::warn!(target: "subc_daemon::operator_confirm", module_id = request.module_id, ?result, "operator confirm answer dropped")
@@ -1870,7 +1887,7 @@ impl OperatorConfirms {
             let _ = released.send(());
         }
         if !active.committed {
-            let expired = Instant::now() >= active.request.delivery_deadline
+            let expired = Instant::now() >= active.request.question_deadline
                 || self.service_review_expired(&state, active.request.id);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let local_expired = active.request.is_staged_upgrade()
@@ -1956,7 +1973,7 @@ impl OperatorConfirms {
                 let timeout = state.limits.prompt_timeout;
                 if let Some(active) = state.prompt.as_mut().filter(|a| {
                     !a.committed
-                        && (a.request.delivery_deadline <= now
+                        && (a.request.question_deadline <= now
                             || a.local_deadline(timeout).is_some_and(|at| at <= now))
                 }) {
                     let timeout = Outcome::unavailable("timeout");
@@ -1964,7 +1981,7 @@ impl OperatorConfirms {
                         active.withdrawn.get_or_insert((now, "timeout"));
                     }
                     if let Some(race) = active.any_device.as_mut().filter(|race| {
-                        now < active.request.delivery_deadline && race.cancel_remote.is_some()
+                        now < active.request.question_deadline && race.cancel_remote.is_some()
                     }) {
                         race.local_failure = Some(timeout);
                     } else {
@@ -1979,13 +1996,13 @@ impl OperatorConfirms {
                             active.handle.is_some(),
                         );
                         active.committed = true;
-                        let presence = active.finish_remote(now >= request.delivery_deadline);
+                        let presence = active.finish_remote(now >= request.question_deadline);
                         // The local check has its own timeout. A delivered
                         // staged service review can still decide until the
                         // request's delivery deadline.
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         let keep_review = request.is_staged_upgrade()
-                            && now < request.delivery_deadline
+                            && now < request.question_deadline
                             && self
                                 .hold_for_service_review(&mut state, request.id, shown, &outcome);
                         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2096,7 +2113,7 @@ impl OperatorConfirms {
                     .map(|r| r.arrived + state.limits.queue_wait)
                     .min();
                 if let Some(active) = &state.prompt {
-                    let end = (!active.committed).then_some(active.request.delivery_deadline);
+                    let end = (!active.committed).then_some(active.request.question_deadline);
                     let local = (!active.committed)
                         .then(|| active.local_deadline(timeout))
                         .flatten();

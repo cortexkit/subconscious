@@ -47,10 +47,35 @@ fn print_build_info() {
     println!("{}", build_info());
 }
 
+/// The version of this program. A test program can stand in for another one.
+fn core_version() -> String {
+    #[cfg(all(
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    if env!("CARGO_BIN_NAME") == "ck-subc-under-test" {
+        let trailer = upgrade_target_fixture::trailer();
+        if let Some(version) = trailer
+            .as_ref()
+            .and_then(|it| it.get("core_version")?.as_str())
+        {
+            return version.to_owned();
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
 fn build_info() -> serde_json::Value {
     let alfonso = subc_daemon::operator_apps::release_recognition();
-    serde_json::json!({
-        "core_version": env!("CARGO_PKG_VERSION"),
+    #[cfg_attr(
+        not(all(
+            feature = "test-support",
+            any(target_os = "linux", target_os = "macos")
+        )),
+        allow(unused_mut)
+    )]
+    let mut info = serde_json::json!({
+        "core_version": core_version(),
         "daemon_version": subc_daemon::VERSION,
         "build_git_sha": embedded_build_identity(option_env!("SUBC_BUILD_GIT_SHA"), 40),
         "build_lock_digest": embedded_build_identity(option_env!("SUBC_BUILD_LOCK_DIGEST"), 64),
@@ -63,7 +88,17 @@ fn build_info() -> serde_json::Value {
             "windows": alfonso.windows,
             "linux": alfonso.linux,
         },
-    })
+    });
+    #[cfg(all(
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    if env!("CARGO_BIN_NAME") == "ck-subc-under-test" {
+        for (name, value) in upgrade_target_fixture::trailer().into_iter().flatten() {
+            info[name] = value;
+        }
+    }
+    info
 }
 
 #[cfg(test)]
@@ -113,7 +148,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
     // Scanned across all arguments rather than only the first, because the shape
     // someone types is a real invocation with the flag appended.
     if !resume_requested && args.iter().any(|arg| arg == "--version") {
-        println!("ck-subc {}", env!("CARGO_PKG_VERSION"));
+        println!("ck-subc {}", core_version());
         return;
     }
     // PARSE-THEN-ACT: EVERY argument is settled before writing daemon state, not
@@ -240,7 +275,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let config = config.with_upgrade_binary(
             upgrade_image,
-            env!("CARGO_PKG_VERSION"),
+            &core_version(),
             embedded_build_identity(option_env!("SUBC_BUILD_GIT_SHA"), 40),
         );
         #[cfg(all(

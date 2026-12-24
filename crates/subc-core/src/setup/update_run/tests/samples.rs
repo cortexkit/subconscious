@@ -10,7 +10,7 @@ use crate::setup::{
     upgrade_preview::{
         answer, plan_error,
         sample::{preview, DIGEST},
-        BackupReview, OffModules, UpgradePreview,
+        BackupReview, OffModules, ServiceStep, UpgradePreview,
     },
     UpgradePlan,
 };
@@ -543,7 +543,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
             "review",
             fits.bytes,
             &off,
-            Ok(preview().plan(checked_at_ms, &fits, &off, false, false)),
+            Ok(preview().plan(checked_at_ms, &fits, &off, ServiceStep::default())),
         ),
         (
             "review-needs-approval",
@@ -555,25 +555,56 @@ fn reviews() -> BTreeMap<&'static str, String> {
                     target(Component::Mc, "ck-mc"),
                     When::Review,
                 )])
-                .plan(checked_at_ms, &fits, &none, false, false)),
+                .plan(checked_at_ms, &fits, &none, ServiceStep::default())),
         ),
         (
             "review-asks",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &fits, &none, true, false)),
+            Ok(preview().plan(
+                checked_at_ms,
+                &fits,
+                &none,
+                ServiceStep {
+                    asks: true,
+                    ..Default::default()
+                },
+            )),
         ),
         (
             "review-asks-again",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &fits, &none, true, true)),
+            Ok(preview().plan(
+                checked_at_ms,
+                &fits,
+                &none,
+                ServiceStep {
+                    asks: true,
+                    asks_again: true,
+                    in_place: false,
+                },
+            )),
+        ),
+        (
+            "review-in-place",
+            fits.bytes,
+            &none,
+            Ok(preview().plan(
+                checked_at_ms,
+                &fits,
+                &none,
+                ServiceStep {
+                    in_place: true,
+                    ..Default::default()
+                },
+            )),
         ),
         (
             "review-no-backup",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &no_space(), &none, false, false)),
+            Ok(preview().plan(checked_at_ms, &no_space(), &none, ServiceStep::default())),
         ),
         (
             "review-up-to-date",
@@ -586,15 +617,14 @@ fn reviews() -> BTreeMap<&'static str, String> {
                     ..Default::default()
                 },
                 &none,
-                false,
-                false,
+                ServiceStep::default(),
             )),
         ),
         (
             "review-finishes-last",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &finishes_last, &none, false, false)),
+            Ok(preview().plan(checked_at_ms, &finishes_last, &none, ServiceStep::default())),
         ),
         ("review-offline", 0, &none, error("offline")),
         ("review-refused", 0, &none, error("check_refused")),

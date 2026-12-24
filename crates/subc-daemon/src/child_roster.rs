@@ -432,13 +432,7 @@ impl RosterInner {
                 }
                 #[cfg(windows)]
                 {
-                    match subc_os::Process::open(entry.pid) {
-                        Ok(None) => false,
-                        Ok(Some(process)) => {
-                            !matches!(process.wait_for_exit(Duration::ZERO), Ok(true))
-                        }
-                        Err(_) => true,
-                    }
+                    crate::live_children::may_still_run(entry)
                 }
                 #[cfg(not(any(unix, windows)))]
                 {

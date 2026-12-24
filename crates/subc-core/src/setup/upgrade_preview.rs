@@ -178,8 +178,7 @@ impl UpgradePreview {
         checked_at_ms: u64,
         backup: &BackupReview,
         off: &OffModules,
-        asks: bool,
-        asks_again: bool,
+        service: ServiceStep,
     ) -> Value {
         let parts: Vec<_> = self
             .parts
@@ -204,12 +203,24 @@ impl UpgradePreview {
                 "reason": backup.refusal.as_ref().map(|(sentence, _)| sentence),
             },
             "stays_off": modules(&off.stay_off), "starts_again": modules(&off.start_again),
-            "held": self.held, "asks": asks, "asks_again": asks_again,
+            "held": self.held, "asks": service.asks, "asks_again": service.asks_again,
             "note": backup.finishes_last.then_some(FINISHES_LAST),
         });
+        if service.in_place {
+            plan["in_place"] = json!(true);
+        }
         name_waiting(&mut plan, &self.needs_approval);
         plan
     }
+}
+
+/// What an update means for the running service.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ServiceStep {
+    pub asks: bool,
+    pub asks_again: bool,
+    /// The new service takes over while the old one runs, so chats go on.
+    pub in_place: bool,
 }
 
 /// Name the parts that need an approval first. The member is only there when

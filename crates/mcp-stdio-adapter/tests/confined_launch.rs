@@ -172,6 +172,7 @@ async fn sandbox_setup_failures_are_sandbox_failed() {
 async fn missing_backends_are_access_unavailable() {
     for code in [
         "bubblewrap_missing",
+        "bubblewrap_too_old",
         "user_namespaces_blocked",
         "landlock_unavailable",
         "network_off_unenforceable",

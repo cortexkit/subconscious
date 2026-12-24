@@ -61,9 +61,7 @@ final class FedAppAttestSessionTests: XCTestCase {
             appAttestProvider: provider
         ))
         let task = Task { try await engine.establish() }
-        try await waitUntil {
-            try await transport.sentFrames(negotiationComplete: false).contains { $0.knownType == .hello }
-        }
+        // A computer sends its hello before it has read anything.
         try await feed(transport, frame: remoteHelloFrame(), complete: false)
         try await waitUntil {
             let sent = try await transport.sentFrames(negotiationComplete: true, features: ["mgmt-v1", "effects-v1"])

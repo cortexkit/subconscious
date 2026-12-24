@@ -539,10 +539,15 @@ fn config_desktop_owner_requires_exact_full_view_on_the_same_connection() {
     owner
         .desktop_view_delivered(ConnectionId::new(7), &plan)
         .unwrap();
-    assert!(matches!(
-        owner.begin_approval(&plan.digest, &Rig::facts()).unwrap(),
-        ApprovalChallenge::Desktop { .. }
-    ));
+    let ApprovalChallenge::Desktop { prompt, record, .. } =
+        owner.begin_approval(&plan.digest, &Rig::facts()).unwrap()
+    else {
+        panic!("the desktop approves the plan");
+    };
+    // `question_details` is off, so only the log names the checksum.
+    let digest = plan.digest.to_string();
+    assert!(!prompt.contains(&digest), "{prompt}");
+    assert!(record.contains(&digest), "{record}");
 }
 
 #[test]

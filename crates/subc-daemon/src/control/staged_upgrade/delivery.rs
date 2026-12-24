@@ -48,6 +48,8 @@ impl Deadline {
 pub(super) struct Approved {
     reply: DaemonPrepareUpgradeReply,
     pub(super) boot: PrepareBoot,
+    /// A release that nobody was asked about.
+    pub(super) unasked: bool,
     deadline: Deadline,
 }
 
@@ -228,6 +230,7 @@ impl Reservation {
         slot.approved = Some(Approved {
             reply: reply.clone(),
             boot: reviewed.boot,
+            unasked: reviewed.unasked,
             deadline: deadline.clone(),
         });
         Ok((

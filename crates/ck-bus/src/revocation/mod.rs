@@ -46,6 +46,7 @@
 
 pub mod connections;
 pub mod handler;
+pub mod hub_change;
 pub mod progress;
 
 use std::{
@@ -728,35 +729,41 @@ impl Revoker {
         targets.extend(self.connections.targets(&record.user_public));
         let mut kicked = 0;
         for target in targets {
-            // A server restart drops every connection on that instance. Step (1)
-            // has already prevented this credential from reconnecting.
-            if plane
-                .system
-                .server_id()
-                .is_some_and(|id| id != target.server_id)
+            // The push in step (1) closes the user's connections itself (measured
+            // against nats-server 2.15.0: the disconnect event's reason is
+            // "Credentials Revoked"), so the kick is a backstop that normally finds
+            // nothing left.
+            if kick_target(plane.system.as_ref(), &target)
+                .await
+                .map_err(|error| deferred(2, cause::KICK_FAILED, error))?
             {
-                log_event(
-                    "ckbus.revocation.kick_skipped",
-                    json!({
-                        "level": "info",
-                        "server_id": target.server_id,
-                        "client_id": target.client_id,
-                        "reason": "server_not_running",
-                    }),
-                );
-                continue;
-            }
-            match plane.system.kick(&target.server_id, target.client_id).await {
-                Ok(()) => kicked += 1,
-                // The push in step (1) closes the user's connections itself (measured
-                // against nats-server 2.15.0: the disconnect event's reason is
-                // "Credentials Revoked"), so the kick is a backstop that normally finds
-                // nothing left.
-                Err(error) if kick_target_gone(&error.message) => {}
-                Err(error) => return Err(deferred(2, cause::KICK_FAILED, error.message)),
+                kicked += 1;
             }
         }
         Ok(kicked)
+    }
+}
+
+/// Closes one connection of a user that can't connect again. `Ok(false)` when it was
+/// already gone.
+async fn kick_target(system: &dyn SystemPlane, target: &KickTarget) -> Result<bool, String> {
+    // A server restart drops every connection on that instance.
+    if system.server_id().is_some_and(|id| id != target.server_id) {
+        log_event(
+            "ckbus.revocation.kick_skipped",
+            json!({
+                "level": "info",
+                "server_id": target.server_id,
+                "client_id": target.client_id,
+                "reason": "server_not_running",
+            }),
+        );
+        return Ok(false);
+    }
+    match system.kick(&target.server_id, target.client_id).await {
+        Ok(()) => Ok(true),
+        Err(error) if kick_target_gone(&error.message) => Ok(false),
+        Err(error) => Err(error.message),
     }
 }
 

@@ -42,6 +42,13 @@
 //! `basal`, and the participant grant for every other module. A grant can also name the
 //! rooms (the `ck.{acct}.room.{room_id}` subjects) a credential is bound to, but nothing
 //! yet tells ck-bus which rooms a module belongs to, so every module is issued with none.
+//!
+//! A hub credential belongs to the hub it was issued under. The module's connection goes
+//! to the local server, so it stays open when the leaf link moves to another hub, and
+//! nothing would tell the module that its requests now reach that other hub. So when
+//! this computer's hub becomes another one, `end_hub_credentials` drops every hub
+//! credential of the old one before the leaf is given its new remote. An issue or a
+//! renewal that began before that and finishes after it is refused.
 
 pub use crate::bootstrap::census;
 pub mod handler;
@@ -245,6 +252,86 @@ pub struct Issued {
     pub user_jwt_id: String,
     pub spawn_generation: u64,
     pub credential_epoch: u64,
+    /// The id of the hub that the last issue or renewal named. `None` on a box
+    /// credential, and on a hub credential whose answer named no hub.
+    pub hub_id: Option<String>,
+}
+
+/// A hub credential that ended because this computer's hub became another one, and that
+/// the module has not replaced yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedHubCredential {
+    pub census_key: String,
+    pub issued: Issued,
+    pub progress: EndedProgress,
+}
+
+/// How far closing the connections of an ended hub credential got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EndedProgress {
+    Ended,
+    /// The log names it.
+    Logged,
+    /// The log names it, and a connection of it was known and kicked, even if the kick
+    /// failed. Its other connections need no revocation of the key.
+    Kicked,
+}
+
+/// This computer's hub becoming another one, as the log names it. A computer is named by
+/// its fingerprint, a hub by its id (see [`HubReference`]); an id is `None` while it is
+/// not known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HubChange {
+    pub old_computer: Option<String>,
+    pub old_hub: Option<String>,
+    pub new_computer: Option<String>,
+    pub new_hub: Option<String>,
+}
+
+/// The modules' hub credentials, as the leaf link sees them when the hub changes.
+#[async_trait]
+pub trait HubCredentials: Send + Sync {
+    /// Ends every hub credential that was not issued under `new_hub`; all of them when
+    /// that id is not known yet. Does no I/O, so the leaf can call it in the same step
+    /// that records the change.
+    fn end(&self, new_hub: Option<&str>);
+    /// Closes the live connections of the ended credentials. It reports failures only in
+    /// the log, because they must not stop the change of hub.
+    async fn close(&self, change: HubChange);
+}
+
+/// The credentials ck-bus holds, under one lock with the count of hub changes: an issue
+/// or a renewal reads the count before it reads which hub it is for, and compares it when
+/// it records its result.
+#[derive(Default)]
+struct Held {
+    /// By census key.
+    current: HashMap<String, Issued>,
+    /// By census key, until the module's next issue.
+    ended: HashMap<String, EndedHubCredential>,
+    hub_changes: u64,
+    /// The hub that the last change was to, if its id was known then.
+    changed_to: Option<String>,
+}
+
+impl Held {
+    /// Whether the hub that a request was made for is still this computer's hub: nothing
+    /// changed since the request read it, or the last change was to that same hub.
+    fn accepts(&self, request: &HubRequest) -> bool {
+        self.hub_changes == request.seen_changes
+            || request
+                .plane
+                .reference
+                .as_ref()
+                .is_some_and(|hub| self.changed_to.as_ref() == Some(&hub.id))
+    }
+}
+
+/// One hub issue or renewal: the hub it is for, and how many hub changes had happened
+/// before that hub was read.
+struct HubRequest {
+    plane: HubPlane,
+    seen_changes: u64,
 }
 
 /// The answer to `ckbus.credential`.
@@ -332,7 +419,7 @@ pub struct Issuance {
     spawn: Arc<dyn LiveGenerations>,
     plane: Arc<dyn PlaneSource>,
     hub: Mutex<Option<Arc<dyn HubSource>>>,
-    current: Mutex<HashMap<String, Issued>>,
+    held: Mutex<Held>,
     /// Per-module serialization, so two concurrent requests for one module never pick
     /// the same epoch or race their census writes.
     module_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -359,7 +446,7 @@ impl Issuance {
             spawn,
             plane,
             hub: Mutex::new(None),
-            current: Mutex::new(HashMap::new()),
+            held: Mutex::default(),
             module_locks: Mutex::new(HashMap::new()),
             damage: Mutex::new(None),
             replacement: Mutex::new(None),
@@ -391,7 +478,7 @@ impl Issuance {
             .and_then(|hub| hub.fedout_waiting())
     }
 
-    async fn hub(&self, module_id: &str) -> Result<HubPlane, Refusal> {
+    async fn hub(&self, module_id: &str) -> Result<HubRequest, Refusal> {
         if !is_hub_module(module_id) {
             return Err(Refusal::new(
                 code::HUB_NOT_GRANTED,
@@ -401,12 +488,66 @@ impl Issuance {
         let source = lock(&self.hub)
             .clone()
             .ok_or_else(|| Refusal::hub_unreachable("the hub link is not available"))?;
-        source.current().await
+        // Counted before the hub is read, so a change in between is always noticed.
+        let seen_changes = lock(&self.held).hub_changes;
+        Ok(HubRequest {
+            plane: source.current().await?,
+            seen_changes,
+        })
     }
 
-    /// The credential currently held for a module, if any.
-    pub fn current(&self, module_id: &str) -> Option<Issued> {
-        lock(&self.current).get(module_id).cloned()
+    /// The credential currently held under a census key (for a box credential, the
+    /// module's id), if any.
+    pub fn current(&self, census_key: &str) -> Option<Issued> {
+        lock(&self.held).current.get(census_key).cloned()
+    }
+
+    /// Drops every hub credential that was not issued under `new_hub`, or all of them when
+    /// `new_hub` is `None`. ck-bus signs nothing for them any more and renews none, and
+    /// the module's next issue revokes the key as every issue does. Box credentials stay.
+    pub fn end_hub_credentials(&self, new_hub: Option<&str>) {
+        let mut held = lock(&self.held);
+        let held = &mut *held;
+        held.hub_changes += 1;
+        held.changed_to = new_hub.map(str::to_owned);
+        let ending: Vec<String> = held
+            .current
+            .iter()
+            .filter(|(key, issued)| {
+                key.starts_with(census::HUB_PREFIX)
+                    && (new_hub.is_none() || issued.hub_id.as_deref() != new_hub)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for census_key in ending {
+            if let Some(issued) = held.current.remove(&census_key) {
+                self.credentials.custody.forget(&issued.credential_public);
+                held.ended.insert(
+                    census_key.clone(),
+                    EndedHubCredential {
+                        census_key,
+                        issued,
+                        progress: EndedProgress::Ended,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The hub credentials that ended with a change of hub and were not replaced yet.
+    pub fn ended_hub_credentials(&self) -> Vec<EndedHubCredential> {
+        lock(&self.held).ended.values().cloned().collect()
+    }
+
+    /// Records progress on closing an ended hub credential's connections.
+    pub fn hub_credential_progress(&self, ended: &EndedHubCredential, progress: EndedProgress) {
+        if let Some(held) = lock(&self.held)
+            .ended
+            .get_mut(&ended.census_key)
+            .filter(|held| held.issued == ended.issued)
+        {
+            held.progress = held.progress.max(progress);
+        }
     }
 
     /// The high-water damage that holds health down, if any.
@@ -460,7 +601,7 @@ impl Issuance {
     async fn issue_in(
         &self,
         module_id: &str,
-        hub: Option<HubPlane>,
+        hub: Option<HubRequest>,
     ) -> Result<CredentialAnswer, Refusal> {
         let module_key = AccountNames::census_key(module_id)
             .map_err(|error| Refusal::new(code::NAME_REFUSED, error.to_string()))?;
@@ -519,7 +660,12 @@ impl Issuance {
         let identities: Vec<String> = Vec::new();
         let rooms: Vec<String> = Vec::new();
         let (signed, grant_digest) = match self
-            .sign(&plane, hub.as_ref(), module_id, &user_public)
+            .sign(
+                &plane,
+                hub.as_ref().map(|hub| &hub.plane),
+                module_id,
+                &user_public,
+            )
             .await
         {
             Ok(signed) => signed,
@@ -607,8 +753,32 @@ impl Issuance {
             user_jwt_id: signed.jti.clone(),
             spawn_generation: generation,
             credential_epoch: epoch,
+            hub_id: hub
+                .as_ref()
+                .and_then(|hub| hub.plane.reference.as_ref())
+                .map(|hub| hub.id.clone()),
         };
-        let previous = lock(&self.current).insert(names_check, issued.clone());
+        let recorded = {
+            let mut held = lock(&self.held);
+            if hub.as_ref().is_none_or(|hub| held.accepts(hub)) {
+                held.ended.remove(&names_check);
+                Some(held.current.insert(names_check, issued.clone()))
+            } else {
+                None
+            }
+        };
+        let Some(previous) = recorded else {
+            // The census names this key, so the module's next issue revokes it.
+            custody.forget(&user_public);
+            log_event(
+                "ckbus.issuance.hub_changed",
+                json!({ "module_id": module_id, "credential_public": user_public }),
+            );
+            return Err(Refusal::hub_unavailable(
+                hub_unavailable_reason::MOVING,
+                "this computer's hub changed while the credential was being issued",
+            ));
+        };
         if let Some(previous) = previous {
             self.supersede(previous);
         }
@@ -630,7 +800,8 @@ impl Issuance {
         );
 
         // 6. The answer.
-        let (acct, account_public, inbox_prefix, box_id, reference) = match hub {
+        let (acct, account_public, inbox_prefix, box_id, reference) = match hub.map(|hub| hub.plane)
+        {
             Some(hub) => (
                 federation_account::federation_account_name(hub.box_id.as_str()),
                 hub.account_public,
@@ -760,6 +931,15 @@ impl Issuance {
         module_id: &str,
         credential_public: &str,
     ) -> Result<RenewAnswer, Refusal> {
+        // Answered before the link is looked at: this key is over whether or not the leaf
+        // has linked to the new hub yet.
+        let ended = lock(&self.held)
+            .ended
+            .get(&format!("{}{module_id}", census::HUB_PREFIX))
+            .is_some_and(|ended| ended.issued.credential_public == credential_public);
+        if ended {
+            return Err(superseded(module_id, credential_public, HUB_CREDENTIAL_OP));
+        }
         let hub = self.hub(module_id).await?;
         self.renew_in(module_id, credential_public, Some(hub)).await
     }
@@ -768,7 +948,7 @@ impl Issuance {
         &self,
         module_id: &str,
         credential_public: &str,
-        hub: Option<HubPlane>,
+        hub: Option<HubRequest>,
     ) -> Result<RenewAnswer, Refusal> {
         let (key, op) = if hub.is_some() {
             (
@@ -793,19 +973,11 @@ impl Issuance {
         if self.credentials.custody.is_revoked(credential_public) {
             return Err(revoked());
         }
-        let current = self
+        let mut current = self
             .current(&key)
             .filter(|current| current.credential_public == credential_public)
             .filter(|current| self.credentials.custody.holds(&current.credential_public))
-            .ok_or_else(|| {
-                Refusal::new(
-                    code::CREDENTIAL_SUPERSEDED,
-                    format!(
-                        "{CREDENTIAL_SUPERSEDED}: {credential_public} is not {module_id}'s \
-                         current credential; fetch a fresh one with {op}"
-                    ),
-                )
-            })?;
+            .ok_or_else(|| superseded(module_id, credential_public, op))?;
         if current.spawn_generation != generation {
             return Err(Refusal::new(
                 code::GENERATION_NOT_LIVE,
@@ -823,8 +995,30 @@ impl Issuance {
             )
         })?;
         let (signed, _) = self
-            .sign(&plane, hub.as_ref(), module_id, credential_public)
+            .sign(
+                &plane,
+                hub.as_ref().map(|hub| &hub.plane),
+                module_id,
+                credential_public,
+            )
             .await?;
+        // Checked before the revocation below: a hub credential that ended with a change of
+        // hub can be revoked as well, and is refused as superseded all the same.
+        if let Some(hub) = &hub {
+            let mut held = lock(&self.held);
+            let accepted = held.accepts(hub);
+            current = held
+                .current
+                .get_mut(&key)
+                .filter(|held| accepted && held.credential_public == credential_public)
+                .map(|held| {
+                    if let Some(hub) = &hub.plane.reference {
+                        held.hub_id = Some(hub.id.clone());
+                    }
+                    held.clone()
+                })
+                .ok_or_else(|| superseded(module_id, credential_public, op))?;
+        }
         // Checked again after signing: a revocation recorded while the vault signed has
         // a timestamp no earlier than this JWT's `iat`, so the server would refuse the
         // token anyway, and answering it would only send the caller a dead credential.
@@ -848,7 +1042,7 @@ impl Issuance {
             exp: signed.exp,
             user_jwt_id: signed.jti,
             issued: current,
-            hub: hub.and_then(|hub| hub.reference),
+            hub: hub.and_then(|hub| hub.plane.reference),
         })
     }
 
@@ -918,9 +1112,19 @@ impl Issuance {
     }
 }
 
+fn superseded(module_id: &str, credential_public: &str, op: &str) -> Refusal {
+    Refusal::new(
+        code::CREDENTIAL_SUPERSEDED,
+        format!(
+            "{CREDENTIAL_SUPERSEDED}: {credential_public} is not {module_id}'s current \
+             credential; fetch a fresh one with {op}"
+        ),
+    )
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    // Every mutation under these locks is a single insert, push or replace, so a panic
-    // while one is held cannot leave a half-written value.
+    // Every mutation under these locks is a few inserts, removes or replaces that cannot
+    // panic, so a poisoned lock never guards a half-written value.
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

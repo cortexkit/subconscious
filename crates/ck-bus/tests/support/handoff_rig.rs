@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 #[path = "nats_federation.rs"]
 mod fixture;
+// Mounted here because it shares the server fixture.
+#[path = "hub_change_rig.rs"]
+mod hub_change_rig;
 
 use std::{
     path::{Path, PathBuf},

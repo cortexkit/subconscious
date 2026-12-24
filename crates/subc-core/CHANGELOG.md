@@ -1,10 +1,14 @@
 # Changelog
 
+## 0.25.26
+
+- Linux: `ck stack restart` starts CortexKit again. With Third-Party Harnesses installed, it waited a minute, reported `container_unproven` and left everything stopped. When only a module can't be proven gone, a restart now goes on, and `ck stack stop` says in words what may still be running.
+- Alfonso offers updates on a new computer: the service finds `ck` in `cmd/` (`subc-daemon` 0.71.2).
+
 ## 0.25.25
 
 - When the CortexKit service can't start, `ck setup` says why, for example that another program uses its port. On Linux, `ck setup`, `ck upgrade` and `ck stack start` stop waiting as soon as systemd has given up, where Setup waited three minutes before. Setup shows "starting" once the download is through, and its log no longer repeats the same question thousands of times.
 - Linux: setup and `ck upgrade` also place `alfonso-desktop-bus`, without which Alfonso can't open a file or folder dialog. An Alfonso that was installed without it is completed by the next `ck upgrade`.
-- Linux: `ck stack restart` starts CortexKit again. With Third-Party Harnesses installed, it waited a minute, reported `container_unproven` and left everything stopped. When only a module can't be proven gone, a restart now goes on, and `ck stack stop` says in words what may still be running.
 - The message hub starts on a computer with only a few gigabytes of free disk space (`ck-nats-engine` 0.1.6). Setup ended there with "the message hub did not finish starting".
 
 ## 0.25.24

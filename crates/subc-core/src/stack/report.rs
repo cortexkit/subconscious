@@ -305,6 +305,18 @@ impl StackResult {
         }
     }
 
+    /// Whether the service itself has ended and the stop failed only over
+    /// modules. A message stands for a further problem.
+    pub(super) fn only_modules_left(&self) -> bool {
+        !self.survivors.is_empty()
+            && !self.daemon_past_bound
+            && self.relaunched_pid.is_none()
+            && self.manager_error.is_none()
+            && self.roster_error.is_none()
+            && self.refusal.is_none()
+            && self.message.is_none()
+    }
+
     pub(super) fn describe_failed_restart(&mut self, running: bool) {
         self.exit = 1;
         let detail = self.message.take();
@@ -356,19 +368,17 @@ impl StackResult {
             lines.push(format!("Roster {}: {}", label(error.kind), error.message));
         }
         for survivor in &self.survivors {
-            let executable = survivor
-                .executable
-                .as_ref()
-                .and_then(|identity| serde_json::to_string(identity).ok())
-                .unwrap_or_else(|| "unknown".into());
-            let reason = survivor
-                .reason
-                .map_or_else(String::new, |reason| format!(": {}", label(reason)));
+            let state = match survivor.reason {
+                None => "is still running",
+                Some(SurvivorReason::ContainerUnproven) => {
+                    "or a program it started may still be running"
+                }
+                Some(_) => "may still be running",
+            };
             lines.push(format!(
-                "{} (pid {}, executable {executable}): {}{reason}",
-                survivor.name,
-                survivor.pid,
-                label(survivor.state)
+                "{} (process {}) {state}.",
+                module_name(&survivor.name),
+                survivor.pid
             ));
         }
         if !self.unhealthy.is_empty() {
@@ -403,6 +413,11 @@ impl StackResult {
         }
         lines.join("\n")
     }
+}
+
+/// What people call a module; its id when it isn't one of ours.
+pub(super) fn module_name(id: &str) -> &str {
+    subc_daemon::cortexkit_modules::display_name(id).unwrap_or(id)
 }
 
 fn label(value: impl Serialize) -> String {

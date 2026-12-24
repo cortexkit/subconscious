@@ -936,7 +936,14 @@ fn stop_waits_for_daemon_then_both_rosters_without_signalling() {
                 ("fresh", Some(SurvivorReason::ExecutableChanged)),
             ]
         );
-        assert!(result.human(true).contains("old (pid 50, executable"));
+        let human = result.human(true);
+        for line in [
+            "old (process 50) is still running.",
+            "hidden (process 52) may still be running.",
+            " or a program it started may still be running.",
+        ] {
+            assert!(human.contains(line), "{human}");
+        }
         assert!(fixture.marker().exists());
         let json = serde_json::to_value(result).unwrap();
         let survivor = json["survivors"][0].as_object().unwrap();
@@ -1318,6 +1325,91 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             assert!(!fixture.marker().exists());
         }
     }
+}
+
+/// The service has ended and only a module can't be proven gone: the starting
+/// service deals with that one, so the others must not stay off.
+#[test]
+fn restart_starts_again_when_only_a_module_is_not_proven_gone() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let stopped = if platform == Macos {
+            Seen::Absent
+        } else {
+            Seen::Idle
+        };
+        runner.jobs = VecDeque::from([Seen::Live(None), stopped, stopped]);
+        let mut carried = entry("thalamus-harness", 50);
+        carried.cgroup_name = Some("m-thalamus-harness_1".into());
+        let mut host = FakeHost {
+            list_replies: VecDeque::from([list(vec![])]),
+            list: Some(list(vec![])),
+            rosters: VecDeque::from([
+                Ok(Some(roster(vec![carried]))),
+                Ok(None),
+                Ok(None),
+                Ok(None),
+            ]),
+            ..FakeHost::default()
+        };
+        let result = fixture.stack.restart_with(
+            &mut FakePresence {
+                texts: Vec::new(),
+                outcome: Outcome::Approved,
+            },
+            &mut runner,
+            |locked, runner| {
+                locked.restart_steps(&clock, SHORT, || WindowCheck::NoWindow, &mut host, runner)
+            },
+        );
+        assert_eq!(result.exit, 0, "{platform:?}: {result:?}");
+        assert_eq!(
+            runner.mutations(),
+            [
+                stop_call(&fixture.stack),
+                start_call(&fixture.stack, platform == Macos)
+            ]
+        );
+        assert!(result.survivors.is_empty());
+        assert_eq!(
+            result.human_restart(),
+            "Stack restarted.\nThird-Party Harnesses may not have ended before the restart."
+        );
+    }
+}
+
+/// Only the container's row says where the container is.
+#[test]
+fn a_process_row_takes_the_container_of_its_own_cgroup() {
+    let row = |module: &str, pid, cgroup: Option<&str>, contained: bool| {
+        let mut child = entry(module, pid);
+        child.cgroup_name = cgroup.map(str::to_owned);
+        child.container = contained.then(|| subc_daemon::ContainerIdentity {
+            pgid: Some(pid),
+            ..Default::default()
+        });
+        (child, false)
+    };
+    let mut children = [
+        row("harness", 50, Some("harness_1"), true),
+        row("harness", 60, Some("harness_1"), false),
+        row("harness", 70, Some("harness_2"), false),
+        row("other", 80, Some("harness_1"), false),
+        row("harness", 90, None, false),
+    ];
+    share_containers(&mut children);
+    let groups: Vec<_> = children
+        .iter()
+        .map(|(child, _)| {
+            child
+                .container
+                .as_ref()
+                .and_then(|container| container.pgid)
+        })
+        .collect();
+    assert_eq!(groups, [Some(50), Some(50), None, None, None]);
 }
 
 #[test]

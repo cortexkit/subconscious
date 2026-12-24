@@ -423,6 +423,7 @@ impl RuntimeOwner {
         let approved = GateSnapshot::from_store(&body.approved)?;
         let snapshot = self.settings_snapshot(&state, &approved, known)?;
         let declaration = snapshot.declaration(module)?;
+        let mut notes = Vec::new();
         if module == DAEMON_SETTINGS_MODULE {
             let view = state
                 .gate
@@ -442,6 +443,7 @@ impl RuntimeOwner {
                 file_error,
                 pending_plan: snapshot.pending.get(module).cloned(),
                 declaration_pending: None,
+                notes,
             });
         }
         let (generation, view, approved_declaration) = if snapshot.stamped {
@@ -459,6 +461,18 @@ impl RuntimeOwner {
                     GateError::new("config_gated", "approved schema is unavailable")
                 })?;
             let generation = crate::config_gate::module_base_generation(body, module);
+            notes = release_settings::approved_notes(body, module, &declaration, &view, None);
+            if snapshot.declaration_pending.contains_key(module) {
+                notes.push(release_settings::all_waiting());
+            }
+            let disk = self
+                .capturer
+                .module_settings_path(module, &declaration)
+                .and_then(|path| crate::config_gate::capture::CapturedFile::open(&path));
+            let new = release_settings::NewSettings::read(body, module, &declaration, &view);
+            if let (Ok(disk), Some(new)) = (disk, new) {
+                notes.extend(new.waiting(disk.bytes.as_deref()));
+            }
             drop(state);
             (generation, view, declaration)
         } else {
@@ -486,6 +500,7 @@ impl RuntimeOwner {
             file_error,
             pending_plan: snapshot.pending.get(module).cloned(),
             declaration_pending: snapshot.declaration_pending.get(module).cloned(),
+            notes,
         })
     }
 }
@@ -498,6 +513,7 @@ struct ShowView {
     file_error: Option<subc_control::config::ConfigFileError>,
     pending_plan: Option<Digest>,
     declaration_pending: Option<subc_protocol::config::ConfigDeclarationPending>,
+    notes: Vec<subc_control::config::ConfigSettingNote>,
 }
 
 impl ShowView {
@@ -597,6 +613,13 @@ impl ShowView {
             pending_plan: self.pending_plan,
             declaration_pending: self.declaration_pending,
             dependencies: setting_dependencies(&schema, present, system),
+            // The notes are about the values in force, not about a preview of
+            // the layers below them.
+            notes: if through.is_none() {
+                self.notes
+            } else {
+                Vec::new()
+            },
         })
     }
 }

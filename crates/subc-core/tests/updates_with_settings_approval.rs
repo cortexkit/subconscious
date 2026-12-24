@@ -9,8 +9,7 @@
 //! release index and prints a transcript of what a person would see. A genuine
 //! release needs no approval, and an update leaves running what the service
 //! wouldn't start again. Some results aren't wanted yet, and their tests say
-//! so: a new setting still needs an approval, and `ck setup` can't add or
-//! repair a module.
+//! so: `ck setup` can't add or repair a module.
 //!
 //! The tests need a service that accepts an unattested local program as the
 //! desktop app, so they are ignored by default:
@@ -1338,32 +1337,79 @@ async fn an_undo_of_an_update_from_before_settings_approval() {
     assert_serves(&rig.facts("aft").await, "1.1.0");
 }
 
-/// A new setting still needs an approval before the module gets it.
+/// A new version starts with the value of its new setting and keeps the
+/// values from before. Nobody approves anything, and the undo brings back the
+/// settings from before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn a_module_update_that_adds_a_setting() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
     rig.stamp().await;
+    let before = json!({"limit": 5, "pace": 60});
+    let after = json!({"limit": 5, "pace": 60, "added": "fresh"});
+    let user_file = rig.root.join("config/cortexkit/magic-context.jsonc");
+    let file = fs::read(&user_file).unwrap();
     rig.publish(vec![update("ck-mc", "1.1.0", "new")]);
     step("before the update");
-    rig.facts("magic-context").await;
+    let facts = rig.facts("magic-context").await;
+    assert_eq!(facts["answer"]["settings"], before);
     step("the update");
     let (exit, text) = rig.ck(&["upgrade"]);
     assert_eq!(exit, 0, "{text}");
     let facts = rig.facts("magic-context").await;
     assert_serves(&facts, "1.1.0");
-    assert_eq!(facts["answer"]["settings"], json!({"limit": 5}));
-    look(&rig);
-    step("the desktop app approves the new settings description");
-    rig.desktop(json!({"op": "config.plan"})).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let facts = rig.facts("magic-context").await;
+    assert_eq!(facts["answer"]["settings"], after);
+    // The first values were complete, so nothing had to restart it again.
+    assert_eq!(facts["answer"]["first_settings"], after);
     assert_eq!(
-        facts["answer"]["settings"],
-        json!({"limit": 5, "added": "fresh"})
+        fs::read(&user_file).unwrap(),
+        file,
+        "the file isn't changed"
     );
     look(&rig);
+    let (exit, text) = rig.ck(&["config", "show", "magic-context"]);
+    assert_eq!(exit, 0, "{text}");
+    for expected in [
+        "/added = \"fresh\" (built in)\n      New in version 1.1.0.",
+        "/limit = 5 (this computer)",
+        "/pace = 60 (kept from an earlier version)\n      Version 1.1.0 suggests 30 instead of 60.",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    // `ck upgrade` adds `reserved` to module entries in subc.jsonc, and that
+    // edit can need an approval of its own. So this looks only at the
+    // settings of the updated module.
+    let status = rig.json(&["config", "status"])["status"].clone();
+    assert!(
+        status["declaration_pending"]["magic-context"].is_null(),
+        "{status}"
+    );
+    let notes = status["setting_notes"]["magic-context"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{status}");
+    assert_eq!(notes[0]["code"], "kept", "{status}");
+    let (_, status) = rig.ck(&["config", "status"]);
+    assert!(status.contains("suggests 30 instead of 60"), "{status}");
+    let history = rig.json(&["config", "history"]);
+    let last = history["generations"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["approval_channel"], "release");
+    let notes = &last["changeset"]["apply_plan"]["setting_notes"];
+    assert!(
+        notes.to_string().contains("New in version 1.1.0."),
+        "{notes}"
+    );
+
+    step("the undo");
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    let facts = rig.facts("magic-context").await;
+    assert_serves(&facts, "1.0.0");
+    assert_eq!(facts["answer"]["first_settings"], before);
+    let (_, text) = rig.ck(&["config", "show", "magic-context"]);
+    assert!(
+        !text.contains("suggests") && !text.contains("New in"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

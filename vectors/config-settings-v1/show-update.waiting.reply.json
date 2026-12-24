@@ -1,0 +1,43 @@
+{
+  "base_generation": 3,
+  "effective": {
+    "interval": 60,
+    "language": "en",
+    "proxy": "",
+    "threads": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "interval": 30,
+        "language": "en",
+        "proxy": "",
+        "threads": 4
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "threads": 32
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "a",
+  "notes": [
+    {
+      "code": "waiting",
+      "message": "Your settings file sets this, and the setting is new in version 1.4.0. The line isn't used until you approve it in Alfonso.",
+      "path": "/proxy",
+      "version": "1.4.0"
+    }
+  ],
+  "op": "config.show",
+  "sources": {
+    "/interval": "default",
+    "/language": "default",
+    "/proxy": "default",
+    "/threads": "default"
+  },
+  "stamped": true
+}

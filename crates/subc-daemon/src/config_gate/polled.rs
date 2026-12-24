@@ -13,6 +13,7 @@ pub(super) struct Projection {
     pub(super) project_tuples: BTreeSet<crate::config_store::Tuple>,
     pub approved: super::super::GateSnapshot,
     pub channel_cutover_pending: bool,
+    pub(super) new_settings: Arc<BTreeMap<String, super::release_settings::NewSettings>>,
 }
 
 impl RuntimeOwner {
@@ -80,6 +81,7 @@ impl RuntimeOwner {
                 // A recorded change of a project's files isn't read here, so it
                 // stays counted.
                 status.pending_proposals = status.pending_proposals.max(u64::from(changed));
+                super::release_settings::add_waiting(&view.new_settings, &captured, &mut status);
                 status.waiting_programs = snapshot.admission.waiting_programs();
                 status.pending_proposals += status.waiting_programs.len() as u64;
             } else {
@@ -269,6 +271,7 @@ impl RuntimeOwner {
                 .approval_channels
                 .sort_by_key(|record| record.generation);
             status.pending_proposals = u64::from(body.settings_wait_for_approval());
+            status.setting_notes = super::release_settings::status_notes(body);
             for (tuple, versions) in &body.versions {
                 if let Some(generation) = versions.pending {
                     let entry = body.generations.get(&generation);
@@ -318,6 +321,7 @@ impl RuntimeOwner {
         } else {
             BTreeMap::new()
         };
+        let new_settings = Arc::new(super::release_settings::NewSettings::of_all_modules(body));
         let project_tuples = if body.stamped {
             body.versions
                 .iter()
@@ -374,6 +378,7 @@ impl RuntimeOwner {
             project_tuples,
             approved,
             channel_cutover_pending: state.stamp_channel_cutover,
+            new_settings,
         }
     }
 }

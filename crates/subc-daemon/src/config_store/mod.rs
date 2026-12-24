@@ -17,6 +17,7 @@ pub(crate) use fleet::FLEET_STORE_BYTES_FOR_TEST;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
 mod records;
+mod release_settings;
 mod releases;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -24,6 +25,7 @@ pub mod testing;
 mod tests;
 
 pub use records::*;
+pub use release_settings::*;
 pub use releases::*;
 
 use hmac::{Hmac, Mac};
@@ -1293,6 +1295,7 @@ impl ConfigStore {
         ) {
             if admitted.is_none() {
                 body.note_replaced_programs(kind, &approved);
+                body.note_approved_settings(&entry, &approved);
             }
             body.approved = approved;
             if kind == CommitKind::Unstamp {

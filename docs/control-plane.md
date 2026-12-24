@@ -729,6 +729,27 @@ grace before its initial resync. Persistent bad files do not close the watch:
 once the file parses again, the next event omits `file_error` and carries the
 current row. Other refusal classes retain their existing behavior.
 
+**Notes after an update.** With settings approval on, a successful
+`config.show` may carry `notes`: what the module's last update means for its
+settings. Each note has the `path` of the setting (empty for all of them), a
+`code`, a finished sentence in `message`, and optionally `version`, `suggested`,
+`previous`, `source` and `project_id`. A reader that doesn't know a code shows
+the sentence.
+
+| `code` | Meaning |
+| --- | --- |
+| `new` | The setting is new, and the built-in value applies. |
+| `kept` | The value comes from an earlier version: `source` is `earlier_version`, and `suggested` is the built-in value of `version`. `sources` says `default` for the path, because older readers accept no other word there. Setting the suggested value is an ordinary change of the setting and removes the note. |
+| `replaced` | `version` doesn't accept the value from before, which is in `previous`. Without `previous`, the setting had no value and now needs one. |
+| `removed` | The setting is gone, and a settings file still has a line for it. |
+| `waiting` | The user's settings file sets something new that isn't used before it's approved. With an empty `path`, all settings of the new version wait. |
+
+A reply with `through` has no notes, because it shows a preview and not the
+values in force. `config.status` has the notes `kept`, `replaced` and `waiting`
+of the user settings of all modules in `setting_notes`, by module. The
+generation that an update records has them in
+`changeset.apply_plan.setting_notes`.
+
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the
 same pair a watch reports in `file_error`. Watch rows contain metadata, not
@@ -1138,6 +1159,7 @@ treat its top-level members according to this table:
 | `fleet_records` | `Bookkeeping` | Daemon binding of held fleet records that apply rechecks. A card need not show it. |
 | `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
 | `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
+| `setting_notes` | `Bookkeeping` | What a module's update means for its settings, as in `notes` of `config.show`. Only generations that the daemon recorded itself for a release have it; a card never sees it on a pending plan. |
 | `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches settings approval on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
 | `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
 | `module_transitions` | `Shown` | Show how each module activates (restart, next start or live), or offer only declining. |

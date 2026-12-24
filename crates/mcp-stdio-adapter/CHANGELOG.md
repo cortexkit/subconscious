@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.11.2
 
 - Its tests run against the service library 0.70. The adapter itself is unchanged.

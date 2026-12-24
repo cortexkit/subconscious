@@ -1,10 +1,11 @@
 //! Assembling a module's fleet layer from held rows, and adding it to views.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use serde_json::{Map, Value};
-use subc_config::{Layer, LayerValue, Schema, ValidationContext};
-use subc_protocol::config::{ConfigLayer, ConfigLayerSnapshot, ConfigView};
+use subc_config::{CarriedSettings, Layer, LayerValue, Schema, ValidationContext};
+use subc_protocol::config::{ConfigDeclareRequest, ConfigLayer, ConfigLayerSnapshot, ConfigView};
 
 use super::subject;
 use crate::config_gate::{GateError, Result};
@@ -18,9 +19,10 @@ struct Entry {
     value: Value,
 }
 
-/// The applying fleet values of the store, shared with the capturer so every
-/// captured view carries the fleet layer under the user layer. It is
-/// refreshed from the store whenever the store's revision moves.
+/// What the store adds to a module's settings files, shared with the capturer
+/// so every captured view has it: the applying fleet values, under the user
+/// layer, and the values that an update keeps from before. It is refreshed
+/// from the store whenever the store's revision moves.
 #[derive(Clone, Default)]
 pub struct FleetLayers(Arc<RwLock<Cache>>);
 
@@ -28,7 +30,11 @@ pub struct FleetLayers(Arc<RwLock<Cache>>);
 struct Cache {
     revision: Option<u64>,
     entries: Vec<Entry>,
+    carried: Carried,
 }
+
+/// By module, with the approved declaration that the values belong to.
+pub(crate) type Carried = Arc<BTreeMap<String, (ConfigDeclareRequest, CarriedSettings)>>;
 
 impl FleetLayers {
     /// Re-read the rows when the store published since the last refresh.
@@ -42,11 +48,36 @@ impl FleetLayers {
             return;
         }
         let entries = entries(store.loaded_fleet_settings());
+        let carried = Arc::new(crate::config_gate::runtime::carried_settings(store));
         if let Ok(mut cache) = self.0.write() {
             *cache = Cache {
                 revision: Some(revision),
                 entries,
+                carried,
             };
+        }
+    }
+
+    pub(crate) fn carried(&self) -> Carried {
+        self.0
+            .read()
+            .map(|cache| cache.carried.clone())
+            .unwrap_or_default()
+    }
+
+    /// `schema`, which `declaration` declares, with what an update of `module`
+    /// keeps from before it.
+    pub(crate) fn carrying(
+        &self,
+        module: &str,
+        declaration: &ConfigDeclareRequest,
+        schema: Schema,
+    ) -> Schema {
+        match self.carried().get(module) {
+            Some((approved, carried)) if approved == declaration => {
+                schema.carrying(carried).unwrap_or(schema)
+            }
+            _ => schema,
         }
     }
 

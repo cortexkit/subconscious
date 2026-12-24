@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use subc_config::ApprovalChannel;
 
 use super::{
-    fleet::version_below, CommitKind, ConfigStore, Snapshot, StoreBody, StoreError, StoreState,
+    fleet::version_below, CommitKind, ConfigStore, DueSettings, ReleaseSettings, Snapshot,
+    StoreBody, StoreError, StoreState,
 };
 use crate::config_gate::InputKey;
 
@@ -44,6 +45,14 @@ pub struct ModuleReleases {
     /// generation on, whichever settings the module has activated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted: Option<AdmittedPrograms>,
+    /// What the approved settings keep from before the release they came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ReleaseSettings>,
+    /// The same for the declaration before that release, for its undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_before: Option<ReleaseSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_due: Option<DueSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +136,7 @@ impl StoreBody {
             for releases in self.releases.modules.values_mut() {
                 releases.previous = None;
                 releases.admitted = None;
+                releases.settings_due = None;
             }
             return;
         }
@@ -136,11 +146,12 @@ impl StoreBody {
                 .get(&module)
                 .is_some_and(|new| !same_stored_programs(&old, new))
             {
-                self.releases.modules.entry(module).or_default().previous =
-                    Some(ReplacedPrograms {
-                        programs: old,
-                        releases: BTreeMap::new(),
-                    });
+                let releases = self.releases.modules.entry(module).or_default();
+                releases.previous = Some(ReplacedPrograms {
+                    programs: old,
+                    releases: BTreeMap::new(),
+                });
+                releases.settings_due = None;
             }
         }
     }
@@ -169,7 +180,8 @@ impl ConfigStore {
     }
 
     /// Commit a generation that the daemon admitted without a person: a
-    /// genuine release, or on a development daemon a placed build. `records`
+    /// genuine release or its settings, or on a development daemon a placed
+    /// build. `records`
     /// are the release records after it. The commit fills in the number of a
     /// release generation of `module`.
     pub(crate) fn commit_admitted_programs(

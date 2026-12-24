@@ -92,6 +92,57 @@ The reserved key registry module (`callosum`) delivers the signed records with
 ([control-plane.md](control-plane.md#52-configfleet_deliver)); no other module
 may send it.
 
+### What a new version may change in the settings
+
+On a computer with settings approval on, a genuine CortexKit release starts
+without an approval of its own. When its settings schema differs from the
+approved one, the service compares the two at `config.declare`, before the
+module gets any values. The module then gets one complete set of values with
+its first `config.get`, so nothing restarts it a second time. The settings file
+is never changed.
+
+These changes of your schema reach a person at once:
+
+| Change | What the module gets |
+| --- | --- |
+| A new setting | Its `default`. |
+| A removed setting | Nothing for it. A line that is still in a settings file is left out. |
+| A narrower schema that refuses the value from before | The new `default`. If the setting is required and has none, the optional group around it is left out, so the feature is off. |
+| A setting that could be without a value (`"x-ck-required": false`) and now can't | Its `default`, if it had no value. |
+
+These don't:
+
+| Change | What the module gets |
+| --- | --- |
+| Another `default` for a setting nobody set | The value from before. Settings shows yours as a suggestion. |
+| A `default` for a setting that may still be without a value | Still no value. Your code has to work without one. |
+| A setting that a file already has a line for, or that a workspace or project may now set | Your `default`. The line waits for an approval. |
+
+So never rely on a new `default` to change what a module does on computers that
+have it already. If your new version can't work with the value from before, make
+the schema refuse that value, or read a new setting instead. `sources` in the
+view says `default` for a value from before, as for your own built-in value.
+
+Two kinds of changes make all new settings of the version wait for an approval,
+and the module runs with the settings approved last until then
+(`declaration_pending` in the `config.get` reply):
+
+- a setting with `x-ck-bound` whose value from before is refused, unless the
+  new value is stricter;
+- a new root-level setting that is required and has no `default`.
+
+The settings of Connected Devices wait for Alfonso on this computer unless the
+new setting starts with the strictest value its `x-ck-bound` allows. The same
+goes for the first settings a module ever declares when its settings file is
+already there, because an earlier version may have used that file.
+
+Only the first start after the update counts. If the same program declares
+another schema later, that schema waits for an approval. An undo of the update
+brings back the schema and the values from before.
+
+Without settings approval none of this applies: the module gets its files merged
+over the defaults of the schema it declares.
+
 ## 2. Start-up
 
 The daemon starts a `protocol: "subc"` module as

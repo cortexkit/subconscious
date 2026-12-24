@@ -12,6 +12,8 @@ mod fleet;
 pub use fleet::*;
 mod program_check;
 pub use program_check::*;
+mod setting_notes;
+pub use setting_notes::*;
 
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
@@ -514,6 +516,10 @@ pub struct ConfigStatus {
     /// Modules whose program file the daemon won't start as it is now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_programs: Vec<ConfigWaitingProgram>,
+    /// By module: values that a new version would set differently or no
+    /// longer accepts, and lines of settings files that wait for an approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setting_notes: BTreeMap<String, Vec<ConfigSettingNote>>,
     /// Present only while the daemon is asking for approval of changed settings files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_settings_card: Option<Digest>,
@@ -776,6 +782,9 @@ pub enum ConfigControlResponse {
         declaration_pending: Option<ConfigDeclarationPending>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dependencies: Vec<ConfigSettingDependency>,
+        /// What the module's last update means for its settings.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<ConfigSettingNote>,
     },
     #[serde(rename = "config.plan")]
     Plan { view: ConfigPlanView },

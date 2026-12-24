@@ -301,6 +301,13 @@ impl DeliveryState {
                 .push((std::sync::Arc::downgrade(record), admission));
         }
     }
+    /// The program that the process on `connection` was started from.
+    pub(super) fn program_of(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<&super::admission::AdmittedProgram> {
+        self.children.get(&connection)?.admitted_program()
+    }
     /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(
         &mut self,

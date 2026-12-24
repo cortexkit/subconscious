@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.23
+
+- `ConfigShowResponse` has `notes`: what the module's last update means for its settings, on a computer with settings approval on.
+
 ## 0.52.22
 
 - No change in the library: its dependencies are newer.

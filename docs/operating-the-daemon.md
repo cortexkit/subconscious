@@ -403,7 +403,8 @@ is true:
 
 - Only the content of program files changed. A module always starts with its
   approved arguments, environment, folder and settings, so an unapproved edit of
-  those stays unused and doesn't hold up the update.
+  those stays unused and doesn't hold up the update. What the new version brings
+  in settings is described below.
 - Every changed file is in one of our signed release lists that `ck` keeps in
   `release-index`, under the program's own name, for this kind of computer and
   with the same SHA-256.
@@ -417,6 +418,16 @@ is true:
   A list dated more than a day after the computer's clock can be used, but its
   date doesn't count, so that one list signed with a wrong clock can't make every
   later list look old. The log names such a list.
+
+A release may bring values for settings that didn't exist before, and changes
+none that did. The daemon records its settings as a second generation with the
+channel `release`, before the module gets any values. New settings start with
+their built-in value. A changed built-in value is only a suggestion. A value the
+new version refuses gives way to the built-in one. Lines of settings files that
+only the new version understands wait for an approval. `ck config show <module>`
+and the history name each of them, and `ck config status` lists those to look
+at. [What a new version may change in the settings](module-surface.md#what-a-new-version-may-change-in-the-settings)
+has the whole rule.
 
 Two files are the same program when their path, length, SHA-256 and, on macOS,
 signature are the same. A copy with the same bytes needs nothing.

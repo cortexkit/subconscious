@@ -2,6 +2,11 @@
 
 ## 0.70.1
 
+- With settings approval on, a release starts with its new settings at once, each with its built-in value. It gets them with its first values, so it starts once and not twice. The history names them ("New in version 1.4.0."), and so do the `notes` of `config.show`.
+- A release changes no value that was in force. When it has another built-in value for a setting nobody set, the one from before stays and `config.show` names the suggestion. A value it no longer accepts gives way to its built-in value, or the feature stays off. Lines of a settings file that only the new version understands, also in workspace and project files, wait for an approval. Settings that are gone are left out, and the file isn't changed.
+- Nothing gets wider by itself: a bounded setting whose refused value would become looser makes all new settings of that version wait for an approval, and new settings of Connected Devices start by themselves only with their strictest value.
+- An undo of the update brings back the settings and the values from before.
+- `config.status` lists kept, replaced and waiting settings in `setting_notes`.
 - The new read operation `config.program_check` says whether modules could start with program files that aren't installed yet, and why not. It changes nothing, and the start still checks the files itself. It needs the same connection as `config.status`.
 - `supervisor.restart`, `supervisor.reload` and `supervisor.swap` read the module's program file before they stop anything. If the service wouldn't start it, they answer `config_gated` with the reason, and the module keeps running. Until now the module stopped first and stayed off.
 

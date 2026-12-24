@@ -105,6 +105,13 @@ the available settings with `record_status_available: false` and no record
 fields. With `record_status_available: true`, an omitted record field means
 there was no corresponding record reported for that setting.
 
+### Settings of one module
+
+`ck --json config show <module>` prints the whole `config.show` reply without a
+`schema` field. `notes` and the other members are described in
+[Module settings](control-plane.md#module-settings). Without `--json` it lists
+each setting with its value, where the value comes from, and the notes.
+
 ### In-place daemon upgrades
 
 `ck --json daemon upgrade --in-place` and `ckni --json daemon upgrade --in-place`

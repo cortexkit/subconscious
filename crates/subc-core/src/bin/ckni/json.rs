@@ -243,6 +243,7 @@ mod tests {
             // Config replies retain the daemon's complete view instead of a
             // ckni schema envelope, while plain output keeps piped ck's form.
             ("config status", PlainOutput::PipedText, JsonForm::Exempt),
+            ("config show aft", PlainOutput::PipedText, JsonForm::Exempt),
             ("config plan", PlainOutput::PipedText, JsonForm::Exempt),
             (apply.as_str(), PlainOutput::PipedText, JsonForm::Exempt),
             (revert.as_str(), PlainOutput::PipedText, JsonForm::Exempt),
@@ -597,7 +598,6 @@ mod tests {
         let outside_ck_config = [
             "Modules",
             "Schema",
-            "Show",
             "Watch",
             "PlanGet",
             "PlanDiscard",

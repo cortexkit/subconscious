@@ -88,6 +88,20 @@ fn schema_of(declaration: &ConfigDeclareRequest) -> Result<Schema> {
         .map_err(|_| GateError::new("config_unavailable", "approved schema is damaged"))
 }
 
+/// The approved schema of `module` with what its last update keeps from
+/// before.
+pub(super) fn approved_schema(
+    body: &StoreBody,
+    module: &str,
+    declaration: &ConfigDeclareRequest,
+) -> Result<Schema> {
+    let schema = schema_of(declaration)?;
+    Ok(match body.release_settings(module) {
+        Some(settings) => schema.carrying(&settings.carried).unwrap_or(schema),
+        None => schema,
+    })
+}
+
 /// Take every `x-ck-fleet` hint out of `schema`, visiting schema positions only.
 fn strip_marks(schema: &mut Value) {
     /// Keywords whose value is one schema or a list of schemas (`items` is
@@ -894,7 +908,7 @@ fn fleet_generations(
         let schema = delivery
             .declarations
             .get(&module)
-            .map(schema_of)
+            .map(|declaration| approved_schema(body, &module, declaration))
             .transpose()?;
         let entry = match schema {
             Some(schema) => module_generation(
@@ -1048,7 +1062,7 @@ fn module_generation(
 
 /// Re-review a project-scoped view (`[fleet?, user?, workspace?, project?]`)
 /// with a new fleet document.
-fn rebuild_tuple_view(
+pub(super) fn rebuild_tuple_view(
     schema: &ProjectLayerSchema,
     module: &str,
     project: &str,

@@ -100,6 +100,9 @@ pub struct ConfigShowResponse {
     pub pending_plan: Option<Digest>,
     pub file_error: Option<ConfigFileError>,
     pub dependencies: Vec<subc_control::config::ConfigSettingDependency>,
+    /// What the module's last update means for its settings, with settings
+    /// approval on.
+    pub notes: Vec<subc_control::config::ConfigSettingNote>,
 }
 
 /// A completed apply; a stamped generation may still await activation.
@@ -314,6 +317,7 @@ impl SubcConsumer {
                 file_error,
                 declaration_pending,
                 dependencies,
+                notes,
             } => Ok(ConfigShowResponse {
                 module_id,
                 project_id,
@@ -327,6 +331,7 @@ impl SubcConsumer {
                 file_error,
                 declaration_pending,
                 dependencies,
+                notes,
             }),
             _ => Err(unexpected("config.show")),
         }

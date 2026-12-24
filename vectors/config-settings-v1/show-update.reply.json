@@ -1,0 +1,73 @@
+{
+  "base_generation": 3,
+  "effective": {
+    "interval": 60,
+    "language": "en",
+    "proxy": "",
+    "threads": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "interval": 30,
+        "language": "en",
+        "proxy": "",
+        "threads": 4
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "threads": 32
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "a",
+  "notes": [
+    {
+      "code": "kept",
+      "message": "Version 1.4.0 suggests 30 instead of 60.",
+      "path": "/interval",
+      "source": "earlier_version",
+      "suggested": 30,
+      "version": "1.4.0"
+    },
+    {
+      "code": "new",
+      "message": "New in version 1.4.0.",
+      "path": "/language",
+      "version": "1.4.0"
+    },
+    {
+      "code": "new",
+      "message": "New in version 1.4.0.",
+      "path": "/proxy",
+      "version": "1.4.0"
+    },
+    {
+      "code": "replaced",
+      "message": "Version 1.4.0 doesn't accept 32 any more, so 4 applies.",
+      "path": "/threads",
+      "previous": {
+        "kind": "value",
+        "value": 32
+      },
+      "version": "1.4.0"
+    },
+    {
+      "code": "waiting",
+      "message": "Your settings file sets this, and the setting is new in version 1.4.0. The line isn't used until you approve it in Alfonso.",
+      "path": "/proxy",
+      "version": "1.4.0"
+    }
+  ],
+  "op": "config.show",
+  "sources": {
+    "/interval": "default",
+    "/language": "default",
+    "/proxy": "default",
+    "/threads": "default"
+  },
+  "stamped": true
+}

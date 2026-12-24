@@ -885,3 +885,6 @@ fn a_placed_build_counts_only_on_a_development_daemon() {
         );
     }
 }
+
+#[path = "release_settings_tests.rs"]
+mod settings;

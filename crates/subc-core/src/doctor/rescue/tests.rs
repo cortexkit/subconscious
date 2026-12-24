@@ -675,6 +675,7 @@ fn fresh_install_and_launch_have_exact_arguments_and_clean_environment() {
                     .find(|(name, _)| name == key)
                     .map(|(_, value)| value.as_os_str())
             };
+            assert_eq!(get("NODE_USE_SYSTEM_CA"), Some("1".as_ref()));
             for (key, _) in &child.env {
                 let name = key.to_string_lossy();
                 let name = if platform.windows() {

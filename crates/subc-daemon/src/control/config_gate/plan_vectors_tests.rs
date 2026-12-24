@@ -1140,11 +1140,12 @@ async fn tightening_map_entry_edit() -> Value {
 /// Samples this test writes. `plan-level-*` samples share the prefix but are
 /// written and checked by the safety-level tests in `settings_safety_tests.rs`.
 fn plan_vector(name: &str) -> bool {
-    // Other tests record the samples of `config.plan_level` and
-    // `config.plan_program`.
+    // Other tests record the samples of `config.plan_level`,
+    // `config.plan_program` and of a plan in words.
     (name.starts_with("plan-")
         && !name.starts_with("plan-level-")
-        && !name.starts_with("plan-program."))
+        && !name.starts_with("plan-program.")
+        && name != "plan-field-texts.json")
         || name.starts_with("apply-")
         || name.starts_with("revert-")
         || name.starts_with("settings-card-")

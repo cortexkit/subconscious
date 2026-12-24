@@ -1059,6 +1059,58 @@ missing, null, credential and opaque values are not classified. An absent or
 empty array means directions were not computed. These labels are outside the
 signed plan and do not affect approval eligibility or the plan digest.
 
+**A plan's changes in words.** `view.field_texts` comes with the same operations
+and in the same order: one row for each entry of `plan.changeset.fields`, so that
+an app without settings pages can say what changes.
+
+```json
+{"module_id": "demo", "path": "/search/wait", "module_name": "Example Tools",
+ "title": "Waiting time", "from": "30 min", "to": "2 h 15 min"}
+```
+
+`project_id` is there when the change has one. `module_name` is the plain name
+that the module declares (`display_name`), or its id. `title` is the setting's
+title. Where two settings of one module would read the same, the title of their
+section comes first (`Search: Enabled`). An entry of a map is named after the
+entry (`Fable's limit`), and a setting without a title after its path (`rerank
+candidates`). The values read like this:
+
+| Setting | Text |
+| --- | --- |
+| no value | `not set` |
+| yes or no | `On`, `Off` |
+| `duration` | `30 min`, `2 h 15 min`, `1 day` |
+| `bytes` | `4 GB`, counted by 1024, and never rounded |
+| `percent` | `80 %` |
+| another number | `50` |
+| a choice | its declared title, else the value |
+| `schedule` | `Off`, `Every day at 03:00`, else the cron line |
+| text, a path, a model or project id | the text, cut after 80 characters with `…`, or `empty` |
+| a list, a map, free JSON | `3 entries` |
+| `credential_ref`, or anything else that its schema marks as secret | `a saved key`, and nothing else about it |
+
+Titles come from a module and values from a file, so nobody has checked what they
+say. The service makes each text one line of at most 120 characters, turns line
+breaks into spaces, and puts `?` for characters that can't be seen or that change
+the direction of the text. Show the texts as plain text, never as markup.
+
+The texts are outside the plan and its digest. Whoever shows them must also show
+the path and the plain values when the person asks for them, because only those
+are what the person approves. Two long texts can differ after the cut, and two
+lists can have the same number of entries.
+
+An absent or empty list means that the texts were not computed. A plan that is
+too large to be delivered with them comes without them. The rows are always all
+there or none.
+
+**The phone card.** The `consent/v1` request to Connected Devices has the optional
+members `field_directions` and `field_texts` beside `plan`, with the same rows.
+`plan_digest` doesn't cover them. Each list has exactly one row for every change,
+in the plan's order, or is absent. The service leaves a list out when it would
+take more than 16 KB. A sample is `consent-request-field-texts.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md), and
+`plan-field-texts.json` there is the same plan as an app reads it.
+
 `settings_changes` is read before applying the plan. It governs explicit
 settings edits on a stamped store, not stamp, unstamp, rollback, recovery,
 capture plans, hand-edit approval cards, policy-root moves, `subc.jsonc` changes,

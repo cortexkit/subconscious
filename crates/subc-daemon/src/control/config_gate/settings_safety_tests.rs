@@ -137,8 +137,10 @@ fn sample_reply(reply: Value, rig: &SettingsRig) -> Value {
     for view in normalized["plans"].as_array_mut().unwrap() {
         let plan: subc_config::Plan = serde_json::from_value(view["plan"].clone()).unwrap();
         view["digest"] = json!(plan.digest().unwrap());
-        // The level-plan samples predate per-field directions.
-        view.as_object_mut().unwrap().remove("field_directions");
+        // The level-plan samples predate the display rows for each field.
+        let view = view.as_object_mut().unwrap();
+        view.remove("field_directions");
+        view.remove("field_texts");
     }
     normalized
 }

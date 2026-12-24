@@ -6,7 +6,10 @@
 //! or asserting that a terminal showed a diff is not approval.
 
 use serde::{Deserialize, Serialize};
-pub use subc_config::{CanonicalError, Digest, InputVector, Plan};
+pub use subc_config::{
+    CanonicalError, ConfigFieldDirection, ConfigFieldText, Digest, FieldDirection, InputVector,
+    Plan,
+};
 
 pub const CONSENT_V1: &str = "consent/v1";
 
@@ -27,6 +30,12 @@ impl ConsentDecision {
 }
 
 /// Canonical plan view and exact approval binding, not a caller-composed summary.
+///
+/// `field_directions` and `field_texts` say what the plan's changes mean. Each
+/// has one row for every entry of `plan.changeset.fields`, in the same order, or
+/// is empty, which means that the daemon didn't compute it. Neither is part of
+/// what a person approves: whoever shows them must also show the path and the
+/// plain values when asked.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConsentRequest {
@@ -35,6 +44,10 @@ pub struct ConsentRequest {
     pub base_revision: u64,
     pub input_vector: InputVector,
     pub plan: Plan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_directions: Vec<ConfigFieldDirection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_texts: Vec<ConfigFieldText>,
 }
 impl ConsentRequest {
     /// Builds the request from the plan alone, so its digest, revision and
@@ -46,7 +59,21 @@ impl ConsentRequest {
             base_revision: plan.base_revision,
             input_vector: plan.input_vector.clone(),
             plan,
+            field_directions: Vec::new(),
+            field_texts: Vec::new(),
         })
+    }
+
+    /// Whether each change loosens a protection, in the plan's order.
+    pub fn with_field_directions(mut self, rows: Vec<ConfigFieldDirection>) -> Self {
+        self.field_directions = rows;
+        self
+    }
+
+    /// Each change in words, in the plan's order.
+    pub fn with_field_texts(mut self, rows: Vec<ConfigFieldText>) -> Self {
+        self.field_texts = rows;
+        self
     }
 
     /// Whether the binding fields describe the carried plan. A responder shows

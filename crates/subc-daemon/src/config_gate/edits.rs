@@ -646,6 +646,7 @@ impl RuntimeOwner {
             project_capture: None,
             settings_users: None,
             programs: Default::default(),
+            module_names: Default::default(),
             candidate,
             bases,
             base_schemas,

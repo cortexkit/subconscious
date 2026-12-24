@@ -224,6 +224,31 @@ fn safety_control_wire_field_directions_are_outside_the_plan() {
 }
 
 #[test]
+fn safety_control_wire_field_texts_are_outside_the_plan() {
+    let bare = ConfigPlanView::new(Plan::new(
+        1,
+        0,
+        "daemon",
+        Default::default(),
+        subc_config::Changeset::new(),
+    ))
+    .unwrap();
+    let mut wire = to_value(&bare).unwrap();
+    assert!(wire.get("field_texts").is_none());
+    wire["field_texts"] = json!([{
+        "module_id":"demo", "path":"/wait", "project_id":"project-a", "module_name":"Demo",
+        "title":"Waiting time", "from":"30 min", "to":"2 h 15 min"
+    }]);
+    let labeled: ConfigPlanView = from_value(wire.clone()).unwrap();
+    assert_eq!(to_value(&labeled).unwrap(), wire);
+    assert_eq!(labeled.plan.digest().unwrap(), bare.digest);
+
+    // A later service can add members to a row.
+    wire["field_texts"][0]["later"] = json!(true);
+    assert_eq!(from_value::<ConfigPlanView>(wire).unwrap(), labeled);
+}
+
+#[test]
 fn safety_control_wire_authorize_module_control_has_strict_request_and_tolerant_reply() {
     let request = SupervisorAuthorizeModuleControlRequest::Authorize {};
     let wire = json!({"op": "supervisor.authorize_module_control"});

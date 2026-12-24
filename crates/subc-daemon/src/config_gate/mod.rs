@@ -13,6 +13,7 @@ mod capture_plan;
 pub mod daemon_settings;
 pub mod fleet;
 mod left_out;
+mod plan_texts;
 pub(crate) mod program;
 pub mod project_layers;
 pub mod project_registry;

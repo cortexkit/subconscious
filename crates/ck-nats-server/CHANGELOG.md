@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.1.25
-
-- No change in behaviour: its dependencies are newer.
-
 ## 0.1.24
 
 - No change in behaviour: its dependencies are newer.

@@ -49,7 +49,7 @@ impl ControlHandler {
                 computer,
                 check_code,
             } if valid_prompt_value(&computer, 64) && valid_check_code(&check_code) => {
-                let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso Desktop");
+                let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso");
                 // This path neither enters the confirmation queue nor audits the prompt.
                 if let Err(reason) = self.approve_paired_review(ctx, text).await {
                     return Ok(vec![Outcome::unavailable(reason).frame(&frame)]);
@@ -97,7 +97,7 @@ impl ControlHandler {
         }
         let offer_window = screen_reader_reuse == Some(true) && self.screen_reader_window_allowed();
         if offer_window {
-            text.push_str(", and allow screen-reader actions in Alfonso Desktop for 15 minutes");
+            text.push_str(", and allow screen-reader actions in Alfonso for 15 minutes");
         }
         let outcome = self
             .forwarding
@@ -105,7 +105,7 @@ impl ControlHandler {
             .approve_app_confirm(
                 ctx,
                 &frame,
-                format!("{text}\nRequested by: Alfonso Desktop"),
+                format!("{text}\nRequested by: Alfonso"),
                 caller.description(),
                 DeclineKey::for_caller(&caller, ctx.connection_id),
             )

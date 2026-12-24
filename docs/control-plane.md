@@ -1902,8 +1902,8 @@ The daemon owns the prompt text. For `approve_for_computer`, it shows
 `Approve on {A}, {B} and {C}: {summary}`, or
 `Approve on the {count} computers listed in the app: {summary}`. For
 `screen_reader`, it shows `{summary}` or, if reuse is requested and allowed,
-`{summary}, and allow screen-reader actions in Alfonso Desktop for 15 minutes`.
-Each prompt adds `Requested by: Alfonso Desktop` on the next line. It uses the same Verify
+`{summary}, and allow screen-reader actions in Alfonso for 15 minutes`.
+Each prompt adds `Requested by: Alfonso` on the next line. It uses the same Verify
 it's you check as `ck app trust`: Touch ID or the Mac password, Windows Hello,
 or the polkit password dialog on Linux. It never uses a paired device.
 Without a polkit agent, Linux returns `operator_presence_unavailable`. Neither
@@ -1962,7 +1962,7 @@ The prompt reads:
 
 ```text
 Approve the review from {computer}. Check code {code}.
-Requested by: Alfonso Desktop
+Requested by: Alfonso
 ```
 
 The daemon tries to reserve the shared OS prompt slot immediately; it never

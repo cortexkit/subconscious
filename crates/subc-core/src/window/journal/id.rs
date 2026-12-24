@@ -79,8 +79,23 @@ pub(crate) fn suffix() -> u16 {
     RandomState::new().hash_one(0_u8) as u16
 }
 
+/// The longest note in characters. Older versions refuse to read a longer one.
+const NOTE: usize = 200;
+
+/// `text` as a note that every version reads. A name is no reason to refuse an
+/// update, so a long one is cut.
+pub(crate) fn fit_note(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if text.chars().count() <= NOTE {
+        return text;
+    }
+    let mut cut: String = text.chars().take(NOTE - 1).collect();
+    cut.push('…');
+    cut
+}
+
 pub(crate) fn validate_note(note: Option<&str>) -> Result<(), String> {
-    if note.is_some_and(|note| note.chars().count() > 200 || note.chars().any(char::is_control)) {
+    if note.is_some_and(|note| note.chars().count() > NOTE || note.chars().any(char::is_control)) {
         Err("window note must be at most 200 characters with no control characters".into())
     } else {
         Ok(())

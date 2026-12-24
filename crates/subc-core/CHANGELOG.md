@@ -2,6 +2,7 @@
 
 ## 0.25.27
 
+- `ck upgrade` starts also when many parts have an update at once. With about nine of them it refused with "window note must be at most 200 characters", every time.
 - The review of an update says in `asks` whether "Verify it's you" comes before anything changes, so Alfonso's button promises the question only where it comes.
 - Linux and Windows: `ck setup` connects Browser and Computer Use to your own Google Chrome, as on macOS. It installs the program that talks to Chrome and the extension, and names the folder to load in `chrome://extensions`. An existing installation gets the program with the next `ck upgrade` and the extension with `ck setup` after that. If Chrome can't be connected, setup says why and goes on.
 - `ck upgrade` updates Browser and Computer Use on Linux and Windows. It refused there and asked for a repair.

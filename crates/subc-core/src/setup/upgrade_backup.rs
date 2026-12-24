@@ -166,11 +166,7 @@ impl UpgradeBackupPlan {
             return Err(error.clone());
         }
         let now = now_ms();
-        let title = format!(
-            "Updated {} at {}",
-            names(&self.names),
-            local_time(now, "%H:%M")
-        );
+        let title = title(&self.names, &local_time(now, "%H:%M"));
         let mut stage = set.stage(title, now)?;
         if !backup {
             stage.without_backup();
@@ -574,13 +570,25 @@ pub(crate) fn write_update_metadata(path: &Path, data: &[u8]) -> Result<(), Stri
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn names(names: &BTreeSet<String>) -> String {
-    let mut names: Vec<_> = names.iter().map(String::as_str).collect();
-    match names.pop() {
-        Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
-        Some(last) => last.to_owned(),
-        None => "settings".into(),
-    }
+/// How an update is called in the list of updates and in the question before it
+/// is undone. Both show it in one line, so only a few parts are named.
+fn title(names: &BTreeSet<String>, time: &str) -> String {
+    const NAMED: usize = 5;
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let what = match names.as_slice() {
+        [] => "settings".into(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] if names.len() <= NAMED => format!("{} and {last}", first.join(", ")),
+        _ => {
+            let named = &names[..NAMED - 1];
+            format!(
+                "{} and {} more",
+                named.join(", "),
+                names.len() - named.len()
+            )
+        }
+    };
+    format!("Updated {what} at {time}")
 }
 
 fn local_time(ms: u64, format: &str) -> String {

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use subc_core::setup::bus::{ceremony_testing, CeremonyKeys};
 use subc_protocol::policy_root::{decode_public_key, key_id};
 
-fn main() {
+pub fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["public-key", "--id", "signing:policy-root:1"] {
         println!("public_key_hex d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\nkey_id 21fe31dfa154a261");

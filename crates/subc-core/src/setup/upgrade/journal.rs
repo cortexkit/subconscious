@@ -533,15 +533,10 @@ impl SystemUpgradeBackend {
         if self.platform != AlphaTarget::DarwinArm64 {
             return Ok(());
         }
-        // The daemon is still installed, now as an app bundle. Its target names
-        // the program inside that bundle, so the old place is spelled out here.
+        // The update's own target for ck-subc is by now the program inside the
+        // app bundle, so the old flat file's place has to be spelled out.
         let flat = self.binary_folder()?.join("ck-subc");
-        self.retire_owned_file("ck-subc", &flat, None)
-    }
-
-    fn binary_folder(&self) -> Result<std::path::PathBuf, String> {
-        let root = self.inventory.manifest().parent();
-        Ok(root.ok_or("installer manifest has no parent")?.join("bin"))
+        self.retire_owned_file(&flat, None)
     }
 
     pub(super) fn retire_unlisted_optional_companions(
@@ -558,31 +553,41 @@ impl SystemUpgradeBackend {
                 .and_then(|entry| entry.assets.get(self.platform.label()))
                 .is_some_and(|assets| assets.contains_key(binary));
             if !listed {
-                self.retire_owned_bin_file(binary, Some(component))?;
+                self.retire_owned_bin_file(binary, component)?;
             }
         }
         Ok(())
     }
 
+    fn binary_folder(&self) -> Result<PathBuf, String> {
+        let root = self
+            .inventory
+            .manifest()
+            .parent()
+            .ok_or("installer manifest has no parent")?;
+        Ok(root.join("bin"))
+    }
+
     pub(super) fn retire_owned_bin_file(
         &mut self,
         binary: &str,
-        component: Option<Component>,
+        component: Component,
     ) -> Result<(), String> {
-        let path = match self.targets.get(binary) {
-            Some(target) => target.destination.clone(),
-            None => self
-                .binary_folder()?
-                .join(components::platform_binary(binary)),
-        };
-        self.retire_owned_file(binary, &path, component)
+        let folder = self.binary_folder()?;
+        let path = self.targets.get(binary).map_or_else(
+            || folder.join(components::platform_binary(binary)),
+            |target| target.destination.clone(),
+        );
+        self.retire_owned_file(&path, Some((component, binary)))
     }
 
+    /// Removes a file that setup installed and an update no longer needs, with
+    /// its inventory rows. `notices` is the component and program whose license
+    /// notices go as well.
     fn retire_owned_file(
         &mut self,
-        binary: &str,
         path: &Path,
-        component: Option<Component>,
+        notices: Option<(Component, &str)>,
     ) -> Result<(), String> {
         for kind in components::OWNED_BINARY_KINDS {
             if let Some(row) = self.inventory.entry_for_path(kind, path) {
@@ -599,7 +604,7 @@ impl SystemUpgradeBackend {
                         .ok_or("legacy retirement has no install transaction")?
                         .remove(path)?;
                 }
-                if let Some(component) = component {
+                if let Some((component, binary)) = notices {
                     super::super::release_notices::remove(&mut self.inventory, component, binary)?;
                 }
                 self.inventory.remove_owned_path(kind, path);
@@ -644,7 +649,7 @@ mod retirement_tests {
 
         backend.inventory.start_transaction().unwrap();
         backend
-            .retire_owned_bin_file("ck-synapse-opctl", Some(Component::Synapse))
+            .retire_owned_bin_file("ck-synapse-opctl", Component::Synapse)
             .unwrap();
         assert!(!managed.exists());
         backend

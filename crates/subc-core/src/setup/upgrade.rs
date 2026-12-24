@@ -2173,7 +2173,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             self.core_cut.nats = None;
         } else if target.component == Component::Synapse {
-            self.retire_owned_bin_file("ck-synapse-opctl", Some(Component::Synapse))?;
+            self.retire_owned_bin_file("ck-synapse-opctl", Component::Synapse)?;
         } else if target.component == Component::Cerebellum {
             self.retire_unlisted_optional_companions(target.component)?;
         }

@@ -69,6 +69,11 @@ path = "tests/fixtures/updates-module.rs"
 required-features = ["test-support"]
 
 [[bin]]
+name = "part-module-fixture"
+path = "tests/fixtures/part-module.rs"
+required-features = ["test-support"]
+
+[[bin]]
 name = "doctor-module-fixture"
 path = "tests/fixtures/doctor-module-fixture.rs"
 required-features = ["test-support"]

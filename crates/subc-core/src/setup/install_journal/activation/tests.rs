@@ -212,6 +212,50 @@ fn undo_restores_a_stopped_daemons_registration_without_starting_it() {
     }
 }
 
+/// launchd starts the service as soon as its registration is back, and the
+/// service needs a moment until it can be asked for its build.
+#[test]
+fn undo_waits_for_a_service_that_the_restored_registration_has_just_started() {
+    struct Starting {
+        build: Build,
+        unanswered: usize,
+    }
+    impl Control for Starting {
+        fn live(&mut self, _: Option<&str>) -> Result<Option<Live>, String> {
+            if self.unanswered > 0 {
+                self.unanswered -= 1;
+                return Err("no usable connection file found".into());
+            }
+            Ok(Some(live("restored", &self.build)))
+        }
+        fn stop(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn start(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn restart(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+    let old = build("old");
+    let mut control = Starting {
+        build: old.clone(),
+        unanswered: 3,
+    };
+    let step = Step {
+        target: "service".into(),
+        action: Action::Activation {
+            module: None,
+            before: Some(live("original", &old)),
+            after: Some(build("new")),
+            before_intent: None,
+        },
+    };
+    undo(&step, Undo::Reactivate, &mut control).unwrap();
+    assert_eq!(control.unanswered, 0);
+}
+
 #[test]
 fn undo_cancels_a_queued_candidate_before_restoring_files() {
     struct Starting {

@@ -657,7 +657,7 @@ impl OperatorAppStamp {
                 opened,
                 ref trusted_builds,
             } => {
-                let mut verdicts = cache.lookup(seal_verdicts::dev_rule(cdhash, trusted_builds));
+                let mut verdicts = cache.lookup(seal_verdicts::dev_rule(trusted_builds));
                 match self
                     .peer
                     .check_dev_app_reusing(dev_builds::IDENTIFIER, &mut verdicts)
@@ -931,8 +931,17 @@ impl OperatorAppPolicy {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn config_identity(&self, peer: CapturedPeer) -> Option<OperatorAppStamp> {
+        self.config_identity_with(peer, seal_verdicts::SealVerdictCache::shared())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn config_identity_with(
+        &self,
+        peer: CapturedPeer,
+        cache: &seal_verdicts::SealVerdictCache,
+    ) -> Option<OperatorAppStamp> {
         if self.floor == RESERVED_RELEASE_FLOOR {
             return None;
         }
@@ -944,7 +953,13 @@ impl OperatorAppPolicy {
         #[cfg(test)]
         self.requirement_checks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let code = peer.check_sealed_app(self.requirement).ok()?;
+        let mut verdicts = cache.lookup(seal_verdicts::SealRule::Release {
+            requirement: self.requirement,
+            floor: self.floor.clone(),
+        });
+        let code = peer
+            .check_sealed_app_reusing(self.requirement, &mut verdicts)
+            .ok()?;
         if !meets_release_floor(code.short_version.as_deref(), &self.floor) {
             return None;
         }
@@ -984,9 +999,22 @@ impl OperatorAppPolicy {
         peer: CapturedPeer,
         opened: dev_builds::ConnectionOpened,
     ) -> Option<RecognitionEvidence> {
+        self.recognize_code_with(peer, opened, seal_verdicts::SealVerdictCache::shared())
+    }
+
+    /// The first look at a connection. Alfonso opens several at its start, and
+    /// each one is looked at. With a full check of the app's files for each,
+    /// the looks wait for each other for longer than a route bind waits.
+    #[cfg(target_os = "macos")]
+    fn recognize_code_with(
+        &self,
+        peer: CapturedPeer,
+        opened: dev_builds::ConnectionOpened,
+        cache: &seal_verdicts::SealVerdictCache,
+    ) -> Option<RecognitionEvidence> {
         use subc_control::ConnectionDevBuild;
 
-        if let Some(stamp) = self.config_identity(peer.clone()) {
+        if let Some(stamp) = self.config_identity_with(peer.clone(), cache) {
             return Some(RecognitionEvidence {
                 stamp: Some((stamp, peer.observe_code())),
                 dev_build: None,
@@ -999,7 +1027,9 @@ impl OperatorAppPolicy {
         let ObservedPeer::Observed(observation) = peer.observation() else {
             return None;
         };
-        let dev_build = match peer.check_dev_app(dev_builds::IDENTIFIER)? {
+        let mut verdicts = cache.lookup(seal_verdicts::dev_rule(&self.trusted_builds));
+        let checked = peer.check_dev_app_reusing(dev_builds::IDENTIFIER, &mut verdicts)?;
+        let dev_build = match checked {
             Err(error) => ConnectionDevBuild::Ineligible {
                 reason: error.message(),
             },

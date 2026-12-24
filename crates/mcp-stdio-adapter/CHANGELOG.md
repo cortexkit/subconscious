@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.2
+
+- Its tests run against the service library 0.70. The adapter itself is unchanged.
+
 ## 0.11.1
 
 - Tested with `subc-daemon` 0.69.0. The program is the same.

@@ -291,6 +291,15 @@ public actor SubcFedClient {
     /// The current authenticated session's announced machine name. Nil while no
     /// session is ready or when the peer omitted it; never a pinning authority.
     public private(set) var peerMachineID: String?
+    /// Whether the keys of the current session also come from the quantum-safe
+    /// exchange (ML-KEM-768). False while no session is ready, when the computer
+    /// doesn't offer the exchange, when this system can't do it (before iOS 26
+    /// and macOS 26), and when `FedHelloPolicy.quantumSafeLink` is off.
+    public private(set) var hasQuantumSafeLink = false
+    private var connectTimeHandler: (@Sendable (FedConnectTime) -> Void)?
+    private var dialStartedAtNs: UInt64?
+    /// The connection that waits for its first answered call.
+    private var connectTime: (startedAtNs: UInt64, readyAtNs: UInt64, candidateClass: FedCandidateClass, failedCandidates: Int)?
 
     private struct PendingCall {
         let effect: FedEffectID
@@ -2472,6 +2481,7 @@ public actor SubcFedClient {
         let attemptEntropy = try entropy.randomBytes(count: 16)
         let attemptID = FedHelloCodec.mintConnectionAttemptID(entropy: attemptEntropy)
         lastAttemptID = attemptID
+        dialStartedAtNs = nil
         let localPrivateKey = try await keyStore.staticPrivateKey()
         let companionKey = try await keyStore.companionSigningPrivateKey()
 
@@ -2665,6 +2675,7 @@ public actor SubcFedClient {
                 let features = await dialed.engine.negotiatedFeatures
                 let advertisedFeatures = await dialed.engine.peerAdvertisedFeatures
                 let machineID = await dialed.engine.peerMachineID
+                let quantumSafe = await dialed.engine.hasQuantumSafeLink
                 let sessionID = await dialed.engine.sessionID
                 await dialed.engine.setCatalogApplied { [weak self, weak engine = dialed.engine] in
                     guard let engine else { return }
@@ -2687,6 +2698,7 @@ public actor SubcFedClient {
                 negotiatedFeatures = features
                 peerAdvertisedFeatures = advertisedFeatures
                 peerMachineID = machineID
+                hasQuantumSafeLink = quantumSafe
                 startReceiveLoop(session: dialed)
                 startTimerLoop(session: dialed)
                 planner.resetBackoff()
@@ -2701,6 +2713,10 @@ public actor SubcFedClient {
                     localCatalogBytes: establishment.localCatalogBytes,
                     peerCatalogBytes: establishment.peerCatalogBytes
                 )
+                if connectTimeHandler != nil, let dialStartedAtNs {
+                    connectTime = (dialStartedAtNs, clock.nowNanoseconds(), candidate.candidateClass,
+                                   failures.count + lazyRelayFailures.count)
+                }
                 publish(.ready(sessionID: sessionID))
                 automaticRecovery?.finishReadyWaiters()
                 publishCatalogUpdate()
@@ -2757,6 +2773,7 @@ public actor SubcFedClient {
         guard !isDialStale(generation) else { throw FedFailure.cancelled }
         publish(.dialing(attemptID: attemptID, candidateID: candidate.candidateID, stage: .carrierConnect))
         carrierOperationsStarted &+= 1
+        if dialStartedAtNs == nil { dialStartedAtNs = clock.nowNanoseconds() }
     }
 
     // MARK: - Receive / calls
@@ -2937,6 +2954,29 @@ public actor SubcFedClient {
         }
     }
 
+    /// Reports how long each connection takes, from opening its first carrier to
+    /// the first answered call, once per connection. Off until a handler is set;
+    /// nil switches it off again. To see what the quantum-safe exchange costs,
+    /// compare connections with `FedHelloPolicy.quantumSafeLink` on and off.
+    /// The handler runs on this client and must return quickly.
+    public func setConnectTimeHandler(_ handler: (@Sendable (FedConnectTime) -> Void)?) {
+        connectTimeHandler = handler
+        if handler == nil { connectTime = nil }
+    }
+
+    private func reportConnectTime(firstAnswerAtNs: UInt64) {
+        guard let time = connectTime, let handler = connectTimeHandler else { return }
+        connectTime = nil
+        func elapsed(_ end: UInt64) -> Duration {
+            .nanoseconds(Int64(clamping: end >= time.startedAtNs ? end - time.startedAtNs : 0))
+        }
+        handler(FedConnectTime(
+            hasQuantumSafeLink: hasQuantumSafeLink, candidateClass: time.candidateClass,
+            failedCandidates: time.failedCandidates, dialToReady: elapsed(time.readyAtNs),
+            dialToFirstAnswer: elapsed(firstAnswerAtNs)
+        ))
+    }
+
     private func recordTimings(
         _ pending: PendingCall,
         receivedAtNs: UInt64,
@@ -2945,6 +2985,7 @@ public actor SubcFedClient {
         reply: FedReplyFacts
     ) {
         func ms(_ from: UInt64, _ to: UInt64) -> UInt64 { to >= from ? (to - from) / 1_000_000 : 0 }
+        reportConnectTime(firstAnswerAtNs: receivedAtNs)
         let timings = FedCallTimings(
             method: pending.method,
             isMutation: pending.isMutation,
@@ -3334,6 +3375,8 @@ public actor SubcFedClient {
         negotiatedFeatures = []
         peerAdvertisedFeatures = []
         peerMachineID = nil
+        hasQuantumSafeLink = false
+        connectTime = nil
         if let ending {
             _ = await ending.value
         } else {

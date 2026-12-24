@@ -13,11 +13,16 @@ public struct FedShareSessionReport: Sendable, Equatable {
     public var knownByeCode: FedShareByeCode? { byeCode.flatMap(FedShareByeCode.init(rawValue:)) }
     /// The computer did not advertise share-v1; no connection was attempted.
     public let notSupportedByComputer: Bool
+    /// Whether the session's keys also came from the quantum-safe exchange
+    /// (ML-KEM-768). False if no session got ready.
+    public let hasQuantumSafeLink: Bool
 
-    init(calls: [FedShareCallResult], byeCode: String?, notSupportedByComputer: Bool = false) {
+    init(calls: [FedShareCallResult], byeCode: String?, notSupportedByComputer: Bool = false,
+         hasQuantumSafeLink: Bool = false) {
         self.calls = calls
         self.byeCode = byeCode
         self.notSupportedByComputer = notSupportedByComputer
+        self.hasQuantumSafeLink = hasQuantumSafeLink
     }
 }
 
@@ -39,6 +44,8 @@ public struct FedShareClient: Sendable {
     private let observedNetwork: SubcFedClient.ObservedNetworkProvider
     // Lets tests advance the clock after an outcome is durably recorded.
     private let didRecord: (@Sendable () -> Void)?
+    /// How this side answers the computer's quantum-safe offer.
+    var link = FedLinkSupport()
 
     /// Uses a fresh local subnet snapshot for each dial unless `observedNetwork`
     /// supplies one, for example from the same provider as the main session.
@@ -59,6 +66,8 @@ public struct FedShareClient: Sendable {
         self.dialPolicy = dialPolicy; self.clock = clock; self.observedNetwork = observedNetwork
         self.dialer = .network(networkFactory, entropy)
         self.didRecord = nil
+        self.link.kem = networkFactory.linkKEM
+        self.link.entropy = entropy
     }
 
     init(keyStore: any FedPrivateKeyStore, ledger: FedShareLedger, helloPolicy: FedHelloPolicy,
@@ -92,7 +101,8 @@ public struct FedShareClient: Sendable {
         let recent = Dictionary(uniqueKeysWithValues: report.calls.map { ($0.shareID, $0) })
         return FedShareSessionReport(calls: requests.map {
             recent[$0.shareID] ?? FedShareCallResult(shareID: $0.shareID, claim: nil, outcome: FedShareOutcome(.unknown))
-        }, byeCode: report.byeCode, notSupportedByComputer: report.notSupportedByComputer)
+        }, byeCode: report.byeCode, notSupportedByComputer: report.notSupportedByComputer,
+           hasQuantumSafeLink: report.hasQuantumSafeLink)
     }
 
     private func sendRecent(_ requests: [FedShareRequest], to computer: FedShareDirectoryEntry) async throws -> FedShareSessionReport {
@@ -184,8 +194,7 @@ public struct FedShareClient: Sendable {
                 let byeCode = shareCloseCode(error)
                 bye = ShareClose(code: byeCode)
                 if reportProtocolViolation && byeCode == "fed_protocol_violation" {
-                    try? await connection.send(FedFrame(type: "bye", fields: ["code": .string("fed_protocol_violation")]),
-                                               maximum: UInt32(policy.maxBodyBytes))
+                    await connection.sayGoodbyeBeforeReady("fed_protocol_violation")
                 }
                 await connection.close()
                 // Another address cannot cure an authenticated refusal or a
@@ -318,7 +327,7 @@ public struct FedShareClient: Sendable {
                 }
                 calls.append(FedShareCallResult(shareID: request.shareID, claim: claim, outcome: unknown))
                 calls.append(contentsOf: try await unattempted(Array(requests.dropFirst(calls.count)), code: byeCode))
-                return FedShareSessionReport(calls: calls, byeCode: byeCode)
+                return FedShareSessionReport(calls: calls, byeCode: byeCode, hasQuantumSafeLink: remote.hasQuantumSafeLink)
             }
             let recorded = try await FedShareFiles.perform {
                 try ledger.recordOutcome(outcome, shareID: request.shareID, claim: claim, nowNanoseconds: clock.nowNanoseconds())
@@ -328,7 +337,8 @@ public struct FedShareClient: Sendable {
         }
         calls.append(contentsOf: try await unattempted(Array(requests.dropFirst(calls.count)), code: nil))
         try? await connection.send(FedFrame(type: "bye", fields: ["code": .string(FedShareByeCode.done.rawValue)]), maximum: remote.maximum)
-        return FedShareSessionReport(calls: calls, byeCode: FedShareByeCode.done.rawValue)
+        return FedShareSessionReport(calls: calls, byeCode: FedShareByeCode.done.rawValue,
+                                     hasQuantumSafeLink: remote.hasQuantumSafeLink)
     }
 }
 
@@ -365,17 +375,67 @@ actor FedShareConnection {
     private var failure: (any Error)?
     private var writing = false
     private var writeWaiters: [CheckedContinuation<Void, Error>] = []
+    private let maximumBodyBytes: UInt32
+    private var saidGoodbyeBeforeReady = false
 
     init(transport: any FedSessionByteTransport, maximumBodyBytes: UInt32, clock: any FedMonotonicClock) {
         self.transport = transport
         self.clock = clock
+        self.maximumBodyBytes = maximumBodyBytes
         decoder = FedFrameStreamDecoder(negotiatedMaximumBodyLength: maximumBodyBytes, negotiationComplete: true,
                                          negotiatedFeatures: [FedShareCodec.feature])
         decoder.allowedFrameTypes = ["hello", "share_ready", "share_result", "keepalive", "bye"]
     }
 
-    func setFeatures(_ features: Set<String>) {
+    /// `bytesBehindHello` came in the same message as the computer's hello, and
+    /// belongs to the session that starts here.
+    func setFeatures(_ features: Set<String>, bytesBehindHello: Data = Data()) throws {
         decoder.setNegotiation(complete: true, features: features)
+        buffered += try decoder.append(bytesBehindHello)
+    }
+
+    /// Reads the computer's hello and works out our answer to its offer. A
+    /// hello that can't be read, or whose offer is broken, gets a `bye` in the
+    /// place of our hello, still under the handshake's keys.
+    func receiveHello(link: FedLinkSupport, enabled: Bool) async throws
+        -> (first: FedPeerFirstFrame, answer: FedLinkAnswer?, protection: FedLinkProtection) {
+        do {
+            let first = try await receiveFirstFrame()
+            // The computer has ended the session, so it gets nothing more.
+            guard first.frame.knownType == .hello else { throw ShareClose(code: first.frame.byeCode) }
+            let (answer, protection) = try await link.answer(to: first, enabled: enabled, on: transport)
+            return (first, answer, protection)
+        } catch let refused as FedHelloRefused {
+            link.log("Refused the computer's hello of a share session: \(refused.byeCode)")
+            await sayGoodbyeBeforeReady(refused.byeCode)
+            throw refused.underlying
+        }
+    }
+
+    private func receiveFirstFrame() async throws -> FedPeerFirstFrame {
+        var reader = FedPeerHelloReader()
+        while true {
+            try Task.checkCancellation()
+            if let failure { throw failure }
+            var bytes = try await transport.receive()
+            if let failure { throw failure }
+            guard !bytes.isEmpty else { throw FedFailure.disconnected }
+            if let first = try reader.append(&bytes) { return first }
+        }
+    }
+
+    /// With an answer in the hello, the keys change behind it.
+    func sendHello(_ hello: FedFrame, answer: FedLinkAnswer?) async throws {
+        guard let answer else { return try await send(hello, maximum: maximumBodyBytes, negotiating: true) }
+        try await write(mayStart: nil) { try await answer.send(hello) }
+    }
+
+    /// Best effort, and only once: the session ends for a reason that the
+    /// caller reports.
+    func sayGoodbyeBeforeReady(_ code: String) async {
+        guard !saidGoodbyeBeforeReady else { return }
+        saidGoodbyeBeforeReady = true
+        try? await send(FedFrame(type: "bye", fields: ["code": .string(code)]), maximum: maximumBodyBytes, negotiating: true)
     }
 
     func startTimers(localIntervalMs: UInt64, peerIntervalMs: UInt64) {
@@ -431,14 +491,14 @@ actor FedShareConnection {
     }
 
     func sendBytes(_ bytes: Data) async throws {
-        try await writeBytes(bytes, mayStart: nil)
+        try await write(mayStart: nil) { [transport] in try await transport.send(bytes) }
     }
 
     func sendCallBytes(_ bytes: Data, mayStart: @escaping @Sendable () -> Bool) async throws {
-        try await writeBytes(bytes, mayStart: mayStart)
+        try await write(mayStart: mayStart) { [transport] in try await transport.send(bytes) }
     }
 
-    private func writeBytes(_ bytes: Data, mayStart: (@Sendable () -> Bool)?) async throws {
+    private func write(mayStart: (@Sendable () -> Bool)?, _ send: @escaping @Sendable () async throws -> Void) async throws {
         try Task.checkCancellation()
         if let failure { throw failure }
         // The timer and the exchange share one frame writer; a transport send
@@ -454,10 +514,9 @@ actor FedShareConnection {
         if let mayStart, !mayStart() { throw ShareClose(code: FedShareByeCode.expired.rawValue) }
         // Start the progress budget only after acquiring the frame writer. A
         // queued keepalive must not consume any of a call body's fifty seconds.
-        let transport = self.transport
         do {
             try await FedStageDeadlineRunner(clock: clock).run(stage: .fedNegotiation,
-                duration: .seconds(FedShareCodec.writeDeadlineFloorSeconds)) { try await transport.send(bytes) }
+                duration: .seconds(FedShareCodec.writeDeadlineFloorSeconds)) { try await send() }
         } catch {
             await close(error)
             throw error

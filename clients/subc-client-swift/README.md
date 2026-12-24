@@ -367,7 +367,7 @@ timestamps from the same session to get the elapsed time in milliseconds:
 | Field | When measured |
 | --- | --- |
 | `transportReadyAtMs` | The transport became ready and FED establishment began. |
-| `peerHelloReceivedAtMs` | The client received the peer's FED hello. |
+| `peerHelloReceivedAtMs` | The client received the peer's FED hello, just before it sent its own. |
 | `appAttestReturnedAtMs` | The App Attest provider completed (returned or threw); nil if it was not called. |
 | `localCatalogSentAtMs` | The client finished sending its initial catalog. |
 | `peerCatalogAppliedAtMs` | The client finished applying the peer's initial catalog. |
@@ -376,6 +376,51 @@ timestamps from the same session to get the elapsed time in milliseconds:
 `localCatalogBytes` and `peerCatalogBytes` count the entire encoded initial
 catalog body in each direction, including bytes sent in multiple transport
 pieces. They exclude frame headers and transport overhead.
+
+## The hellos and the quantum-safe exchange
+
+A session starts with a hello from each side. The computer sends its hello right
+behind the handshake. SubcFed reads it completely before it sends its own, and
+then sends its first frame without waiting for anything more. SubcFed always
+dials: in no session does it accept a hello as the side that was called.
+
+If the computer's hello offers the quantum-safe exchange, SubcFed answers it in
+its own hello. Both sides then replace the keys of the session with keys that
+come from the handshake (X25519) and from a second key exchange (ML-KEM-768).
+Somebody who records the connection has to break both to read what follows the
+hellos. This applies to ordinary, relayed and share sessions, not to pairing.
+The app has to do nothing for it, and the relay doesn't notice it.
+
+- `await client.hasQuantumSafeLink` says whether the current session has the
+  exchange. `FedShareSessionReport` and `FedShareUploadReport` have the same
+  property for share sessions. The log (subsystem `io.cortexkit.subcfed`,
+  category `session`) has a line for each hello that says it too, with the
+  reason if a session goes on without.
+- The exchange needs iOS 26 or macOS 26, and a build with Swift 6.2 or later. On
+  an older system, and with a computer that doesn't offer it, sessions work as
+  before.
+- `FedHelloPolicy.quantumSafeLink` switches it off for an app. It is on by default.
+- If the computer has offered and the exchange fails, the connection fails with
+  `FedFailure.protocolViolation`. SubcFed never goes on, or dials again, without
+  the exchange for that reason.
+
+### Measuring what it costs
+
+```swift
+#if DEBUG
+await client.setConnectTimeHandler { time in
+    print(time.hasQuantumSafeLink, time.candidateClass, time.failedCandidates,
+          time.dialToReady, time.dialToFirstAnswer)
+}
+#endif
+```
+
+The handler gets one `FedConnectTime` for each connection, when the first call is
+answered. Both durations start when the first carrier is opened. To compare, make
+many connections with `quantumSafeLink` on and off in turn, make the same call as
+soon as the client is ready, and compare the medians for one `candidateClass`.
+Leave out connections whose `failedCandidates` isn't 0, because the failed
+attempts are in their time. Nothing is measured until a handler is set.
 
 ## Share sessions beside the app's session
 

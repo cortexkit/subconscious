@@ -637,10 +637,7 @@ class FedOriginReconciliationTests: XCTestCase {
         modulesJSON: String
     ) async throws {
         let task = Task { try await engine.establish() }
-        try await waitUntil {
-            let sent = try await transport.sentFrames(negotiationComplete: false)
-            return sent.contains { $0.knownType == .hello }
-        }
+        // A computer sends its hello before it has read anything.
         try await feed(
             transport,
             // The scripted peer is an effects-v1 callosum: without effects-v2 in

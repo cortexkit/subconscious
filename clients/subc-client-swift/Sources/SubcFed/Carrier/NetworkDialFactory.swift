@@ -34,6 +34,8 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
 
     private let connect: Connect
     private let relayUpgrade: RelayUpgrade
+    /// Nil stands for a system that can't do the quantum-safe exchange.
+    var linkKEM: (any FedLinkKEM)? = FedSystemLinkKEM.ifAvailable
 
     public init() {
         self.connect = { host, port in
@@ -269,7 +271,7 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
         )
 
         let transport = FedNoiseSessionByteTransport(session: session)
-        let engine = FedSessionEngine(deps: .init(
+        var deps = FedSessionEngine.Dependencies(
             transport: transport,
             store: context.stateStore,
             clock: context.clock,
@@ -279,7 +281,9 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
             connectionAttemptID: context.attemptID,
             handshakeHash: initiator.handshakeHash,
             appAttestProvider: context.appAttestProvider
-        ))
-        return FedDialedSession(engine: engine, transport: transport)
+        )
+        deps.link.kem = linkKEM
+        deps.link.entropy = context.entropy
+        return FedDialedSession(engine: FedSessionEngine(deps: deps), transport: transport)
     }
 }

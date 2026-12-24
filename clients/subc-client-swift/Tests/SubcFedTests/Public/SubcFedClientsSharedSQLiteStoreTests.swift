@@ -362,11 +362,6 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
     }
 
     private func driveHandshake(_ client: ClientFixture, peer: Peer) async throws {
-        let localHello = try await client.transport.nextOutboundFrame(
-            negotiationComplete: false,
-            features: []
-        )
-        XCTAssertEqual(localHello.knownType, .hello)
         let helloFields = FedHelloCodec.buildLocalHello(
             policy: try FedHelloPolicy(features: Array(features)),
             incarnation: peer.incarnation,
@@ -378,6 +373,11 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
             negotiationComplete: false
         )
         await client.transport.enqueueInbound(remoteHello)
+        let localHello = try await client.transport.nextOutboundFrame(
+            negotiationComplete: false,
+            features: []
+        )
+        XCTAssertEqual(localHello.knownType, .hello)
 
         let localCatalog = try await client.transport.nextOutboundFrame(features: features)
         XCTAssertEqual(localCatalog.knownType, .catalog)

@@ -49,7 +49,7 @@ extension FedShareTests {
         let server = ShareTestServer(mode: .noFeature)
         let report = try await client(ledger: ledger, server: server).send([request()], to: entry(at: dir))
         let types = await server.sentTypes
-        XCTAssertEqual(types, ["hello"])
+        XCTAssertEqual(types, [], "the computer's hello says that it takes no shares, so ours isn't sent")
         XCTAssertEqual(report.calls.first?.outcome.disposition, .outbox)
     }
 
@@ -148,6 +148,7 @@ actor ShareTestServer: FedSessionByteTransport {
     var allCallsDurablyMarked = true
     var couldTakeLedgerLock = false
     var closed = false
+    private var helloSent = false
     var responseQueued = false
     var readers: [CheckedContinuation<Data, Error>] = []
     private var pendingCallWaiters: [CheckedContinuation<Void, Error>] = []
@@ -167,12 +168,8 @@ actor ShareTestServer: FedSessionByteTransport {
         switch frame.typeName {
         case "hello":
             hello = frame
-            let features = if case .noFeature = mode { [String]() } else { ["share-v1"] }
-            let remote = FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(features: features),
-                incarnation: "11111111-1111-4111-8111-111111111111", ledgerEpoch: epoch, connectionAttemptID: nil)
-            try enqueue(remote)
             switch mode {
-            case .closeBeforeReady, .noFeature: queue.append(Data())
+            case .closeBeforeReady: queue.append(Data())
             case .byeBeforeReady(let code): try enqueue(FedFrame(type: "bye", fields: ["code": .string(code)]))
             default: try enqueue(FedFrame(type: "share_ready"))
             }
@@ -204,9 +201,20 @@ actor ShareTestServer: FedSessionByteTransport {
         else { queue.append(bytes) }
     }
 
+    /// A computer sends its hello right behind the handshake, before it has
+    /// read anything. The phone waits for it.
+    private func sendHelloOnce() throws {
+        guard !helloSent else { return }
+        helloSent = true
+        let features = if case .noFeature = mode { [String]() } else { ["share-v1"] }
+        try enqueue(FedHelloCodec.buildLocalHello(policy: try FedHelloPolicy(features: features),
+            incarnation: "11111111-1111-4111-8111-111111111111", ledgerEpoch: epoch, connectionAttemptID: nil))
+    }
+
     func receive() async throws -> Data {
         receivedCount += 1
         if closed { throw FedFailure.disconnected }
+        try sendHelloOnce()
         if queue.isEmpty, case .pending = mode {
             return try await withCheckedThrowingContinuation {
                 readers.append($0)

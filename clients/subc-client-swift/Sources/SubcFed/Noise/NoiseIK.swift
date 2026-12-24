@@ -87,7 +87,8 @@ public struct FedNoiseHandshakeResult {
     public func makeRecordSession(
         carrier: any FedNoiseMessageCarrier
     ) throws -> FedNoiseRecordSession {
-        try FedNoiseRecordSession(transportMaterial: takeTransportMaterial(), carrier: carrier)
+        try FedNoiseRecordSession(transportMaterial: takeTransportMaterial(), carrier: carrier,
+                                  handshakeHash: handshakeHash)
     }
 
     func takeTransportMaterial() throws -> FedNoiseTransportMaterial { try handoff.take() }
@@ -365,10 +366,17 @@ enum FedNoiseChaChaPoly {
     static let authenticationTagLength = 16
 
     static func seal(_ plaintext: Data, key: Data, nonce: UInt64, authenticatedData: Data) throws -> Data {
-        let symmetricKey = SymmetricKey(data: key)
+        try seal(plaintext, key: SymmetricKey(data: key), nonce: nonce, authenticatedData: authenticatedData)
+    }
+
+    static func open(_ ciphertextAndTag: Data, key: Data, nonce: UInt64, authenticatedData: Data) throws -> Data {
+        try open(ciphertextAndTag, key: SymmetricKey(data: key), nonce: nonce, authenticatedData: authenticatedData)
+    }
+
+    static func seal(_ plaintext: Data, key: SymmetricKey, nonce: UInt64, authenticatedData: Data) throws -> Data {
         let box = try ChaChaPoly.seal(
             plaintext,
-            using: symmetricKey,
+            using: key,
             nonce: try ChaChaPoly.Nonce(data: noiseNonce(nonce)),
             authenticating: authenticatedData
         )
@@ -378,7 +386,7 @@ enum FedNoiseChaChaPoly {
         return result
     }
 
-    static func open(_ ciphertextAndTag: Data, key: Data, nonce: UInt64, authenticatedData: Data) throws -> Data {
+    static func open(_ ciphertextAndTag: Data, key: SymmetricKey, nonce: UInt64, authenticatedData: Data) throws -> Data {
         guard ciphertextAndTag.count >= authenticationTagLength else {
             throw FedNoiseError.authenticationFailed
         }
@@ -392,7 +400,7 @@ enum FedNoiseChaChaPoly {
                 ciphertext: ciphertext,
                 tag: tag
             )
-            return try ChaChaPoly.open(box, using: SymmetricKey(data: key), authenticating: authenticatedData)
+            return try ChaChaPoly.open(box, using: key, authenticating: authenticatedData)
         } catch let error as FedNoiseError {
             throw error
         } catch {

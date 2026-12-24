@@ -179,8 +179,8 @@ extension FedShareTests {
         let (message2, material) = try responder.respond(toMessage1: await carrier.receiveNoiseMessage())
         try await carrier.sendNoiseMessage(message2)
         let session = try FedNoiseRecordSession(transportMaterial: material, carrier: carrier)
+        try await session.sendTransportPayload(await server.receive()) // hello, right behind message 2
         try await server.send(await session.receiveTransportPayload()) // hello
-        try await session.sendTransportPayload(await server.receive()) // hello
         let readiness = try await server.receive()
         if readiness.isEmpty {
             await session.close()

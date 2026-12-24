@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- The message hub starts on a nearly full disk. The server allowed its streams together no more than three quarters of the space that was free when it started, although they hardly ever fill what they reserve. On a computer with a few gigabytes left, the hub's streams were refused, and setup ended with "the message hub did not finish starting".
+
 ## 0.1.5
 
 - The message server no longer opens its status page (`http` in `server.conf`). NATS serves that page without a password, so another person with an account on the same computer could read there how much runs and what the subjects and streams are called. No message was ever shown. `ck health` works as before.

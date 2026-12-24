@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats-server/v2/server"
 )
 
 func TestEngineChild(t *testing.T) {
@@ -42,7 +44,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.5\n" {
+	if string(output) != "ck-nats-engine 0.1.6\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }
@@ -175,6 +177,39 @@ func TestNoStatusPage(t *testing.T) {
 		opts, err := loadOptions(config)
 		if err != nil || opts.Port != 14222 || opts.HTTPPort != 0 || opts.HTTPSPort != 0 {
 			t.Fatalf("%s: %v, %+v", line, err, opts)
+		}
+	}
+}
+
+// The streams' ceilings are reserved against this limit, so it must not shrink
+// with the space that happens to be free on the disk.
+func TestReservationsDoNotDependOnFreeDiskSpace(t *testing.T) {
+	for limit, want := range map[string]int64{
+		"":                        server.JetStreamMaxStoreDefault,
+		"  max_file_store: 7GB\n": 7 * 1024 * 1024 * 1024,
+	} {
+		config := filepath.Join(t.TempDir(), "server.conf")
+		text := fmt.Sprintf("listen: \"127.0.0.1:-1\"\njetstream {\n  store_dir: %q\n%s}\n", filepath.Join(t.TempDir(), "js"), limit)
+		if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts, err := loadOptions(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.NewServer(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.Start()
+		if !srv.ReadyForConnections(5 * time.Second) {
+			t.Fatal("the server did not start")
+		}
+		got := srv.JetStreamConfig().MaxStore
+		srv.Shutdown()
+		srv.WaitForShutdown()
+		if got != want {
+			t.Fatalf("limit %q: %d bytes may be reserved, want %d", limit, got, want)
 		}
 	}
 }

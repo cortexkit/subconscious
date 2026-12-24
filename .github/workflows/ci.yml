@@ -170,7 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Test checksum-verified patched server
-        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh --test -v -run 'Test(Codec|Signer|Remote|Engine)'
+        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh --test -v
 
   vectors:
     name: Shared wire vectors

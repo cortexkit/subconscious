@@ -1022,6 +1022,11 @@ impl SetupBackend {
             }
         }
         emit_with_stream(event, app);
+        self.show_kept_key_notice();
+    }
+
+    #[doc(hidden)]
+    pub fn show_kept_key_notice(&mut self) {
         if let Some(notice) = self.kept_vault_key_notice.take() {
             super::presentation::emit_with_stream(
                 super::presentation::SetupEvent::Notice { line: notice },

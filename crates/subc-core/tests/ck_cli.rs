@@ -70,6 +70,8 @@ mod setup_app_offer;
 mod setup_desktop_app;
 #[path = "ck_cli/setup_desktop_bootstrap.rs"]
 mod setup_desktop_bootstrap;
+#[path = "ck_cli/setup_over_old.rs"]
+mod setup_over_old;
 #[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;

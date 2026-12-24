@@ -39,6 +39,9 @@ as the small downloader.
 | `plan-changed.jsonl` | Refuse to apply the confirmed plan after the installation changes. |
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
 | `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
+| `update-first.jsonl` | The installed vault is too old for setup. One plan and one yes cover the update and the setup after it. |
+| `update-first-dry-run.jsonl` | The same as a preview: a notice names the update, and nothing changes. |
+| `update-first-failed.jsonl` | The update can't download its release, so setup ends with the update's error and hasn't begun. |
 | `operator-prompt-done.jsonl` | Setup's last part on Linux: let CortexKit ask "Verify it's you". The administrator's password is accepted. |
 | `operator-prompt-not-now.jsonl` | Leave that question; the part ends as `not_now` and setup as finished. |
 | `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
@@ -87,7 +90,7 @@ To record all ordinary setup samples again on x86-64 Linux:
 
 ```sh
 CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
-  cargo test -p subc-core --test ck_cli setup_stream::
+  cargo test -p subc-core --test ck_cli -- setup_stream:: setup_over_old::
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 

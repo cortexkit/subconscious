@@ -1,0 +1,327 @@
+//! The update that comes first when an installed part is too old for setup.
+//!
+//! In a terminal it is the code of `ck upgrade` itself, in this process, so its
+//! questions, its lock, its backup and its messages are the ones people know.
+//! On macOS this process answers for itself already, as `ck upgrade` does,
+//! because `ck_startup::prepare` lists both commands. Without that, the system
+//! would hold the terminal responsible for the app that an update replaces.
+//!
+//! For the desktop app it is the process that `ck upgrade --stream` starts, which
+//! prepares itself in the same way. Its lines become lines of setup's stream.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
+
+use serde_json::Value;
+use subc_core::setup::{
+    self,
+    presentation::{self, PartState, SetupEvent, SetupPart, SetupSession, SetupStream},
+    update_row_component, Component, UpdateFirst,
+};
+
+use super::super::{ck_terminal_confirm, ck_upgrade_cli, CkError};
+use super::{ask_on_terminal, interaction, SetupCompletion};
+
+/// What to do once the reason has been said.
+const RUN_AGAIN: &str =
+    "Setup itself hasn't changed anything. Run `ck setup` again when you want to go on.";
+const TRY_AGAIN: &str = "Setup itself hasn't changed anything. Try again when you want to go on.";
+
+/// What a run of setup knows from an update before it.
+#[derive(Default)]
+pub(super) struct Updated {
+    /// The parts that the person ticked in the checklist.
+    pub(super) chosen: Option<BTreeSet<Component>>,
+    /// The plan that the person confirmed in the stream before the update.
+    pub(super) confirmed: Option<Vec<SetupPart>>,
+    /// How the update ended for its parts. Setup may still work on them, so
+    /// their last line comes only when it has a plan.
+    pub(super) settled: BTreeMap<Component, PartState>,
+}
+
+impl Updated {
+    /// Whether the fresh `plan` does only what the person has confirmed.
+    pub(super) fn covers(&self, plan: &[SetupPart]) -> bool {
+        self.confirmed.as_ref().is_none_or(|confirmed| {
+            plan.iter().all(|part| {
+                confirmed.iter().any(|known| {
+                    known.component == part.component
+                        && (!matches!(part.action, "install" | "remove")
+                            || (known.action == part.action && known.version == part.version))
+                })
+            })
+        })
+    }
+
+    /// Report the updated parts that setup doesn't work on any more.
+    pub(super) fn settle_others(&self, plan: &[SetupPart]) {
+        for (component, state) in &self.settled {
+            if plan.iter().all(|part| part.component != *component) {
+                presentation::emit(SetupEvent::Part {
+                    component: *component,
+                    state: state.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// Ask on the terminal, or say it when nobody can be asked. The caller runs the
+/// update after setup has let go of the lock and of the terminal.
+pub(super) fn offer(
+    session: &SetupSession,
+    update: &UpdateFirst,
+    request: &setup::SetupRequest,
+    ckni: bool,
+    terminals: (bool, bool),
+) -> Result<SetupCompletion, CkError> {
+    interaction::ckni_refuses_to_ask(ckni, request, terminals.0, terminals.1)?;
+    let sentence = update.sentence(false);
+    if !interaction::setup_would_ask(request, terminals.0, terminals.1) {
+        session.important(&sentence);
+        return Ok(SetupCompletion::UpdateFirst);
+    }
+    let question = ck_ui::setup::Question::new(
+        "Update CortexKit first?",
+        &[&sentence],
+        &["Update", "Cancel"],
+    );
+    if ask_on_terminal(Some(session), &question) == Some(0) {
+        return Ok(SetupCompletion::UpdateFirst);
+    }
+    session.important("Setup needs this update. Run `ck setup` again when you want to go on.");
+    presentation::emit(SetupEvent::NothingChanged);
+    session
+        .check()
+        .map(|()| SetupCompletion::Skipped)
+        .map_err(CkError::Message)
+}
+
+/// Run `ck upgrade` here. `unattended` is for a run whose questions were waived:
+/// it takes the backup without asking, and never goes on without one.
+pub(super) async fn run_here(
+    program: &Path,
+    connection: Option<&Path>,
+    verbose: bool,
+    unattended: bool,
+) -> Result<(), CkError> {
+    // The setup screen ends the terminal's own "Verify it's you", because it
+    // would write over the screen. The screen is away now.
+    ck_terminal_confirm::ensure_ready();
+    let options = ck_upgrade_cli::Options {
+        check: false,
+        verbose,
+        dry_run: false,
+        backup: unattended.then_some(true),
+        json: false,
+    };
+    let Err(error) = ck_upgrade_cli::upgrade_command(program, connection, options, None).await
+    else {
+        return Ok(());
+    };
+    // Some errors have said their reason already.
+    if !matches!(error, CkError::RenderedExit { .. }) {
+        eprintln!("{error}");
+    }
+    eprintln!("{RUN_AGAIN}");
+    Err(CkError::RenderedExit {
+        exit_code: error.exit_code(),
+    })
+}
+
+/// The rows of the update's review, or its error.
+pub(super) async fn review(
+    program: &Path,
+    connection: Option<&Path>,
+) -> Result<(String, Vec<Value>), Value> {
+    let plan = ck_upgrade_cli::review(program, connection).await?;
+    let digest = plan["digest"].as_str().unwrap_or_default().to_owned();
+    let rows = plan["parts"].as_array().cloned().unwrap_or_default();
+    Ok((digest, rows))
+}
+
+/// End a run whose update can't even be planned.
+pub(super) fn cannot_plan(
+    session: &SetupSession,
+    update: &UpdateFirst,
+    error: &Value,
+) -> Result<SetupCompletion, CkError> {
+    session.important(&update.sentence(true));
+    let sentence = error["sentence"].as_str().unwrap_or_default();
+    let Some(stream) = session.stream() else {
+        return Err(CkError::Message(sentence.to_owned()));
+    };
+    forward_error(stream, error);
+    Err(CkError::RenderedExit { exit_code: 1 })
+}
+
+fn forward_error(stream: &SetupStream, error: &Value) {
+    if let Some(detail) = error["detail"].as_str() {
+        presentation::log(detail);
+    }
+    if error["code"] == "plan_stale" {
+        // The person confirmed setup's plan, not a list of updates.
+        stream.error("plan_changed", super::PLAN_CHANGED, true);
+        return;
+    }
+    stream.forward_error(
+        error["code"].as_str().unwrap_or("update_failed"),
+        error["sentence"].as_str().unwrap_or_default(),
+        error["retry"].as_bool().unwrap_or(true),
+    );
+}
+
+/// Run the update with the plan `digest`, and show it in setup's stream. `rows`
+/// are the parts that it updates.
+pub(super) fn run_in_stream(
+    stream: &SetupStream,
+    program: &Path,
+    connection: Option<&Path>,
+    digest: &str,
+    rows: &[Value],
+) -> Result<Updated, CkError> {
+    let mut relay = Relay {
+        stream,
+        core: rows.iter().any(|row| row["component"] == "core"),
+        first: rows
+            .iter()
+            .find_map(|row| update_row_component(row["component"].as_str()?)),
+        settled: BTreeMap::new(),
+        error: None,
+        not_approved: false,
+    };
+    let code = tokio::task::block_in_place(|| {
+        ck_upgrade_cli::stream::run_reviewed(program, connection, digest, &mut relay)
+    });
+    if stream.stopping() {
+        // The update goes on by itself, as it would for `ck upgrade --stream`.
+        return Err(CkError::RenderedExit { exit_code: 130 });
+    }
+    let code = match code {
+        Ok(code) => code,
+        Err(cause) => {
+            presentation::log(cause);
+            stream.error(
+                "not_started",
+                "The update couldn't be started or followed. See the log, then try again.",
+                true,
+            );
+            2
+        }
+    };
+    if relay.not_approved {
+        stream.important("The update wasn't approved.");
+        stream.important(TRY_AGAIN);
+        presentation::emit(SetupEvent::NothingChanged);
+        return Err(CkError::RenderedExit { exit_code: 0 });
+    }
+    if code == 0 {
+        return Ok(Updated {
+            settled: relay.settled,
+            ..Updated::default()
+        });
+    }
+    if let Some(error) = &relay.error {
+        forward_error(stream, error);
+    }
+    stream.important(TRY_AGAIN);
+    if code == 1 {
+        presentation::emit(SetupEvent::Summary {
+            settings_path: subc_daemon::daemon_config::default_config_path(),
+        });
+    }
+    Err(CkError::RenderedExit { exit_code: code })
+}
+
+/// Turns each line of the update into what setup's stream has for it.
+struct Relay<'a> {
+    stream: &'a SetupStream,
+    core: bool,
+    first: Option<Component>,
+    settled: BTreeMap<Component, PartState>,
+    error: Option<Value>,
+    not_approved: bool,
+}
+
+impl io::Write for Relay<'_> {
+    /// The update writes whole lines.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.stream.stopping() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if let Ok(line) = serde_json::from_slice::<Value>(line) {
+                self.line(line);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Relay<'_> {
+    fn line(&mut self, line: Value) {
+        let text = |key: &str| line[key].as_str().unwrap_or_default().to_owned();
+        match line["type"].as_str().unwrap_or_default() {
+            "start" => {
+                if let Some(path) = line["log_path"].as_str() {
+                    presentation::log(format!("The update writes its own log: {path}"));
+                }
+            }
+            // Setup's stream has no phases. What the whole update does now goes
+            // on the row of the service, which most of it is about.
+            "phase" => {
+                if let Some(component) = self.core.then_some(Component::Core).or(self.first) {
+                    presentation::working(component, text("text"));
+                }
+            }
+            "prompt" => presentation::prompt(text("sentence")),
+            "prompt_end" => presentation::prompt_ended(),
+            "notice" => presentation::emit(SetupEvent::Notice { line: text("text") }),
+            "nothing_changed" => self.not_approved = line["reason"] == "not_approved",
+            "error" => self.error = Some(line),
+            "part" => {
+                if let Some(component) = line["component"].as_str().and_then(update_row_component) {
+                    self.part(component, &line, text("text"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn part(&mut self, component: Component, line: &Value, text: String) {
+        let state = match line["state"].as_str().unwrap_or_default() {
+            "failed" => PartState::Failed { reason: text },
+            "skipped" => PartState::Skipped {
+                reason: text,
+                code: (line["reason"] == setup::waiting_app::APP_NEEDS_NEWER_SYSTEM)
+                    .then_some(setup::waiting_app::APP_NEEDS_NEWER_SYSTEM),
+            },
+            "done" => PartState::Done { result: text },
+            _ => {
+                presentation::emit(SetupEvent::DownloadProgress {
+                    component,
+                    state: PartState::Working { phrase: text },
+                    done_bytes: line["done_bytes"].as_u64(),
+                    total_bytes: line["total_bytes"].as_u64(),
+                    redraw_terminal: false,
+                });
+                return;
+            }
+        };
+        if let PartState::Failed { .. } = state {
+            presentation::emit(SetupEvent::Part { component, state });
+            return;
+        }
+        if let PartState::Done { result } = &state {
+            presentation::working(component, result.clone());
+        }
+        self.settled.insert(component, state);
+    }
+}

@@ -399,11 +399,10 @@ The command surface is:
   configures the local message bus, even on a component-specific setup. The
   planner refuses to remove Claustrum while CortexKit remains installed. When
   placing the vault, it requires a complete release for the host at or above
-  `BUS_VAULT_FLOOR`, the first version with `ck auth public-key`. If setup
-  keeps an owned `ck-auth`, it checks that binary's version instead; an older
-  or unreadable version refuses with `the vault is older than this setup needs;
-  run ck upgrade, then ck setup`. These are plan-time refusals, not optional
-  omissions.
+  `SETUP_VAULT_FLOOR`; without one, the plan refuses. If setup keeps an owned
+  `ck-auth`, it checks that binary's version instead, and an older or unreadable
+  version is [updated first](#an-older-installation-is-updated-first). The
+  message bus needs `ck auth public-key`, which every vault above the floor has.
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
   as `ck setup --with striatum --key-path <file>`. The key is in plain text in
@@ -546,6 +545,28 @@ The command surface is:
   Engram creates its own data directory and catalog.
   It creates its backup and device keys when the operator enables backup and
   opens the bus seal only during a move; setup leaves cloud backup off.
+- <a id="an-older-installation-is-updated-first"></a>**An older installation is
+  updated first.** Setup installs what is missing and never replaces a program that
+  is there. Two things that it installed earlier can therefore be too old for it: the
+  vault below `SETUP_VAULT_FLOOR`, and the daemon below the `requires_core` of a
+  part that this run would install. If a complete update would remove everything that
+  is in the way, setup runs one first and then starts over with a fresh look.
+  Otherwise the plan refuses, or leaves the part out, as described here. A program
+  that setup doesn't own never leads to an update, and neither does a newer version
+  that nothing in this run needs.
+  - In a terminal, one question names both versions and offers Update and Cancel.
+    Cancel changes nothing and exits 0. Update runs the code of `ck upgrade` in the
+    same process, so the lock, the run file, the backup question and "Verify it's
+    you" are the same. If the update doesn't succeed, setup exits with its reason and
+    code and hasn't begun.
+  - Without a terminal and with `--yes`, setup says the same sentence and doesn't
+    ask. The update then takes its backup; if no backup is possible, it doesn't
+    start. `ckni` still refuses where it would have to ask.
+  - In `ck setup --stream`, one plan and one confirmation cover both; see
+    [An update before setup](ck-json.md#an-update-before-setup).
+  - `--dry-run` says that an update would come first and shows the plan with it.
+  - Setup runs at most one update. If a part is still too old afterwards, for
+    example because the release needs an approval first, the plan refuses.
 - `ck setup --dry-run` is strictly read-only: it prints the full setup plan,
   including observations, proposed mutations, and refusals, without creating,
   replacing, registering, starting, or changing anything. Its plan must be
@@ -992,9 +1013,11 @@ never by the executor:
   the order cannot fix, an index whose CortexKit release is behind a module's floor.
 - `ck setup <module>` compares `requires_core` with the **installed CortexKit**
   version (`"${XDG_DATA_HOME:-$HOME/.local/share}/cortexkit/bin/ck-subc" --version`; the catalog build when the daemon is live).
-  Below the floor it refuses before downloading anything — "needs CortexKit
-  X or later; CortexKit Y is installed. Run `ck upgrade` first." — because setup must not
-  silently replace the daemon to satisfy a module. When setup installs
+  Below the floor, setup [updates the installation
+  first](#an-older-installation-is-updated-first) and says so before, because it must
+  not silently replace the daemon to satisfy a module. If an update wouldn't help, it
+  refuses before downloading anything: "needs CortexKit X or later; CortexKit Y is
+  installed. Run `ck upgrade` first." When setup installs
   CortexKit from the index, it compares the module's floor with that
   indexed CortexKit version instead.
 - Comparison is numeric on `MAJOR.MINOR.PATCH`; a `requires_core` that does

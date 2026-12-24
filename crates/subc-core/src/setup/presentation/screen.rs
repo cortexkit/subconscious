@@ -797,9 +797,15 @@ impl SetupSession {
         Ok(None)
     }
 
+    /// `first` says what happens before the changes to `parts`.
     #[doc(hidden)]
-    pub fn confirm_choices(&self, parts: &[SetupPart]) -> Result<bool, String> {
-        let (question, removing) = confirm_choice_question(parts);
+    pub fn confirm_choices(
+        &self,
+        parts: &[SetupPart],
+        first: Option<String>,
+    ) -> Result<bool, String> {
+        let (mut question, removing) = confirm_choice_question(parts);
+        question.body.splice(0..0, first);
         match self {
             Self::Stream(stream) => {
                 let mut meta = super::StreamQuestion::new("confirm_plan", "Cancel setup");
@@ -939,6 +945,16 @@ impl SetupSession {
             Self::Screen(session) => session.shared.screen.with_terminal(run),
             Self::Stream(_) => Err(io::Error::other("setup stream has no terminal")),
         }
+    }
+
+    /// Take a full screen off the terminal until the returned value is dropped.
+    /// Other presentations leave the terminal as it is.
+    #[doc(hidden)]
+    pub fn release_terminal(&self) -> Result<Option<ck_ui::setup::ReleasedTerminal>, String> {
+        self.screen()
+            .map(|session| session.shared.screen.release_terminal())
+            .transpose()
+            .map_err(|error| format!("could not leave the setup screen: {error}"))
     }
 
     /// Let "Verify it's you" ask in the terminal while this run shows a full

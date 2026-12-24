@@ -281,6 +281,12 @@ impl SetupStream {
         self.state().event("error", error(code, sentence, retry));
     }
 
+    /// The error of an update that setup ran. Its code is one of the update's.
+    #[doc(hidden)]
+    pub fn forward_error(&self, code: &str, sentence: &str, retry: bool) {
+        self.state().event("error", error(code, sentence, retry));
+    }
+
     /// Bootstrap errors retain diagnostics separately from the sentence shown to a person.
     pub fn error_with_detail(&self, code: &'static str, sentence: &str, retry: bool, detail: &str) {
         let mut fields = error(code, sentence, retry);
@@ -858,7 +864,7 @@ fn sentences(lines: &[String]) -> Vec<String> {
     lines.iter().map(|line| plain(line, 500)).collect()
 }
 
-fn error(code: &'static str, sentence: &str, retry: bool) -> Value {
+fn error(code: &str, sentence: &str, retry: bool) -> Value {
     json!({"code": code, "sentence": plain(sentence, 500), "retry": retry})
 }
 

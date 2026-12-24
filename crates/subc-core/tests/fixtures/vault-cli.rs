@@ -49,7 +49,15 @@ pub fn main() {
                         .expect("ck-mc fixture release tag");
                     println!("ck-mc {}", std::str::from_utf8(tag).unwrap());
                 }
-                _ => println!("ck-auth {VAULT_VERSION}"),
+                _ => {
+                    // A copy can stand for another version.
+                    let image = fs::read(&path).unwrap();
+                    let last = image.rsplit(|byte| *byte == b'\n').next();
+                    let version = last
+                        .and_then(|line| line.strip_prefix(b"ck-auth-version:"))
+                        .and_then(|version| std::str::from_utf8(version).ok());
+                    println!("ck-auth {}", version.unwrap_or(VAULT_VERSION));
+                }
             }
         }
         Some("open-store") => {

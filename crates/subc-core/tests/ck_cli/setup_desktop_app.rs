@@ -221,7 +221,7 @@ const CK_ARCHIVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 /// A finished install that owns its `ck`, with that program's checksum. `spell`
 /// gives the form of the program's path that is recorded.
-fn install_with_ck(
+pub(super) fn install_with_ck(
     name: &str,
     spell: impl FnOnce(PathBuf) -> PathBuf,
 ) -> (SetupFixture, PathBuf, String) {

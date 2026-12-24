@@ -15,6 +15,7 @@
 - macOS: the two helpers of Browser and Computer Use that macOS asks about separately, `ck-cerebellum-pim` and `ck-cerebellum-fda`, can come in an app of their own beside the module's.
 - macOS: `ck` accepts such an app only if CortexKit signed it and nothing else lies in the download, and says in words what is wrong otherwise.
 - macOS: `ck doctor` says when a module's app is missing or changed or when its link leads nowhere, and setup repairs it.
+- Setup on a computer with an older CortexKit, such as the public 0.24.99, updates it first and then goes on by itself. It says so before, for example "This computer has CortexKit 0.24.99. Setup updates it to 0.25.33 first, then goes on.", with Update and Cancel; in the app, the update is part of the plan that you agree to. It used to stop and ask for `ck upgrade` and another setup, and in the app there was no way on. The update takes a backup, so `ck upgrade --undo` works. Setup never updates a program that it didn't install, and leaves an older version alone when nothing needs a newer one.
 
 ## 0.25.35
 

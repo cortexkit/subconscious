@@ -1135,6 +1135,40 @@ Failures after the installed `ck` takes over use that program's own events. Its
 `start` and `summary` name the log with the exact cause in `log_path`. In `start`
 that is null only when setup refused before it opened a log.
 
+#### An update before setup
+
+If the installed Credential Vault or service is too old for what setup is about to
+do, the same run first updates CortexKit and then goes on. The stream has no new
+lines for that:
+
+- `plan` comes once and covers both. A row that the update changes has the action
+  `update`, with `from_version` and `version`, also when setup itself wouldn't
+  touch that part. The programs for local MCP servers belong to the row `plexus`.
+- The first sentence in the `body` of `confirm_plan` names the versions, for example
+  "This computer has CortexKit 0.24.99. Setup updates it to 0.25.33 first, then goes
+  on." One yes is for the whole run. The update takes a backup without asking.
+- While the update runs, its rows are `working`. Sentences about the update as a
+  whole, such as "CortexKit restarts now. Your chats wait until it's back.", are the
+  `text` of the row `core`, or of the first updated row if `core` isn't one. After
+  that one, nothing may come for minutes. `prompt` and `prompt_end` announce "Verify
+  it's you".
+- An updated row stays `working` until setup is through with that part too. Then it
+  gets its one final state.
+- If the update doesn't succeed, an `error` line has one of the codes for
+  [updates](#updates), a `notice` says that setup itself hasn't changed anything, and
+  `end` has the exit code of the update. If the person declines "Verify it's you", a
+  `notice` says so, `nothing_changed` follows, and the exit code is 0.
+- `plan_changed` also comes when the update leaves an installation for which setup
+  would have to install something else than the confirmed plan says.
+- In a `--choose` run the checklist comes first and isn't asked again after the
+  update.
+- A dry run says "Setup would update it to 0.25.33 first, then go on." in a `notice`,
+  and the plan has the same rows.
+
+The update is a process of its own, as with `ck upgrade --stream`. A `stop` ends
+setup; the update goes on by itself. Setup runs at most one update. A part that is
+still left out afterwards because of an older service is named in a `summary_note`.
+
 #### Continuing on an existing installation
 
 `ck setup --stream --bootstrap-desktop` can be repeated. It continues an
@@ -1151,8 +1185,9 @@ and that `ck` must be a regular file of the person, or missing.
   newest copy replaces the one before it, and the log names its path.
 
 The new `ck` stays when the person then cancels at the plan. Services and modules
-that are already installed keep their versions, as after the terminal installer.
-A part that needs a newer service is left out, and a `summary_note` says so.
+that are already installed keep their versions, as after the terminal installer,
+unless one of them is too old for this setup; then an
+[update comes first](#an-update-before-setup).
 
 The small app's `ck` starts the installed one as `ck setup --stream
 --continue-desktop-setup`, on the same pipes, with `--parent-window` on Windows,

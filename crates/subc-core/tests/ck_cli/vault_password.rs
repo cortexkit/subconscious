@@ -52,7 +52,9 @@ pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, 
         }
     }
     // Without the full screen, so that the text can be read as it comes.
-    builder.env("TERM", "dumb");
+    if command.get_envs().all(|(name, _)| name != "TERM") {
+        builder.env("TERM", "dumb");
+    }
     let mut child = pair.slave.spawn_command(builder).unwrap();
     drop(pair.slave);
     let mut input = pair.master.take_writer().unwrap();

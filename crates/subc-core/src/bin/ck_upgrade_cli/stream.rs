@@ -133,6 +133,34 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     })
 }
 
+/// Run the reviewed update with a backup in a process of its own, as `--stream`
+/// does, and write its lines to `out`. Setup calls this for an installation that
+/// is too old for it. Ending setup doesn't end the update.
+pub(in super::super) fn run_reviewed(
+    executable: &Path,
+    subc: Option<&Path>,
+    plan: &str,
+    out: &mut impl io::Write,
+) -> Result<i32, String> {
+    let install = setup::current_install().ok_or("CortexKit isn't installed")?;
+    let started = update_run::start_worker(&install, executable, &worker_args(subc, plan, true))?;
+    if started.running.is_some() {
+        // Another update goes on. Its lines belong to whoever started it.
+        started.introduce(out);
+        return Ok(2);
+    }
+    let code = update_run::follow(&install, &started.run_id, out)?
+        .ok_or("the update ended without saying anything")?;
+    if code == 0 {
+        // Setup goes on with the same installation. If the update takes even
+        // longer, setup finds its lock taken and says so.
+        if let Err(error) = update_run::wait_until_gone(&install, &started.run_id) {
+            setup::presentation::log(error);
+        }
+    }
+    Ok(code)
+}
+
 fn worker_args(subc: Option<&Path>, plan: &str, backup: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
     if let Some(subc) = subc {

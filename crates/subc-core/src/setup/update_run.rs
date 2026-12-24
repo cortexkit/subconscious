@@ -35,7 +35,7 @@ mod recorder;
 mod tests;
 mod worker;
 
-pub use follow::{follow, refuse, Refusal};
+pub use follow::{follow, refuse, wait_until_gone, Refusal};
 pub use recorder::{AppState, Outcome, Recorder};
 pub use worker::{answer_starter, start_worker, Started};
 

@@ -123,6 +123,13 @@ pub(super) fn prepare_for_request() {
     *active() = Some(terminal_confirm::enable());
 }
 
+/// The same, unless the terminal is ready already.
+pub(super) fn ensure_ready() {
+    if active().is_none() {
+        prepare_for_request();
+    }
+}
+
 /// The question is over, or there was none. The terminal shows typing again, and
 /// what `ck` prints next starts on a clean line.
 pub(super) fn finish() {

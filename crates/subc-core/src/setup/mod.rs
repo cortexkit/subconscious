@@ -91,6 +91,9 @@ pub mod text;
 mod uninstall;
 mod update_cache;
 mod update_check;
+mod update_first;
+#[doc(hidden)]
+pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
 mod upgrade_check_report;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};

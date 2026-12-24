@@ -481,10 +481,7 @@ fn plan_setup_with_text(
             || observed.component_state(component),
             |partial| partial.module_state,
         );
-        let needs_placement = partial.map_or(state == ComponentState::Missing, |partial| {
-            partial.module_matches_release
-        }) && !(component == Component::Claustrum
-            && observed.claustrum_binaries_owned);
+        let needs_placement = needs_placement(observed, component);
         let unavailable_need = component_needs(component).iter().find_map(|need| {
             omitted.get(need).map(|reason| PlanOutcome::Refusal {
                 reason: format!("{component} needs {need}: {reason}"),
@@ -756,6 +753,13 @@ fn runtime_steps(
     (operations, outcomes)
 }
 
+fn needs_placement(observed: &SetupObserved, component: Component) -> bool {
+    observed.partial_installs.get(&component).map_or_else(
+        || observed.component_state(component) == ComponentState::Missing,
+        |partial| partial.module_matches_release,
+    ) && !(component == Component::Claustrum && observed.claustrum_binaries_owned)
+}
+
 fn component_refusal(
     observed: &SetupObserved,
     component: Component,
@@ -882,6 +886,17 @@ fn component_refusal(
 // ck-account needs `ck-auth put --payload-file -`, introduced in vault 0.5.0.
 pub(super) const SETUP_VAULT_FLOOR: &str = "0.5.0";
 
+/// Whether the vault that setup installed is too old for it. A vault that setup
+/// didn't install has no version here.
+fn owned_vault_is_too_old(observed: &SetupObserved) -> bool {
+    let floor = SETUP_VAULT_FLOOR
+        .parse::<CoreVersion>()
+        .expect("valid vault floor");
+    observed
+        .owned_auth_version
+        .is_some_and(|version| !matches!(version, Ok(version) if version >= floor))
+}
+
 fn vault_floor_refusal(
     observed: &SetupObserved,
     needs_placement: bool,
@@ -910,10 +925,7 @@ fn vault_floor_refusal(
             }
         }
     }
-    if observed
-        .owned_auth_version
-        .is_some_and(|version| !matches!(version, Ok(version) if version >= floor))
-    {
+    if owned_vault_is_too_old(observed) {
         return Some(if stream {
             "The Credential Vault is older than this setup needs. Update CortexKit, then try setup again."
         } else {
@@ -1127,8 +1139,58 @@ fn downgrade_refusal(name: &str, installed: &str, release: &str, stream: bool) -
 /// How the app's sentence about a part that needs a newer service ends.
 const UPDATE_FIRST: &str = "Update CortexKit first.";
 
+/// What keeps setup from doing what `request` asks only because it is too old:
+/// the vault, the service or both. Other obstacles don't count, and neither
+/// does a newer version that nothing here needs.
+pub(super) fn parts_too_old(
+    observed: &SetupObserved,
+    request: &SetupRequest,
+) -> BTreeSet<Component> {
+    let mut parts = BTreeSet::new();
+    // A checklist that adds nothing installs nothing that could need them. Its
+    // request has no parts, which would otherwise mean all of them.
+    let adds_nothing = request.choose && request.optional_components.is_empty();
+    if request.uninstall || adds_nothing || observed.program_files.is_some() {
+        return parts;
+    }
+    if owned_vault_is_too_old(observed) {
+        parts.insert(Component::Claustrum);
+    }
+    if observed.core_binary_present
+        && selected_components(request)
+            .into_iter()
+            .any(|component| waits_for_core(observed, component))
+    {
+        parts.insert(Component::Core);
+    }
+    parts
+}
+
+/// Whether the version of the installed service is the reason why setup can't
+/// install `component`.
+fn waits_for_core(observed: &SetupObserved, component: Component) -> bool {
+    let installed = observed
+        .installed_core_version
+        .as_deref()
+        .and_then(|version| CoreVersion::from_release(version).ok());
+    let required = observed
+        .requires_core
+        .get(&component)
+        .and_then(|version| version.parse::<CoreVersion>().ok());
+    let older =
+        matches!((installed, required), (Some(installed), Some(required)) if installed < required);
+    older
+        && matches!(
+            component_refusal(observed, component, needs_placement(observed, component), false, false),
+            Some(PlanOutcome::TargetRefused { reason, .. })
+                if Some(&reason)
+                    == setup_core_floor_refusal(observed, component, false, false).as_ref()
+        )
+}
+
 /// The parts that a bare setup leaves out because the installed service is too
-/// old for them, said for a person in the app. Setup doesn't update the service.
+/// old for them, said for a person in the app. Setup updates the service first
+/// where that helps, so this is what an update couldn't change.
 pub fn parts_waiting_for_update(
     observed: &SetupObserved,
     request: &SetupRequest,

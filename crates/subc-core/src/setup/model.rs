@@ -231,6 +231,12 @@ impl CoreVersion {
     }
 }
 
+impl fmt::Display for CoreVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
 impl FromStr for CoreVersion {
     type Err = ();
 

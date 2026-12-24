@@ -365,6 +365,39 @@ fn out(options: Options) -> Out {
     }
 }
 
+/// The review of the update that `ck upgrade` would do now, for setup: the
+/// `plan` of `ck --json upgrade --dry-run`, or its `error`. It prints nothing.
+pub(super) async fn review(executable: &Path, subc: Option<&Path>) -> Result<Value, Value> {
+    let install = setup::current_install().ok_or_else(|| plan_error("discovery_failed"))?;
+    if let Some(unfinished) = setup::unfinished(&install).ok().flatten() {
+        return Err(unfinished.error());
+    }
+    // Not the list of an earlier check: setup has just read the newest one.
+    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
+    let planned = planning::plan(&Request {
+        executable,
+        subc,
+        check: false,
+        read_only: true,
+        out: Out::Nobody,
+        source: &source,
+        run: None,
+        authorization: None,
+    })
+    .await;
+    match planned {
+        Ok(Planning::Planned(planned)) => review_of(&planned, 0).await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "no plan");
+            Err(plan_error("discovery_failed"))
+        }),
+        Ok(Planning::Recovered { .. }) => unreachable!("a read-only plan recovers nothing"),
+        Err(stopped) => {
+            tracing::debug!(detail = %stopped.detail, "no plan");
+            Err(plan_error(stopped.code))
+        }
+    }
+}
+
 /// `--check` and `--dry-run`.
 async fn look(
     executable: &Path,

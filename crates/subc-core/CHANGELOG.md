@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.27
+
+- The review of an update says in `asks` whether "Verify it's you" comes before anything changes, so Alfonso's button promises the question only where it comes.
+
 ## 0.25.26
 
 - Linux: `ck stack restart` starts CortexKit again. With Third-Party Harnesses installed, it waited a minute, reported `container_unproven` and left everything stopped. When only a module can't be proven gone, a restart now goes on, and `ck stack stop` says in words what may still be running.

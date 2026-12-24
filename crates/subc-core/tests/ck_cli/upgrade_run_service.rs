@@ -367,6 +367,7 @@ fn stream(service: &Service, index: &SignedIndex, digest: &str, backup: &str) ->
 
 fn update(service: &Service, index: &SignedIndex, backup: &str) -> (Option<i32>, Vec<Value>) {
     let review = service.json(index, &["--json", "upgrade", "--dry-run"]);
+    assert_eq!(review["plan"]["asks"], true, "{review}");
     assert_eq!(review["plan"]["asks_again"], true, "{review}");
     let digest = review["plan"]["digest"].as_str().unwrap();
     let before = service.pid();

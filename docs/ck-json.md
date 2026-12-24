@@ -1343,7 +1343,7 @@ prints one object to stdout once the command has been accepted:
                 reason:string|null},
         stays_off:[{module_id:string, name:string}],
         starts_again:[{module_id:string, name:string}],
-        held:[object], asks_again:boolean, note:string|null,
+        held:[object], asks:boolean, asks_again:boolean, note:string|null,
         needs_approval?:[object]}|null,
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
@@ -1387,8 +1387,11 @@ under ten minutes old. `parts` has the rows of the stream's `plan` line, plus
 If `backup.possible` is false, `reason` is a sentence for the person and only
 `--no-backup` works. `stays_off` names parts that are off and stay off, and
 `starts_again` those that start because the service restarts. `held` is the check
-report's. `asks_again` is true when the person will be asked "Verify it's you" a
-second time, after the service has restarted. `needs_approval` has the rows
+report's. `asks` is true when the person will be asked "Verify it's you" before
+anything changes. That depends on this computer's `confirm_module_control`, which
+only the safety level Locked turns on: an update installs only programs that
+CortexKit has signed. `asks_again` is true when the question comes a second time,
+after the service has restarted. Older versions of `ck` leave `asks` out. `needs_approval` has the rows
 described above; their modules are in `parts` as well. `note` is a sentence to show, or
 null: the last update stopped between two parts, and this one completes it first.
 

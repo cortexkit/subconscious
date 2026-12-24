@@ -508,13 +508,13 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
             return Ok(Err(plan_error(code)));
         }
     };
-    let asks_again = restarts_modules_after_the_service(&planned.plan);
+    let changes = mutates(&planned.plan);
     // Both questions go to the service and wait for it.
-    let (backup, confirms) = tokio::task::block_in_place(|| {
+    let (backup, asks) = tokio::task::block_in_place(|| {
         let connection = planned.connection.as_deref();
         (
             planned.backup.review(connection),
-            asks_again && confirms_module_control(connection),
+            changes && confirms_module_control(connection),
         )
     });
     if let Some((_, detail)) = &backup.refusal {
@@ -524,7 +524,8 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
         checked_at_ms,
         &backup,
         &planned.off,
-        confirms,
+        asks,
+        asks && restarts_modules_after_the_service(&planned.plan),
     )))
 }
 

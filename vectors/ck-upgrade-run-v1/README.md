@@ -48,6 +48,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | --- | --- | --- |
 | `review.json` | `ck --json upgrade --dry-run` | A plan. One part stays off, and one starts again with the service. |
 | `review-needs-approval.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
+| `review-asks.json` | same | The person will be asked "Verify it's you" before anything changes (`asks`). |
 | `review-asks-again.json` | same | The person will be asked twice. |
 | `review-no-backup.json` | same | There isn't enough free space for the backup. |
 | `review-up-to-date.json` | same | Nothing to update. |

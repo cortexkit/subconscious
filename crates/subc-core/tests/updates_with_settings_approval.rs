@@ -315,13 +315,11 @@ impl Rig {
         let mut modules = serde_json::Map::new();
         for (id, component, binary) in MODULES {
             // The entries `ck setup` writes; it refuses to go on with others.
-            let mut entry = json!({"program": self.bin(binary), "registration_channel": true});
+            let mut entry = json!({
+                "program": self.bin(binary), "registration_channel": true, "reserved": true,
+            });
             match id {
-                "subc-mcp" => {
-                    entry["args"] = json!(["module"]);
-                    entry["reserved"] = json!(true);
-                }
-                "claustrum" => entry["reserved"] = json!(true),
+                "subc-mcp" => entry["args"] = json!(["module"]),
                 "nats-hub" => {
                     entry["args"] = json!(["-c", self.data().join("nats-hub/server.conf")]);
                 }
@@ -329,7 +327,6 @@ impl Rig {
             }
             if component == "core" && id != "subc-mcp" {
                 entry["protocol"] = json!("subc");
-                entry["reserved"] = json!(true);
                 entry["enabled"] = json!(true);
             }
             modules.insert(id.into(), entry);

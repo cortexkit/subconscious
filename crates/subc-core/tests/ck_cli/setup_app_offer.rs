@@ -359,7 +359,11 @@ async fn setup_with_safety(name: &str, safety: Vec<(Value, Value)>) -> String {
     .await;
     let asked = setup_stream::script_local(
         &daemon,
-        vec![vec![setup_stream::no_module_approval()], safety],
+        vec![
+            vec![setup_stream::no_module_approval()],
+            vec![protection_was_turned_off()],
+            safety,
+        ],
     )
     .await;
     let output = fixture
@@ -374,6 +378,15 @@ async fn setup_with_safety(name: &str, safety: Vec<(Value, Value)>) -> String {
         .expect("setup looked at the safety level")
         .unwrap();
     text(&output.stdout)
+}
+
+/// Setup looks at settings protection first, and leaves it off when somebody
+/// turned it off.
+fn protection_was_turned_off() -> (Value, Value) {
+    (
+        json!({"op":"config.status"}),
+        json!({"op":"config.status","status":{"approval":{"on":false,"since_ms":1}}}),
+    )
 }
 
 fn safety_levels(matches: Option<&str>) -> (Value, Value) {

@@ -15,6 +15,8 @@ import unicodedata
 COMPANION_MODULE = "cerebellum"
 COMPANIONS = ("ck-cerebellum-pim", "ck-cerebellum-fda")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# On macOS a staged checksum file can name a program inside its app.
+IN_APP = re.compile(rb"[A-Za-z]+(?: [A-Za-z]+)*\.app/Contents/MacOS/")
 
 
 def record_path(module):
@@ -76,15 +78,17 @@ def verified_companion_digests(directory, sidecar, staged):
     card = (directory / sidecar).read_bytes()
     subprocess.run(["shasum", "-c"], cwd=directory, input=card, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    expected = (os.fsencode(staged), *(name.encode("ascii") for name in COMPANIONS))
+    main = os.fsencode(staged)
+    expected = (IN_APP.sub(b"", main, count=1), *(name.encode("ascii") for name in COMPANIONS))
     if len(set(expected)) != len(expected):
         return ()
     rows = {}
     for line in (card[:-1] if card.endswith(b"\n") else card).split(b"\n"):
-        row = re.fullmatch(rb"([0-9a-f]{64}) [ *]([A-Za-z0-9_.-]+)", line)
+        row = re.fullmatch(rb"([0-9a-f]{64}) [ *]((?:" + IN_APP.pattern
+                           + rb")?)([A-Za-z0-9_.-]+)", line)
         if row is None:
             return ()
-        digest, name = row.groups()
+        digest, _, name = row.groups()
         if name in rows or name in (b".", b"..", b"-"):
             return ()
         rows[name] = digest.decode("ascii")
@@ -111,6 +115,13 @@ def matches_digest(path, expected):
                 and identity(os.fstat(image.fileno())) == identity(path.lstat()) == identity(before))
 
 
+def installed_program(launch):
+    """The program at a path in bin/, also when it lies in its module's app."""
+    import module_app
+    app = module_app.installed(launch, COMPANION_MODULE)
+    return launch if app is None else app / "Contents/MacOS" / launch.name
+
+
 def publish_companions(bin_dir, destination, commit, digest, card):
     installed_main = bin_dir / ("ck-" + COMPANION_MODULE)
     hashes = card.split()
@@ -119,17 +130,18 @@ def publish_companions(bin_dir, destination, commit, digest, card):
             or not all(SHA256.fullmatch(value) for value in hashes)
             or not re.fullmatch(r"[0-9a-f]{40}", commit)):
         return
+    import module_app
     record = record_path(COMPANION_MODULE)
     companions = dict(zip(COMPANIONS, hashes[1:]))
     try:
-        if not matches_digest(installed_main, digest):
+        if not matches_digest(installed_program(installed_main), digest):
             return
-        if not all(matches_digest(bin_dir / name, sha256) for name, sha256 in companions.items()):
+        if not all(matches_digest(installed_program(bin_dir / name), sha256) for name, sha256 in companions.items()):
             return
         expected = json.dumps(main_record(COMPANION_MODULE, commit, digest), separators=(",", ":"))
         if record.read_text(encoding="utf-8") != expected:
             return
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, module_app.Refused):
         return
     write_record(companion_path(record), {"schema": 1, "program_sha256": digest,
                                           "published_commit": commit, "companions": companions})

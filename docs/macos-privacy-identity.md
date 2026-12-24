@@ -79,6 +79,14 @@ process can obtain Local Network permission and retain it across reruns. macOS n
 running, so a short-lived probe is never prompted and is not evidence that a
 module can't be granted.
 
+macOS shows a plain program's file name in its windows. A module can therefore
+come in an app: macOS shows the name of the app's folder, takes the sentence from
+its `Info.plist`, and stores the answer under the identifier of its signature.
+The supervisor still starts `bin/<program>`, which is then a link to the program
+in the app; macOS finds the app through the link. The
+[setup contract](setup-and-upgrade-contract.md#installation-destinations-path-and-ownership)
+says where the app lies and what setup checks.
+
 Each confirmed spawn logs INFO with module_id and pid:
 `module spawned with own privacy identity (responsibility disclaimed)`.
 Refusals log WARN with their cause; the trampoline's stderr also enters the

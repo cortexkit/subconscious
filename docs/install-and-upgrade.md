@@ -37,6 +37,9 @@ The [install home](data-model.md) is `<data home>/cortexkit` on those platforms
 and `%LOCALAPPDATA%\cortexkit` on Windows. Only its `cmd/` directory is added
 to PATH; the daemon and modules live in its `bin/` directory and are reached
 through `ck`. Existing `bin` PATH entries are left intact.
+On macOS a module's program can lie in a small app, `apps/<module id>/<Name>.app`
+in the install home, because macOS shows the app's name when it asks for a
+permission. `bin/<program>` is then a link to the program in that app.
 The installer retires only the old layout's `<install home>/bin/ck` (`ck.exe`
 on Windows) by moving it to a unique `ck[.exe].retired-*` name beside the
 original. Setup records the original path, backup path and digest in

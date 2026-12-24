@@ -7,8 +7,9 @@ use std::path::Path;
 use subc_control::stopped_codes as codes;
 use subc_daemon::{config_gate::refused_after_restore, cortexkit_modules::display_name};
 
-use super::{floors, placement, Snapshot};
+use super::{floors, placement, Action, Snapshot};
 use crate::setup::{
+    self,
     needs_approval::{approved_store_at, why},
     runtime::{self, RuntimePlatform},
 };
@@ -28,6 +29,9 @@ pub(super) fn check(
         return Ok(());
     };
     let refused = refused_after_restore(&body, &root.join("release-index"), |program| {
+        // The approval can name a module's program by its link in `bin/` or by
+        // its place in an app. The update can have moved it from one to the other.
+        let launch = setup::launch_path(program);
         // Undo runs newest to oldest, so the first step that still applies
         // names the file that lies there in the end.
         snapshot
@@ -37,7 +41,23 @@ pub(super) fn check(
             .filter(|(i, entry)| !entry.undone && floors::applies(metadata, i + 1))
             .filter_map(|(i, entry)| {
                 let (_, prior, _) = placement::placement(&entry.step)?;
-                let target = paths::canonical(&entry.step.target).ok()?;
+                if !matches!(entry.step.action, Action::File { .. }) {
+                    if let Some(inside) =
+                        setup::module_app_program(&entry.step.target, &placement::saved(dir, i + 1))
+                    {
+                        let same = paths::same_path(
+                            &launch,
+                            &setup::launch_path(&entry.step.target.join(&inside)),
+                        );
+                        return (same && prior.digest.is_some())
+                            .then(|| placement::saved(dir, i + 1).join(inside));
+                    }
+                }
+                let target = if paths::same_path(&launch, &entry.step.target) {
+                    program.to_owned()
+                } else {
+                    paths::canonical(&entry.step.target).ok()?
+                };
                 let saved = placement::saved(dir, i + 1);
                 let copy = if paths::same_path(program, &target) {
                     saved

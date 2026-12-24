@@ -596,7 +596,8 @@ impl ReleaseArtifactSource {
         binary: &str,
         fetched: &mut FetchedCandidate,
     ) -> Result<(), String> {
-        let bundle = AppBundle::for_release(self.target, binary);
+        let bundle = AppBundle::in_package(self.target, binary, &fetched.archive)
+            .map_err(|error| format!("{binary}-{}.zip: {error}", self.target.label()))?;
         let binary_name = if component == Component::AlfonsoDesktop {
             super::desktop::PROGRAM.to_owned()
         } else {
@@ -605,7 +606,7 @@ impl ReleaseArtifactSource {
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let archive = fetched.archive.clone();
         let extracted = fetched.temp.join("extracted");
-        let candidate = if let Some(bundle) = bundle {
+        let candidate = if let Some(bundle) = &bundle {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
             super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
@@ -734,6 +735,11 @@ impl ArtifactSource for ReleaseArtifactSource {
         if digest_file(&fetched.candidate)? != on_disk {
             return Ok(None);
         }
+        // The same program in another form isn't the release: macOS refuses a
+        // program that was taken out of its app.
+        if !super::app_bundle::same_form(destination, &fetched.candidate, binary)? {
+            return Ok(None);
+        }
         Ok(Some(PlacementDigests {
             binary_sha256: on_disk,
             archive_sha256: fetched.archive_sha256.clone(),
@@ -785,8 +791,12 @@ impl ReleaseArtifactSource {
             component,
             binary,
         )?;
-        if let Some(transaction) = inventory.transaction() {
+        if inventory.transaction_is_open() {
             let fetched = self.take_candidate(component, binary)?;
+            super::app_bundle::check_place(destination, &fetched.candidate, binary, inventory)?;
+            let transaction = inventory
+                .transaction()
+                .ok_or("release placement requires an install transaction")?;
             #[cfg(unix)]
             if let Some(kind) = AppBundle::for_release(self.target, binary) {
                 let staged = kind
@@ -811,7 +821,19 @@ impl ReleaseArtifactSource {
                     archive_sha256: fetched.archive_sha256.clone(),
                 });
             }
-            transaction.replace(destination, &fetched.candidate)?;
+            #[cfg(unix)]
+            let app = transaction.prepare_module_app(
+                destination,
+                &fetched.candidate,
+                &mut self.runner,
+            )?;
+            #[cfg(not(unix))]
+            let app: Option<()> = None;
+            match app {
+                #[cfg(unix)]
+                Some(app) => transaction.place_module_app(&app, &mut self.runner)?,
+                _ => transaction.replace(destination, &fetched.candidate)?,
+            }
             #[cfg(feature = "test-support")]
             super::install_journal::crash_hook("program-placed-before-notices");
             super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
@@ -957,8 +979,8 @@ fn predates_synapse_arm_workers(entry: &IndexComponent) -> bool {
 }
 
 pub(super) const NATIVE_HOST: &str = "ck-cerebellum-native-host";
-const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
-const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
+pub(super) const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
+pub(super) const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
 const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
 pub(super) const MENU_BINARY: &str = "ck-menu";
 const CORE_WITH_MENU: &[&str] = &[
@@ -1765,6 +1787,9 @@ pub(super) fn record_placement(
         Value::String(component.label().to_string()),
     );
     fields.insert("sha256".to_string(), Value::String(digests.binary_sha256));
+    if let Some(tree) = super::app_bundle::placed_tree(destination)? {
+        fields.insert(super::app_bundle::TREE_DIGEST.into(), Value::String(tree));
+    }
     fields.insert(
         "archive_sha256".to_string(),
         Value::String(digests.archive_sha256),

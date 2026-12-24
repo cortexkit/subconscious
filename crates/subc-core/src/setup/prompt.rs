@@ -36,9 +36,21 @@ impl PromptSnapshot {
 
 fn stamp(path: &Path) -> Result<Option<String>, String> {
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => std::fs::read_link(path)
-            .map(|target| Some(format!("symlink:{target:?}")))
-            .map_err(|error| format!("could not inspect {}: {error}", path.display())),
+        Ok(metadata) if metadata.is_symlink() => {
+            let target = std::fs::read_link(path)
+                .map_err(|error| format!("could not inspect {}: {error}", path.display()))?;
+            // A module's app can be replaced while its link stays the same.
+            let program = super::app_bundle::program_file(path);
+            let digest = if program == path {
+                None
+            } else {
+                files::digest(&program)?
+            };
+            Ok(Some(match digest {
+                Some(digest) => format!("symlink:{target:?}:{digest}"),
+                None => format!("symlink:{target:?}"),
+            }))
+        }
         _ => files::digest(path),
     }
 }

@@ -147,7 +147,7 @@ pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
 /// Swaps two existing directories in one step (`renamex_np` with
 /// `RENAME_SWAP` on macOS, `renameat2` with `RENAME_EXCHANGE` on Linux).
 #[cfg(unix)]
-pub(super) fn exchange(first: &Path, second: &Path) -> std::io::Result<()> {
+pub(crate) fn exchange(first: &Path, second: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, first, CWD, second, RenameFlags::EXCHANGE).map_err(std::io::Error::from)
 }

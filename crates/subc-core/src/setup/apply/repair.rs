@@ -9,6 +9,7 @@ use super::super::{
     upgrade_executor::RESTART_COMPLETION_TIMEOUT,
 };
 use super::*;
+use crate::setup::app_bundle;
 use cortexkit_release_index::{kept, IndexComponent, ReleaseIndex};
 
 #[cfg(all(test, unix))]
@@ -209,7 +210,18 @@ fn inspect(
         .filter(|program| binaries.contains(&program.binary))
     {
         let path = components::display_home_path(&program.path);
-        let actual = files::digest(&program.path).map_err(|error| format!("{name}: {error}"))?;
+        let app = match program.receipt {
+            Some(receipt) => app_bundle::damage(&program.path, receipt)
+                .map_err(|error| format!("{name}: {error}"))?,
+            None => None,
+        };
+        if app == Some(app_bundle::AppDamage::LinkedElsewhere) {
+            return Err(format!(
+                "{name}: {path} is a link that setup didn't make; move it aside before repairing."
+            ));
+        }
+        let actual =
+            files::program_digest(&program.path).map_err(|error| format!("{name}: {error}"))?;
         let expected = program.recorded("sha256").map(str::to_ascii_lowercase);
         let problem = match &actual {
             None => Some("is missing"),
@@ -218,6 +230,7 @@ fn inspect(
                     "{name}: {path} isn't managed by setup; move it aside before repairing."
                 ));
             }
+            Some(_) if app.is_some() => Some("has changed in its app"),
             Some(actual) => {
                 let expected = match &expected {
                     Some(expected) => expected.clone(),
@@ -684,6 +697,12 @@ impl SetupBackend {
                             value.into(),
                         )?;
                     }
+                    self.inventory.update_owned_field(
+                        kind,
+                        &program.path,
+                        app_bundle::TREE_DIGEST,
+                        app_bundle::placed_tree(&program.path)?.map(Value::String),
+                    )?;
                 }
             }
             if !owned {

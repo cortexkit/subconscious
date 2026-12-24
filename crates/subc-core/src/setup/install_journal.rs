@@ -31,6 +31,9 @@ pub(super) enum Action {
     Bundle(FileStep),
     Directory(FileStep),
     Symlink(FileStep),
+    /// The program of a module at `bin/<program>`, where a plain file and the
+    /// link to the program in an app can replace each other.
+    Program(FileStep),
     ReleaseIndex {
         before: Option<PathBuf>,
         after: Option<PathBuf>,
@@ -461,6 +464,7 @@ impl Action {
             | Self::Bundle(file)
             | Self::Directory(file)
             | Self::Symlink(file)
+            | Self::Program(file)
             | Self::Inventory { file, .. }
             | Self::Bootstrap { file, .. } => Some(file),
             _ => None,
@@ -1044,8 +1048,12 @@ impl Journal {
         if !recording_update || outcome == Outcome::Undone {
             let root = self.path.parent().expect("journal is beside the manifest");
             for step in &self.state.steps {
-                if matches!(step.action, Action::File(_)) {
-                    super::release_notices::prune_for_path(root, &step.target);
+                match step.action {
+                    Action::File(_) => {
+                        super::release_notices::prune_for_path(root, &step.target);
+                    }
+                    Action::Bundle(_) => super::app_bundle::remove_empty_home(&step.target),
+                    _ => {}
                 }
             }
         }
@@ -1302,6 +1310,8 @@ pub(crate) use files::{move_install_image, moves_mapped_image};
 mod legacy;
 #[cfg(unix)]
 pub(super) mod profile;
+#[cfg(unix)]
+pub(super) mod program;
 pub(super) mod registration;
 pub(super) mod retired;
 #[cfg(unix)]

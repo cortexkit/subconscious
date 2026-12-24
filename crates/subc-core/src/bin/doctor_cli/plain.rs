@@ -464,6 +464,9 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     match (finding.layer, finding.id.as_str()) {
         (Layer::Install, "install.binary_missing") => P::say(format!("This installation is missing {}", text("binary").unwrap_or("a required program"))).run(setup_command(text("component"))),
         (Layer::Install, "install.binary_changed") => P::say(format!("{} was changed after it was installed", text("binary").unwrap_or("An installed program"))).run(setup_command(text("component"))),
+        (Layer::Install, "install.app_missing") => P::say(format!("The app of {} is missing, so it can't start", text("name").unwrap_or("a module"))).run(setup_command(text("component"))),
+        (Layer::Install, "install.app_changed") => P::say(format!("The app of {} was changed after it was installed. macOS can refuse to start it", text("name").unwrap_or("a module"))).run(setup_command(text("component"))),
+        (Layer::Install, "install.app_link") => P::say(format!("{} is a link that CortexKit didn't make. Move it aside, then install {} again", text("path").unwrap_or("A program"), text("name").unwrap_or("the module"))).run(setup_command(text("component"))),
         (Layer::Install, "install.old_layout") => P::say("Your copy of ck is installed in the old location. The next upgrade can move it").run("ck upgrade"),
         (Layer::Install, "install.signature_invalid") => P::say(format!("The system couldn't verify the signature on {}", text("binary").unwrap_or("an installed program"))).run("ck setup"),
         (Layer::Install, "install.versions") => {

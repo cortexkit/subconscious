@@ -1,6 +1,8 @@
 use super::{files, sync_parent, Action, FileStep, Journal, Step};
 use crate::setup::{
-    app_bundle::AppBundle, daemon_bundle, desktop, menu_bundle, runtime::CommandRunner,
+    app_bundle::{is_module_app, AppBundle},
+    daemon_bundle,
+    runtime::CommandRunner,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -9,45 +11,27 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-type Verifier = fn(&Path, &mut dyn CommandRunner) -> Result<(), String>;
-
-// Recovery uses the final target name even when verifying a staged copy.
-// Each new managed bundle needs a row here so recovery can verify it.
-const VERIFIERS: &[(&str, Verifier)] = &[
-    (AppBundle::Daemon.name(), |bundle, runner| {
-        daemon_bundle::verify_bundle(bundle, runner)
-    }),
-    (AppBundle::Menu.name(), |bundle, runner| {
-        menu_bundle::verify_bundle(bundle, runner)
-    }),
-    (AppBundle::Desktop.name(), |bundle, runner| {
-        desktop::verify_bundle(bundle, runner)
-    }),
-];
-
-/// Checks the tree a replacement moves aside or puts back. Setup repairs a
-/// damaged Alfonso by replacing it, so the old tree can have a broken signature;
-/// the journal's digest of that tree still decides what is put back.
+/// Checks the tree a replacement moves aside or puts back. An app that setup
+/// repairs by replacing it can have a broken signature there; the journal's
+/// digest of that tree still decides what is put back.
 fn verify_replaced(
     target: &Path,
     bundle: &Path,
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
-    if target
-        .file_name()
-        .is_some_and(|name| name == AppBundle::Desktop.name())
-    {
+    if is_module_app(target) || managed(target, bundle)? == AppBundle::Desktop {
         return Ok(());
     }
     verify(target, bundle, runner)
 }
 
+// Recovery uses the final place even when verifying a staged copy.
+fn managed(target: &Path, bundle: &Path) -> Result<AppBundle, String> {
+    AppBundle::at(target, bundle).ok_or_else(|| error(target, "unknown managed bundle name"))
+}
+
 fn verify(target: &Path, bundle: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
-    let (_, verify) = VERIFIERS
-        .iter()
-        .find(|(name, _)| target.file_name().is_some_and(|base| base == *name))
-        .ok_or_else(|| error(target, "unknown managed bundle name"))?;
-    verify(bundle, runner)
+    managed(target, bundle)?.verify(bundle, runner)
 }
 
 pub(in crate::setup) fn place(
@@ -56,6 +40,18 @@ pub(in crate::setup) fn place(
     candidate: &Path,
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
+    let index = prepare(journal, target, candidate, runner)?;
+    act(journal, index, runner)
+}
+
+/// Check the candidate, write the placement ahead and stage a copy next to the
+/// target. The target itself changes only in [`act`].
+pub(super) fn prepare(
+    journal: &mut Journal,
+    target: &Path,
+    candidate: &Path,
+    runner: &mut impl CommandRunner,
+) -> Result<usize, String> {
     verify(target, candidate, runner)?;
     let before = tree_digest(target)?;
     let after = tree_digest(candidate)?.ok_or_else(|| error(candidate, "bundle is missing"))?;
@@ -99,9 +95,25 @@ pub(in crate::setup) fn place(
     }
     verify(target, staged, runner)?;
     sync_tree(staged)?;
-    publish(step)?;
-    #[cfg(feature = "test-support")]
-    super::crash_hook("bundle-act");
+    Ok(index)
+}
+
+/// Publish or remove what [`prepare`] or [`prepare_removal`] has written ahead.
+pub(super) fn act(
+    journal: &mut Journal,
+    index: usize,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let step = journal.step(index);
+    if step.action.file().unwrap().after.is_some() {
+        publish(step)?;
+        #[cfg(feature = "test-support")]
+        super::crash_hook("bundle-act");
+    } else {
+        replay(journal.id(), step, runner)?;
+        #[cfg(feature = "test-support")]
+        super::crash_hook("bundle-removed");
+    }
     journal.done(index)
 }
 
@@ -127,7 +139,16 @@ pub(in crate::setup) fn remove(
     target: &Path,
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
-    verify(target, target, runner)?;
+    let index = prepare_removal(journal, target, runner)?;
+    act(journal, index, runner)
+}
+
+pub(super) fn prepare_removal(
+    journal: &mut Journal,
+    target: &Path,
+    runner: &mut impl CommandRunner,
+) -> Result<usize, String> {
+    verify_removed(target, runner)?;
     let before = tree_digest(target)?.ok_or_else(|| error(target, "bundle is missing"))?;
     let parent = target
         .parent()
@@ -150,8 +171,16 @@ pub(in crate::setup) fn remove(
     let step = journal.step(index);
     let file = step.action.file().unwrap();
     files::create_stage(journal.id(), &file.staging_directory)?;
-    replay(journal.id(), step, runner)?;
-    journal.done(index)
+    Ok(index)
+}
+
+/// Whoever removes a module's app has decided by its contents already. A new
+/// version under another name must replace a damaged app as well.
+fn verify_removed(target: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    if is_module_app(target) {
+        return Ok(());
+    }
+    verify(target, target, runner)
 }
 
 pub(in crate::setup) fn is_applied(
@@ -195,7 +224,7 @@ pub(in crate::setup) fn replay(
     }
     let file = step.action.file().unwrap();
     if file.after.is_none() {
-        verify(&step.target, &step.target, runner)?;
+        verify_removed(&step.target, runner)?;
         return move_bundle(
             &step.target,
             file.previous

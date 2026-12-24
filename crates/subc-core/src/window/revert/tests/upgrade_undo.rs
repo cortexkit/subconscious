@@ -861,3 +861,247 @@ fn an_undo_whose_hand_over_fails_restarts_once_and_an_unknown_one_starts_nothing
     assert!(!rig.env.happened("ask-in-place"));
     assert!(rig.env.happened("stop/restart"));
 }
+
+/// A module's program and its app, as an update leaves them.
+#[cfg(unix)]
+struct ModuleApp {
+    rig: Rig,
+    launch: PathBuf,
+    home: PathBuf,
+}
+
+#[cfg(unix)]
+impl ModuleApp {
+    const OLD: &'static [u8] = b"old program";
+    const NEW: &'static [u8] = b"new program";
+
+    fn new() -> Self {
+        let rig = Rig::new();
+        let root = rig.windows.root().to_owned();
+        let launch = root.join("bin/ck-callosum");
+        let home = root.join("apps/callosum");
+        fs::create_dir(launch.parent().unwrap()).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        Self { rig, launch, home }
+    }
+
+    fn text(name: &str) -> PathBuf {
+        format!("../apps/callosum/{name}/Contents/MacOS/ck-callosum").into()
+    }
+
+    fn write_app(bundle: &Path, program: &[u8]) -> String {
+        let program_path = bundle.join("Contents/MacOS/ck-callosum");
+        fs::create_dir_all(program_path.parent().unwrap()).unwrap();
+        fs::write(program_path, program).unwrap();
+        content::bundle_digest(bundle).unwrap().unwrap()
+    }
+
+    /// Record the app at `name` with what was there before and what is now.
+    fn app(&self, name: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> usize {
+        let index = self.rig.edit().snapshot().steps.len() + 1;
+        let saved = self.rig.dir.join("saved").join(index.to_string());
+        let target = self.home.join(name);
+        let before = before.map(|program| Self::write_app(&saved, program));
+        let after = after.map(|program| Self::write_app(&target, program));
+        self.rig.step(
+            &target,
+            Action::Bundle {
+                before,
+                after: after.unwrap_or(journal::REMOVED_BUNDLE.into()),
+            },
+            Some("callosum"),
+            Some(Role::Binary),
+            true,
+        )
+    }
+
+    fn link(&self, before: Option<&str>, after: Option<&str>) -> Change {
+        if let Some(after) = after {
+            let _ = fs::remove_file(&self.launch);
+            std::os::unix::fs::symlink(Self::text(after), &self.launch).unwrap();
+        }
+        change(
+            ChangeAction::Symlink {
+                path: self.launch.clone(),
+                before: before.map(Self::text),
+                after: after.map(Self::text),
+            },
+            ChangeState::Done,
+        )
+    }
+
+    fn file(&self, before: Option<&[u8]>, after: Option<&[u8]>) -> usize {
+        self.rig.file(
+            &self.launch,
+            before,
+            after,
+            Some("callosum"),
+            Some(Role::Binary),
+        )
+    }
+
+    /// The four ways of an update, and what must be there after its undo.
+    fn update(way: &str) -> (Self, Option<&'static str>) {
+        const A: &str = "Connected Devices.app";
+        const B: &str = "Paired Computers.app";
+        let this = Self::new();
+        let (changes, prior) = match way {
+            "plain to app" => {
+                let app = this.app(A, None, Some(Self::NEW));
+                let file = this.file(Some(Self::OLD), None);
+                (
+                    vec![
+                        journaled(app, ChangeState::Done),
+                        journaled(file, ChangeState::Done),
+                        this.link(None, Some(A)),
+                    ],
+                    None,
+                )
+            }
+            "app to app" => {
+                let app = this.app(A, Some(Self::OLD), Some(Self::NEW));
+                this.link(None, Some(A));
+                (vec![journaled(app, ChangeState::Done)], Some(A))
+            }
+            "another name" => {
+                let app = this.app(B, None, Some(Self::NEW));
+                let link = this.link(Some(A), Some(B));
+                let old = this.app(A, Some(Self::OLD), None);
+                (
+                    vec![
+                        journaled(app, ChangeState::Done),
+                        link,
+                        journaled(old, ChangeState::Done),
+                    ],
+                    Some(A),
+                )
+            }
+            "app to plain" => {
+                let link = this.link(Some(A), None);
+                let file = this.file(None, Some(Self::NEW));
+                let old = this.app(A, Some(Self::OLD), None);
+                // The folder went with the last app in it.
+                fs::remove_dir_all(this.home.parent().unwrap()).unwrap();
+                (
+                    vec![
+                        link,
+                        journaled(file, ChangeState::Done),
+                        journaled(old, ChangeState::Done),
+                    ],
+                    Some(A),
+                )
+            }
+            other => panic!("unknown way {other}"),
+        };
+        update(&this.rig, changes);
+        (this, prior)
+    }
+
+    fn assert_undone(&self, prior: Option<&str>, context: &str) {
+        assert_eq!(fs::read(&self.launch).unwrap(), Self::OLD, "{context}");
+        assert_eq!(
+            fs::read_link(&self.launch).ok(),
+            prior.map(Self::text),
+            "{context}"
+        );
+        let apps = fs::read_dir(&self.home)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert_eq!(apps, Vec::from_iter(prior.map(str::to_owned)), "{context}");
+        assert_eq!(
+            self.rig.windows.root().join("apps").exists(),
+            prior.is_some(),
+            "{context}"
+        );
+    }
+}
+
+#[cfg(unix)]
+const MODULE_APP_WAYS: [&str; 4] = ["plain to app", "app to app", "another name", "app to plain"];
+
+#[cfg(unix)]
+#[test]
+fn undoing_a_module_app_that_is_cut_off_anywhere_ends_with_the_old_form() {
+    for way in MODULE_APP_WAYS {
+        for point in ["before-undo-mark", "between-undo-marks", "after-undo-mark"] {
+            for nth in 1..=3 {
+                let (app, prior) = ModuleApp::update(way);
+                let context = format!("{way}, cut off {point} {nth}");
+                // Cut off at the nth time that the undo comes by.
+                app.rig.env.fail_store_at.set(Some(point));
+                app.rig.env.skip_failures.set(nth - 1);
+                let first = run(&app.rig);
+                // The name in bin/ leads to a whole program at every moment.
+                let now = fs::read(&app.launch)
+                    .unwrap_or_else(|error| panic!("{context}: no program: {error}"));
+                assert!(
+                    now == ModuleApp::OLD || now == ModuleApp::NEW,
+                    "{context}: {now:?}"
+                );
+                if first.outcome != Outcome::Reverted {
+                    let second = run(&app.rig);
+                    assert_eq!(
+                        second.outcome,
+                        Outcome::Reverted,
+                        "{context}: {}",
+                        second.human()
+                    );
+                }
+                app.assert_undone(prior, &context);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn undoing_a_module_app_refuses_when_its_program_was_changed() {
+    for way in MODULE_APP_WAYS {
+        let (app, _) = ModuleApp::update(way);
+        fs::remove_file(&app.launch).unwrap();
+        fs::write(&app.launch, "somebody else's").unwrap();
+        let result = run(&app.rig);
+        if way == "app to app" {
+            // The link itself was no part of that update. The app goes back, and
+            // the foreign file stays for the person to decide about.
+            assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+        } else {
+            assert_eq!(result.outcome, Outcome::RefusedBeforeChange, "{way}");
+        }
+        assert_eq!(fs::read(&app.launch).unwrap(), b"somebody else's", "{way}");
+    }
+}
+
+/// A module notes the lowest data format that a program must read to use its
+/// saved data. An older program that can't must not come back, in an app either.
+#[cfg(unix)]
+#[test]
+fn undoing_a_module_app_respects_the_floors_of_its_saved_data() {
+    for way in MODULE_APP_WAYS {
+        let (app, _) = ModuleApp::update(way);
+        let data = app.rig.env.data.join("callosum");
+        fs::create_dir(&data).unwrap();
+        fs::write(
+            data.join("format-floor.json"),
+            r#"{"floors":{"devices.db":7}}"#,
+        )
+        .unwrap();
+        let mut metadata = UpdateMetadata::read(&app.rig.dir).unwrap().unwrap();
+        metadata.native_stores.insert(
+            "callosum".into(),
+            crate::window::update::NativeStores {
+                folder: data,
+                formats: [("devices.db".to_owned(), 6)].into(),
+                named_formats: Default::default(),
+            },
+        );
+        metadata.write(&app.rig.dir).unwrap();
+        let result = run(&app.rig);
+        assert_eq!(result.outcome, Outcome::RefusedBeforeChange, "{way}");
+        assert!(result.human().contains("can't be undone"), "{way}");
+    }
+}

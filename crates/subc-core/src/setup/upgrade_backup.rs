@@ -465,16 +465,20 @@ impl UpgradeBackupPlan {
                 return Ok(());
             }
         }
-        self.file(found.destination.clone(), false, true);
-        self.files
-            .get_mut(&found.destination)
-            .expect("planned binary")
-            .module = if found.target.is_local_mcp() {
-            found.target.module_id()
-        } else {
-            found.target.component.module_id()
-        }
-        .map(str::to_owned);
+        // The link says only which app it leads to. The app is what is replaced.
+        let binary = match super::app_bundle::linked_app(&found.destination) {
+            Some(installed) => installed.bundle,
+            None => found.destination.clone(),
+        };
+        let bundle = binary != found.destination;
+        self.file(binary.clone(), bundle, true);
+        self.files.get_mut(&binary).expect("planned binary").module =
+            if found.target.is_local_mcp() {
+                found.target.module_id()
+            } else {
+                found.target.component.module_id()
+            }
+            .map(str::to_owned);
         Ok(())
     }
 

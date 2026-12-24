@@ -1,4 +1,8 @@
 mod app_bundle;
+pub use app_bundle::{damaged_apps, AppDamage, DamagedApp};
+pub(crate) use app_bundle::{is_module_app, launch_path, module_app_program, remove_empty_home};
+#[cfg(unix)]
+pub(crate) use daemon_bundle::exchange;
 mod app_glibc;
 mod app_lock;
 mod apply;

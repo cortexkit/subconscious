@@ -282,14 +282,21 @@ impl SystemUpgradeBackend {
             self.prepare_journal_target(target, &prepared.candidate)?;
         }
         let bundle = AppBundle::for_release(self.platform, target.binary);
+        super::super::app_bundle::check_place(
+            destination,
+            &prepared.candidate,
+            target.binary,
+            &self.inventory,
+        )?;
         let new_destination = if matches!(bundle, Some(AppBundle::Daemon)) {
             let home = super::super::daemon_bundle::binary_home(destination)?;
             AppBundle::Daemon.destination(&home)
         } else {
             destination.to_owned()
         };
-        if let Some(kind) =
-            bundle.filter(|kind| matches!(kind, AppBundle::Menu) || new_destination != destination)
+        if let Some(kind) = bundle
+            .as_ref()
+            .filter(|kind| matches!(kind, AppBundle::Menu) || new_destination != destination)
         {
             kind.check_destination(&new_destination, &self.inventory)?;
         }
@@ -308,7 +315,22 @@ impl SystemUpgradeBackend {
         if let Some(module) = target.component.module_id() {
             crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
         }
+        #[cfg(unix)]
+        let app_placement = match &prepared.app_placement {
+            Some(staged) => Some(staged.clone()),
+            None if bundle.is_some() || prepared.replacement_step.is_some() => None,
+            None => transaction.prepare_module_app(
+                destination,
+                &prepared.candidate,
+                &mut self.runner,
+            )?,
+        };
         match (prepared.replacement_step, bundle) {
+            #[cfg(unix)]
+            _ if app_placement.is_some() => {
+                let placement = app_placement.as_ref().expect("checked placement");
+                transaction.place_module_app(placement, &mut self.runner)?;
+            }
             (Some(step), _) => transaction.apply_replacement(step, &prepared.candidate)?,
             #[cfg(unix)]
             (None, Some(kind)) => {
@@ -419,10 +441,10 @@ impl SystemUpgradeBackend {
         if std::iter::once(&target)
             .chain(workers.iter().map(|worker| &worker.target))
             .any(|member| {
-                self.prepared
+                !self
+                    .prepared
                     .get(member.label())
-                    .and_then(|prepared| prepared.replacement_step)
-                    .is_none()
+                    .is_some_and(PreparedUpgradeAsset::is_staged)
             })
         {
             return Err(format!(

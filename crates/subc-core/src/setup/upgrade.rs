@@ -43,6 +43,8 @@ mod health;
 mod in_place;
 pub use in_place::replaces_service_in_place;
 mod journal;
+#[cfg(all(test, unix))]
+mod module_app_tests;
 pub(super) use journal::stop_module_and_wait;
 #[cfg(all(test, unix))]
 #[path = "upgrade/approval_tests.rs"]
@@ -1784,7 +1786,8 @@ impl SystemUpgradeBackend {
     }
 
     fn prepare_download(&mut self, target: UpgradeTarget) -> Result<PreparedUpgradeAsset, String> {
-        if super::app_bundle::AppBundle::for_release(self.platform, target.binary).is_some() {
+        // On macOS an app needs system tools, and every program can come in one.
+        if self.platform == AlphaTarget::DarwinArm64 {
             super::upgrade_assets::prepare_upgrade_asset_with_runner(
                 &mut self.assets,
                 target,
@@ -1950,6 +1953,7 @@ impl SystemUpgradeBackend {
         archive_sha256: Option<&str>,
     ) -> Result<(), String> {
         let digest = sha256_file(destination)?;
+        let tree = super::app_bundle::placed_tree(destination)?.map(Value::String);
         let declarations = self
             .assets
             .data_formats(target.component)
@@ -1983,6 +1987,9 @@ impl SystemUpgradeBackend {
                     Value::String(target.component.label().into()),
                 );
                 fields.insert("sha256".into(), Value::String(digest));
+                if let Some(tree) = tree {
+                    fields.insert(super::app_bundle::TREE_DIGEST.into(), tree);
+                }
                 if let Some(archive) = archive_sha256 {
                     fields.insert("archive_sha256".into(), Value::String(archive.into()));
                 }
@@ -2011,6 +2018,14 @@ impl SystemUpgradeBackend {
                 .update_owned_field(kind, destination, "formats", formats.clone())?;
             self.inventory
                 .update_owned_string(kind, destination, "sha256", digest.clone())?;
+            if target.component != Component::AlfonsoDesktop {
+                self.inventory.update_owned_field(
+                    kind,
+                    destination,
+                    super::app_bundle::TREE_DIGEST,
+                    tree.clone(),
+                )?;
+            }
             match archive_sha256 {
                 Some(archive) => self.inventory.update_owned_string(
                     kind,
@@ -2462,12 +2477,28 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 .prepared
                 .get_mut(target.label())
                 .ok_or("no verified candidate")?;
+            super::app_bundle::check_place(
+                &destination,
+                &prepared.candidate,
+                target.binary,
+                &self.inventory,
+            )?;
             let transaction = self
                 .inventory
                 .transaction()
                 .ok_or("no install transaction")?;
-            prepared.replacement_step =
-                Some(transaction.prepare_replacement(&destination, &prepared.candidate)?);
+            #[cfg(unix)]
+            {
+                prepared.app_placement = transaction.prepare_module_app(
+                    &destination,
+                    &prepared.candidate,
+                    &mut self.runner,
+                )?;
+            }
+            if !prepared.is_staged() {
+                prepared.replacement_step =
+                    Some(transaction.prepare_replacement(&destination, &prepared.candidate)?);
+            }
             return Ok("previous image retained before stopping the module".into());
         }
         Ok("previous image retained by the install journal at replacement".into())

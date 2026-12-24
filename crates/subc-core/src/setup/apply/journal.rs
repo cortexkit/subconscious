@@ -1,4 +1,5 @@
 use super::*;
+use crate::setup::app_bundle;
 use crate::setup::install_journal::{
     activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind,
 };
@@ -251,15 +252,19 @@ impl SetupBackend {
                 if entries.peek().is_none() {
                     continue;
                 }
-                if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                let program = app_bundle::program_file(&path);
+                if !fs::symlink_metadata(&program).is_ok_and(|metadata| metadata.is_file()) {
                     return Err(text::removal_binary_refusal(
                         &path,
                         "it is missing or is not a regular file",
                     ));
                 }
-                let digest = components::digest_file(&path)
+                let digest = components::digest_file(&program)
                     .map_err(|_| text::removal_binary_refusal(&path, "it could not be read"))?;
-                if !entries.all(|entry| entry["sha256"].as_str() == Some(digest.as_str())) {
+                if !entries.all(|entry| {
+                    entry["sha256"].as_str() == Some(digest.as_str())
+                        && matches!(app_bundle::damage(&path, entry), Ok(None))
+                }) {
                     return Err(text::removal_binary_refusal(
                         &path,
                         "it does not match the recorded program file",
@@ -1036,7 +1041,7 @@ impl SetupBackend {
         journal.done(step)
     }
 
-    fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
+    pub(super) fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
         if component == Component::AlfonsoDesktop {
             return super::super::uninstall::remove_desktop(
                 &mut self.inventory,
@@ -1051,10 +1056,21 @@ impl SetupBackend {
             let owned =
                 components::OWNED_BINARY_KINDS.map(|kind| self.inventory.owns_path(kind, &path));
             if owned.iter().any(|&owned| owned) {
-                self.inventory
+                let transaction = self
+                    .inventory
                     .transaction()
-                    .expect("open removal transaction")
-                    .remove(&path)?;
+                    .expect("open removal transaction");
+                #[cfg(unix)]
+                let app = crate::setup::install_journal::program::remove(
+                    transaction.journal(),
+                    &path,
+                    &mut self.runner,
+                )?;
+                #[cfg(not(unix))]
+                let app = false;
+                if !app {
+                    transaction.remove(&path)?;
+                }
                 #[cfg(feature = "test-support")]
                 crate::setup::install_journal::crash_hook("removal-file-removed");
                 super::super::release_notices::remove_for_program(
@@ -1465,7 +1481,7 @@ fn clear_stopped_marker(root: &Path) -> Result<(), String> {
 
 fn module_image_build(target: &Path) -> Result<Build, String> {
     Ok(Build::Image {
-        sha256: files::digest(target)?
+        sha256: files::program_digest(target)?
             .ok_or_else(|| format!("module executable {} is missing", target.display()))?,
     })
 }

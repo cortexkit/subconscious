@@ -140,6 +140,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             Action::Bundle(_) => super::bundle::is_applied(step, self.runner),
             #[cfg(unix)]
             Action::Symlink(_) => super::symlink::verify(step),
+            #[cfg(unix)]
+            Action::Program(_) => super::program::is_applied(step),
             _ => bootstrap::FileRecovery.is_applied(step),
         }
     }
@@ -157,6 +159,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             Action::Bundle(_) => super::bundle::can_replay(id, step),
             #[cfg(unix)]
             Action::Symlink(_) => super::symlink::can_replay(id, step),
+            #[cfg(unix)]
+            Action::Program(_) => super::program::can_replay(id, step),
             _ => bootstrap::FileRecovery.can_replay(id, step),
         }
     }
@@ -173,6 +177,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             Action::Bundle(_) => super::bundle::replay(id, step, self.runner),
             #[cfg(unix)]
             Action::Symlink(_) => super::symlink::replay(id, step),
+            #[cfg(unix)]
+            Action::Program(_) => super::program::replay(id, step),
             _ => bootstrap::FileRecovery.replay(id, step),
         }
     }
@@ -205,7 +211,9 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             (Action::Bundle(_), Undo::Restore) => super::bundle::undo(id, step, self.runner),
             #[cfg(unix)]
             (Action::Symlink(_), Undo::Restore) => super::symlink::restore(id, step),
-            (Action::Bundle(_) | Action::Symlink(_), _) => Ok(()),
+            #[cfg(unix)]
+            (Action::Program(_), Undo::Restore) => super::program::restore(id, step),
+            (Action::Bundle(_) | Action::Symlink(_) | Action::Program(_), _) => Ok(()),
             _ => bootstrap::FileRecovery.undo(id, phase, step),
         }
     }

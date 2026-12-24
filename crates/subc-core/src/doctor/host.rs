@@ -101,6 +101,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
     /// The program that the settings name for `module`, if they give its full path.
+    /// Installed modules whose app is missing or was changed.
+    fn damaged_apps(&self) -> Result<Vec<setup::DamagedApp>, String> {
+        Ok(Vec::new())
+    }
     fn module_program(&self, _module: &str) -> Option<PathBuf> {
         None
     }
@@ -247,6 +251,10 @@ impl DoctorHost for SystemHost {
 
     fn damaged_programs(&self) -> Result<Vec<setup::DamagedProgram>, String> {
         setup::damaged_programs()
+    }
+
+    fn damaged_apps(&self) -> Result<Vec<setup::DamagedApp>, String> {
+        setup::damaged_apps()
     }
 
     fn manager(&self) -> (Result<Job, String>, MarkerState) {

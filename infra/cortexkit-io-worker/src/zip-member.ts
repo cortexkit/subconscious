@@ -1,4 +1,5 @@
 import { bytesToHex } from "./hex";
+import type { MainProgram } from "./programs";
 
 const END_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -16,6 +17,15 @@ const CHUNK_BYTES = 16 * 1024;
 
 function nameMatches(bytes: Uint8Array, offset: number, length: number, name: Uint8Array): boolean {
   return length === name.length && name.every((byte, i) => bytes[offset + i] === byte);
+}
+
+// The names that setup accepts: letters, and single spaces between the words.
+const APP_FOLDER = /^[A-Za-z]+(?: [A-Za-z]+)*\.app\//;
+
+/** The app folder that a program's path starts with, or null for another path. */
+function appFolder(path: string, binary: string): string | null {
+  const folder = APP_FOLDER.exec(path)?.[0];
+  return folder && path === `${folder}Contents/MacOS/${binary}` ? folder : null;
 }
 
 const MAX_CENTRAL_BYTES = 1024 * 1024;
@@ -45,14 +55,24 @@ async function readExact(source: ZipMemberSource, start: number, end: number): P
   return bytes;
 }
 
-async function uniqueRootMember(source: ZipMemberSource, binary: string): Promise<LocatedMember | undefined> {
+/**
+ * The one member that is the program: at the root, or in the only app of the
+ * archive if that is allowed. An app must be everything that the archive holds,
+ * and its program the only one in it.
+ */
+async function uniqueProgram(
+  source: ZipMemberSource,
+  binary: string,
+  apps: MainProgram["app"],
+  seen: { app: boolean },
+): Promise<LocatedMember | undefined> {
   if (!Number.isSafeInteger(source.size) || source.size < END_BYTES) return;
   const tailStart = Math.max(0, source.size - END_BYTES - MAX_COMMENT_BYTES);
   const tail = await readExact(source, tailStart, source.size);
   const view = dataView(tail);
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
-  const name = new TextEncoder().encode(binary);
+  let name = new TextEncoder().encode(binary);
 
   // The end record follows the central directory and may have a ZIP comment.
   let end = tail.length - END_BYTES;
@@ -76,6 +96,8 @@ async function uniqueRootMember(source: ZipMemberSource, binary: string): Promis
   const d16 = (at: number) => directoryView.getUint16(at, true);
   const d32 = (at: number) => directoryView.getUint32(at, true);
   let match: number | undefined;
+  let app: string | null = null;
+  const names: string[] = [];
   const localOffsets: number[] = [];
   let at = 0;
   // Use the raw directory records so readers that coalesce duplicate names
@@ -87,13 +109,31 @@ async function uniqueRootMember(source: ZipMemberSource, binary: string): Promis
     const local = d32(at + 42);
     if (next > directory.length || local + LOCAL_BYTES > central) return;
     localOffsets.push(local);
-    if (nameMatches(directory, at + CENTRAL_BYTES, nameSize, name)) {
+    const isRootProgram = nameMatches(directory, at + CENTRAL_BYTES, nameSize, name);
+    let folder: string | null = null;
+    if (apps !== "ignored") {
+      const path = new TextDecoder().decode(directory.subarray(at + CENTRAL_BYTES, at + CENTRAL_BYTES + nameSize));
+      names.push(path);
+      seen.app ||= /^[^/]*\.app\//i.test(path);
+      if (apps === "allowed") folder = appFolder(path, binary);
+    }
+    if (isRootProgram || folder !== null) {
       if (match !== undefined) return;
       match = at;
+      app = folder;
     }
     at = next;
   }
   if (at !== directory.length || match === undefined) return;
+  if (app !== null) {
+    const folder = app;
+    const programs = `${folder}Contents/MacOS/`;
+    if (names.some((path) => !path.startsWith(folder))) return;
+    if (names.some((path) => path.startsWith(programs) && path !== programs && path !== programs + binary)) return;
+    name = new TextEncoder().encode(programs + binary);
+  } else if (seen.app) {
+    return;
+  }
 
   const flags = d16(match + 8);
   const method = d16(match + 10);
@@ -143,13 +183,20 @@ async function uniqueRootMember(source: ZipMemberSource, binary: string): Promis
 export interface ZipMemberDigest {
   sha256?: string;
   complete: boolean;
+  /** The archive holds an app, whether or not the program is in it. */
+  app: boolean;
 }
 
-/** Inspect the uniquely named root member without buffering its output. */
-export async function zipMemberDigestFromSource(source: ZipMemberSource, binary: string): Promise<ZipMemberDigest> {
+/** Inspect the archive's one program without buffering its output. */
+export async function zipMemberDigestFromSource(
+  source: ZipMemberSource,
+  binary: string,
+  apps: MainProgram["app"] = "ignored",
+): Promise<ZipMemberDigest> {
+  const seen = { app: false };
   try {
-    const member = await uniqueRootMember(source, binary);
-    if (!member) return { complete: true };
+    const member = await uniqueProgram(source, binary, apps, seen);
+    if (!member) return { complete: true, app: seen.app };
     const compressed = await member.source.stream(member.start, member.stop);
     const payload = member.method === DEFLATED
       ? compressed.pipeThrough(new DecompressionStream("deflate-raw"))
@@ -167,10 +214,10 @@ export async function zipMemberDigestFromSource(source: ZipMemberSource, binary:
     });
     const digest = new crypto.DigestStream("SHA-256");
     const [sum] = await Promise.all([digest.digest, payload.pipeThrough(checkSize).pipeTo(digest)]);
-    return { sha256: bytesToHex(new Uint8Array(sum)), complete: true };
+    return { sha256: bytesToHex(new Uint8Array(sum)), complete: true, app: seen.app };
   } catch {
     // Unreadable member payloads do not get a digest; the archive digest still applies.
-    return { complete: false };
+    return { complete: false, app: seen.app };
   }
 }
 

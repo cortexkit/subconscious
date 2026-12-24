@@ -1,18 +1,13 @@
 use std::path::Path;
 
-use super::runtime::CommandRunner;
+use super::{app_bundle::RELEASE_TEAM, runtime::CommandRunner};
 
-// Match the bundle and its main executable, signed with a Developer ID
-// Application certificate from the CortexKit release team. The leading '='
-// tells codesign to read the requirement inline instead of from a file.
+// Match the bundle and its main executable. The leading '=' tells codesign to
+// read the requirement inline instead of from a file.
 const REQUIREMENT: &str = concat!(
     "=identifier \"io.cortexkit.menu\"",
     " and info[CFBundleIdentifier] = \"io.cortexkit.menu\"",
     " and info[CFBundleExecutable] = \"ck-menu\"",
-    " and anchor apple generic",
-    " and certificate 1[field.1.2.840.113635.100.6.2.6] exists",
-    " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
-    " and certificate leaf[subject.OU] = \"5R5846NBPW\"",
 );
 
 pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
@@ -25,7 +20,7 @@ pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
             "--verify".into(),
             "--strict".into(),
             "-R".into(),
-            REQUIREMENT.into(),
+            format!("{REQUIREMENT} and {RELEASE_TEAM}"),
             bundle.to_string_lossy().into_owned(),
         ],
     )?;

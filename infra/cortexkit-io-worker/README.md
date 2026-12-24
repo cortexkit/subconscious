@@ -13,6 +13,18 @@ each skipped tag and reason, choose from the remaining releases, and omit a
 component entirely when none remain. Withheld releases are also ineligible as
 last-known-good fallback entries when ingestion fails.
 
+## Programs
+
+`executable_sha256` is the checksum of the program inside an archive, and the
+CortexKit service recognises our programs by it. The program lies at the root of
+the archive. On macOS it can also lie in the archive's only app, at
+`<Name>.app/Contents/MacOS/<program>`, where the name has only letters and
+single spaces and nothing else lies beside the app. `src/module-apps.json` is the
+closed list of the modules' programs that can come in an app; every other helper
+stays a plain program. A release with an app but without its program there, or
+with an app around a program that isn't on the list, is refused with `program_missing`, because neither the
+service nor setup would accept it.
+
 ## Release floors
 
 A release can set a top-level `min_version` in its `release-manifest.json`.

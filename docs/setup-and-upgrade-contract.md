@@ -243,9 +243,11 @@ release by the owner's rule — `latest` non-draft for every component except
 mc, whose current release is the newest by `created_at` among
 `ck-mc-*`-prefixed prereleases (owner-ruled; the repo's Latest surface
 belongs to its npm product) — downloads each listed archive and sidecar,
-verifies, derives `reports`, canonicalizes (stable key order, no
+verifies, reads the checksum of the program (`executable_sha256`) from the
+archive's root or, on macOS, from its only app, derives `reports`, canonicalizes (stable key order, no
 whitespace), signs, and writes `index.json` + `index.json.sig` to KV in one
-put. A release that fails verification is **refused**: the previous good
+put. A macOS archive with an app but without its program there is refused as
+`program_missing`. A release that fails verification is **refused**: the previous good
 entry for that component stays, the refusal is logged with the asset and
 the reason, and the owner is notified (a GitHub issue on the component's
 repository, opened once per offending tag). The serving path is
@@ -345,6 +347,10 @@ Fresh installer destinations separate the operator command from managed daemon a
 | Windows | `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` | `%LOCALAPPDATA%\cortexkit\bin` | Add only `%LOCALAPPDATA%\cortexkit\cmd` to the user-scope `PATH` through the `HKCU` `Environment` registry value. |
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
+
+On macOS a module's main program can come in an app, `<Name>.app`, because macOS asks for permissions with the name of the app's folder. Then the ZIP holds exactly that app and nothing beside it, with the program at `Contents/MacOS/<program>`; the name has only letters and single spaces. `ck` refuses any other form in words, also links that lead out of the app. Before it places the app it checks the whole signature (`codesign --verify --strict`), the release team, an identifier that starts with `io.cortexkit.`, and that the app names this program. Two helpers can come the same way, each in a package and an app of its own, because macOS asks a person separately for each: `ck-cerebellum-pim` and `ck-cerebellum-fda`. Their apps lie beside the module's in `apps/cerebellum/`. The one program in `Contents/MacOS` tells whose app it is, so an app holds no second program there, and none of the three replaces or removes another's app. This is a closed list, `infra/cortexkit-io-worker/src/module-apps.json`: commands, every other helper such as `ck-basal-worker`, and core's own programs stay plain programs in `bin/`.
+
+The app lies at `<data home>/cortexkit/apps/<module id>/<Name>.app`, and `bin/<program>` is the relative link `../apps/<module id>/<Name>.app/Contents/MacOS/<program>`. The settings and the inventory go on naming the path in `bin/`. The new app is complete before the link leads to it, and the old one goes only when nothing leads to it any more. A new version under the same name takes the old one's place in one step. So `bin/<program>` leads to a whole program at every moment. After an interruption, the install journal brings the app and the link back together or forward together. `ck upgrade --undo` puts back what was there before, a plain program or an app, and removes what the update brought. Wherever `ck` reads, compares, saves or removes a module's program, it accepts a link only if it says exactly the text above and no folder on the way is a link; any other link is refused. `ck doctor` reports an app that is missing or changed and a link that leads nowhere, and `ck setup` repairs them.
 
 The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. So does a release list without a checksum for the app's main program: the service recognises the app by that checksum on Windows and Linux. `ck upgrade` never changes the app's files itself.
 

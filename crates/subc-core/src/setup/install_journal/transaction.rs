@@ -3,6 +3,8 @@
 //! cannot start an install transaction as a side effect.
 
 use super::{files, Journal, JournalKind, Outcome, Recovery};
+#[cfg(unix)]
+use crate::setup::runtime::CommandRunner;
 use crate::setup::{app_lock::AppLock, inventory::Inventory};
 use std::path::{Path, PathBuf};
 
@@ -105,6 +107,27 @@ impl Transaction {
     pub fn apply_replacement(&mut self, index: usize, candidate: &Path) -> Result<(), String> {
         files::act(&self.journal, index, files::Content::File(candidate))?;
         self.journal.done(index)
+    }
+
+    /// Write a replacement ahead that puts a module's program into an app, or
+    /// takes it out of one. `None` if a plain file replaces a plain file.
+    #[cfg(unix)]
+    pub fn prepare_module_app(
+        &mut self,
+        target: &Path,
+        candidate: &Path,
+        runner: &mut impl CommandRunner,
+    ) -> Result<Option<super::program::Placement>, String> {
+        super::program::prepare(&mut self.journal, target, candidate, runner)
+    }
+
+    #[cfg(unix)]
+    pub fn place_module_app(
+        &mut self,
+        placement: &super::program::Placement,
+        runner: &mut impl CommandRunner,
+    ) -> Result<(), String> {
+        placement.apply(&mut self.journal, runner)
     }
 
     pub fn remove(&mut self, target: &Path) -> Result<(), String> {

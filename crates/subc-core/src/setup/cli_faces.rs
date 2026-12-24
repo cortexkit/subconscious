@@ -111,7 +111,8 @@ fn face_target(
             components::OWNED_BINARY_KINDS
                 .iter()
                 .any(|kind| inventory.owns_path(kind, target))
-                && fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_file())
+                && fs::symlink_metadata(super::app_bundle::program_file(target))
+                    .is_ok_and(|metadata| metadata.is_file())
         })
 }
 

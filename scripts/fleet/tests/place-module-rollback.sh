@@ -394,7 +394,7 @@ case_config_gate_forward_and_install() {
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()
 functions=[]
-for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement", "module_runs", "update_dev_origin_record", "settle_dev_origin_record", "invalidate_dev_origin_companions"):
+for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement", "module_runs", "update_dev_origin_record", "settle_dev_origin_record", "invalidate_dev_origin_companions", "put_program"):
     body=source.split(name+"() {\n",1)[1].split("\n}\n",1)[0]
     functions.append(name+"() {\n"+body+"\n}\n")
 tail=source.split('\nfind_staged_map() {\n',1)[1]
@@ -405,6 +405,7 @@ PY
     output=$(CK_CONFIG_STATE=stamped CK_CONFIG_SWITCHES='["dev-placement"]' \
       CK_CALLS="$CASE_DIR/ck-calls" PATH="$STUBS:$PATH" INSTALL="$install" RESTART=1 \
       MODULE=demo DEST="$DEST" STAGED="$CASE_DIR/staging/staged" STAGING="$STAGING" \
+      STAGED_APP='' LIVE_APP='' MAP_BASE="$CASE_DIR/staging/staged" \
       HOME="$CASE_DIR/home" TMPDIR="$CASE_DIR/tmp" XDG_DATA_HOME="$CASE_DIR/data" \
       XDG_RUNTIME_DIR="$CASE_DIR/run" XDG_CONFIG_HOME="$CASE_DIR/config" \
       published_commit='' origin_reason='no verified published commit' \
@@ -596,6 +597,250 @@ case_companions_ignored_for_unrelated_module() {
   printf 'PASS: %s\n' "$CASE_NAME"
 }
 
+# A stage with the program in an app: write_app <stage> <name> <marker>
+write_app() {
+  local app="$1/$2.app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  write_image "$app/Contents/MacOS/ck-demo" '{"cli_faces":[{"name":"agents","binary":"ck-demo"}]}' "$3"
+  printf 'plist of %s\n' "$3" >"$app/Contents/Info.plist"
+  ln -s ../Info.plist "$app/Contents/Resources/inside"
+  (cd "$1" && shasum -a 256 "$2.app/Contents/MacOS/ck-demo" >"$2.app.sha256")
+}
+
+new_app_sandbox() {
+  new_sandbox "$1"
+  # macOS signs the app as a whole; this stands in for the checks on it.
+  cat >"$STUBS/codesign" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  '-dvv '*.app) printf 'Identifier=%s\n' "${APP_IDENTIFIER:-io.cortexkit.demo}" >&2 ;;
+  '--verify --strict '*) [ "${APP_SIGNATURE:-good}" = good ] ;;
+esac
+EOF
+  # Snapshots are named by the second, and these placements take less than one.
+  cat >"$STUBS/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = '-u +%Y%m%dT%H%M%SZ' ]; then
+  count=$(($(cat "$CK_CALLS.clock" 2>/dev/null || echo 0) + 1))
+  echo "$count" >"$CK_CALLS.clock"
+  printf '20300101T0000%02dZ\n' "$count"
+else
+  exec /bin/date "$@"
+fi
+EOF
+  chmod +x "$STUBS/date"
+  printf '{"ck-demo":"demo","ck-demo-helper":"demo"}\n' >"$CASE_DIR/module-apps.json"
+  export CK_MODULE_APPS="$CASE_DIR/module-apps.json"
+}
+
+place_app() {
+  local stage="$1" name="$2" marker="$3"
+  shift 3
+  invoke_script --module demo --dest "$DEST" --staged "$stage/$name.app" \
+    --marker "$marker" --control "$CONTROL" --tool-defs none "$@"
+}
+
+place_plain() {
+  local stage="$CASE_DIR/stage-$1"
+  mkdir -p "$stage"
+  write_image "$stage/ck-demo" '{"cli_faces":[{"name":"agents","binary":"ck-demo"}]}' "$1"
+  (cd "$stage" && shasum -a 256 ck-demo >ck-demo.sha256)
+  invoke_script --module demo --dest "$DEST" --staged "$stage/ck-demo" \
+    --marker "$1" --control "$CONTROL" --tool-defs none --place --no-restart
+}
+
+# What lies in bin/ and apps/: every path with its link text or content.
+installed_state() {
+  (cd "$CASE_DIR" && { find bin apps 2>/dev/null || true; } | LC_ALL=C sort | while IFS= read -r path; do
+    if [ -L "$path" ]; then printf '%s -> %s\n' "$path" "$(readlink "$path")"
+    elif [ -f "$path" ]; then printf '%s %s\n' "$path" "$(shasum -a 256 <"$path")"
+    else printf '%s/\n' "$path"; fi
+  done)
+}
+
+# The stamp of the snapshot that holds this text in its program.
+snapshot_of() {
+  local found
+  found=$(grep -rl --include='ck-demo*' -- "$1" "$STAGING" | grep -v sha256 | sed 's|.*ck-demo\.rollback-||; s|/.*||' | tail -1)
+  [ -n "$found" ] || fail "no snapshot holds $1"
+  printf '%s\n' "$found"
+}
+
+case_app_placement_and_rollback() {
+  new_app_sandbox app-placement-and-rollback
+  local output before plain first newer renamed stage="$CASE_DIR/stage"
+  write_app "$stage/1" 'Demo Module' APP_ONE_BYTES
+  write_app "$stage/2" 'Demo Module' APP_TWO_BYTES
+  write_app "$stage/3" 'Other Name' APP_THREE_BYTES
+
+  before=$(installed_state)
+  output=$(place_app "$stage/1" 'Demo Module' APP_ONE_BYTES 2>&1) || fail "dry run: $output"
+  assert_contains "$output" 'NOTHING placed'
+  assert test "$(installed_state)" = "$before"
+
+  output=$(place_plain PLAIN_BYTES 2>&1) || fail "plain: $output"
+  plain=$(installed_state)
+
+  output=$(place_app "$stage/1" 'Demo Module' APP_ONE_BYTES --place 2>&1) || fail "plain to app: $output"
+  assert test "$(readlink "$DEST")" = '../apps/demo/Demo Module.app/Contents/MacOS/ck-demo'
+  assert test "$("$DEST" --version)" = 'ck-demo APP_ONE_BYTES'
+  assert test "$("$BIN_DIR/ck-agents" --version)" = 'ck-demo APP_ONE_BYTES'
+  assert diff -r "$stage/1/Demo Module.app" "$CASE_DIR/apps/demo/Demo Module.app"
+  first=$(installed_state)
+
+  output=$(place_app "$stage/2" 'Demo Module' APP_TWO_BYTES --place --no-restart 2>&1) || fail "app to app: $output"
+  assert test "$("$DEST" --version)" = 'ck-demo APP_TWO_BYTES'
+  newer=$(installed_state)
+
+  output=$(place_app "$stage/3" 'Other Name' APP_THREE_BYTES --place --no-restart 2>&1) || fail "another name: $output"
+  assert test "$("$DEST" --version)" = 'ck-demo APP_THREE_BYTES'
+  assert test ! -e "$CASE_DIR/apps/demo/Demo Module.app"
+  renamed=$(installed_state)
+
+  # Back step by step. Pruning keeps three snapshots, so hold the older ones.
+  local marker state stamps=()
+  for marker in APP_TWO_BYTES APP_ONE_BYTES PLAIN_BYTES; do
+    stamps+=("$(snapshot_of "$marker")")
+    touch "$STAGING/ck-demo.rollback-${stamps[${#stamps[@]} - 1]}.keep"
+  done
+  local index=0
+  for state in "$newer" "$first" "$plain"; do
+    output=$(invoke_script --module demo --dest "$DEST" --rollback "${stamps[$index]}" --place --no-restart 2>&1) \
+      || fail "rollback $index: $output"
+    assert test "$(installed_state)" = "$state"
+    index=$((index + 1))
+  done
+  assert test ! -e "$CASE_DIR/apps"
+
+  # And from the plain program to an app again, out of its snapshot.
+  output=$(invoke_script --module demo --dest "$DEST" --rollback "$(snapshot_of APP_THREE_BYTES)" --place --no-restart 2>&1) \
+    || fail "forward again: $output"
+  assert test "$(installed_state)" = "$renamed"
+}
+
+case_app_refusals() {
+  new_app_sandbox app-refusals
+  local output before kind name app words setting stage="$CASE_DIR/stage"
+  before=$(installed_state)
+  for kind in number spaces sidecar program link signature identifier update taken; do
+    name='Demo Module'
+    case "$kind" in
+      number) name='Demo Module 2' ;;
+      spaces) name='Demo  Module' ;;
+    esac
+    write_app "$stage/$kind" "$name" APP_BYTES
+    app="$stage/$kind/$name.app"
+    setting=FIXTURE_UPDATE=0
+    case "$kind" in
+      number | spaces) words='letters and single spaces' ;;
+      sidecar)
+        printf 'other\n' >"$stage/$kind/other"
+        (cd "$stage/$kind" && shasum -a 256 other >"$name.app.sha256")
+        words='must name exactly' ;;
+      program) mv "$app/Contents/MacOS/ck-demo" "$app/Contents/MacOS/ck-other"; words='has no program' ;;
+      link) ln -s ../../../outside "$app/Contents/out"; words='leads out of' ;;
+      signature) setting=APP_SIGNATURE=bad; words='signature does not verify' ;;
+      identifier) setting=APP_IDENTIFIER=com.example.demo; words='must start with io.cortexkit.' ;;
+      update) setting=FIXTURE_UPDATE=1; words='not supported in update' ;;
+      taken) mkdir -p "$CASE_DIR/apps/demo/$name.app"; before=$(installed_state); words='move it aside first' ;;
+    esac
+    if output=$(export "${setting?}"; place_app "$stage/$kind" "$name" APP_BYTES --place --no-restart 2>&1); then
+      fail "$kind was placed"
+    fi
+    assert_contains "$output" REFUSED
+    assert_contains "$output" "$words"
+    assert test "$(installed_state)" = "$before"
+  done
+}
+
+# One module's folder can hold the apps of its helpers too.
+case_app_beside_a_helpers_app() {
+  new_app_sandbox app-beside-a-helpers-app
+  local output helper stage="$CASE_DIR/stage" main="$DEST"
+  write_app "$stage/1" 'Demo Module' APP_ONE_BYTES
+  write_app "$stage/2" 'Other Name' APP_TWO_BYTES
+  output=$(place_app "$stage/1" 'Demo Module' APP_ONE_BYTES --place --no-restart 2>&1) || fail "main: $output"
+
+  # The helper's own app, made from a second one of the same shape.
+  write_app "$stage/h" 'Demo Helper' HELPER_BYTES
+  mv "$stage/h/Demo Helper.app/Contents/MacOS/ck-demo" "$stage/h/Demo Helper.app/Contents/MacOS/ck-demo-helper"
+  write_image "$stage/h/Demo Helper.app/Contents/MacOS/ck-demo-helper" '{"cli_faces":[]}' HELPER_BYTES
+  (cd "$stage/h" && shasum -a 256 'Demo Helper.app/Contents/MacOS/ck-demo-helper' >'Demo Helper.app.sha256')
+  DEST="$BIN_DIR/ck-demo-helper"
+  write_image "$DEST" '{"cli_faces":[]}' BEFORE_THE_APP
+  output=$(place_app "$stage/h" 'Demo Helper' HELPER_BYTES --place --no-restart 2>&1) || fail "helper: $output"
+  assert test "$("$DEST" --version)" = 'ck-demo HELPER_BYTES'
+  helper=$(installed_state | grep Helper)
+
+  # A new name for the module's app takes away only the module's old one.
+  DEST="$main"
+  output=$(place_app "$stage/2" 'Other Name' APP_TWO_BYTES --place --no-restart 2>&1) || fail "renamed: $output"
+  assert test "$("$DEST" --version)" = 'ck-demo APP_TWO_BYTES'
+  assert test ! -e "$CASE_DIR/apps/demo/Demo Module.app"
+  assert test "$(installed_state | grep Helper)" = "$helper"
+
+  # A program that isn't on the closed list stays a plain one.
+  printf '{"ck-demo-helper":"demo"}\n' >"$CASE_DIR/module-apps.json"
+  if output=$(place_app "$stage/1" 'Demo Module' APP_ONE_BYTES --place --no-restart 2>&1); then fail 'an unlisted app was placed'; fi
+  assert_contains "$output" 'has to stay a plain program'
+}
+
+# The daemon marks a development build's helpers only by this record, which must
+# be written for programs in apps too.
+case_app_companion_card() {
+  new_app_sandbox app-companion-card
+  make_companion_card
+  printf '{"ck-cerebellum":"cerebellum","ck-cerebellum-pim":"cerebellum","ck-cerebellum-fda":"cerebellum"}\n' \
+    >"$CASE_DIR/module-apps.json"
+  local output name app row=()
+  for name in ck-cerebellum ck-cerebellum-pim ck-cerebellum-fda; do
+    case "$name" in *-pim) app='Calendar Access' ;; *-fda) app='Mail Access' ;; *) app='Computer Use' ;; esac
+    mkdir -p "$CARD_DIR/$app.app/Contents/MacOS"
+    mv "$CARD_DIR/$name" "$CARD_DIR/$app.app/Contents/MacOS/$name"
+    row+=("$app.app/Contents/MacOS/$name")
+    [ "$name" != ck-cerebellum ] || continue
+    # The helpers are installed already, as apps beside each other.
+    mkdir -p "$CASE_DIR/apps/cerebellum"
+    cp -pR "$CARD_DIR/$app.app" "$CASE_DIR/apps/cerebellum/"
+    ln -sf "../apps/cerebellum/$app.app/Contents/MacOS/$name" "$BIN_DIR/$name"
+  done
+  (cd "$CARD_DIR" && rm ./*.sha256* && shasum -a 256 "${row[@]}" >'Computer Use.app.sha256') # nonempty-array: filled above
+  STAGED="$CARD_DIR/Computer Use.app"
+  output=$(invoke_forward cerebellum 2>&1) || fail "placement failed: $output"
+  assert test "$(readlink "$DEST")" = '../apps/cerebellum/Computer Use.app/Contents/MacOS/ck-cerebellum'
+  assert test -f "$COMPANION_RECORD"
+  python3 - "$COMPANION_RECORD" "$BIN_DIR" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+record, folder = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
+digest = lambda name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+assert record["program_sha256"] == digest("ck-cerebellum")
+assert record["companions"] == {name: digest(name) for name in ("ck-cerebellum-pim", "ck-cerebellum-fda")}
+PY
+  assert test ! -e "$CASE_DIR/helper-executed"
+}
+
+case_app_foreign_link_refused() {
+  new_app_sandbox app-foreign-link-refused
+  local output
+  mv "$DEST" "$CASE_DIR/elsewhere"
+  ln -s ../elsewhere "$DEST"
+  if output=$(place_plain PLAIN_BYTES 2>&1); then fail 'a foreign link was replaced'; fi
+  assert_contains "$output" "is not an app of module 'demo'"
+  assert test "$(readlink "$DEST")" = ../elsewhere
+}
+
+case_app_snapshots_are_pruned() {
+  new_app_sandbox app-snapshots-are-pruned
+  local output number stage="$CASE_DIR/stage"
+  for number in 1 2 3 4 5; do
+    write_app "$stage/$number" 'Demo Module' "APP_BYTES_$number"
+    output=$(place_app "$stage/$number" 'Demo Module' "APP_BYTES_$number" --place --no-restart 2>&1) || fail "app $number: $output"
+  done
+  assert test "$(find "$STAGING" -maxdepth 1 -name 'ck-demo.rollback-*Z' | wc -l | tr -d ' ')" = 3
+  if grep -rq --include=ck-demo APP_BYTES_1 "$STAGING"; then fail 'the oldest app snapshot was kept'; fi
+}
+
 run_case() {
   case "$1" in
     config-gate-preflight) case_config_gate_preflight ;;
@@ -614,6 +859,12 @@ run_case() {
     companion-post-swap-failure) case_companion_post_swap_failure ;;
     companion-rollback) case_companion_rollback ;;
     companion-unrelated-placement) case_companions_ignored_for_unrelated_module ;;
+    app-placement-and-rollback) case_app_placement_and_rollback ;;
+    app-refusals) case_app_refusals ;;
+    app-beside-a-helpers-app) case_app_beside_a_helpers_app ;;
+    app-companion-card) case_app_companion_card ;;
+    app-foreign-link-refused) case_app_foreign_link_refused ;;
+    app-snapshots-are-pruned) case_app_snapshots_are_pruned ;;
     *) printf 'unknown test case: %s\n' "$1" >&2; exit 2 ;;
   esac
 }
@@ -643,7 +894,13 @@ if [ "$#" -eq 0 ] || [ "$1" = all ]; then
     companion-interrupted \
     companion-post-swap-failure \
     companion-rollback \
-    companion-unrelated-placement; do
+    companion-unrelated-placement \
+    app-placement-and-rollback \
+    app-refusals \
+    app-beside-a-helpers-app \
+    app-companion-card \
+    app-foreign-link-refused \
+    app-snapshots-are-pruned; do
     run_case "$test_case"
   done
 else

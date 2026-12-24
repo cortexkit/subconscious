@@ -634,6 +634,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_module_program_in_an_app_is_found_under_its_name_in_bin() {
+        let root = cortexkit_test_support::ScratchDir::new("ck-named-app");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let app = root.join("apps/callosum/Connected Devices.app/Contents/MacOS");
+        executable(&app, "ck-callosum");
+        let link = bin.join("ck-callosum");
+        std::os::unix::fs::symlink(
+            "../apps/callosum/Connected Devices.app/Contents/MacOS/ck-callosum",
+            &link,
+        )
+        .unwrap();
+        let lookup = super::external_domain_named("callosum", [&bin], Some(&bin));
+        assert_eq!(lookup.candidates["callosum"].path, link);
+        assert!(lookup.diagnostics.unreadable.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_managed_link_that_leads_nowhere_is_named() {
         let root = cortexkit_test_support::ScratchDir::new("ck-named-dangling");
         let bin = root.join("bin");

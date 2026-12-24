@@ -12,6 +12,7 @@
 - Where the service can't hand over, it is restarted once, as before. If nothing proves how a hand-over ended, `ck` waits for evidence and never starts a second service.
 - `ck upgrade --undo` goes the same way when it puts back only CortexKit's own programs.
 - The review of an update (`ck --json upgrade --dry-run`) has `in_place: true` when the service can do this, and the terminal says that chats go on.
+- Linux: when Setup needs the administrator's password, the system's window names CortexKit Setup and what the password is for. It showed a piece of shell code. Before polkit 123 (Debian 12, Ubuntu 22.04) the window still names only `/bin/sh`.
 
 ## 0.25.34
 

@@ -147,6 +147,21 @@ pub struct Work {
     pub app_protection: bool,
 }
 
+#[cfg(target_os = "linux")]
+impl Work {
+    /// The last argument of the script, which doesn't use it. The password window
+    /// shows the first 38 and the last 37 characters of the command, and nothing
+    /// else that this program could write. So the script starts with a comment that
+    /// this text ends, and each text has 37 characters.
+    fn in_the_window(self) -> &'static str {
+        match (self.rule, self.app_protection) {
+            (true, false) => "CortexKit's question: Verify it's you",
+            (true, true) => "Verify it's you, and Alfonso's window",
+            (false, _) => "what Alfonso needs to show its window",
+        }
+    }
+}
+
 /// Do it with one question for the password. Success says only that Linux let
 /// it happen: look again with [`missing`] and `app_protection::after_change`.
 pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallError> {
@@ -194,7 +209,10 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
             .arg(subc_presence::polkit::action_path(uid));
         if work.app_protection {
             command.args(app_protection::script("/".as_ref()));
+        } else {
+            command.args(["", "", ""]);
         }
+        command.arg(work.in_the_window());
         administrator.run(command)
     }
     #[cfg(not(target_os = "linux"))]
@@ -494,6 +512,35 @@ mod tests {
                 result(administrator, code),
                 Err(InstallError::Failed(_))
             ));
+        }
+    }
+
+    /// `pkexec` from polkit 123 on shortens the command like this. Older ones
+    /// name only the program, `/bin/sh`.
+    #[test]
+    fn the_password_window_says_who_asks_and_why() {
+        for (rule, app_protection, reason) in [
+            (true, false, "CortexKit's question: Verify it's you"),
+            (true, true, "Verify it's you, and Alfonso's window"),
+            (false, true, "what Alfonso needs to show its window"),
+        ] {
+            let work = Work {
+                rule,
+                app_protection,
+            };
+            let command = [
+                "/bin/sh",
+                "-c",
+                app_protection::SCRIPT,
+                "sh",
+                work.in_the_window(),
+            ]
+            .join(" ");
+            let shown = format!("{} ... {}", &command[..38], &command[command.len() - 37..]);
+            assert_eq!(
+                shown,
+                format!("/bin/sh -c # CortexKit Setup turns on\n ... {reason}")
+            );
         }
     }
 

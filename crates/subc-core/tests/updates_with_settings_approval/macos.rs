@@ -139,8 +139,7 @@ fn profile() -> &'static [u8] {
             let args: Vec<_> = command.split(' ').map(std::ffi::OsStr::new).collect();
             run("/usr/bin/openssl", &args);
         }
-        let bytes = fs::read(path("profile")).unwrap();
-        bytes
+        fs::read(path("profile")).unwrap()
     })
 }
 

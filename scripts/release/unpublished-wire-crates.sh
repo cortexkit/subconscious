@@ -148,7 +148,7 @@ for crate in "${wire_crates[@]}"; do # nonempty-array: literal published crate l
     fi
   else
     if ! status=$(curl --silent --show-error --location \
-      --connect-timeout 10 --max-time 30 \
+      --connect-timeout 10 --max-time 30 --retry 4 --retry-all-errors \
       --user-agent 'CortexKit subconscious release detector/1.0' \
       --output "$response" --write-out '%{http_code}' \
       "$registry_api_url/$crate"); then

@@ -60,8 +60,8 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match
 
 The second one records the samples with a dot after `stamp-plan` or `status`, and
 in `config-settings-v1` those of `config.plan_program`. The others are older than
-the members `programs` and `approval`, and show replies without them. Every time
-in `approval` is replaced by the same one. Only a test build of the service knows
+the members `programs` and `approval`, and show replies without them. Every
+`since_ms` that isn't null is replaced by the same invented time. Only a test build of the service knows
 development records, so the word `development` is put in for other builds.
 
 The tests write canonical sorted-key pretty JSON with one trailing LF and their

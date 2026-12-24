@@ -923,8 +923,8 @@ Unchanged files aren't listed.
 | `nothing_to_approve` | The files are the approved ones, or a release that starts without a question. |
 
 If a file can't be read, the code is that of the failed read, for example
-`program_missing` or `program_refused`. The callers are those of `config.plan`, but
-a connection of a module gets `unsupported_control_frame`. An older service
+`program_missing` or `program_refused`. The same clients may call this
+operation as `config.plan`, but a connection of a module gets `unsupported_control_frame`. An older service
 answers `unknown_control_op`, and its `subc_ops` doesn't list the operation.
 
 Samples are `plan-program.*.json` in

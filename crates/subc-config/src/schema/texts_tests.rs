@@ -239,16 +239,62 @@ fn texts_show_strings_of_every_other_kind_and_cut_them_after_80_characters() {
 }
 
 #[test]
-fn texts_count_the_entries_of_lists_maps_and_free_json() {
+fn texts_count_the_entries_of_maps_free_json_and_lists_of_objects() {
     let cases = [
-        (json!([1, 2, 3]), "3 entries"),
-        (json!([1]), "1 entry"),
+        (json!([{"a": 1}, {"a": 2}]), "2 entries"),
+        (json!([["a"]]), "1 entry"),
         (json!([]), "no entries"),
         (json!({"a": 1, "b": 2}), "2 entries"),
     ];
     assert_texts(json!({"type": "array"}), &cases);
     assert_texts(json!({"x-ck-kind": "json"}), &cases);
     assert_texts(Value::Null, &cases);
+    assert_texts(
+        json!({"x-ck-kind": "json"}),
+        &[(json!([1, 2]), "2 entries")],
+    );
+}
+
+#[test]
+fn texts_name_the_entries_of_a_list_as_far_as_they_fit() {
+    let site = |n: usize| format!("site-{n:02}.example");
+    let sites = |count: usize| json!((0..count).map(site).collect::<Vec<_>>());
+    assert_texts(
+        json!({"type": "array", "items": {"type": "string"}}),
+        &[
+            (json!(["b.example", "a.example"]), "b.example, a.example"),
+            (json!(["one"]), "one"),
+            (
+                sites(6),
+                "site-00.example, site-01.example, site-02.example, site-03.example and 2 more",
+            ),
+            // A single entry can be cut, like any other text.
+            (
+                json!(["x".repeat(90), "y"]),
+                &format!("{}… and 1 more", "x".repeat(79)),
+            ),
+            (json!(["two\nlines\u{202e}"]), "two lines?"),
+            // These would read like other entries than the list has.
+            (json!(["a.example, b.example"]), "1 entry"),
+            (json!(["a.example and 2 more"]), "1 entry"),
+            (json!(["", "a"]), "2 entries"),
+        ],
+    );
+    let choices = json!({"oneOf": [{"const": "low", "title": "Little"}, {"const": "high"}]});
+    assert_texts(
+        json!({"type": "array", "items": choices}),
+        &[(json!(["low", "high"]), "Little, high")],
+    );
+    let minutes = json!({"type": "integer", "x-ck-kind": "duration", "x-ck-unit": "min"});
+    assert_texts(
+        json!({"type": "array", "items": minutes}),
+        &[(json!([30, 90]), "30 min, 1 h 30 min")],
+    );
+    let hidden = json!({"type": "string", "writeOnly": true});
+    assert_texts(
+        json!({"type": "array", "items": hidden}),
+        &[(json!(["hush"]), "1 entry")],
+    );
 }
 
 #[test]

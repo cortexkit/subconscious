@@ -174,7 +174,11 @@ async fn plan_texts_samples_match_the_daemons_bytes() {
             ("Engine", "fast", "thorough"),
             ("Notes folder", "not set", "/home/example/notes"),
             ("Greeting", "Hello", "Good morning"),
-            ("Allowed websites", "no entries", "3 entries"),
+            (
+                "Allowed websites",
+                "no entries",
+                "example.com, example.org, example.net",
+            ),
             ("Search key", "not set", "a saved key"),
             ("Fable's limit", "20", "40"),
             ("Model", "example/small", "example/large"),

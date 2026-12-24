@@ -1,7 +1,7 @@
 //! One settings value in words. No value is rounded: two different values must
 //! not read the same because of the unit they are shown in.
 
-use super::{display_text, is_secret, shorten, TEXT_LIMIT};
+use super::{display_text, is_opaque, is_secret, shorten, TEXT_LIMIT};
 use crate::is_vault_reference;
 use serde_json::{Number, Value};
 
@@ -36,7 +36,7 @@ pub fn value_text(leaf: &Value, value: &Value) -> String {
         Value::Bool(false) => "Off".into(),
         Value::Number(number) => number_text(leaf, number),
         Value::String(text) => return string_text(leaf, text),
-        Value::Array(items) => entries(items.len()),
+        Value::Array(items) => listed(leaf, items).unwrap_or_else(|| entries(items.len())),
         Value::Object(members) => entries(members.len()),
     };
     display_text(&text, TEXT_LIMIT)
@@ -50,6 +50,38 @@ fn declared_title(leaf: &Value, value: &Value) -> Option<String> {
         .iter()
         .find(|choice| choice.get("const") == Some(value))?;
     super::name_text(choice.get("title")?.as_str()?)
+}
+
+/// The entries of a list, as many as fit in a line. "3 entries" wouldn't say
+/// which websites somebody is about to allow. `None` for a list whose entries
+/// aren't plain texts or numbers.
+fn listed(leaf: &Value, items: &[Value]) -> Option<String> {
+    let schema = leaf.get("items").unwrap_or(&Value::Null);
+    if items.is_empty() || is_opaque(leaf) || is_secret(schema) {
+        return None;
+    }
+    let mut shown = String::new();
+    for (index, item) in items.iter().enumerate() {
+        let text = match item {
+            Value::String(text) => {
+                declared_title(schema, item).unwrap_or_else(|| display_text(text, STRING_LIMIT))
+            }
+            Value::Number(number) => number_text(schema, number),
+            _ => return None,
+        };
+        // One entry must not read like two, or like the end of a longer list.
+        if text.is_empty() || text.contains(',') || text.contains(" and ") {
+            return None;
+        }
+        if index > 0 {
+            if shown.chars().count() + ", ".len() + text.chars().count() > STRING_LIMIT {
+                return Some(format!("{shown} and {} more", items.len() - index));
+            }
+            shown.push_str(", ");
+        }
+        shown.push_str(&text);
+    }
+    Some(shown)
 }
 
 fn entries(count: usize) -> String {

@@ -64,6 +64,7 @@ pub(super) fn programs() -> &'static [&'static str] {
             "alfonso-desktop",
             "alfonso-desktop-page-view",
             "alfonso-desktop-pdf",
+            "alfonso-desktop-bus",
         ]
     }
 }

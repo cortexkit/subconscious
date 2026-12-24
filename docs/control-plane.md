@@ -1600,7 +1600,8 @@ and a desktop entry that reopens it through `ck app open alfonso-desktop`.
 `ck upgrade` downloads a new version and keeps it until the app is closed; see
 the [setup contract](setup-and-upgrade-contract.md). The install path is
 `<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and `ck app place-waiting` place
-the required `alfonso-desktop-page-view` and, when included in the release
+the required `alfonso-desktop-page-view` and `alfonso-desktop-bus` (the app's
+way to the desktop's file and folder dialogs) and, when included in the release
 archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in

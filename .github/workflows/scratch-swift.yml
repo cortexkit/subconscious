@@ -1,0 +1,25 @@
+name: scratch swift
+on:
+  push:
+    branches: ["scratch/**"]
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: clients/subc-client-swift
+    steps:
+      - uses: actions/checkout@v5
+      - name: Versions
+        run: sw_vers; xcodebuild -version; swift --version; ls -d /Applications/Xcode*
+      - name: Build
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tee build.log || { echo "=== errors"; grep -E "error:" build.log | sort -u; exit 1; }
+      - name: Test
+        run: |
+          set -o pipefail
+          swift test --skip-build --filter "$(cat .scratch-filter)" 2>&1 | tee test.log && code=0 || code=$?
+          echo "=== failures"; grep -E "error:|failed \(|Test Suite '.*' (failed|skipped)|skipped:|Executed" test.log | sort -u | head -150
+          exit $code

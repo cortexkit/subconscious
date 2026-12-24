@@ -522,6 +522,62 @@ fn linux_and_windows_set_up_chrome_when_the_release_has_its_parts_and_stay_silen
     }
 }
 
+/// An installed module of another release keeps its programs until `ck upgrade`,
+/// so there may be no host yet that could register itself.
+#[test]
+fn a_module_of_another_release_registers_no_native_host() {
+    use crate::setup::{
+        model::PartialInstall,
+        release_index::{fixture_component, IndexAsset, ReleaseIndex},
+    };
+
+    let component = Component::Cerebellum;
+    for (platform, target) in CEREBELLUM_PLATFORMS {
+        for module_matches_release in [true, false] {
+            let root = ScratchDir::new("setup-chrome-other-release");
+            let mut backend = cerebellum_backend(&root, platform);
+            let assets = ["ck-cerebellum", components::NATIVE_HOST].map(|name| {
+                let asset = IndexAsset {
+                    url: format!("https://example.invalid/{name}.zip"),
+                    sha256: "1".repeat(64),
+                    bytes: 1,
+                    reports: None,
+                    executable_sha256: None,
+                };
+                (name.to_owned(), asset)
+            });
+            let release = fixture_component(
+                "v1.0.0",
+                "1.0.0",
+                BTreeMap::from([(target.label().into(), assets.into())]),
+            );
+            let index = ReleaseIndex {
+                schema: 1,
+                channel: "alpha".into(),
+                generated_at_ms: 0,
+                components: BTreeMap::from([(component.label().into(), release)]),
+            };
+            let mut observed = installed_observation();
+            observed.platform = PlatformObservation::Supported(target);
+            observed.partial_installs.insert(
+                component,
+                PartialInstall {
+                    missing_commands: vec![components::NATIVE_HOST],
+                    module_matches_release,
+                    module_state: ComponentState::Correct,
+                },
+            );
+            let request = SetupRequest::install(vec![component]);
+            backend.observe_module_steps(&request, &index, &mut observed);
+            let registers = observed
+                .module_steps
+                .get(&component)
+                .is_some_and(|steps| steps.contains(&SetupOperation::RegisterCerebellumNativeHost));
+            assert_eq!(registers, module_matches_release, "{target}");
+        }
+    }
+}
+
 fn cerebellum_backend(root: &ScratchDir, platform: RuntimePlatform) -> SetupBackend {
     let mut backend = tests::backend_without_user_manager(root);
     backend.inventory = inventory(root.path());

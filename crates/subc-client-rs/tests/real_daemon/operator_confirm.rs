@@ -126,6 +126,10 @@ impl Harness {
             .env("SUBC_TEST_OPERATOR_QUEUE_WAIT_MS", queue.to_string())
             .env("SUBC_TEST_OPERATOR_TIMEOUT_MS", prompt.to_string())
             .env("SUBC_TEST_OPERATOR_STUCK_MS", stuck.to_string())
+            // A test build asks nobody and never looks what the system could do.
+            // `linux_without_the_polkit_action_reports_setup_required` needs that
+            // look, and skips itself where a question could really appear.
+            .envs((cfg!(target_os = "linux") && !ckdev).then_some(("SUBC_TEST_REAL_PROMPT", "1")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

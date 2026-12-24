@@ -1478,8 +1478,17 @@ with the supervisor's in-force configuration and reports known differences by
 `module_id` and `entry` in `approved_but_inactive`. Sensitive values are
 fingerprinted, not printed. A `restart_required: true` apply reply means the
 applied generation includes such a deferred daemon configuration change.
-Startup still reads live `subc.jsonc` until approved-snapshot bootstrap is
-available, so a restart is not itself evidence of approved configuration.
+A start uses the approved copy of `subc.jsonc`, so an edit that nobody approved
+has no effect after a restart either.
+
+**Which files wait for an approval.** While settings approval is on, a change to
+one of these files in the configuration folder has no effect before a person
+approves it: `subc.jsonc`, `daemon.jsonc`, and `<module_id>.jsonc` for every row
+of `config.modules` with `gated: true`. Such a module gets its settings from the
+service. Nothing else in that folder is held back: a module that declares no
+settings, or a program outside the service such as a plugin of another app, reads
+its own file as it stands. A program that drops a question of its own because the
+service asks must check the name against these rows each time.
 
 Unstamp validates the files before planning and, after approval, reconciles
 them immediately as an Execute rescan would. It cancels proposals, keeps store

@@ -8,9 +8,15 @@ pub use edit::{
     set_element, set_member, to_string_pretty_sorted, Edit,
 };
 
+/// Some Windows editors, and PowerShell's `Out-File -Encoding utf8`, write this
+/// mark in front of the text. Nobody sees it, and strict JSON refuses it.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// Normalize a JSONC document into strict JSON by stripping comments and
-/// trailing commas while preserving string literals verbatim.
+/// trailing commas while preserving string literals verbatim. One byte order
+/// mark at the start is skipped.
 pub fn jsonc_to_json(doc: &str) -> Result<String, String> {
+    let doc = doc.strip_prefix(BYTE_ORDER_MARK).unwrap_or(doc);
     let mut out = String::with_capacity(doc.len());
     let mut chars = doc.chars().peekable();
     let mut in_string = false;
@@ -238,7 +244,12 @@ enum TokenKind {
 fn tokenize(doc: &str) -> Result<Vec<Token>, String> {
     let bytes = doc.as_bytes();
     let mut tokens = Vec::new();
-    let mut cursor = 0;
+    // The mark stays in an edited document, so positions count it.
+    let mut cursor = if doc.starts_with(BYTE_ORDER_MARK) {
+        BYTE_ORDER_MARK.len_utf8()
+    } else {
+        0
+    };
     while cursor < bytes.len() {
         match bytes[cursor] {
             byte if byte.is_ascii_whitespace() => cursor += 1,
@@ -819,6 +830,30 @@ mod tests {
                 "{doc}"
             );
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_at_the_start_is_no_part_of_the_document() {
+        let doc = "\u{feff}{\n  // note\n  \"a\": \"\u{feff}\",\n}\n";
+        let value: serde_json::Value = serde_json::from_str(&jsonc_to_json(doc).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"a": "\u{feff}"}));
+
+        for wrong in ["\u{feff}\u{feff}{}", "{}\u{feff}", " \u{feff}{}"] {
+            let strict = jsonc_to_json(wrong).unwrap();
+            assert!(serde_json::from_str::<serde_json::Value>(&strict).is_err());
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_byte_order_mark() {
+        let mut doc = "\u{feff}{\n  \"a\": 1\n}\n".to_owned();
+        insert_object_member(&mut doc, &[], "b", &serde_json::json!(2)).unwrap();
+        assert_eq!(doc, "\u{feff}{\n  \"a\": 1,\n  \"b\": 2\n}\n");
+        let unmarked = doc.strip_prefix(BYTE_ORDER_MARK).unwrap();
+        assert_eq!(
+            remove_member(&doc, &["a"]),
+            format!("{BYTE_ORDER_MARK}{}", remove_member(unmarked, &["a"]))
+        );
     }
 
     #[test]

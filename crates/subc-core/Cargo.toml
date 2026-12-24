@@ -127,7 +127,7 @@ zip = { version = "4.6", default-features = false, features = ["deflate-flate2-z
 subc-control = { path = "../subc-control", version = "0.52.16" }
 subc-config = { path = "../subc-config", version = "0.2.16" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.23" }
-subc-jsonc = { path = "../subc-jsonc" }
+subc-jsonc = { path = "../subc-jsonc", version = "0.1.6" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.86" }
 subc-presence = { path = "../subc-presence", version = "0.2.9" }

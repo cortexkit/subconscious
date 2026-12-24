@@ -8,7 +8,10 @@ use subc_os::local_peer::LinuxSocketPeer;
 use subc_protocol::peer::OperatorApp;
 use tokio::sync::watch;
 
-use crate::app_open::{LaunchTable, LinuxLaunchPhase, LiveLaunch};
+use crate::{
+    accept_fence::FenceNumber,
+    app_open::{LaunchTable, LinuxLaunchPhase, LiveLaunch},
+};
 
 use super::OperatorAppStamp;
 
@@ -57,14 +60,45 @@ impl StampRefusal {
 
 trait StampObservations: Sync {
     fn peer_pidfd_pid(&self) -> Option<i32>;
+    /// Whether the peer is the launched process although the kernel has no
+    /// handle for it. Asked only when `peer_pidfd_pid` has no answer.
+    fn credentials_name_launch(&self, launch: LiveLaunch) -> bool;
     fn ptrace_scope(&self) -> Option<u32>;
     fn status_owner(&self, pid: u32) -> std::io::Result<u32>;
     fn tracer_pid(&self, pid: u32) -> Option<u32>;
     fn launch_still_live(&self, launch: LiveLaunch) -> bool;
 }
 
+/// What an accepted connection says about the program that opened it, on a
+/// kernel that has no handle for that program.
+struct PeerCredentials {
+    /// The kernel has no `SO_PEERPIDFD`, rather than failing to answer it.
+    handle_unsupported: bool,
+    pid: u32,
+    uid: u32,
+    number: Option<FenceNumber>,
+}
+
+impl PeerCredentials {
+    /// Whether they can only be the launched process's own. Together with
+    /// `launch_still_live`, this holds because the daemon is the parent: until
+    /// it reaps the process, no other one gets the PID. A connection numbered
+    /// before the launch could still come from an earlier process with the same
+    /// PID, so it never counts.
+    fn name(&self, launch: LiveLaunch, own_uid: u32) -> bool {
+        self.handle_unsupported
+            && self.pid == launch.pid
+            && self.uid == own_uid
+            && self
+                .number
+                .zip(launch.fence)
+                .is_some_and(|(connection, launch)| connection >= launch)
+    }
+}
+
 struct KernelObservations<'a> {
     peer: &'a LinuxSocketPeer,
+    number: Option<FenceNumber>,
     launches: &'a LaunchTable,
     app: &'a str,
 }
@@ -82,6 +116,17 @@ impl StampObservations for KernelObservations<'_> {
             return None;
         }
         Some(pid)
+    }
+
+    fn credentials_name_launch(&self, launch: LiveLaunch) -> bool {
+        PeerCredentials {
+            handle_unsupported: self.peer.handle_unsupported(),
+            pid: self.peer.pid(),
+            uid: self.peer.uid(),
+            number: self.number,
+        }
+        .name(launch, rustix::process::geteuid().as_raw())
+            && self.launch_still_live(launch)
     }
 
     fn ptrace_scope(&self) -> Option<u32> {
@@ -124,11 +169,13 @@ pub(super) async fn stamp_peer(
     launches: &LaunchTable,
     app: &str,
     peer: &LinuxSocketPeer,
+    number: Option<FenceNumber>,
     phase: watch::Receiver<LinuxLaunchPhase>,
     deadline: Instant,
 ) -> StampDecision {
     let observations = KernelObservations {
         peer,
+        number,
         launches,
         app,
     };
@@ -172,11 +219,11 @@ async fn stamp_conditions(
             }
         }
     };
-    if observations
-        .peer_pidfd_pid()
-        .and_then(|pid| u32::try_from(pid).ok())
-        != Some(launch.pid)
-    {
+    let peer_is_launch = match observations.peer_pidfd_pid() {
+        Some(pid) => u32::try_from(pid).is_ok_and(|pid| pid == launch.pid),
+        None => observations.credentials_name_launch(launch),
+    };
+    if !peer_is_launch {
         return Err(StampRefusal::PeerIdentityUnverified);
     }
     if observations.ptrace_scope().unwrap_or(0) == 0 {

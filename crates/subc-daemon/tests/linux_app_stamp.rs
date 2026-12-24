@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     os::unix::{
         fs::{symlink, MetadataExt, PermissionsExt},
-        net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream},
+        net::UnixListener as StdUnixListener,
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -137,7 +137,16 @@ impl Rig {
         path
     }
 
-    fn start(&self, yama: &str, probe: &str, key: &SigningKey, approvals: Option<&str>) -> Daemon {
+    /// `old_kernel` lets the daemon see a kernel without `SO_PEERPIDFD`, as
+    /// before Linux 6.5, whichever one runs.
+    fn start(
+        &self,
+        old_kernel: bool,
+        yama: &str,
+        probe: &str,
+        key: &SigningKey,
+        approvals: Option<&str>,
+    ) -> Daemon {
         let log = File::create(self.path("daemon.log")).unwrap();
         let exe = std::env::current_exe().unwrap();
         let mut command = if approvals.is_some() {
@@ -159,6 +168,10 @@ impl Rig {
             .env("WAYLAND_DISPLAY", SCREEN)
             .env("RUNE_LINUX_FRAME", probe)
             .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
+            .env(
+                "SUBC_TEST_NO_PEER_PIDFD",
+                if old_kernel { "1" } else { "0" },
+            )
             .env(
                 "CK_TEST_RELEASE_INDEX_PUBKEY",
                 STANDARD.encode(key.verifying_key().to_bytes()),
@@ -542,16 +555,6 @@ async fn stamp_real_daemon() {
         );
         return;
     }
-    let (left, _right) = StdUnixStream::pair().unwrap();
-    let capture = subc_os::local_peer::capture_unix_peer(&left);
-    let has_peer_pidfd = capture.linux_socket_peer().unwrap().pidfd().is_some();
-    if !has_peer_pidfd {
-        assert!(
-            !required,
-            "SO_PEERPIDFD is required in the Linux 6.5+ stamp lane"
-        );
-        eprintln!("SO_PEERPIDFD is unavailable; real daemon candidates must refuse with peer_identity_unverified");
-    }
     let seed = STANDARD
         .decode(
             include_str!("../../cortexkit-release-index/tests/fixtures/index-signing-seed.b64")
@@ -560,6 +563,18 @@ async fn stamp_real_daemon() {
         .unwrap();
     let key = SigningKey::from_bytes(&seed.try_into().unwrap());
     let image = fs::read(std::env::current_exe().unwrap()).unwrap();
+    for old_kernel in [false, true] {
+        the_daemon_recognises_only_its_own_protected_app(old_kernel, required, &image, &key).await;
+        a_directly_started_release_is_not_recognised(old_kernel, &image, &key).await;
+    }
+}
+
+async fn the_daemon_recognises_only_its_own_protected_app(
+    old_kernel: bool,
+    required: bool,
+    image: &[u8],
+    key: &SigningKey,
+) {
     for (yama, probe_mode, reason, withdraw_stamp, approvals) in [
         (
             "0",
@@ -581,13 +596,13 @@ async fn stamp_real_daemon() {
     ] {
         let rig = Rig::new();
         let approved = if approvals.is_some() {
-            Some(rig.approve_test_image(&image))
+            Some(rig.approve_test_image(image))
         } else {
-            rig.install(&image, &key);
+            rig.install(image, key);
             None
         };
         let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
-        let _daemon = rig.start(yama, probe_mode, &key, approvals);
+        let _daemon = rig.start(old_kernel, yama, probe_mode, key, approvals);
         let info = connection_info(&rig.path("run")).await;
         let mut caller = local(&info).await;
         let reply = request(
@@ -645,23 +660,15 @@ async fn stamp_real_daemon() {
             probe.flush().await.unwrap();
             description = probe_reply(&mut probe).await;
         }
-        let reason =
-            if !required && has_peer_pidfd && reason.is_none() && !protected_status_visible(pid) {
-                eprintln!(
-                    "cannot observe protected /proc/{pid}/status; expecting dumpable_unknown"
-                );
-                Some("dumpable_unknown")
-            } else {
-                reason
-            };
-        let stamp = json!({"app":LINUX_APP_ID,"pid":pid});
-        let expected_stamp = (has_peer_pidfd && reason.is_none()).then_some(&stamp);
-        let expected_reason = if has_peer_pidfd {
-            reason
+        let reason = if !required && reason.is_none() && !protected_status_visible(pid) {
+            eprintln!("cannot observe protected /proc/{pid}/status; expecting dumpable_unknown");
+            Some("dumpable_unknown")
         } else {
-            Some("peer_identity_unverified")
+            reason
         };
-        assert_description(&description, expected_stamp, expected_reason);
+        let stamp = json!({"app":LINUX_APP_ID,"pid":pid});
+        let expected_stamp = reason.is_none().then_some(&stamp);
+        assert_description(&description, expected_stamp, reason);
         if expected_stamp.is_none() {
             probe.write_all(b"x").await.unwrap();
             probe.flush().await.unwrap();
@@ -725,12 +732,7 @@ async fn stamp_real_daemon() {
             }
             probe.write_all(b"u").await.unwrap();
             probe.flush().await.unwrap();
-            let expected_reason = if has_peer_pidfd {
-                "dumpable"
-            } else {
-                "peer_identity_unverified"
-            };
-            assert_description(&probe_reply(&mut probe).await, None, Some(expected_reason));
+            assert_description(&probe_reply(&mut probe).await, None, Some("dumpable"));
             if expected_stamp.is_some() {
                 assert_eq!(
                     request(&mut provider, 201, &json!({"op":"operator.review_ready"})).await
@@ -748,16 +750,19 @@ async fn stamp_real_daemon() {
             assert!(next_bind.get("operator_app").is_none(), "{next_bind}");
         }
     }
-    a_directly_started_release_is_not_recognised(&image, &key).await;
 }
 
 /// The person starts the installed, signed and listed program without the
 /// daemon. It protects itself as the real app does and still gets no mark.
-async fn a_directly_started_release_is_not_recognised(image: &[u8], key: &SigningKey) {
+async fn a_directly_started_release_is_not_recognised(
+    old_kernel: bool,
+    image: &[u8],
+    key: &SigningKey,
+) {
     let rig = Rig::new();
     rig.install(image, key);
     let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
-    let _daemon = rig.start("1", "", key, None);
+    let _daemon = rig.start(old_kernel, "1", "", key, None);
     connection_info(&rig.path("run")).await;
     let installed = rig.path("data/cortexkit/apps/alfonso-desktop/alfonso-desktop");
     fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();

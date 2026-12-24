@@ -2,6 +2,7 @@
 
 ## 0.71.4
 
+- Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04. The service didn't recognise the app there, and its window stayed empty. On such a kernel, the service now proves by its own launch which connection is the app's, so another program can't take its place through a reused process number. Newer kernels work as before.
 - Only a test changed.
 
 ## 0.71.3

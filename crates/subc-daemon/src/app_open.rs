@@ -45,6 +45,8 @@ use crate::operator_apps::checksum_builds::{
     Candidate, LaunchAdmission, LaunchPrompt, LaunchVerdict, PromptWork,
 };
 
+#[cfg(target_os = "linux")]
+use crate::accept_fence::{AcceptFence, FenceNumber};
 use crate::{
     control::ControlHandler,
     operator_apps::{AppOpenPlatform, OperatorAppPolicy},
@@ -57,6 +59,8 @@ use crate::{
 pub(crate) struct LaunchEntry {
     incarnation: u64,
     pid: u32,
+    #[cfg(target_os = "linux")]
+    fence: Option<FenceNumber>,
     process: LaunchProcess,
     trust: LaunchTrust,
 }
@@ -196,6 +200,11 @@ impl LaunchEntry {
 pub(crate) struct LiveLaunch {
     pub incarnation: u64,
     pub pid: u32,
+    /// The number the local socket's connections had reached when the process
+    /// existed but could not connect yet. `None` where the kernel names a
+    /// connection's process itself.
+    #[cfg(target_os = "linux")]
+    pub fence: Option<FenceNumber>,
     #[cfg(any(windows, target_os = "linux"))]
     pub test_build: bool,
 }
@@ -207,6 +216,8 @@ pub(crate) struct LaunchTable {
     inner: Mutex<HashMap<String, LaunchSlot>>,
     #[cfg(any(windows, target_os = "linux", test))]
     next_incarnation: AtomicU64,
+    #[cfg(target_os = "linux")]
+    pub(crate) accept_fence: AcceptFence,
 }
 
 impl LaunchTable {
@@ -216,6 +227,17 @@ impl LaunchTable {
             inner: Mutex::new(HashMap::new()),
             #[cfg(any(windows, target_os = "linux", test))]
             next_incarnation: AtomicU64::new(1),
+            #[cfg(target_os = "linux")]
+            accept_fence: AcceptFence::new(),
+        }
+    }
+
+    /// A table on a kernel with or without `SO_PEERPIDFD`, whichever one runs.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn on_kernel(handle_unsupported: bool) -> Self {
+        Self {
+            accept_fence: AcceptFence::on_kernel(handle_unsupported),
+            ..Self::new()
         }
     }
 
@@ -267,6 +289,8 @@ impl LaunchTable {
         Some(LiveLaunch {
             incarnation: entry.incarnation,
             pid: entry.pid,
+            #[cfg(target_os = "linux")]
+            fence: entry.fence,
             #[cfg(any(windows, target_os = "linux"))]
             test_build: entry.trust.is_test(),
         })
@@ -307,6 +331,8 @@ impl LaunchTable {
         (entry.pid == pid && entry.trust.allows_mark()).then_some(LiveLaunch {
             incarnation: entry.incarnation,
             pid,
+            #[cfg(target_os = "linux")]
+            fence: entry.fence,
             #[cfg(any(windows, target_os = "linux"))]
             test_build: entry.trust.is_test(),
         })
@@ -414,6 +440,8 @@ impl LaunchTable {
             LaunchSlot::Live(LaunchEntry {
                 incarnation,
                 pid,
+                #[cfg(target_os = "linux")]
+                fence: None,
                 trust,
                 process: LaunchProcess::Platform {
                     start_time,
@@ -567,7 +595,12 @@ impl PendingLaunch<'_> {
         *candidate = Some(pid);
     }
 
-    fn publish(mut self, child: subc_os::linux_app_child::AppChild, trust: LaunchTrust) -> u32 {
+    fn publish(
+        mut self,
+        child: subc_os::linux_app_child::AppChild,
+        fence: Option<FenceNumber>,
+        trust: LaunchTrust,
+    ) -> u32 {
         let mut inner = self.table.lock();
         let slot = inner.get_mut(self.app).expect("launch reservation exists");
         let LaunchSlot::Pending { outcome, .. } = slot else {
@@ -578,11 +611,13 @@ impl PendingLaunch<'_> {
         outcome.send_replace(LinuxLaunchPhase::Live(LiveLaunch {
             incarnation,
             pid,
+            fence,
             test_build: trust.is_test(),
         }));
         *slot = LaunchSlot::Live(LaunchEntry {
             incarnation,
             pid,
+            fence,
             trust,
             process: LaunchProcess::Linux {
                 child,
@@ -1322,6 +1357,18 @@ mod linux {
                 .await
                 .map_err(handoff_error)?;
 
+            // The process exists and can't connect before its release. From
+            // here on, no other program's connection can carry its PID.
+            let numbers = &self.launch_table.accept_fence;
+            let fence = if numbers.is_needed() {
+                let raised = numbers.raise().await;
+                Some(raised.ok_or_else(|| {
+                    handoff_error(io::Error::other("the local socket did not answer"))
+                })?)
+            } else {
+                None
+            };
+
             child.release().map_err(handoff_error)?;
             tokio::time::timeout(EXEC_STATUS_BUDGET, async {
                 loop {
@@ -1343,7 +1390,7 @@ mod linux {
             }
             let live = child.into_live().map_err(handoff_error)?;
             Ok(StartedApp {
-                pid: reservation.publish(live, trust),
+                pid: reservation.publish(live, fence, trust),
                 presence,
                 watch: Some(watch),
             })

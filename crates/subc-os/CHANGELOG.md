@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.87
+
+- On Linux, `LinuxSocketPeer::handle_unsupported()` and `local_peer::peer_handle_unsupported()` tell a kernel that has no `SO_PEERPIDFD` (before 6.5) from one that failed to answer it.
+
 ## 0.1.86
 
 - On Linux, add `user_scope::manager_environment_command()`, which asks the person's service manager for its present environment, `login_session::has_x11_display()`, `local_peer::socket_peer()`, and `linux_app_child::EndWatch`, which tells how a started app ended without reaping it.

@@ -15,7 +15,9 @@
 //!   kept only if the pidfd still reports the process alive after the read, so
 //!   a pid reused after the peer exited cannot lend its executable. Without
 //!   `SO_PEERPIDFD` the peer is [`ObservedPeer::Unobserved`]: the credentials
-//!   alone cannot pin the process the pid names. There is no `signing_id`.
+//!   alone cannot pin the process the pid names. A caller that launched the
+//!   process itself can still use [`LinuxSocketPeer`]'s credentials; see
+//!   [`LinuxSocketPeer::handle_unsupported`]. There is no `signing_id`.
 //! - Windows: `GetNamedPipeClientProcessId` on a local pipe client, then a
 //!   handle on that pid opened with `PROCESS_QUERY_LIMITED_INFORMATION`: `sid`
 //!   is the user SID of its token and `exe` comes from
@@ -34,7 +36,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::pidfd_alive;
 #[cfg(target_os = "linux")]
-pub use linux::socket_peer;
+pub use linux::{peer_handle_unsupported, socket_peer};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -97,12 +99,15 @@ pub struct CapturedPeer {
 }
 
 /// Linux socket credentials and the kernel handle for the process that connected.
-/// A numeric PID is only a lookup key; a missing pidfd cannot authenticate it.
+/// A numeric PID is only a lookup key: by itself it cannot authenticate a peer,
+/// because a process that ended leaves its PID to another one.
 #[cfg(target_os = "linux")]
 pub struct LinuxSocketPeer {
     pid: u32,
     uid: u32,
     pidfd: Option<std::os::fd::OwnedFd>,
+    /// The kernel answered that it has no `SO_PEERPIDFD`, as before Linux 6.5.
+    handle_unsupported: bool,
     /// Only without `SO_PEERPIDFD`: a handle opened from the recorded pid when
     /// the connection was accepted, and the start time that process had.
     opened_at_accept: Option<(std::os::fd::OwnedFd, u64)>,
@@ -122,6 +127,14 @@ impl LinuxSocketPeer {
     pub fn pidfd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         use std::os::fd::AsFd;
         self.pidfd.as_ref().map(AsFd::as_fd)
+    }
+
+    /// Whether there is no [`Self::pidfd`] because the kernel has no such
+    /// option (`ENOPROTOOPT`), and not because reading it failed. Only then may
+    /// a caller fall back to the credentials, and it must prove by itself that
+    /// the PID still named the same process when the connection was made.
+    pub fn handle_unsupported(&self) -> bool {
+        self.handle_unsupported
     }
 
     /// A handle of the process that connected, for asking the system about it:
@@ -571,6 +584,15 @@ pub struct ForcedFailures {
     /// Linux: the kernel does not support `SO_PEERPIDFD`: the peer is
     /// unobserved.
     pub peer_pidfd: bool,
+}
+
+/// [`capture_unix_peer_with_diagnostic_pid`] with read failures forced, for tests.
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub fn capture_unix_peer_forcing(
+    socket: &impl std::os::fd::AsFd,
+    forced: ForcedFailures,
+) -> (CapturedPeer, Option<u32>) {
+    linux::capture(socket.as_fd(), forced)
 }
 
 /// Observe the peer of an accepted Unix-domain stream socket. Call it when the

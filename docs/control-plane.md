@@ -1634,7 +1634,7 @@ the message starts with `<reason>: `. A missing install still answers
 | The version does not meet the Linux release floor or the current index's version policy. | `below_floor` |
 | The install is not a regular file, or cannot be opened or read. | `install_unreadable` |
 | The sealed copy's hash differs from the signed digest. | `digest_mismatch` |
-| The in-memory file cannot be created, sealed or executed, or the launch handoff fails. | `memfd_exec_denied` |
+| The in-memory file cannot be created, sealed or executed, or the launch handoff fails. Before Linux 6.5, the handoff also fails when the local socket's accept loop does not answer within 3 seconds, because the app could then not be recognised. | `memfd_exec_denied` |
 
 A local socket peer is a candidate only if its socket peer PID matches a
 pending or live app launch entry. Both `connection.describe` and eligible
@@ -1645,7 +1645,7 @@ recognised.
 | Stamp condition (in order) | Reason when it fails |
 | --- | --- |
 | The launch entry is live after waiting for any pending exec. | `launch_pending` |
-| The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. | `peer_identity_unverified` |
+| The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. On a kernel without that option (before Linux 6.5), [the connection's credentials](module-surface.md#recognising-the-app-before-linux-65) name the launched process instead. | `peer_identity_unverified` |
 | `/proc/sys/kernel/yama/ptrace_scope` is readable and at least 1. | `ptrace_unrestricted` |
 | The peer is non-root and `/proc/<pid>/status` is owned by uid 0 because the app made itself non-dumpable. | `dumpable` if the non-root peer owns the file; `dumpable_unknown` if stat fails, the process has vanished, the peer is root, or another uid owns it. |
 | `/proc/<pid>/status` reports `TracerPid: 0`. | `traced` if another process traces the app or the field cannot be read. |

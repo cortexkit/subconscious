@@ -1376,9 +1376,14 @@ impl Router {
     pub(crate) fn record_captured_peer(
         &self,
         connection: ConnectionId,
-        peer: subc_os::local_peer::CapturedPeer,
+        peer: crate::accept_fence::AcceptedPeer,
     ) {
         self.control.record_captured_peer(connection, peer);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn accept_fence(&self) -> &crate::accept_fence::AcceptFence {
+        &self.control.launch_table.accept_fence
     }
 
     pub(crate) fn record_caller_endpoints(

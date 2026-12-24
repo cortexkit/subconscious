@@ -46,7 +46,13 @@ fn collect(
 ) -> (ObservedPeer, Option<LinuxSocketPeer>, Option<u32>) {
     // Both values were recorded by the kernel when the peer connected. The
     // pidfd pins that process, so a later exe read can be checked against it.
-    let pidfd = peer_pidfd(socket).filter(|_| !forced.peer_pidfd);
+    let handle = if forced.peer_pidfd {
+        Err(libc::ENOPROTOOPT)
+    } else {
+        peer_pidfd(socket)
+    };
+    let handle_unsupported = matches!(handle, Err(libc::ENOPROTOOPT));
+    let pidfd = handle.ok();
     let Some(credentials) = peer_credentials(socket.as_raw_fd()) else {
         return (ObservedPeer::Unobserved, None, None);
     };
@@ -75,6 +81,7 @@ fn collect(
         pid,
         uid,
         pidfd,
+        handle_unsupported,
         opened_at_accept: opened_at_accept.map(|(start_time, pidfd)| (pidfd, start_time)),
     };
     let Some(pidfd) = peer.pidfd.as_ref() else {
@@ -104,9 +111,10 @@ pub(super) fn peer_pid(socket: RawFd) -> Option<u32> {
         .filter(|pid| *pid != 0)
 }
 
-/// The peer's pidfd, or `None` when the kernel lacks `SO_PEERPIDFD` (before
-/// 6.5) or the read fails, for example because the peer has already gone.
-fn peer_pidfd(socket: BorrowedFd<'_>) -> Option<OwnedFd> {
+/// The peer's pidfd, or the error number: `ENOPROTOOPT` when the kernel has no
+/// `SO_PEERPIDFD` (before 6.5), and others when the read fails, for example
+/// because the peer has already gone.
+fn peer_pidfd(socket: BorrowedFd<'_>) -> Result<OwnedFd, libc::c_int> {
     let mut fd: libc::c_int = -1;
     let mut length = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: fd and length are live, writable and sized for the int this
@@ -120,12 +128,28 @@ fn peer_pidfd(socket: BorrowedFd<'_>) -> Option<OwnedFd> {
             &mut length,
         )
     };
-    if status != 0 || length as usize != size_of::<libc::c_int>() || fd < 0 {
-        return None;
+    if status != 0 {
+        return Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO));
+    }
+    if length as usize != size_of::<libc::c_int>() || fd < 0 {
+        return Err(libc::EIO);
     }
     // SAFETY: a successful SO_PEERPIDFD read returns a new descriptor that
     // this process owns and nothing else closes.
-    Some(unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Whether this kernel has no `SO_PEERPIDFD` at all, asked on a socket pair of
+/// this process. Any other failure is not taken for a missing option.
+pub fn peer_handle_unsupported() -> bool {
+    std::os::unix::net::UnixStream::pair().is_ok_and(|(socket, _peer)| {
+        matches!(
+            peer_pidfd(std::os::fd::AsFd::as_fd(&socket)),
+            Err(libc::ENOPROTOOPT)
+        )
+    })
 }
 
 /// The account and the process at the other end of a connected Unix socket. For

@@ -378,12 +378,22 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/gate.sh test published-wire-compat
 
-      - name: Linux 6.5+ non-root app stamp and bind withdrawal (SO_PEERPIDFD)
+      - name: Non-root Linux app stamp and bind withdrawal, with and without SO_PEERPIDFD
         if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
         timeout-minutes: 15
         env:
           SUBC_REQUIRE_LINUX_APP_STAMP: '1'
         run: cargo test --locked -p subc-daemon --features test-support --test linux_app_stamp stamp_real_daemon -- --exact --nocapture
+
+      # The kernel must go once through all its PIDs, so give it few of them.
+      - name: A reused PID never makes an old connection the Linux app's
+        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        timeout-minutes: 15
+        env:
+          SUBC_TEST_REUSE_PIDS: '1'
+        run: |
+          sudo sysctl -w kernel.pid_max=65536
+          cargo test --locked -p subc-daemon --features test-support --lib a_handed_over_connection_is_not_the_app_that_got_its_openers_pid -- --nocapture
 
       # The build server blocks user namespaces, so this is where the real Linux
       # sandbox tests run. The variable turns a skip into a failure, and the

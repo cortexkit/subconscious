@@ -3,6 +3,7 @@
 ## 0.1.87
 
 - On Linux, `LinuxSocketPeer::handle_unsupported()` and `local_peer::peer_handle_unsupported()` tell a kernel that has no `SO_PEERPIDFD` (before 6.5) from one that failed to answer it.
+- On Linux, add `linux_app_child::kernel_can_launch()`: whether the kernel has every call that starting and tracking an app needs (Linux 5.9).
 
 ## 0.1.86
 

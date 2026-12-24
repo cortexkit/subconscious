@@ -26,6 +26,8 @@ Findings you are likely to see:
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
 | The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
 | CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password. See [Approvals](../how-it-works/approvals.md). |
+| CortexKit can open Alfonso only on Linux 5.9 or later. | Update your Linux system. The rest of CortexKit works without Alfonso. |
+| CortexKit can't recognize Alfonso, because your Linux kernel can't keep other programs from changing a running one. | Use a kernel with Yama, such as the one your Linux system comes with. The rest of CortexKit works without Alfonso. |
 | A program on this computer or in its network inspects encrypted connections. CortexKit doesn't support that yet, so signing in and answers from AI providers fail. | Exclude CortexKit's programs from the inspection (antivirus programs call it "HTTPS scanning"), or ask your company's IT for an exception. See [Known limits](./index.md#known-limits). |
 | This installation is missing a program. | Run `ck setup`. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |

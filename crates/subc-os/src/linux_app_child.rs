@@ -19,6 +19,26 @@ use rustix::{
 
 const RELEASE: u8 = 1;
 
+/// Whether this kernel has every call that starting and tracking an app needs:
+/// `pidfd_open` (Linux 5.3), `waitid` on a pidfd (5.4) and `close_range` (5.9).
+/// The calls are tried, because distributions add newer ones to older kernels.
+#[allow(unsafe_code)]
+pub fn kernel_can_launch() -> bool {
+    let Ok(own) = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()) else {
+        return false;
+    };
+    // This process isn't its own child, and an older kernel doesn't get as far
+    // as finding that out.
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+    let waits = matches!(
+        waitid(WaitId::PidFd(own.as_fd()), options),
+        Err(Errno::CHILD)
+    );
+    let last = libc::c_uint::MAX;
+    // SAFETY: No descriptor can have the highest number, so this closes nothing.
+    waits && unsafe { libc::syscall(libc::SYS_close_range, last, last, 0u32) } == 0
+}
+
 /// A forked child that must be killed and reaped unless exec succeeds.
 pub struct PendingAppChild {
     release: Option<OwnedFd>,
@@ -496,6 +516,12 @@ mod tests {
             waitpid(Some(pid), WaitOptions::NOHANG),
             Err(Errno::CHILD)
         ));
+    }
+
+    #[test]
+    fn a_kernel_that_launches_apps_says_so() {
+        // The other tests here launch, so this kernel must have the calls.
+        assert!(kernel_can_launch());
     }
 
     #[test]

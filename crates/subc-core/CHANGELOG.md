@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.29
+
+- Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04 (`subc-daemon` 0.71.4). `ck doctor` no longer asks for Linux 6.5; opening Alfonso needs 5.9.
+- Linux: `ck doctor` first names what can't be changed on this computer, such as a kernel that is too old for Alfonso or was built without Yama, and only then a setting.
 ## 0.25.31
 
 - When Local AI Engine can't run yet for a reason that a person can change, Setup says it in the engine's own words, for example that the computer has to be restarted after a driver update. It said "This computer has no graphics hardware Local AI Engine can use".

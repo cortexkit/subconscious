@@ -150,7 +150,10 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
         assert!(flow.questions[0].body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
         if code == 0 {
             assert_eq!(flow.commands[1], ["hub", "join", BOX]);
-            assert_eq!(line, DONE);
+            assert_eq!(
+                line,
+                "Joined your other computers. This computer is on Build box's message hub."
+            );
         } else {
             assert_eq!(flow.questions.len(), 1);
             assert_eq!(flow.commands.len(), 1);
@@ -366,21 +369,34 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
         (PC.into(), "Studio PC".into()),
     ];
     let mut flow = Fake::new("connected", 0, &[], &[]);
-    flow.hub = Some(ck_hub::SetupHub {
+    let on_hub = |paired: &Vec<(String, String)>| ck_hub::SetupHub {
         paired: paired.clone(),
+        target: Some(ck_hub::SetupHubTarget {
+            fingerprint: PC.into(),
+            via: BOX.into(),
+        }),
         joined: true,
-        ..Default::default()
-    });
-    assert_eq!(join(&mut flow).await, DONE);
+    };
+    flow.hub = Some(on_hub(&paired));
+    let done = "Joined your other computers. This computer is on Studio PC's message hub.";
+    assert_eq!(join(&mut flow).await, done);
     assert!(flow.questions.is_empty());
     assert!(flow.commands.is_empty());
+
+    // It's on the hub, and a pairing is still open.
+    let mut flow = Fake::new("connected", 1, &[0], &[2]);
+    flow.hub = Some(on_hub(&paired));
+    assert_eq!(
+        join(&mut flow).await,
+        "This computer is on Studio PC's message hub. Join your other computers: pair with Build box. Run `ck setup join` to finish."
+    );
 
     let mut flow = Fake::new("connected", 0, &[1, 0], &[0]);
     flow.hub = Some(ck_hub::SetupHub {
         paired,
         ..Default::default()
     });
-    assert_eq!(join(&mut flow).await, DONE);
+    assert_eq!(join(&mut flow).await, done);
     assert_eq!(
         flow.questions[0].choices,
         ["Build box", "Studio PC", "Skip"]

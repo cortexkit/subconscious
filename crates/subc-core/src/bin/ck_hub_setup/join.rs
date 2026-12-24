@@ -312,8 +312,9 @@ fn login_feedback(code: Option<i32>) -> &'static str {
 }
 
 /// `pairing` names the computers whose pairing failed. It's `None` when this
-/// computer isn't paired with any and nobody tried.
-fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: bool) -> String {
+/// computer isn't paired with any and nobody tried. `hub` is the name of the
+/// computer whose message hub this one is on.
+fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&str>) -> String {
     let mut left = Vec::new();
     if sign_in {
         left.push("sign in".to_owned());
@@ -322,21 +323,26 @@ fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: bool) ->
         None => left.push("pair with your other computers".to_owned()),
         Some(names) => left.extend(names.iter().map(|name| format!("pair with {name}"))),
     }
-    if hub {
-        left.push("join the hub".to_owned());
-    }
+    let on_hub = match hub {
+        Some(name) => format!("This computer is on {name}'s message hub."),
+        None => {
+            left.push("join the hub".to_owned());
+            String::new()
+        }
+    };
     if left.is_empty() {
-        return DONE.to_owned();
+        return format!("{DONE} {on_hub}");
     }
     let pairing_note = if empty {
         " There's nothing to pair yet."
     } else {
         ""
     };
-    format!(
+    let open = format!(
         "Join your other computers: {}.{pairing_note} Run `ck setup join` to finish.",
         left.join(" / ")
-    )
+    );
+    format!("{on_hub} {open}").trim_start().to_owned()
 }
 
 async fn join(flow: &mut impl Join) -> String {
@@ -346,7 +352,7 @@ async fn join(flow: &mut impl Join) -> String {
         .is_some_and(|reply| Rendezvous::from_devices(reply) == Rendezvous::Connected)
     {
         if flow.ask(sign_in_question()) != Some(0) {
-            return summary(true, None, false, true);
+            return summary(true, None, false, None);
         }
         let login = ["account", "login", "--pair"];
         let lead_in = "Opening CortexKit account sign-in…";
@@ -360,7 +366,7 @@ async fn join(flow: &mut impl Join) -> String {
         }
         flow.notice(login_feedback(code));
         if code != Some(0) {
-            return summary(true, None, false, true);
+            return summary(true, None, false, None);
         }
         devices = flow.read(callosum::DEVICES_READ).await;
     }
@@ -422,7 +428,12 @@ async fn join(flow: &mut impl Join) -> String {
         .target
         .as_ref()
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
-    let joined = hub.joined || join_hub(flow, &paired, known);
+    let on_hub = if hub.joined {
+        let name = known.and_then(|(id, _)| paired.get(id));
+        Some(name.map_or("another computer", String::as_str))
+    } else {
+        join_hub(flow, &paired, known)
+    };
     let nobody_tried = available && left.is_empty() && paired.is_empty();
     summary(
         false,
@@ -430,7 +441,7 @@ async fn join(flow: &mut impl Join) -> String {
             .filter(|_| !nobody_tried)
             .map(|_| left.as_slice()),
         rows.is_some() && !available && paired.is_empty(),
-        !joined,
+        on_hub,
     )
 }
 
@@ -541,11 +552,12 @@ async fn pair(
     (left, paired_now)
 }
 
-fn join_hub(
+/// Joins the hub if the person agrees, and returns the name of its computer.
+fn join_hub<'a>(
     flow: &mut impl Join,
-    paired: &BTreeMap<String, String>,
-    known: Option<(&str, &str)>,
-) -> bool {
+    paired: &'a BTreeMap<String, String>,
+    known: Option<(&str, &'a str)>,
+) -> Option<&'a str> {
     let target = match known {
         Some((id, via)) => paired.get(id).map(|name| (via, name)),
         None if paired.len() <= 1 => paired
@@ -556,14 +568,13 @@ fn join_hub(
             .and_then(|index| paired.iter().nth(index))
             .map(|(id, name)| (id.as_str(), name)),
     };
-    let Some((id, name)) = target else {
-        return false;
-    };
-    flow.ask(hub_question(name)) == Some(0)
+    let (id, name) = target?;
+    let joined = flow.ask(hub_question(name)) == Some(0)
         && flow.run(
             &format!("Joining {name}'s message hub…"),
             &["hub", "join", id],
-        ) == Some(0)
+        ) == Some(0);
+    joined.then_some(name)
 }
 
 pub(in super::super) async fn join_other_computers(

@@ -599,7 +599,7 @@ fn a_program_that_is_no_release_needs_the_review() {
             .program_path(&computer.installation)
     };
     // Another place for the same file.
-    let elsewhere = computer.root.join("ck-aft");
+    let elsewhere = computer.root.join(program("aft").file_name().unwrap());
     std::fs::copy(program("aft"), &elsewhere).unwrap();
     let before = computer.service();
     computer.edit(|service| service["modules"]["aft"]["program"] = json!(elsewhere));

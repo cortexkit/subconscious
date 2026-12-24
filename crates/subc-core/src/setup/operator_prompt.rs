@@ -29,9 +29,17 @@ pub struct Missing {
     pub rule: bool,
     /// There is a rule, but it asks only at the computer's own screen.
     pub outdated: bool,
+    /// This computer doesn't tell the account whether it has a password. Say
+    /// [`PASSWORD_CONDITION`] before the person allows anything.
+    pub password_unknown: bool,
     /// The same as in `server.describe`, with the finished sentence.
     pub prompt: OperatorPrompt,
 }
+
+/// For a terminal. Without a password nobody can answer the check, and `sudo`
+/// couldn't tell this account so either.
+pub const PASSWORD_CONDITION: &str =
+    "If your account has no password, set one first with `sudo passwd $USER`.";
 
 /// Look what is missing. This can take up to three seconds; nobody is asked.
 pub fn missing() -> Option<Missing> {
@@ -48,11 +56,13 @@ pub fn missing() -> Option<Missing> {
         let rule = subc_presence::polkit::rule_state(uid);
         let outdated =
             rule == RuleState::Outdated && !subc_os::login_session::has_graphical_session(uid);
-        needed(
+        let mut missing = needed(
             rule == RuleState::Missing,
             outdated,
             subc_daemon::operator_prompt::read(),
-        )
+        )?;
+        missing.password_unknown = missing.rule && subc_presence::password_is_unknown();
+        Some(missing)
     }
     #[cfg(not(target_os = "linux"))]
     None
@@ -65,6 +75,7 @@ fn needed(missing: bool, outdated: bool, prompt: OperatorPrompt) -> Option<Missi
     (rule || prompt.state != OperatorPromptState::Ready).then_some(Missing {
         rule,
         outdated: rule && outdated,
+        password_unknown: false,
         prompt,
     })
 }
@@ -189,7 +200,8 @@ fn administrator_result(
 static INSTALLED_FOR_TEST: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
 /// The computer that a test describes: `rule`, `old-rule`, `password`,
-/// `rule+password` or `polkit`; anything else is ready.
+/// `password-unknown`, `polkit` or several of them with `+`; anything else is
+/// ready.
 #[cfg(feature = "test-support")]
 fn scripted(state: &str) -> Option<Missing> {
     let installed = *INSTALLED_FOR_TEST
@@ -197,7 +209,7 @@ fn scripted(state: &str) -> Option<Missing> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let has = |word: &str| state.split('+').any(|part| part == word);
     let (rule, old) = (has("rule") && !installed, has("old-rule") && !installed);
-    needed(
+    let mut missing = needed(
         rule,
         old,
         if has("polkit") {
@@ -211,7 +223,9 @@ fn scripted(state: &str) -> Option<Missing> {
         } else {
             OperatorPrompt::ready()
         },
-    )
+    )?;
+    missing.password_unknown = missing.rule && has("password-unknown");
+    Some(missing)
 }
 
 /// What a script reads after the commands, with an exit status of its own: it only
@@ -238,6 +252,9 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
             println!(
                 "# Run these commands as this user. sudo asks for the administrator's password."
             );
+            if !uninstall && subc_presence::password_is_unknown() {
+                println!("# {PASSWORD_CONDITION}");
+            }
             print!("{}", administrator_script(uid, uninstall));
             return Err(io::Error::other(NOT_RUN));
         }
@@ -255,6 +272,9 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
             println!("Verify it's you is already set up: {destination}");
         } else {
             println!("Installing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
+            if subc_presence::password_is_unknown() {
+                println!("{PASSWORD_CONDITION}");
+            }
             install(Administrator::Terminal)
                 .map_err(|error| io::Error::other(error.to_string()))?;
             println!(

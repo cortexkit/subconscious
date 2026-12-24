@@ -54,6 +54,75 @@ pub(crate) fn polkit_available() -> bool {
     names("ListNames") || names("ListActivatableNames")
 }
 
+/// What the desktop's accounts service says about an account.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AccountOnTheBus {
+    pub(crate) name: String,
+    /// Whether somebody could log in with a password.
+    pub(crate) has_password: bool,
+}
+
+/// The name, `Locked` and `PasswordMode` of the interface
+/// `org.freedesktop.Accounts.User`. The service sets `Locked` when the entry in
+/// `/etc/shadow` begins with `!`, also for an account that never got a password.
+type AccountProperties = (String, bool, i32);
+
+const ACCOUNTS: &str = "org.freedesktop.Accounts";
+const ACCOUNTS_USER: &str = "org.freedesktop.Accounts.User";
+/// `PasswordMode` of an account that is let in without any password.
+const PASSWORD_MODE_NONE: i32 = 2;
+/// The service runs already where somebody is logged in at a desktop. Without its
+/// answer, polkit still asks, and refuses an account that has no password.
+const ACCOUNTS_BUDGET: Duration = Duration::from_millis(700);
+
+/// Any account may read these properties, and asking changes nothing. `None`
+/// without the service, as on most servers.
+pub(crate) fn account_on_the_bus(uid: u32) -> Option<AccountOnTheBus> {
+    let bus = connect_system_bus(|address| Builder::address(address)?.build()).ok()?;
+    let deadline = Instant::now() + ACCOUNTS_BUDGET;
+    poll_until(account_properties(bus.inner(), uid), deadline)?
+        .ok()
+        .map(account_from)
+}
+
+async fn account_properties(bus: &zbus::Connection, uid: u32) -> zbus::Result<AccountProperties> {
+    let found = bus
+        .call_method(
+            Some(ACCOUNTS),
+            "/org/freedesktop/Accounts",
+            Some(ACCOUNTS),
+            "FindUserById",
+            &(i64::from(uid),),
+        )
+        .await?;
+    let path: zbus::zvariant::OwnedObjectPath = found.body().deserialize()?;
+    let property = async |name: &str| {
+        let reply = bus
+            .call_method(
+                Some(ACCOUNTS),
+                &path,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(ACCOUNTS_USER, name),
+            )
+            .await?;
+        let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
+        zbus::Result::Ok(value)
+    };
+    Ok((
+        String::try_from(property("UserName").await?)?,
+        bool::try_from(property("Locked").await?)?,
+        i32::try_from(property("PasswordMode").await?)?,
+    ))
+}
+
+fn account_from((name, locked, mode): AccountProperties) -> AccountOnTheBus {
+    AccountOnTheBus {
+        name,
+        has_password: !locked && mode != PASSWORD_MODE_NONE,
+    }
+}
+
 #[derive(Default)]
 struct State {
     withdrawn: bool,
@@ -355,6 +424,16 @@ fn prompt_as_user(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_or_absent_password_is_none() {
+        let has_password = |locked, mode| account_from(("ada".into(), locked, mode)).has_password;
+        assert!(has_password(false, 0));
+        // The person sets a new one at the next login, and has one now.
+        assert!(has_password(false, 1));
+        assert!(!has_password(true, 0));
+        assert!(!has_password(false, PASSWORD_MODE_NONE));
+    }
 
     #[test]
     fn linux_presence_ignores_caller_system_bus_address() {

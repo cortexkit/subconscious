@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- Red Hat and Fedora: `readiness()` notices an account without a password. `passwd -S` tells an ordinary account nothing there, so the desktop's accounts service is asked instead. Where that is missing, too, the new `password_is_unknown()` says that nobody could tell.
+
 ## 0.2.9
 
 - New feature `test-support` for programs built for tests: every question is answered `NoPresence` and nothing appears on the screen, unless `SUBC_TEST_REAL_PROMPT=1` is set. The person at the computer never sees a test's question. Without the feature nothing changes.

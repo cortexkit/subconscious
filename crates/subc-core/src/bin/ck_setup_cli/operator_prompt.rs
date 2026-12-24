@@ -4,7 +4,7 @@
 use ck_ui::setup::Question;
 use subc_control::operator_prompt::{OperatorPromptState, NO_POLKIT, SETUP_COMMAND};
 use subc_core::setup::{
-    operator_prompt::{install, missing, Administrator, InstallError, Missing},
+    operator_prompt::{install, missing, Administrator, InstallError, Missing, PASSWORD_CONDITION},
     presentation::{self, SetupEvent, SetupSession, StreamQuestion},
     SetupRequest,
 };
@@ -32,20 +32,31 @@ pub(super) fn plan(request: &SetupRequest, session: &SetupSession) -> Option<Mis
     Some(missing)
 }
 
-/// The same words in the app and in the terminal. They name no command.
-fn question(outdated: bool, terminal: bool) -> Question {
-    let without = if outdated {
+/// [`PASSWORD_CONDITION`] for the app, whose texts name no command.
+const PASSWORD_CONDITION_IN_THE_APP: &str = "If your account on this computer has no password, set one first in the system's settings, under Users.";
+
+/// The same words in the app and in the terminal, except for how to set a password.
+fn question(missing: &Missing, terminal: bool) -> Question {
+    let without = if missing.outdated {
         "Without it, you can confirm things only at this computer's own screen, not from another computer."
     } else {
         "Without it, nobody can confirm anything on this computer. Then you can't pair it with a phone or another computer, or allow more than you do now."
     };
+    let mut body = vec![
+        "Before something important, such as pairing a phone, CortexKit asks for your own password to make sure it's really you.",
+        "An administrator has to allow that once. So Linux asks for the administrator's password now, not CortexKit.",
+        without,
+    ];
+    if missing.password_unknown {
+        body.push(if terminal {
+            PASSWORD_CONDITION
+        } else {
+            PASSWORD_CONDITION_IN_THE_APP
+        });
+    }
     Question::paragraphs(
         "Let CortexKit ask whether it's you?",
-        &[
-            "Before something important, such as pairing a phone, CortexKit asks for your own password to make sure it's really you.",
-            "An administrator has to allow that once. So Linux asks for the administrator's password now, not CortexKit.",
-            without,
-        ],
+        &body,
         if terminal { &[NOW, NOT_NOW] } else { &[NOW] },
     )
 }
@@ -76,7 +87,7 @@ fn in_the_app(session: &SetupSession, planned: &Missing) {
     if planned.rule {
         // Questions are paragraphs; the empty lines between them are only for
         // the terminal.
-        let mut question = question(planned.outdated, false);
+        let mut question = question(planned, false);
         question.body.retain(|line| !line.is_empty());
         if stream.ask(question, StreamQuestion::new("operator_prompt", NOT_NOW)) != Some(0) {
             stream.operator_prompt("not_now", "Not set up yet.");
@@ -149,7 +160,7 @@ fn in_the_terminal(session: &SetupSession, planned: &Missing, may_ask: bool) -> 
     if !may_ask {
         return later("not set up yet");
     }
-    let answer = super::ask_on_terminal(session, &question(planned.outdated, true));
+    let answer = super::ask_on_terminal(session, &question(planned, true));
     if answer != Some(0) {
         return later("not set up");
     }
@@ -175,20 +186,37 @@ fn in_the_terminal(session: &SetupSession, planned: &Missing, may_ask: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use subc_control::operator_prompt::OperatorPrompt;
 
     #[test]
     fn the_question_says_who_asks_and_what_is_lost() {
         for outdated in [false, true] {
-            let app = question(outdated, false);
+            let mut missing = Missing {
+                rule: true,
+                outdated,
+                password_unknown: false,
+                prompt: OperatorPrompt::rule_missing(),
+            };
+            let app = question(&missing, false);
             assert_eq!(app.choices, ["Do it now"]);
             assert!(app.title.chars().count() <= 80);
             let text = app.body.join(" ");
             assert!(text.contains("administrator's password now"));
             assert!(text.contains("Without it"));
             assert!(!text.contains("ck ") && !text.contains("SSH"));
-            let terminal = question(outdated, true);
+            let terminal = question(&missing, true);
             assert_eq!(terminal.choices, ["Do it now", "Not now"]);
             assert_eq!(terminal.body, app.body);
+
+            // Red Hat doesn't tell an account whether it has a password.
+            missing.password_unknown = true;
+            let last = |terminal| question(&missing, terminal).body.pop().unwrap();
+            assert_eq!(
+                last(true),
+                "If your account has no password, set one first with `sudo passwd $USER`."
+            );
+            assert!(last(false).starts_with("If your account on this computer has no password"));
+            assert!(!last(false).contains('`'));
         }
     }
 }

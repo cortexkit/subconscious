@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    is_listening, listen, log, summary_count, EventScope, PartState, SetupEvent, SetupEventSink,
-    SetupPart,
+    is_listening, listen, log, summary_count, waiting::log_command, EventScope, PartState,
+    SetupEvent, SetupEventSink, SetupPart,
 };
 use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN};
 use ck_ui::setup::{Checklist, PasswordAnswer, PasswordForm, Question};
@@ -1118,9 +1118,12 @@ pub(crate) fn command_output(program: &str, args: &[String], output: &std::proce
     if !is_listening() {
         return;
     }
-    log(format!("$ {program} {}", args.join(" ")));
-    log(String::from_utf8_lossy(&output.stdout).into_owned());
-    log(String::from_utf8_lossy(&output.stderr).into_owned());
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    log_command(&format!("{program} {}", args.join(" ")), &text);
 }
 
 #[cfg(test)]
@@ -1446,6 +1449,49 @@ mod tests {
         let log = std::fs::read_to_string(renderer.log.path()).unwrap();
         assert!(log.contains("would download and verify ck-mc"));
         assert!(log.contains("proposed configuration diff:"));
+    }
+
+    #[test]
+    fn a_service_that_could_not_start_gives_its_reason_in_the_row_and_the_summary() {
+        for (words, shown, app) in [
+            (
+                "port 8757 in use on loopback 127.0.0.1: Address already in use (os error 98); set the port in config",
+                "Another program uses port 8757, so the CortexKit service couldn't start. End that program or restart this computer, then run ck setup again.",
+                "Another program uses port 8757, so the CortexKit service couldn't start. End that program or restart this computer, then try again.",
+            ),
+            (
+                "failed to load the health settings",
+                "The CortexKit service couldn't start: failed to load the health settings",
+                "The CortexKit service couldn't start: failed to load the health settings",
+            ),
+        ] {
+            let detail = format!(
+                "The CortexKit service couldn't start: {words}\nrefusal: journaled activation; install recovery stopped: x"
+            );
+            let (terminal, stream) = super::super::plain_failure(&detail);
+            assert_eq!((terminal.as_str(), stream.as_str()), (shown, app));
+
+            let scratch = ScratchDir::new("setup-render-service-start");
+            let mut renderer = renderer(&scratch, true);
+            renderer.handle(SetupEvent::Started {
+                parts: parts(),
+                total_download_bytes: 0,
+                dry_run: false,
+                removing: false,
+            });
+            renderer.handle(SetupEvent::Part {
+                component: Component::Core,
+                state: PartState::Failed { reason: terminal },
+            });
+            let row = format!("  ✗  CortexKit (subconscious)      {shown}");
+            assert!(normalized(&renderer).contains(&row), "{}", normalized(&renderer));
+            renderer.handle(SetupEvent::Summary {
+                settings_path: PathBuf::from("subc.jsonc"),
+            });
+            let screen = renderer.final_screen();
+            let summary = screen.split_once("Not finished:").unwrap().1;
+            assert!(summary.contains(&row), "{screen}");
+        }
     }
 
     #[test]

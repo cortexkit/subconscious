@@ -67,6 +67,7 @@ mod release_zip;
 mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
+pub(crate) mod start_failure;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
 mod store_snapshot;
 mod synapse;

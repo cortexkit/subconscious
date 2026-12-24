@@ -1,4 +1,6 @@
 use super::*;
+use crate::setup::start_failure;
+use std::time::SystemTime;
 use subc_transport::connection_file;
 
 pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> {
@@ -191,6 +193,8 @@ pub(super) fn wait_for_exit<R: CommandRunner>(
 #[derive(Debug)]
 struct ServiceObservation {
     finished: bool,
+    /// The service manager won't start the service again by itself.
+    gave_up: bool,
     state: String,
     last_result: String,
     process_present: bool,
@@ -273,16 +277,33 @@ fn service_observation<R: CommandRunner>(
             )
         }
     };
+    let gave_up = platform == RuntimePlatform::Linux && state.starts_with("failed/");
     let process_present = !runner.daemon_processes(&paths.daemon)?.is_empty();
     Ok(ServiceObservation {
         finished,
+        gave_up,
         state,
         last_result,
         process_present,
     })
 }
 
+/// Wait until the service that was started after `started_after` is ready. An
+/// error names the service's own reason when it wrote one.
 pub(crate) fn wait_for_service_ready<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    started_after: SystemTime,
+    timeout: Duration,
+    ready: impl FnMut() -> Result<bool, String>,
+) -> Result<(), String> {
+    let _quiet = crate::setup::presentation::waiting("the CortexKit service");
+    poll_service_ready(platform, paths, runner, timeout, ready)
+        .map_err(|error| start_failure::explain(platform, paths, runner, started_after, error))
+}
+
+fn poll_service_ready<R: CommandRunner>(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
     runner: &mut R,
@@ -306,6 +327,13 @@ pub(crate) fn wait_for_service_ready<R: CommandRunner>(
             observation.state,
             observation.last_result
         );
+        // systemd has started the service again several times by now, so one more
+        // start from here wouldn't help.
+        if observation.gave_up {
+            return Err(format!(
+                "the service manager stopped trying to start the service: {detail}"
+            ));
+        }
         if observation.finished && !observation.process_present {
             if retried {
                 return Err(format!(
@@ -514,6 +542,7 @@ mod tests {
             RuntimePlatform::Windows,
             &paths(),
             &mut manager,
+            SystemTime::now(),
             Duration::from_secs(5),
             || Ok(false),
         )
@@ -539,6 +568,7 @@ mod tests {
             RuntimePlatform::Windows,
             &paths(),
             &mut manager,
+            SystemTime::now(),
             Duration::from_secs(5),
             || {
                 probes += 1;
@@ -559,6 +589,7 @@ mod tests {
             RuntimePlatform::Windows,
             &paths(),
             &mut manager,
+            SystemTime::now(),
             Duration::ZERO,
             || Ok(false),
         )
@@ -576,7 +607,7 @@ mod tests {
             ),
             (
                 RuntimePlatform::Linux,
-                "ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1",
+                "ActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0",
             ),
         ] {
             let mut manager = Manager {
@@ -587,6 +618,7 @@ mod tests {
                 platform,
                 &paths(),
                 &mut manager,
+                SystemTime::now(),
                 Duration::from_secs(5),
                 || Ok(false),
             )
@@ -601,6 +633,57 @@ mod tests {
     }
 
     #[test]
+    fn completion_ends_at_once_when_systemd_gave_up() {
+        let mut manager = Manager {
+            observation: Some(
+                "ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1".into(),
+            ),
+            ..Manager::default()
+        };
+        let mut probes = 0;
+        let error = wait_for_service_ready(
+            RuntimePlatform::Linux,
+            &paths(),
+            &mut manager,
+            SystemTime::now(),
+            Duration::from_secs(5),
+            || {
+                probes += 1;
+                Ok(false)
+            },
+        )
+        .unwrap_err();
+        assert_eq!((probes, manager.starts), (1, 0));
+        assert!(error.contains("stopped trying to start"), "{error}");
+        assert!(error.contains("failed/failed"), "{error}");
+    }
+
+    #[test]
+    fn completion_keeps_waiting_while_systemd_restarts_the_service() {
+        let mut manager = Manager {
+            observation: Some(
+                "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1"
+                    .into(),
+            ),
+            ..Manager::default()
+        };
+        let mut probes = 0;
+        wait_for_service_ready(
+            RuntimePlatform::Linux,
+            &paths(),
+            &mut manager,
+            SystemTime::now(),
+            Duration::from_secs(5),
+            || {
+                probes += 1;
+                Ok(probes == 3)
+            },
+        )
+        .unwrap();
+        assert_eq!(manager.starts, 0);
+    }
+
+    #[test]
     fn completion_does_not_retry_a_queued_task_without_a_process_yet() {
         let mut manager = Manager {
             observation: Some(r#"{"state":"Queued","result":"0x00041325"}"#.into()),
@@ -610,6 +693,7 @@ mod tests {
             RuntimePlatform::Windows,
             &paths(),
             &mut manager,
+            SystemTime::now(),
             Duration::ZERO,
             || Ok(false),
         )

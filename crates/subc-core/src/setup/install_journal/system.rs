@@ -51,6 +51,7 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
             module_image: image,
             expected_declaration: declaration,
             runner: self.runner,
+            started_after: std::time::SystemTime::now(),
         }
     }
 

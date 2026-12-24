@@ -7,6 +7,7 @@
 mod render;
 mod screen;
 mod stream;
+mod waiting;
 
 #[doc(hidden)]
 pub use render::{ask_model_download, ask_paragraph_question, ask_password};
@@ -23,6 +24,7 @@ pub use screen::{
 };
 pub(in crate::setup) use stream::{plain, sorted, technical_detail};
 pub use stream::{RecoveryStop, SecretWords, SetupStream, StreamQuestion};
+pub(crate) use waiting::{waiting, Wait};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -421,6 +423,9 @@ fn plain_failure(detail: &str) -> (String, String) {
     if let Some(hint) = password_hint(detail) {
         return hint;
     }
+    if let Some(hint) = service_start_hint(detail) {
+        return hint;
+    }
     if cfg!(target_os = "linux") {
         if let Some(hint) = keyring_hint(detail) {
             return hint;
@@ -456,6 +461,12 @@ fn keyring_hint(detail: &str) -> Option<(String, String)> {
         )
     };
     bootstrap_ended_with(detail, 4).then(|| (hint("run ck setup again"), hint("try again")))
+}
+
+/// The service said itself why it couldn't start.
+fn service_start_hint(detail: &str) -> Option<(String, String)> {
+    let hint = |next| super::start_failure::sentence(detail, next);
+    Some((hint("run ck setup again")?, hint("try again")?))
 }
 
 /// The vault needs a password that nobody was there to choose or enter.

@@ -1,6 +1,6 @@
 use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior};
 use crate::setup::protected::Lifecycle;
-use crate::setup::{runtime, systemd_unit};
+use crate::setup::{runtime, start_failure, systemd_unit};
 use serde_json::Value;
 use std::path::Path;
 
@@ -14,6 +14,9 @@ pub(in crate::setup) struct SystemControl<'a, R> {
     pub module_image: &'a Path,
     pub expected_declaration: Option<&'a Build>,
     pub runner: &'a mut R,
+    /// A moment before this control's start of the daemon. What the daemon
+    /// logged earlier belongs to another start.
+    pub started_after: std::time::SystemTime,
 }
 
 struct Observation {
@@ -194,6 +197,18 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
 }
 
 impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
+    fn daemon_gave_up(&mut self) -> bool {
+        start_failure::gave_up(self.platform, self.runner)
+    }
+    fn explain_failed_start(&mut self, error: String) -> String {
+        start_failure::explain(
+            self.platform,
+            self.paths,
+            self.runner,
+            self.started_after,
+            error,
+        )
+    }
     fn daemon_live(&mut self) -> Result<bool, String> {
         Ok(self.daemon_status()?.live)
     }
@@ -511,6 +526,7 @@ mod tests {
             module_image: &paths.daemon,
             expected_declaration: None,
             runner: &mut manager,
+            started_after: std::time::SystemTime::now(),
         };
         let error = activation::prepare(
             &mut journal,
@@ -549,6 +565,7 @@ mod tests {
             module_image: &paths.daemon,
             expected_declaration: None,
             runner: &mut manager,
+            started_after: std::time::SystemTime::now(),
         };
         let step = Step {
             target: paths.daemon.clone(),
@@ -604,6 +621,7 @@ mod tests {
             module_image: &path,
             expected_declaration: None,
             runner: &mut Offline,
+            started_after: std::time::SystemTime::now(),
         };
         let step = Step {
             target: path.clone(),
@@ -694,6 +712,7 @@ mod tests {
             module_image: &target,
             expected_declaration: None,
             runner: &mut manager,
+            started_after: std::time::SystemTime::now(),
         };
         let step = Step {
             target: target.clone(),
@@ -756,6 +775,7 @@ mod tests {
             module_image: &target,
             expected_declaration: None,
             runner: &mut Probe,
+            started_after: std::time::SystemTime::now(),
         };
         let live = system.live(Some("alpha")).unwrap().unwrap();
         assert_eq!(live.identity, "772:42");

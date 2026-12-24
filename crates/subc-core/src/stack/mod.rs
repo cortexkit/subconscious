@@ -29,6 +29,7 @@ use crate::setup::{
     runtime::{
         self, login_start, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner,
     },
+    start_failure,
 };
 
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(70);
@@ -492,7 +493,7 @@ impl LockedStack<'_> {
         };
         let mut result = StackResult::default();
         remove_marker(self.stack, &mut result);
-        self.wait_for_health(budget, &mut host, result)
+        self.wait_for_health(budget, &mut host, None, result)
     }
 
     fn stop_with_budget(
@@ -921,6 +922,7 @@ impl LockedStack<'_> {
                 };
             }
         }
+        let started_after = SystemTime::now();
         let started = manager::start(platform, &self.stack.paths, job, &mut manager);
         if let Err(error) = started {
             let mut result = StackResult {
@@ -946,19 +948,20 @@ impl LockedStack<'_> {
         if changes != StateChanges::Neither {
             remove_marker(self.stack, &mut result);
         }
-        if let Some(overrun) = manager.overrun {
+        if let Some(overrun) = manager.overrun.take() {
             result.exit = 1;
             result.note(overrun);
             return result;
         }
 
-        self.wait_for_health(budget, host, result)
+        self.wait_for_health(budget, host, Some((&mut manager, started_after)), result)
     }
 
     fn wait_for_health(
         &self,
         budget: Budget<'_>,
         host: &mut impl Host,
+        mut start: Option<(&mut BoundedRunner<'_>, SystemTime)>,
         mut result: StackResult,
     ) -> StackResult {
         let config = host.configured();
@@ -1016,6 +1019,12 @@ impl LockedStack<'_> {
                             .collect(),
                     );
                 }
+            } else if let Some((manager, started_after)) = &mut start {
+                if let Some(reason) = self.failed_start(*started_after, manager) {
+                    result.start_failed = true;
+                    result.note(reason);
+                    break;
+                }
             }
             if !budget.tick() {
                 break;
@@ -1041,6 +1050,27 @@ impl LockedStack<'_> {
             ));
         }
         result
+    }
+
+    /// Why the service that was started after `started_after` won't come up, once
+    /// the service manager has given up.
+    fn failed_start(
+        &self,
+        started_after: SystemTime,
+        manager: &mut BoundedRunner<'_>,
+    ) -> Option<String> {
+        let platform = self.stack.platform;
+        if !start_failure::gave_up(platform, manager) {
+            return None;
+        }
+        let error = start_failure::explain(
+            platform,
+            &self.stack.paths,
+            manager,
+            started_after,
+            "The CortexKit service couldn't start. Run ck doctor to see more.".into(),
+        );
+        Some(start_failure::sentence(&error, "run ck stack start again").unwrap_or(error))
     }
 }
 

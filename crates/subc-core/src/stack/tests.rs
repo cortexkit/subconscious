@@ -90,6 +90,7 @@ impl Fixture {
             fail_start: false,
             unanswered_restart: false,
             foreign_fragment: false,
+            gave_up: false,
             login: On,
             enable: None,
             disable: None,
@@ -338,6 +339,7 @@ struct FakeRunner<'a> {
     fail_start: bool,
     unanswered_restart: bool,
     foreign_fragment: bool,
+    gave_up: bool,
     login: LoginStartState,
     enable: Option<(bool, LoginStartState)>,
     disable: Option<(bool, LoginStartState)>,
@@ -479,6 +481,19 @@ impl CommandRunner for FakeRunner<'_> {
                     Seen::Inconclusive => success("unexpected output".into()),
                     Seen::Failure => unreachable!(),
                 }
+            }
+            (Linux, "systemctl", Some("--user"), Some("show"))
+                if args.last().unwrap().contains("ActiveState") =>
+            {
+                success(if self.gave_up {
+                    "ActiveState=failed\nSubState=failed".into()
+                } else {
+                    "ActiveState=activating\nSubState=auto-restart".into()
+                })
+            }
+            (Linux, "timeout", ..) if self.gave_up => {
+                assert_eq!(args[1..3], ["journalctl", "--user"]);
+                success("subc-core: the settings can't be read\n".into())
             }
             (Linux, "systemctl", Some("--user"), Some("show")) => {
                 assert_eq!(args, ["--user", "show", "-p", "FragmentPath", unit]);
@@ -1346,6 +1361,33 @@ fn restart_start_failure_rechecks_manager_and_reports_health_or_stop() {
             assert!(runner.login_sets().is_empty());
             assert!(!fixture.marker().exists());
         }
+    }
+}
+
+#[test]
+fn a_start_that_systemd_gave_up_on_ends_at_once_with_the_reason() {
+    for gave_up in [true, false] {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.gave_up = gave_up;
+        let result = fixture.lock("ck stack start").start_inner(
+            Budget::new(&clock, SHORT),
+            Update,
+            || WindowCheck::NoWindow,
+            &mut FakeHost::default(),
+            &mut runner,
+        );
+        assert_eq!(result.exit, 1);
+        assert!(result.daemon_unreachable);
+        let shown = result.human(false);
+        let reason = "The CortexKit service couldn't start: the settings can't be read";
+        assert_eq!(shown.contains(reason), gave_up, "{shown}");
+        assert_eq!(shown.contains("by the deadline"), !gave_up, "{shown}");
+        assert_eq!(
+            clock.elapsed(),
+            if gave_up { Duration::ZERO } else { SHORT }
+        );
     }
 }
 

@@ -4,6 +4,11 @@ use crate::setup::runtime::CommandResult;
 use crate::setup::test_exec::write_executable;
 use cortexkit_test_support::ScratchDir;
 use serde_json::json;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 struct Supervisor {
     image: PathBuf,
@@ -238,4 +243,127 @@ fn setup_rollback_restarts_the_old_build_of_a_previously_enabled_module() {
     assert!(started.exists());
     assert_eq!(fs::read(&image).unwrap(), b"old insula image");
     assert_eq!(fs::read(&running).unwrap(), b"old insula image");
+}
+
+/// systemd with a service that ends at once: it restarts the service twice
+/// and then gives up.
+struct FailingService {
+    definition: PathBuf,
+    log: PathBuf,
+    restarts: Rc<Cell<u32>>,
+    enabled: bool,
+}
+
+impl CommandRunner for FailingService {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+        assert_eq!(program, "systemctl", "the log already has the reason");
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let (success, stdout) = match args.as_slice() {
+            ["--user", "daemon-reload"] => (true, String::new()),
+            ["--user", "enable", _] => {
+                self.enabled = true;
+                (true, String::new())
+            }
+            ["--user", "start", _] => {
+                let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
+                fs::create_dir_all(self.log.parent().unwrap()).unwrap();
+                fs::write(
+                    &self.log,
+                    format!("{now} ERROR subc: subc-core failed error=\"port 8757 in use on loopback 127.0.0.1: Address already in use (os error 98); set the port in config\"\n"),
+                )
+                .unwrap();
+                (true, String::new())
+            }
+            ["--user", "is-enabled", _] if self.enabled => (true, "enabled".into()),
+            ["--user", "is-enabled", _] => (false, "not-found".into()),
+            ["--user", "is-active", _] => (false, "activating".into()),
+            ["--user", "show", .., property] if property.starts_with("--property=ActiveState") => {
+                let restarts = self.restarts.get();
+                self.restarts.set(restarts + 1);
+                let state = if restarts < 2 {
+                    "ActiveState=activating\nSubState=auto-restart\n"
+                } else {
+                    "ActiveState=failed\nSubState=failed\n"
+                };
+                (true, state.into())
+            }
+            ["--user", "show", ..] => (
+                true,
+                format!("FragmentPath={}\n", self.definition.display()),
+            ),
+            _ => panic!("unexpected command: {args:?}"),
+        };
+        Ok(CommandResult {
+            success,
+            exit_code: Some(i32::from(!success)),
+            stdout,
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn setup_stops_waiting_for_a_service_that_systemd_gave_up_on_and_says_why() {
+    use crate::setup::presentation::{self, PartState, SetupEvent};
+
+    let root = ScratchDir::new("setup-service-gave-up");
+    let mut backend = backend_without_user_manager(&root);
+    fs::create_dir_all(&backend.paths.binary_home).unwrap();
+    write_executable(
+        &backend.paths.runtime_paths.daemon,
+        format!(
+            "#!/bin/sh\necho '{}'\n",
+            json!({"build_git_sha": "a".repeat(40), "build_lock_digest": "b".repeat(64)})
+        )
+        .as_bytes(),
+    );
+    let restarts = Rc::new(Cell::new(0));
+    backend.runner = Box::new(FailingService {
+        definition: backend.paths.runtime_paths.definition.clone(),
+        log: root.join("run/logs").join(cortexkit_log::segment_name(
+            "subc",
+            std::time::SystemTime::now(),
+        )),
+        restarts: Rc::clone(&restarts),
+        enabled: false,
+    });
+    backend.active_part = Some(Component::Core);
+    backend.inventory.start_transaction().unwrap();
+
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&states);
+    let started = std::time::Instant::now();
+    presentation::with_test_listener(
+        Arc::new(move |event| {
+            if let SetupEvent::Part {
+                component: Component::Core,
+                state,
+            } = event
+            {
+                seen.lock().unwrap().push(state);
+            }
+        }),
+        || {
+            let error = backend.write_runtime_transaction(true).unwrap_err();
+            presentation::failed(Component::Core, &error);
+        },
+    );
+    // The usual limit of this wait is three minutes.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    assert_eq!(
+        restarts.get(),
+        3,
+        "one answer per poll until systemd gave up"
+    );
+    assert_eq!(
+        *states.lock().unwrap(),
+        [
+            PartState::Working {
+                phrase: "starting".into()
+            },
+            PartState::Failed {
+                reason: "Another program uses port 8757, so the CortexKit service couldn't start. End that program or restart this computer, then run ck setup again.".into()
+            },
+        ]
+    );
 }

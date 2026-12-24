@@ -295,8 +295,12 @@ mod alfonso {
         let asked = asked(&lines);
         assert_eq!(asked.len(), 1);
         let text = text_of(asked[0]);
-        assert!(text.contains("pairing a phone") && text.contains("its window stays empty"));
-        assert!(text.contains("Afterwards a debugger needs administrator rights"));
+        assert!(text.contains("pairing a phone") && text.contains("window stays empty"));
+        // The page is only about what the person gets. What changes besides stands in
+        // the result.
+        assert!(last_part(&lines)[1]
+            .1
+            .contains("A debugger now needs administrator rights"));
         assert_eq!(
             lines.iter().filter(|line| line["type"] == "prompt").count(),
             1
@@ -420,5 +424,397 @@ mod alfonso {
         assert!(computer.path(FILE).exists());
         fs::remove_file(computer.path(FILE)).unwrap();
         assert!(!uninstall(&computer).contains("sudo rm"));
+    }
+}
+
+/// The packages that a module's doctor asks for. The computer is a folder of the
+/// test: its `/etc/os-release`, stand-ins for the package tools, and a stand-in for
+/// the module that looks whether the program and its rule are there.
+#[cfg(target_os = "linux")]
+mod packages {
+    use super::*;
+
+    const UBUNTU: &str = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n";
+    const DEBIAN: &str = "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID=\"12\"\n";
+    const RULE: &str = "etc/apparmor.d/bwrap-userns-restrict";
+    const STEP: &str = r#"{"id":"aft.bubblewrap"}"#;
+    const INSTALLS: &str = "case $* in *download*) exit 0 ;; esac
+echo x >\"$root/usr/bin/bwrap\"
+mkdir -p \"$root/usr/share/apparmor/extra-profiles\"
+echo rule >\"$root/usr/share/apparmor/extra-profiles/bwrap-userns-restrict\"";
+
+    struct Computer {
+        fixture: SetupFixture,
+        index: SignedIndex,
+    }
+
+    impl Computer {
+        fn new(name: &str, os_release: &str, step: &str) -> Self {
+            Self::with_index(
+                name,
+                os_release,
+                step,
+                serve_signed_index(|base| setup_index(base, None)),
+            )
+        }
+
+        fn with_index(name: &str, os_release: &str, step: &str, index: SignedIndex) -> Self {
+            let computer = Self {
+                fixture: installed(name),
+                index,
+            };
+            computer.write("etc/os-release", os_release);
+            fs::create_dir_all(computer.path("etc/apparmor.d")).unwrap();
+            computer.write("proc/sys/kernel/yama/ptrace_scope", "1\n");
+            computer.program("usr/bin/apt-get", INSTALLS);
+            computer.program("usr/sbin/apparmor_parser", "touch \"$root/loaded\"");
+            computer.module(step, "[ -e \"$root/usr/bin/bwrap\" ] && { [ -e \"$root/loaded\" ] || ! grep -q ubuntu \"$root/etc/os-release\"; }");
+            computer
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.fixture._root.path().join("system").join(path)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            fs::create_dir_all(self.path(path).parent().unwrap()).unwrap();
+            fs::write(self.path(path), text).unwrap();
+        }
+
+        /// Shell text that finds this computer in `$root`.
+        fn program(&self, path: &str, does: &str) {
+            let root = self.path("");
+            let name = path.rsplit('/').next().unwrap();
+            fs::create_dir_all(self.path(path).parent().unwrap()).unwrap();
+            write_executable(
+                &self.path(path),
+                &format!(
+                    "#!/bin/sh\nroot='{}'\necho \"{name} $*\" >>\"$root/log\"\n{does}\n",
+                    root.display()
+                ),
+            );
+        }
+
+        /// The module reports its finding until `works` succeeds.
+        fn module(&self, step: &str, works: &str) {
+            let member = if step.is_empty() {
+                String::new()
+            } else {
+                format!(r#","setup_step":{step}"#)
+            };
+            let path = self.fixture.data_home.join("cortexkit/bin/ck-aft");
+            write_executable(
+                &path,
+                &format!(
+                    "#!/bin/sh
+root='{}'
+[ \"$1 $2\" = 'doctor check' ] || exit 2
+finding='{{\"id\":\"sandbox.bubblewrap_unavailable\",\"severity\":\"warning\",\"summary\":\"Commands are not kept within their limits\",\"evidence\":[],\"fix\":{{\"class\":\"none\",\"needs_stop\":false}}{member}}}'
+if {works}; then finding=; fi
+printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
+",
+                    self.path("").display()
+                ),
+            );
+        }
+
+        fn command(&self, state: &str, window: &str, args: &[&str]) -> Command {
+            let mut command = stream_command(&self.fixture, &self.index, args);
+            command
+                .env("CK_TEST_SYSTEM_ROOT", self.path(""))
+                .env("CK_TEST_PACKAGE_PATIENCE", "1")
+                .env("CK_TEST_OPERATOR_PROMPT", state)
+                .env("CK_TEST_OPERATOR_PROMPT_INSTALL", window);
+            command
+        }
+
+        fn stream(&self, state: &str, choice: Option<usize>, sample: Option<&str>) -> Vec<Value> {
+            follow(
+                self.command(state, "ok", &["setup", "--stream", "--first-computer"]),
+                choice,
+                sample,
+            )
+        }
+
+        fn run(&self, args: &[&str]) -> (Option<i32>, String) {
+            let output = self
+                .command("ready", "must not run", args)
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            )
+        }
+
+        /// What ran as administrator.
+        fn log(&self) -> String {
+            fs::read_to_string(self.path("log")).unwrap_or_default()
+        }
+    }
+
+    fn body(lines: &[Value]) -> Vec<String> {
+        asked(lines)[0]["body"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn only_bubblewrap_is_missing_and_the_app_sees_it_being_installed() {
+        let computer = Computer::new("setup-stream-packages", UBUNTU, STEP);
+        let lines = computer.stream("ready", Some(0), Some("operator-prompt-packages"));
+        assert_eq!(planned(&lines).len(), 1);
+        assert_eq!(
+            asked(&lines)[0]["title"],
+            "One thing that only an administrator can allow"
+        );
+        assert_eq!(body(&lines).len(), 3);
+        let parts = last_part(&lines);
+        assert_eq!(states(&lines), ["working", "working", "done"]);
+        assert!(parts[1].1.starts_with("Installing bubblewrap."));
+        // The password window is gone before the installation goes on.
+        let place = |kind: &str, text: &str| {
+            lines
+                .iter()
+                .position(|line| line["type"] == kind && line.to_string().contains(text))
+                .unwrap()
+        };
+        assert!(place("prompt_end", "") < place("part", "Installing bubblewrap"));
+        assert_eq!(fs::read_to_string(computer.path(RULE)).unwrap(), "rule\n");
+        // The next run finds nothing to do.
+        let again = computer.stream("ready", None, None);
+        assert!(planned(&again).is_empty() && asked(&again).is_empty());
+    }
+
+    #[test]
+    fn all_three_stand_on_one_page_with_one_password() {
+        use setup_desktop_app::{app_index, APP};
+        let computer = Computer::with_index("setup-stream-all-three", UBUNTU, STEP, app_index());
+        assert_eq!(computer.run(&["setup", APP, "--yes"]).0, Some(0));
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+        let lines = computer.stream("rule", Some(0), Some("operator-prompt-all-three"));
+        assert_eq!(
+            asked(&lines)[0]["title"],
+            "Three things that only an administrator can allow"
+        );
+        let body = body(&lines);
+        assert_eq!(body.len(), 7);
+        assert_eq!(body[5], "3. Keep commands within their limits");
+        let prompts = lines.iter().filter(|line| line["type"] == "prompt");
+        assert_eq!(prompts.count(), 1);
+        assert_eq!(states(&lines), ["working", "working", "done"]);
+        let value = fs::read_to_string(computer.path("proc/sys/kernel/yama/ptrace_scope"));
+        assert_eq!(value.unwrap(), "1\n");
+        assert!(computer.path("usr/bin/bwrap").exists());
+    }
+
+    #[test]
+    fn not_now_installs_nothing_and_the_page_comes_again() {
+        let computer = Computer::new("setup-stream-packages-not-now", UBUNTU, STEP);
+        for sample in [Some("operator-prompt-packages-not-now"), None] {
+            let lines = computer.stream("ready", None, sample);
+            assert_eq!(states(&lines), ["not_now"]);
+            assert!(last_part(&lines)[0]
+                .1
+                .contains("can still use your SSH keys"));
+        }
+        assert_eq!(computer.log(), "");
+        assert!(!computer.path(RULE).exists());
+    }
+
+    /// The package manager says that everything went well. The module's doctor
+    /// doesn't, and only that counts.
+    #[test]
+    fn a_finding_that_stays_is_no_success() {
+        let computer = Computer::new("setup-stream-packages-stays", DEBIAN, STEP);
+        computer.module(STEP, "false");
+        let lines = computer.stream("ready", Some(0), Some("operator-prompt-packages-limited"));
+        assert!(computer.path("usr/bin/bwrap").exists());
+        assert_eq!(states(&lines), ["working", "working", "limited"]);
+        let text = &last_part(&lines)[2].1;
+        assert!(
+            text.contains("still don't keep within their limits"),
+            "{text}"
+        );
+        assert!(text.contains("CortexKit's doctor says more"), "{text}");
+    }
+
+    /// The other two are done, and one sentence says what didn't work.
+    #[test]
+    fn a_failed_installation_leaves_the_rest_done() {
+        for (name, says, sentence) in [
+            (
+                "offline",
+                "Temporary failure resolving 'deb.debian.org'",
+                "couldn't download",
+            ),
+            ("full", "No space left on device", "The disk is full"),
+            (
+                "locked",
+                "E: Could not get lock /var/lib/dpkg/lock-frontend",
+                "the whole time",
+            ),
+        ] {
+            let computer = Computer::new(&format!("setup-stream-packages-{name}"), DEBIAN, STEP);
+            computer.program("usr/bin/apt-get", &format!("echo \"{says}\"; exit 100"));
+            let lines = computer.stream("rule", Some(0), None);
+            let parts = last_part(&lines);
+            assert_eq!(parts.last().unwrap().0, "limited");
+            let text = &parts.last().unwrap().1;
+            assert!(text.contains(sentence), "{text}");
+            assert!(!text.contains("nobody can confirm"), "{text}");
+            let log = fs::read_to_string(lines[0]["log_path"].as_str().unwrap()).unwrap();
+            assert!(log.contains(says), "{log}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_offered_without_a_known_step_on_a_known_system() {
+        for (name, os_release, step) in [
+            ("unknown-system", "ID=arch\n", STEP),
+            ("no-step", UBUNTU, ""),
+            ("unknown-id", UBUNTU, r#"{"id":"aft.something_else"}"#),
+        ] {
+            let computer = Computer::new(&format!("setup-stream-{name}"), os_release, step);
+            let lines = computer.stream("ready", Some(0), None);
+            assert!(
+                planned(&lines).is_empty() && asked(&lines).is_empty(),
+                "{name}"
+            );
+            assert_eq!(computer.log(), "", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_and_a_missing_module_offer_nothing() {
+        let computer = Computer::new("setup-stream-packages-dry", UBUNTU, STEP);
+        let mut run = SetupRun::new(&mut computer.command(
+            "ready",
+            "must not run",
+            &["setup", "--stream", "--dry-run"],
+        ));
+        assert!(planned(&[run.event("plan")]).is_empty());
+        run.finish(0, None);
+        // `ck setup operator-prompt` doesn't install the module first.
+        let config = computer.fixture.config_home.join("cortexkit/subc.jsonc");
+        let mut settings: Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        settings["modules"].as_object_mut().unwrap().remove("aft");
+        fs::write(&config, settings.to_string()).unwrap();
+        let (code, text) = computer.run(&["setup", "operator-prompt"]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(!text.contains("bubblewrap"), "{text}");
+    }
+
+    #[test]
+    fn without_a_terminal_it_only_says_how() {
+        let computer = Computer::new("setup-yes-packages", UBUNTU, STEP);
+        let (code, text) = computer.run(&["setup", "--yes"]);
+        assert_eq!(code, Some(0), "{text}");
+        let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            unwrapped.contains("Limits for commands: not set up yet. Without bubblewrap,"),
+            "{text}"
+        );
+        assert!(unwrapped.contains("Do it later with `ck setup operator-prompt`."));
+        let (code, text) = computer.run(&["setup", "operator-prompt"]);
+        assert_eq!(code, Some(1), "{text}");
+        for command in [
+            "sudo apt-get install -y bubblewrap apparmor-profiles\n",
+            "sudo cp -n /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/\n",
+            "sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict\n",
+        ] {
+            assert!(text.contains(command), "{text}");
+        }
+        assert_eq!(computer.log(), "");
+    }
+
+    /// `ck setup operator-prompt` shows the page as often as somebody wants it.
+    #[test]
+    fn the_command_shows_the_page_in_a_terminal() {
+        let computer = Computer::new("operator-prompt-terminal", UBUNTU, STEP);
+        let answer = |answer: &str| {
+            let command = computer.command("ready", "ok", &["setup", "operator-prompt"]);
+            let (code, text) =
+                vault_password::in_terminal(&command, &[("Choose an answer [1]:", answer)]);
+            (code, text.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        let (code, text) = answer("2\n");
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("One thing that only an administrator can allow"),
+            "{text}"
+        );
+        assert!(text.contains("Limits for commands: not set up."), "{text}");
+        assert_eq!(computer.log(), "");
+
+        let (code, text) = answer("1\n");
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("Installing bubblewrap. This can take a few minutes."),
+            "{text}"
+        );
+        assert!(text.contains("Limits for commands: set up"), "{text}");
+        assert!(computer.path(RULE).exists());
+
+        // The package manager is content, and the module isn't.
+        computer.module(STEP, "false");
+        let (code, text) = answer("1\n");
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("commands still don't keep within their limits. `ck doctor` says more."),
+            "{text}"
+        );
+    }
+
+    /// Only what Setup installed itself is named, and nobody is told to remove it.
+    #[test]
+    fn removing_cortexkit_leaves_bubblewrap_and_says_so() {
+        let uninstall = ["setup", "--uninstall", "--yes"];
+        let computer = Computer::new("setup-uninstall-packages", UBUNTU, STEP);
+        computer.stream("ready", Some(0), None);
+        let (code, text) = computer.run(&uninstall);
+        assert_eq!(code, Some(0), "{text}");
+        let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            unwrapped.contains("Kept, because other programs may use it: the program bubblewrap and its rule /etc/apparmor.d/bwrap-userns-restrict"),
+            "{text}"
+        );
+        assert!(computer.path("usr/bin/bwrap").exists() && computer.path(RULE).exists());
+
+        let other = Computer::new("setup-uninstall-packages-not-ours", UBUNTU, STEP);
+        other.write("usr/bin/bwrap", "somebody else's");
+        assert!(!other.run(&uninstall).1.contains("bubblewrap"));
+    }
+
+    #[test]
+    fn ck_doctor_names_the_command() {
+        let doctor = |computer: &Computer| {
+            // With another service named, `ck doctor` asks no module of this computer.
+            // The empty folder keeps it from finding a developer's own service.
+            let output = computer
+                .command("ready", "must not run", &["doctor"])
+                .env_remove("SUBC_CONNECTION_FILE")
+                .env("TMPDIR", computer.path(""))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let text = doctor(&Computer::new("doctor-packages", UBUNTU, STEP));
+        assert!(
+            text.contains("Commands are not kept within their limits"),
+            "{text}"
+        );
+        assert!(text.contains("Run: ck setup operator-prompt"), "{text}");
+        // Setup can't do it here, so the finding only informs.
+        let text = doctor(&Computer::new("doctor-packages-other", "ID=arch\n", STEP));
+        assert!(
+            text.contains("Commands are not kept within their limits"),
+            "{text}"
+        );
+        assert!(!text.contains("ck setup operator-prompt"), "{text}");
     }
 }

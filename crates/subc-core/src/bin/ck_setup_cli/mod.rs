@@ -175,20 +175,36 @@ async fn setup_command_inner(
 
 /// Ask on the terminal, in setup's screen or as numbered lines.
 fn ask_on_terminal(
-    session: &setup::presentation::SetupSession,
+    session: Option<&setup::presentation::SetupSession>,
     question: &ck_ui::setup::Question,
 ) -> Option<usize> {
-    if let Some(screen) = session.screen() {
-        return screen.ask(question.clone());
-    }
-    session.freeze();
-    let columns = terminal_size::terminal_size().map_or(100, |(width, _)| width.0);
-    let answer = setup::presentation::ask_paragraph_question(
-        question,
-        columns,
-        &mut io::stdin().lock(),
-        &mut io::stdout().lock(),
-    );
+    let size = terminal_size::terminal_size();
+    let ask_plain = || {
+        setup::presentation::ask_paragraph_question(
+            question,
+            size.map_or(100, |(width, _)| width.0),
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+        )
+    };
+    let answer = match session {
+        None => ask_plain(),
+        Some(session) => match session.screen() {
+            Some(screen)
+                if size.is_none_or(|(width, height)| {
+                    ck_ui::screens::setup::paragraph_question_fits(question, width.0, height.0)
+                }) =>
+            {
+                return screen.ask(question.clone());
+            }
+            // A small window would cut the text off.
+            Some(_) => session.with_terminal(ask_plain).and_then(|answer| answer),
+            None => {
+                session.freeze();
+                ask_plain()
+            }
+        },
+    };
     answer.unwrap_or_else(|error| {
         setup::presentation::log(format!("could not ask: {error}"));
         None
@@ -973,7 +989,7 @@ pub(super) async fn run(
         Extra::Join { yes } => {
             join_command(&running_executable()?, subc.as_deref(), ckni, json, yes).await
         }
-        Extra::OperatorPrompt { uninstall } => setup::operator_prompt::run(
+        Extra::OperatorPrompt { uninstall } => operator_prompt::command(
             uninstall,
             !ckni && io::stdin().is_terminal() && io::stdout().is_terminal(),
         )

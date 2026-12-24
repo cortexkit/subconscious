@@ -1,0 +1,8 @@
+{
+  "id": "sandbox.bubblewrap_unavailable",
+  "severity": "warning",
+  "module": "aft",
+  "setup_step": {
+    "id": "aft.bubblewrap"
+  }
+}

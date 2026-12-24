@@ -1,23 +1,31 @@
 //! Setup's last part on Linux, for which an administrator types a password
-//! once: let CortexKit ask whether it's you, and let Alfonso work. A computer that
-//! joins others in the terminal does it before the pairing.
+//! once: let CortexKit ask whether it's you, let Alfonso work, and install what
+//! keeps commands within their limits. A computer that joins others in the terminal
+//! does it before the pairing.
 
-use ck_ui::setup::Question;
+use std::io::{self, Write as _};
+
+use ck_ui::{screens::upgrade::wrap_verbatim, setup::Question};
 use subc_control::operator_prompt::{OperatorPromptState, NO_POLKIT, SETUP_COMMAND};
 use subc_core::setup::{
     app_protection::{self, Changed, Protection},
     operator_prompt::{
-        app_protection_result, install, missing, Administrator, InstallError, Missing, Work,
-        APP_PROTECTION_EFFECT, APP_PROTECTION_WHY, NO_APP_PROTECTION, PASSWORD_CONDITION,
+        app_protection_result, app_protection_state, install, missing, missing_for_the_command,
+        nothing_to_install, print_commands, uninstall, Administrator, InstallError, Missing,
+        Progress, Work, APP_PROTECTION_EFFECT, LIMITS_WHY, NO_APP_PROTECTION, PASSWORD_CONDITION,
     },
     presentation::{self, SetupEvent, SetupSession, StreamQuestion},
+    setup_steps::{self, Needed, Outcome, Proof},
     Component, SetupOperation, SetupPlan, SetupRequest,
 };
 
 const NAME: &str = "Verify it's you";
 const APP: &str = "Alfonso";
+const LIMITS: &str = "Limits for commands";
 const NOW: &str = "Do it now";
 const NOT_NOW: &str = "Not now";
+const INSTALLING: &str = "Installing bubblewrap. This can take a few minutes.";
+const WAITING: &str = "Another program is installing something. Setup waits until it's done.";
 
 /// What setup found before it changed anything.
 #[derive(Clone, Debug)]
@@ -25,13 +33,18 @@ pub(super) struct Planned {
     prompt: Option<Missing>,
     /// [`Protection::On`] also without an app that it could protect.
     protection: Protection,
+    /// The module that knows whether packages are missing is there at the end.
+    ask_module: bool,
+    /// What that module said.
+    needed: Option<Needed>,
 }
 
 impl Planned {
     fn work(&self) -> Work {
         Work {
-            rule: self.prompt.as_ref().is_some_and(|missing| missing.rule),
+            rule: self.rule().is_some(),
             app_protection: self.protection == Protection::Off,
+            step: self.needed.as_ref().map(|needed| needed.step),
         }
     }
 
@@ -59,82 +72,191 @@ pub(super) fn plan(
     {
         return None;
     }
-    let app = app_protection::app_is_installed()
-        || setup
+    let installs = |component| {
+        setup
             .operations
-            .contains(&SetupOperation::InstallComponent {
-                component: Component::AlfonsoDesktop,
-            });
+            .contains(&SetupOperation::InstallComponent { component })
+    };
+    let app = app_protection::app_is_installed() || installs(Component::AlfonsoDesktop);
     let protection = if app {
         app_protection::read()
     } else {
         Protection::On
     };
-    let prompt = (!only_the_app || protection == Protection::Off)
-        .then(missing)
-        .flatten();
-    if prompt.is_none() && protection == Protection::On {
-        return None;
-    }
+    let everything = !only_the_app || protection == Protection::Off;
+    let prompt = everything.then(missing).flatten();
+    let mut ask_module = everything
+        && if installs(Component::Aft) {
+            setup_steps::may_be_needed()
+        } else {
+            setup_steps::module_is_installed()
+        };
     if let Some(stream) = session.stream() {
-        // An app shows only the parts that the plan names.
-        stream.plan_operator_prompt();
+        let missing = prompt.is_some() || protection != Protection::On;
+        if !missing && ask_module && !installs(Component::Aft) {
+            // An app shows only the parts that the plan names, so it has to be
+            // known now.
+            ask_module = setup_steps::find().is_some();
+        }
+        if missing || ask_module {
+            stream.plan_operator_prompt();
+        }
     }
-    Some(Planned { prompt, protection })
+    (prompt.is_some() || protection != Protection::On || ask_module).then_some(Planned {
+        prompt,
+        protection,
+        ask_module,
+        needed: None,
+    })
 }
 
 /// [`PASSWORD_CONDITION`] for the app, whose texts name no command.
 const PASSWORD_CONDITION_IN_THE_APP: &str = "If your account on this computer has no password, set one first in the system's settings, under Users.";
 /// [`APP_PROTECTION_EFFECT`] for the app.
 const APP_PROTECTION_EFFECT_IN_THE_APP: &str =
-    "Afterwards a debugger needs administrator rights to look into a running program.";
+    "A debugger now needs administrator rights to look into a running program.";
+
+/// One thing on the page.
+struct Item {
+    title: &'static str,
+    text: Vec<String>,
+}
+
+/// Only what is missing on this computer.
+fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    if let Some(rule) = planned.rule() {
+        let without = if rule.outdated {
+            "Without this, you can confirm things only at this computer's own screen, not from another computer."
+        } else {
+            "Without this, nobody can confirm anything on this computer."
+        };
+        let mut text = vec![format!("Before something important, such as pairing a phone, CortexKit asks for your own password. {without}")];
+        if rule.password_unknown {
+            text.push(
+                if terminal {
+                    PASSWORD_CONDITION
+                } else {
+                    PASSWORD_CONDITION_IN_THE_APP
+                }
+                .into(),
+            );
+        }
+        items.push(Item {
+            title: "Ask whether it's you",
+            text,
+        });
+    }
+    if planned.protection == Protection::Off {
+        items.push(Item {
+            title: "Let Alfonso work",
+            text: vec!["One Linux setting keeps other programs from changing Alfonso while it runs. Without it, Alfonso's window stays empty.".into()],
+        });
+    }
+    if let Some(needed) = &planned.needed {
+        let from = needed.system_name.unwrap_or("your Linux system");
+        let rule = if needed.step.has_rule() {
+            format!(
+                ", with the rule that {} needs for it",
+                needed.system_name.unwrap_or("the system")
+            )
+        } else {
+            String::new()
+        };
+        items.push(Item {
+            title: "Keep commands within their limits",
+            text: vec![format!("Setup installs bubblewrap, a small program from {from}{rule}. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.")],
+        });
+    }
+    items
+}
 
 /// The same words in the app and in the terminal, except where they name a
-/// command. `rule` or `protect` is asked for, or both at once.
-fn question(rule: Option<&Missing>, protect: bool, terminal: bool) -> Question {
-    let in_terminal = |yes, no| if terminal { yes } else { no };
-    let mut body = Vec::new();
-    if rule.is_some() {
-        body.push("Before something important, such as pairing a phone, CortexKit asks for your own password to make sure it's really you.");
-    }
-    if rule.is_some() && !protect {
-        body.push("An administrator has to allow that once. So Linux asks for the administrator's password now, not CortexKit.");
-    }
-    if let Some(rule) = rule {
-        body.push(if rule.outdated {
-            "Without it, you can confirm things only at this computer's own screen, not from another computer."
-        } else {
-            "Without it, nobody can confirm anything on this computer. Then you can't pair it with a phone or another computer, or allow more than you do now."
-        });
-    }
-    if protect {
-        body.push(APP_PROTECTION_WHY);
-        body.push(in_terminal(
-            APP_PROTECTION_EFFECT,
-            APP_PROTECTION_EFFECT_IN_THE_APP,
-        ));
-        body.push(if rule.is_some() {
-            "An administrator has to allow both once. So Linux asks for the administrator's password now, not CortexKit."
-        } else {
-            "An administrator has to change that once. So Linux asks for the administrator's password now, not CortexKit."
-        });
-    }
-    if rule.is_some_and(|rule| rule.password_unknown) {
-        body.push(in_terminal(
-            PASSWORD_CONDITION,
-            PASSWORD_CONDITION_IN_THE_APP,
-        ));
-    }
-    let title = match (rule.is_some(), protect) {
-        (true, true) => "Let CortexKit ask whether it's you, and let Alfonso work?",
-        (false, true) => "Let Alfonso work on this computer?",
-        _ => "Let CortexKit ask whether it's you?",
+/// command. `columns` is the terminal's width, and `None` stands for the app, which
+/// lays the paragraphs out itself.
+fn question(planned: &Planned, columns: Option<usize>) -> Question {
+    let items = items(planned, columns.is_some());
+    let (count, once) = match items.len() {
+        1 => ("One thing", "once"),
+        2 => ("Two things", "once, for both"),
+        _ => ("Three things", "once, for all three"),
     };
-    Question::paragraphs(
-        title,
-        &body,
-        if terminal { &[NOW, NOT_NOW] } else { &[NOW] },
-    )
+    let lead =
+        format!("Linux asks for the administrator's password {once}. CortexKit doesn't see it.");
+    let numbered = items.len() > 1;
+    // The full-screen page has a frame of ten columns.
+    let room = columns.map(|columns| columns.saturating_sub(10));
+    let mut body = match room {
+        Some(room) => wrap_verbatim(&lead, room)
+            .iter()
+            .map(|line| line.trim_end().to_owned())
+            .collect(),
+        None => vec![lead],
+    };
+    for (index, item) in items.iter().enumerate() {
+        let title = if numbered {
+            format!("{}. {}", index + 1, item.title)
+        } else {
+            item.title.into()
+        };
+        let Some(room) = room else {
+            body.push(title);
+            body.extend(item.text.iter().cloned());
+            continue;
+        };
+        body.extend([String::new(), title]);
+        let indent = if numbered { "   " } else { "" };
+        let width = room.saturating_sub(indent.len()).clamp(20, 84);
+        for paragraph in &item.text {
+            body.extend(
+                wrap_verbatim(paragraph, width)
+                    .iter()
+                    .map(|line| format!("{indent}{}", line.trim_end())),
+            );
+        }
+    }
+    let choices: &[&str] = if columns.is_some() {
+        &[NOW, NOT_NOW]
+    } else {
+        &[NOW]
+    };
+    let mut question = Question::paragraphs(
+        &format!("{count} that only an administrator can allow"),
+        &[],
+        choices,
+    );
+    question.body = body;
+    question
+}
+
+/// "a", "a and b", or "a, b and c".
+fn and(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).into(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// What Linux asks for the password for.
+fn purpose(work: Work) -> String {
+    if work
+        == (Work {
+            app_protection: true,
+            ..Work::default()
+        })
+    {
+        return "Alfonso works on this computer".into();
+    }
+    let parts: Vec<_> = [
+        (work.rule, "CortexKit can ask whether it's you"),
+        (work.app_protection, "Alfonso works"),
+        (work.step.is_some(), "commands keep within their limits"),
+    ]
+    .into_iter()
+    .filter_map(|(wanted, part)| wanted.then_some(part))
+    .collect();
+    and(&parts)
 }
 
 /// Ask and do it. Whatever happens here, CortexKit itself is installed, so this
@@ -147,12 +269,46 @@ pub(super) async fn finish(session: &SetupSession, planned: Option<Planned>, may
         // Setup had to leave the app out after all.
         planned.protection = Protection::On;
     }
+    if planned.ask_module {
+        planned.needed = setup_steps::find();
+    }
     if session.stream().is_some() {
         in_the_app(session, &planned);
     } else {
-        for line in in_the_terminal(session, &planned, may_ask) {
+        for line in in_the_terminal(Some(session), &planned, may_ask).0 {
             presentation::emit(SetupEvent::SummaryNote { line });
         }
+    }
+}
+
+/// `ck setup operator-prompt`: the same page, whenever a person wants it.
+pub(super) fn command(remove: bool, interactive: bool) -> io::Result<()> {
+    if remove {
+        return uninstall(interactive);
+    }
+    if !interactive {
+        return print_commands();
+    }
+    let planned = Planned {
+        prompt: missing_for_the_command(),
+        protection: app_protection_state(),
+        ask_module: true,
+        needed: setup_steps::find(),
+    };
+    if planned.work().is_empty() {
+        for line in nothing_to_install() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    let (lines, worked) = in_the_terminal(None, &planned, true);
+    for line in lines {
+        println!("{line}");
+    }
+    if worked {
+        Ok(())
+    } else {
+        Err(io::Error::other("not everything is set up yet"))
     }
 }
 
@@ -163,42 +319,56 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
     let planned = Planned {
         prompt: Some(missing()?),
         protection: Protection::On,
+        ask_module: false,
+        needed: None,
     };
-    in_the_terminal(session, &planned, true).pop()
+    in_the_terminal(Some(session), &planned, true).0.pop()
 }
+
+/// What stays as it is without the step.
+const STILL_WITHOUT_LIMITS: &str = "A command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.";
 
 fn in_the_app(session: &SetupSession, planned: &Planned) {
     let stream = session.stream().expect("checked by the caller");
     let work = planned.work();
     let not_now = || {
-        stream.operator_prompt(
-            "not_now",
-            if work.app_protection {
-                "Not set up yet. Alfonso won't work on this computer until then: its window stays empty."
-            } else {
-                "Not set up yet."
-            },
-        );
+        let mut text = vec!["Not set up yet."];
+        if work.app_protection {
+            text.push("Alfonso won't work on this computer until then: its window stays empty.");
+        }
+        if work.step.is_some() {
+            text.push(STILL_WITHOUT_LIMITS);
+        }
+        stream.operator_prompt("not_now", &text.join(" "));
     };
     let mut refused = false;
-    if work.rule || work.app_protection {
-        // Questions are paragraphs; the empty lines between them are only for
-        // the terminal.
-        let mut question = question(planned.rule(), work.app_protection, false);
-        question.body.retain(|line| !line.is_empty());
+    let mut outcome = None;
+    if !work.is_empty() {
+        let question = question(planned, None);
         if stream.ask(question, StreamQuestion::new("operator_prompt", NOT_NOW)) != Some(0) {
             return not_now();
         }
         stream.operator_prompt("working", "Waiting for the administrator's password.");
-        presentation::prompt(match (work.rule, work.app_protection) {
-            (true, true) => "Linux asks for the administrator's password, so that CortexKit can ask whether it's you and Alfonso works.",
-            (false, _) => "Linux asks for the administrator's password, so that Alfonso works on this computer.",
-            _ => "Linux asks for the administrator's password, so that CortexKit can ask whether it's you.",
+        presentation::prompt(format!(
+            "Linux asks for the administrator's password, so that {}.",
+            purpose(work)
+        ));
+        let mut asking = true;
+        let installed = install(Administrator::Window, work, &mut |progress| {
+            if std::mem::take(&mut asking) {
+                presentation::prompt_ended();
+            }
+            match progress {
+                Progress::Installing => stream.operator_prompt("working", INSTALLING),
+                Progress::Waiting => stream.operator_prompt("working", WAITING),
+                Progress::Still => {}
+            }
         });
-        let installed = install(Administrator::Window, work);
-        presentation::prompt_ended();
+        if asking {
+            presentation::prompt_ended();
+        }
         match installed {
-            Ok(()) => {}
+            Ok(result) => outcome = result,
             Err(InstallError::Closed) => return not_now(),
             Err(InstallError::Failed(error)) => {
                 presentation::log(format!("{NAME}: {error}"));
@@ -243,20 +413,96 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
             }
         }
     }
+    let mut limits: Vec<_> = limits.into_iter().map(str::to_owned).collect();
+    if let Some(needed) = &planned.needed {
+        if refused {
+            limits.push(format!("Linux didn't allow it. {STILL_WITHOUT_LIMITS}"));
+        } else {
+            limits.extend(step_problem(needed, outcome, false));
+        }
+    }
     if limits.is_empty() {
-        stream.operator_prompt(
-            "done",
-            match (work.rule, work.app_protection) {
-                (true, true) => "CortexKit can ask whether it's you, and Alfonso can work.",
-                (_, true) => "Alfonso can work on this computer.",
-                (true, _) => "CortexKit can ask whether it's you.",
-                // Only an app was missing, and setup left it out.
-                _ => "Nothing to set up.",
-            },
-        );
+        stream.operator_prompt("done", &done(work));
     } else {
         stream.operator_prompt("limited", &limits.join(" "));
     }
+}
+
+/// What works now, for the app.
+fn done(work: Work) -> String {
+    let mut text = match (work.rule, work.app_protection, work.step.is_some()) {
+        (true, true, true) => "CortexKit can ask whether it's you, Alfonso can work, and commands keep within their limits.",
+        (true, true, false) => "CortexKit can ask whether it's you, and Alfonso can work.",
+        (true, false, true) => "CortexKit can ask whether it's you, and commands keep within their limits.",
+        (false, true, true) => "Alfonso can work on this computer, and commands keep within their limits.",
+        (false, true, false) => "Alfonso can work on this computer.",
+        (true, false, false) => "CortexKit can ask whether it's you.",
+        (false, false, true) => "Commands keep within their limits on this computer.",
+        // Setup left out what was missing, or the module doesn't miss anything.
+        (false, false, false) => "Nothing to set up.",
+    }
+    .to_owned();
+    if work.app_protection {
+        text.push(' ');
+        text.push_str(APP_PROTECTION_EFFECT_IN_THE_APP);
+    }
+    text
+}
+
+/// What to say after the packages, or `None` when the module's own doctor finds
+/// nothing any more. How the installation ended only explains what is still wrong.
+fn step_problem(needed: &Needed, outcome: Option<Outcome>, terminal: bool) -> Option<String> {
+    let proof = needed.proof();
+    if proof == Proof::Works {
+        return None;
+    }
+    let outcome = outcome.unwrap_or(Outcome::Failed);
+    presentation::log(format!("{LIMITS}: {outcome:?}, {proof:?}"));
+    let (what, try_again) = match outcome {
+        Outcome::Complete if proof == Proof::Unknown => (
+            "Setup installed bubblewrap, but couldn't check whether commands keep within their limits now.",
+            false,
+        ),
+        Outcome::Complete => (
+            "Setup installed bubblewrap, but commands still don't keep within their limits.",
+            false,
+        ),
+        Outcome::Locked => (
+            "Another program was installing something the whole time, so Setup couldn't install bubblewrap.",
+            true,
+        ),
+        Outcome::NotFound => (
+            "This Linux system's package sources don't have bubblewrap, so Setup couldn't install it.",
+            false,
+        ),
+        Outcome::Offline => (
+            "Setup couldn't download bubblewrap. Check the internet connection.",
+            true,
+        ),
+        Outcome::DiskFull => (
+            "The disk is full, so Setup couldn't install bubblewrap.",
+            true,
+        ),
+        Outcome::Failed => (
+            "This Linux system couldn't install bubblewrap.",
+            false,
+        ),
+        Outcome::RuleFailed => (
+            "Setup installed bubblewrap, but Linux didn't take the rule that it needs, so commands still don't keep within their limits.",
+            false,
+        ),
+        Outcome::ForeignRule => (
+            "An administrator's own rule for bubblewrap is on this computer, and Setup didn't replace it. Commands still don't keep within their limits.",
+            false,
+        ),
+    };
+    let next = match (terminal, try_again) {
+        (true, true) => format!("Then run `{SETUP_COMMAND}`. `ck doctor` says whether it works."),
+        (true, false) => "`ck doctor` says more.".into(),
+        (false, true) => "Then run Setup again.".into(),
+        (false, false) => "CortexKit's doctor says more.".into(),
+    };
+    Some(format!("{what} {next}"))
 }
 
 /// The app's person has a desktop. These sentences name no command, and don't
@@ -273,8 +519,14 @@ fn app_sentence(missing: &Missing) -> &'static str {
     }
 }
 
-/// Returns the lines for the run's summary, one for each of the two.
-fn in_the_terminal(session: &SetupSession, planned: &Planned, may_ask: bool) -> Vec<String> {
+/// Returns the lines for the run's summary, one for each thing, and whether
+/// everything that the person wanted worked. Without a session, the terminal has no
+/// other output.
+fn in_the_terminal(
+    session: Option<&SetupSession>,
+    planned: &Planned,
+    may_ask: bool,
+) -> (Vec<String>, bool) {
     let work = planned.work();
     let mut lines = Vec::new();
     if let Some(prompt) = planned.prompt.as_ref().filter(|missing| !missing.rule) {
@@ -283,8 +535,8 @@ fn in_the_terminal(session: &SetupSession, planned: &Planned, may_ask: bool) -> 
     if planned.protection == Protection::Unavailable {
         lines.push(format!("{APP}: {NO_APP_PROTECTION}"));
     }
-    if !work.rule && !work.app_protection {
-        return lines;
+    if work.is_empty() {
+        return (lines, true);
     }
     let later = |mut lines: Vec<String>, why: &str| {
         let how = format!(
@@ -298,38 +550,65 @@ fn in_the_terminal(session: &SetupSession, planned: &Planned, may_ask: bool) -> 
                 "{APP}: it won't work on this computer yet, and its window stays empty. {how}"
             ));
         }
+        if work.step.is_some() {
+            lines.push(format!("{LIMITS}: {why}. {LIMITS_WHY} {how}"));
+        }
         lines
     };
     if !may_ask {
-        return later(lines, "not set up yet");
+        return (later(lines, "not set up yet"), true);
     }
-    let answer = super::ask_on_terminal(
-        session,
-        &question(planned.rule(), work.app_protection, true),
-    );
+    let columns = terminal_size::terminal_size().map_or(100, |(width, _)| width.0);
+    let answer = super::ask_on_terminal(session, &question(planned, Some(columns.into())));
     if answer != Some(0) {
-        return later(lines, "not set up");
+        return (later(lines, "not set up"), true);
     }
-    let installed = session.with_terminal(|| {
-        println!(
-            "Linux asks for your password, so that {}.",
-            match (work.rule, work.app_protection) {
-                (true, true) => "CortexKit can ask whether it's you and Alfonso works",
-                (false, _) => "Alfonso works on this computer",
-                _ => "CortexKit can ask whether it's you",
+    let run = || {
+        println!("Linux asks for your password, so that {}.", purpose(work));
+        let mut dots = false;
+        let installed = install(Administrator::Terminal, work, &mut |progress| {
+            if progress == Progress::Still {
+                print!(".");
+                dots = true;
+            } else {
+                if std::mem::take(&mut dots) {
+                    println!();
+                }
+                println!(
+                    "{}",
+                    if progress == Progress::Waiting {
+                        WAITING
+                    } else {
+                        INSTALLING
+                    }
+                );
             }
-        );
-        install(Administrator::Terminal, work)
-    });
-    let error = match installed {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error.to_string()),
-        Err(error) => Some(error.to_string()),
+            // Only the sign that something is going on. The work doesn't depend on it.
+            let _ = io::stdout().flush();
+        });
+        if dots {
+            println!();
+        }
+        installed
     };
-    if let Some(error) = error {
-        presentation::log(format!("{NAME}: {error}"));
-        return later(lines, "not set up, because Linux didn't allow it");
-    }
+    let installed = match session {
+        Some(session) => session.with_terminal(run),
+        None => Ok(run()),
+    };
+    let outcome = match installed {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            presentation::log(format!("{NAME}: {error}"));
+            let why = "not set up, because Linux didn't allow it";
+            return (later(lines, why), false);
+        }
+    };
+    let mut worked = true;
     if work.rule {
         lines.push(match missing() {
             None => format!("{NAME}: set up"),
@@ -338,9 +617,26 @@ fn in_the_terminal(session: &SetupSession, planned: &Planned, may_ask: bool) -> 
     }
     if work.app_protection {
         let changed = app_protection::after_change();
-        lines.push(format!("{APP}: {}", app_protection_result(&changed)));
+        worked &= changed == Changed::Lasting;
+        let effect = if changed == Changed::StillOff {
+            String::new()
+        } else {
+            format!(". {APP_PROTECTION_EFFECT}")
+        };
+        lines.push(format!(
+            "{APP}: {}{effect}",
+            app_protection_result(&changed)
+        ));
     }
-    lines
+    if let Some(needed) = &planned.needed {
+        let problem = step_problem(needed, outcome, true);
+        worked &= problem.is_none();
+        lines.push(format!(
+            "{LIMITS}: {}",
+            problem.as_deref().unwrap_or("set up")
+        ));
+    }
+    (lines, worked)
 }
 
 #[cfg(test)]
@@ -348,69 +644,127 @@ mod tests {
     use super::*;
     use subc_control::operator_prompt::OperatorPrompt;
 
-    #[test]
-    fn the_question_says_who_asks_and_what_is_lost() {
-        for outdated in [false, true] {
-            let mut missing = Missing {
+    /// `rule`, `alfonso` and `step` are the three things that can be missing.
+    fn planned(rule: bool, alfonso: bool, step: Option<&str>) -> Planned {
+        Planned {
+            prompt: rule.then(|| Missing {
                 rule: true,
-                outdated,
+                outdated: false,
                 password_unknown: false,
                 prompt: OperatorPrompt::rule_missing(),
-            };
-            let app = question(Some(&missing), false, false);
-            assert_eq!(app.choices, ["Do it now"]);
-            assert!(app.title.chars().count() <= 80);
-            let text = app.body.join(" ");
-            assert!(text.contains("administrator's password now"));
-            assert!(text.contains("Without it"));
-            assert!(!text.contains("ck ") && !text.contains("SSH"));
-            let terminal = question(Some(&missing), false, true);
-            assert_eq!(terminal.choices, ["Do it now", "Not now"]);
-            assert_eq!(terminal.body, app.body);
-
-            // Red Hat doesn't tell an account whether it has a password.
-            missing.password_unknown = true;
-            let last = |terminal| {
-                let mut question = question(Some(&missing), false, terminal);
-                question.body.pop().unwrap()
-            };
-            assert_eq!(
-                last(true),
-                "If your account has no password, set one first with `sudo passwd $USER`."
-            );
-            assert!(last(false).starts_with("If your account on this computer has no password"));
-            assert!(!last(false).contains('`'));
+            }),
+            protection: if alfonso {
+                Protection::Off
+            } else {
+                Protection::On
+            },
+            ask_module: true,
+            needed: step.map(Needed::sample),
         }
     }
 
-    /// Alfonso's sentences are there exactly when its setting is changed, also
-    /// when the same password allows the rule.
+    const UBUNTU: &str = "ID=ubuntu\nVERSION_ID=24.04\n";
+    const DEBIAN: &str = "ID=debian\n";
+    const MINT: &str = "ID=linuxmint\nID_LIKE=ubuntu\nUBUNTU_CODENAME=noble\n";
+
+    /// The page as the person approved it, word by word.
     #[test]
-    fn the_question_says_what_alfonso_needs_and_what_else_changes() {
-        let missing = Missing {
-            rule: true,
-            outdated: false,
-            password_unknown: false,
-            prompt: OperatorPrompt::rule_missing(),
-        };
-        for rule in [None, Some(&missing)] {
-            for terminal in [false, true] {
-                let question = question(rule, true, terminal);
-                assert_eq!(question.choices[0], "Do it now");
-                assert_eq!(question.choices.len(), 1 + usize::from(terminal));
-                assert!(question.title.chars().count() <= 80);
-                let text = question.body.join(" ");
-                assert!(text.contains(
-                    "Other programs on this computer may change a running one. Alfonso only works when that's off. Without it, its window stays empty."
-                ));
-                assert_eq!(text.matches("administrator's password").count(), 1);
-                assert_eq!(text.contains("pairing a phone"), rule.is_some());
-                assert_eq!(text.contains("a debugger needs `sudo`"), terminal);
-                assert!(text.contains("Afterwards a debugger needs"));
-                assert!(terminal || !text.contains('`'));
+    fn the_page_with_all_three_reads_as_approved() {
+        let page = question(&planned(true, true, Some(UBUNTU)), Some(100));
+        assert_eq!(
+            page.title,
+            "Three things that only an administrator can allow"
+        );
+        assert_eq!(page.choices, ["Do it now", "Not now"]);
+        let lines = [
+            "Linux asks for the administrator's password once, for all three. CortexKit doesn't see it.",
+            "",
+            "1. Ask whether it's you",
+            "   Before something important, such as pairing a phone, CortexKit asks for your own",
+            "   password. Without this, nobody can confirm anything on this computer.",
+            "",
+            "2. Let Alfonso work",
+            "   One Linux setting keeps other programs from changing Alfonso while it runs. Without",
+            "   it, Alfonso's window stays empty.",
+            "",
+            "3. Keep commands within their limits",
+            "   Setup installs bubblewrap, a small program from Ubuntu, with the rule that Ubuntu",
+            "   needs for it. Without it, a command that runs with limits can still use your SSH",
+            "   keys, and it can change CortexKit's own files.",
+        ];
+        assert_eq!(page.body, lines, "{:#?}", page.body);
+    }
+
+    #[test]
+    fn only_what_is_missing_stands_on_the_page() {
+        let one = question(&planned(false, false, Some(DEBIAN)), None);
+        assert_eq!(one.title, "One thing that only an administrator can allow");
+        assert_eq!(one.choices, ["Do it now"]);
+        assert_eq!(
+            one.body,
+            [
+                "Linux asks for the administrator's password once. CortexKit doesn't see it.",
+                "Keep commands within their limits",
+                "Setup installs bubblewrap, a small program from Debian. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.",
+            ]
+        );
+        let two = question(&planned(false, true, Some(MINT)), None);
+        assert_eq!(two.title, "Two things that only an administrator can allow");
+        assert!(two.body[0].contains("once, for both."));
+        assert_eq!(two.body[1], "1. Let Alfonso work");
+        assert_eq!(two.body[3], "2. Keep commands within their limits");
+        assert!(two.body[4].contains(
+            "a small program from your Linux system, with the rule that the system needs for it."
+        ));
+    }
+
+    /// The app gets the same words as paragraphs, and never a command.
+    #[test]
+    fn the_app_and_the_terminal_say_the_same() {
+        for rule in [false, true] {
+            for alfonso in [false, true] {
+                for step in [None, Some(UBUNTU), Some(DEBIAN)] {
+                    let planned = planned(rule, alfonso, step);
+                    if planned.work().is_empty() {
+                        continue;
+                    }
+                    let app = question(&planned, None);
+                    let terminal = question(&planned, Some(80));
+                    let words = |question: &Question| {
+                        let text = question.body.join(" ");
+                        text.split_whitespace().collect::<Vec<_>>().join(" ")
+                    };
+                    assert_eq!(words(&app), words(&terminal));
+                    assert!(app.title.chars().count() <= 80);
+                    assert!(app.body.iter().all(|line| !line.is_empty()));
+                    assert!(app.body.iter().all(|line| line.chars().count() <= 500));
+                    assert!(!words(&app).contains(['`', '/']));
+                    // The full screen has room for 70 columns here.
+                    assert!(terminal.body.iter().all(|line| line.chars().count() <= 70));
+                    assert_eq!(words(&app).contains("pairing a phone"), rule);
+                    assert_eq!(words(&app).contains("window stays empty"), alfonso);
+                    assert_eq!(words(&app).contains("bubblewrap"), step.is_some());
+                }
             }
         }
-        let without = question(Some(&missing), false, true).body.join(" ");
-        assert!(!without.contains("Alfonso") && !without.contains("debugger"));
+    }
+
+    #[test]
+    fn an_older_rule_and_an_unknown_password_have_their_own_sentences() {
+        let mut planned = planned(true, false, None);
+        planned.prompt.as_mut().unwrap().outdated = true;
+        let text = question(&planned, None).body.join(" ");
+        assert!(text
+            .contains("Without this, you can confirm things only at this computer's own screen"));
+        assert!(!text.contains("nobody can confirm") && !text.contains("SSH"));
+        // Red Hat doesn't tell an account whether it has a password.
+        planned.prompt.as_mut().unwrap().password_unknown = true;
+        let last = |columns| question(&planned, columns).body.pop().unwrap();
+        assert_eq!(
+            last(Some(120)),
+            "If your account has no password, set one first with `sudo passwd $USER`."
+        );
+        assert!(last(None).starts_with("If your account on this computer has no password"));
+        assert!(!last(None).contains('`'));
     }
 }

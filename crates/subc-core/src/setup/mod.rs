@@ -183,6 +183,7 @@ pub use upgrade_executor::{
 };
 pub mod app_protection;
 pub mod operator_prompt;
+pub mod setup_steps;
 
 use std::{
     collections::BTreeSet,

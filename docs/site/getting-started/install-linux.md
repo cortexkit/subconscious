@@ -53,7 +53,7 @@ If the install stops, it prints one line starting with `refusal:` that says why.
 
 ## Approval prompts on Linux
 
-Before something important, such as pairing a phone, CortexKit asks for your password to make sure it's you. Linux asks for it, not CortexKit, and an administrator has to allow that once. At its end, `ck setup` offers to do it. `sudo` then asks for your password in the terminal; if you set up CortexKit in the Alfonso app, the system's own window does.
+Before something important, such as pairing a phone, CortexKit asks for your password to make sure it's you. Linux asks for it, not CortexKit, and an administrator has to allow that once. At its end, `ck setup` offers to do it, on one page with [Alfonso's setting](#the-setting-that-alfonso-needs) and [bubblewrap](#limits-for-commands) if they are missing. `sudo` then asks for your password in the terminal; if you set up CortexKit in the Alfonso app, the system's own window does.
 
 You can also do it later:
 
@@ -74,6 +74,24 @@ An update of CortexKit can bring a newer version of the rule. Run the same comma
 On some Linux systems, such as Debian and Red Hat, any of your programs may change another one while it runs. CortexKit then can't tell whether Alfonso itself approves something, so it doesn't recognize it, and Alfonso's window stays empty. When Alfonso is installed on such a computer, `ck setup` and `ck setup operator-prompt` offer to turn that off, with the same password.
 
 They write one file, `/etc/sysctl.d/60-cortexkit.conf`, which sets `kernel.yama.ptrace_scope` to 1, now and after each restart. Afterwards a debugger needs `sudo` to look into a program that already runs. `ck setup operator-prompt --uninstall` removes the file again. If you remove CortexKit, the file stays, and `ck` names the command that deletes it.
+
+### Limits for commands
+
+Code Tools limits what a command may do. On Linux it needs bubblewrap for that, a small program that many computers don't have. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.
+
+When Code Tools misses it, `ck setup` and `ck setup operator-prompt` offer to install it, with the same password as the rest of the page:
+
+| System | What Setup does |
+| --- | --- |
+| Ubuntu 24.04 and newer | Installs the packages `bubblewrap` and `apparmor-profiles`, copies Ubuntu's own rule to `/etc/apparmor.d/bwrap-userns-restrict`, and switches it on. |
+| Older Ubuntu, Debian | Installs the package `bubblewrap`. |
+| Fedora, Red Hat | Installs the package `bubblewrap`. |
+
+Systems made from one of these, such as Linux Mint or Rocky Linux, are treated the same. On other systems, install bubblewrap with the system's own tools.
+
+This can take a few minutes. If your system is installing updates at that moment, Setup waits up to three minutes for them. Once the packages are being unpacked, Setup doesn't stop halfway, not even when you press Ctrl-C. If an administrator already has another rule with that name, Setup leaves it as it is.
+
+Afterwards Setup asks Code Tools whether it really works, and tells you if it doesn't. If you remove CortexKit, bubblewrap and its rule stay, because other programs may use them.
 
 ### On a server, without a screen
 

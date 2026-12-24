@@ -231,6 +231,10 @@ pub struct Finding {
     /// The validated fix declaration of a program finding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<cortexkit_doctor::Fix>,
+    /// The command that offers the step which the module names for this finding,
+    /// when `ck` knows that step on this computer.
+    #[serde(skip)]
+    pub setup_command: Option<&'static str>,
     #[serde(skip)]
     subject: String,
     #[serde(skip)]
@@ -278,6 +282,7 @@ impl Finding {
             evidence: serde_json::to_value(evidence)
                 .expect("findings use JSON-compatible evidence"),
             fix: None,
+            setup_command: None,
             subject: String::new(),
             check: "",
             module: None,

@@ -359,6 +359,9 @@ fn health_commands(mut detail: &str) -> Vec<&str> {
 pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
     let mut presentation = present_base(report, finding);
     if finding.layer == Layer::ModuleProgram {
+        if let Some(command) = finding.setup_command {
+            presentation = presentation.run(command);
+        }
         let mut commands = finding
             .evidence
             .as_array()
@@ -387,7 +390,9 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
             .collect::<Vec<_>>();
         commands.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
         for (_, command) in commands {
-            presentation = presentation.run(command);
+            if Some(command) != finding.setup_command {
+                presentation = presentation.run(command);
+            }
         }
     }
     presentation

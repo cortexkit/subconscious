@@ -1064,19 +1064,30 @@ setup fail:
 
 The same part changes the one Linux setting that Alfonso needs,
 `kernel.yama.ptrace_scope`, when it is 0 and Alfonso is installed. The person
-types one password for both. The row, the question's kind and the states are the
-same, whether one of the two is missing or both; only the texts differ.
+types one password for everything on the page. The row, the question's kind and the
+states are the same, whatever is missing; only the texts differ. With more than one
+thing, `body` has a numbered heading as an entry of its own before each thing's text.
+
+It also installs the packages that a module's own doctor asks for with a
+`setup_step`. The only one now is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
+Fedora, Red Hat and systems made from them. The commands are `ck`'s own; the module
+names only the id, and an unknown id changes nothing. When the module itself is still
+to be installed, the row is there if the step may be needed, and ends as `done` when it
+turns out not to be.
 
 1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
    means "Not now" and gives the state `not_now`. The question is missing when there
    is nothing an administrator could install; then the row goes straight to
    `limited`.
 2. `prompt`, while the system's own window asks for the administrator's password, then
-   `prompt_end`. Closing that window also gives `not_now`.
+   `prompt_end`. Closing that window also gives `not_now`. Installing packages can
+   take some minutes after that. The state stays `working`, and its `text` says what
+   setup does or waits for.
 3. `done`, or `limited` with a sentence: the administrator's password was refused,
    the account has no password that CortexKit could ask for, another file on the
-   computer turns the setting off again at the next start, or the kernel has no such
-   setting.
+   computer turns the setting off again at the next start, the kernel has no such
+   setting, or the packages couldn't be installed. After the packages, setup asks the
+   module's doctor again, and only its answer counts.
 
 A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
 In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it

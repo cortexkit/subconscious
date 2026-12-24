@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.93
+
+- Built with cortexkit-doctor 0.7.0. Nothing else changes.
+
 ## 0.13.91
 
 - A module that asks for its credential while the service still finishes starting it waits up

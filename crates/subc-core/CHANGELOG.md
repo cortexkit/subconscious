@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.36
+
+- Linux: setup and `ck setup operator-prompt` offer to install bubblewrap when Code Tools misses it. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files. On Ubuntu 24.04 and newer, setup also switches on the rule that bubblewrap needs there. It works on Ubuntu, Debian, Fedora, Red Hat and systems made from them, with the same administrator's password as the other things on that page. Afterwards setup asks Code Tools whether it really works, and says so if it doesn't. Removing CortexKit leaves bubblewrap in place and says so.
+- That page has new words. It names one, two or three things, only those that are missing, and says of each what doesn't work without it.
+- `ck setup operator-prompt` shows the same page in a terminal, with "Do it now" and "Not now".
+- `ck doctor` names `ck setup operator-prompt` when setup can solve what a module found.
+
 ## 0.25.35
 
 - Windows without Windows Hello: the right password confirms "Verify it's you" also on a newer Windows, where it always counted as a "no" (`subc-presence` 0.2.12).

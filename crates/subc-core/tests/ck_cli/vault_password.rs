@@ -27,7 +27,7 @@ fn vault_health(locked: bool) -> Vec<ScriptedControlStep> {
 
 /// Runs `command` in a real terminal and types each answer once its text is
 /// there. Returns the exit code and everything the terminal showed.
-fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, String) {
+pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, String) {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::{
         io::{Read, Write},

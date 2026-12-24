@@ -46,6 +46,10 @@ as the small downloader.
 | `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
 | `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso needs a setting changed: one question and one password for both. |
 | `operator-prompt-alfonso-not-now.jsonl` | Only Alfonso's setting is missing. Leave the question; the state says that Alfonso won't work. |
+| `operator-prompt-all-three.jsonl` | The rule, Alfonso's setting and bubblewrap are missing: one question with numbered headings, and one password. |
+| `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
+| `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
+| `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
 | `choose-add.jsonl` | Tick Magic Context and install it. |
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |

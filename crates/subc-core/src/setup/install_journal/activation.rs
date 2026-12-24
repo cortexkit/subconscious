@@ -60,6 +60,14 @@ pub(in crate::setup) trait Control {
     fn module_supervised(&mut self, _module: &str) -> Result<bool, String> {
         Ok(true)
     }
+    /// Whether the service manager has stopped trying to start the daemon.
+    fn daemon_gave_up(&mut self) -> bool {
+        false
+    }
+    /// Adds the daemon's own words about its failed start to `error`.
+    fn explain_failed_start(&mut self, error: String) -> String {
+        error
+    }
     /// The daemon's report that `module`'s old process is still draining.
     fn draining(&mut self, _module: &str) -> Option<Draining> {
         None
@@ -210,24 +218,40 @@ pub(in crate::setup) fn wait_verified(
     step: &Step,
     control: &mut impl Control,
 ) -> Result<(), String> {
+    let (module, _, after) = facts(step);
+    let starts_daemon = module.is_none() && after.is_some();
     let mut wait = restart_wait();
+    let _quiet = quiet_wait(module);
     loop {
         let result = verify(step, control);
         if result.as_ref().is_ok_and(|verified| *verified) {
             return Ok(());
         }
-        follow_drain(&mut wait, facts(step).0, control);
-        if wait.expired(std::time::Instant::now()) {
-            return match result {
-                Err(error) => Err(refusal(step, &error)),
-                Ok(_) => Err(refusal(
+        follow_drain(&mut wait, module, control);
+        let gave_up = starts_daemon && control.daemon_gave_up();
+        if gave_up || wait.expired(std::time::Instant::now()) {
+            let error = match result {
+                _ if gave_up => refusal(step, GAVE_UP),
+                Err(error) => refusal(step, &error),
+                Ok(_) => refusal(
                     step,
                     "candidate did not become ready with the expected build and process identity",
-                )),
+                ),
             };
+            return Err(if starts_daemon {
+                control.explain_failed_start(error)
+            } else {
+                error
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+const GAVE_UP: &str = "the service manager stopped trying to start the service";
+
+fn quiet_wait(module: Option<&str>) -> crate::setup::presentation::Wait {
+    crate::setup::presentation::waiting(module.unwrap_or("the CortexKit service"))
 }
 
 fn restart_wait() -> RestartWait {
@@ -549,7 +573,9 @@ fn wait_for_build(
     expected: Option<&Build>,
     failure: &str,
 ) -> Result<(), String> {
+    let starts_daemon = module.is_none() && expected.is_some();
     let mut wait = restart_wait();
+    let _quiet = quiet_wait(module);
     loop {
         if control
             .verify(module, expected)
@@ -558,6 +584,10 @@ fn wait_for_build(
             return Ok(());
         }
         follow_drain(&mut wait, module, control);
+        if starts_daemon && control.daemon_gave_up() {
+            let error = refusal(step, &format!("{GAVE_UP}; {failure}"));
+            return Err(control.explain_failed_start(error));
+        }
         if wait.expired(std::time::Instant::now()) {
             return Err(refusal(step, failure));
         }

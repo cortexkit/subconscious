@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.71.1
+
+- "Verify it's you" for a module's request says "requested by Alfonso" when Alfonso asked, and no longer "requested by a local program". It says so only for an app that the service has recognised on that connection.
+- The other questions call the app "Alfonso", as its window does, instead of "Alfonso Desktop".
+
 ## 0.71.0
 
 - Linux: `app.open` takes the screen from the person's service manager at each start. The service often starts before the desktop, so after the computer's first restart Alfonso opened no window and nobody said why. A display counts only when its server runs under this account, or as root for a session of this account.

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::cli_output::println;
@@ -1221,6 +1221,8 @@ pub struct SystemUpgradeBackend {
     rollback_prompt: Option<journal::RollbackPrompt>,
     runner: Box<dyn super::runtime::CommandRunner>,
     journal_activations: BTreeMap<String, usize>,
+    /// A moment before this upgrade restarted the service.
+    daemon_restarted_after: Option<SystemTime>,
     core_cut: CoreCut,
     plexus_admin_verified: bool,
     grouped_placement: bool,
@@ -1499,6 +1501,7 @@ impl SystemUpgradeBackend {
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
+            daemon_restarted_after: None,
             targets: targets
                 .into_iter()
                 .map(|item| (item.target.label().to_string(), item))
@@ -2645,6 +2648,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             paths: &paths,
             runner: &mut self.runner,
         };
+        self.daemon_restarted_after = Some(SystemTime::now());
         recovery.install_and_restart_daemon(&mut self.inventory)?;
         if lifecycle.person_stopped() {
             return Ok("daemon left stopped".into());
@@ -2674,9 +2678,18 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             platform,
             &paths,
             &mut super::runtime::SystemCommandRunner,
+            self.daemon_restarted_after.unwrap_or_else(SystemTime::now),
             completion_timeout,
             || self.daemon_ready(),
-        )?;
+        )
+        .map_err(|error| {
+            let Some(sentence) = super::start_failure::sentence(&error, "run ck upgrade again")
+            else {
+                return error;
+            };
+            super::presentation::log(error);
+            sentence
+        })?;
         if let Some(module_control) = &self.module_control {
             module_control.authorize_after_first_start()?;
         }
@@ -3710,6 +3723,7 @@ pub(super) mod tests {
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
+            daemon_restarted_after: None,
             targets: [(
                 target.label().to_string(),
                 ManagedUpgradeTarget {
@@ -3966,6 +3980,7 @@ pub(super) mod tests {
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
+            daemon_restarted_after: None,
             targets: BTreeMap::from([(
                 target.label().to_string(),
                 ManagedUpgradeTarget {
@@ -4411,6 +4426,7 @@ exit 1
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
+            daemon_restarted_after: None,
             targets: [(
                 aft.label().to_string(),
                 ManagedUpgradeTarget {
@@ -4477,6 +4493,7 @@ exit 1
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
+            daemon_restarted_after: None,
             targets: [(
                 mcp.label().to_string(),
                 ManagedUpgradeTarget {

@@ -1,8 +1,8 @@
 use super::*;
 
 const SCREEN_READER_SUMMARY: &str = "Send a message to SUBC";
-const SINGLE_PROMPT: &str = "Send a message to SUBC\nRequested by: Alfonso Desktop";
-const WINDOW_PROMPT: &str = "Send a message to SUBC, and allow screen-reader actions in Alfonso Desktop for 15 minutes\nRequested by: Alfonso Desktop";
+const SINGLE_PROMPT: &str = "Send a message to SUBC\nRequested by: Alfonso";
+const WINDOW_PROMPT: &str = "Send a message to SUBC, and allow screen-reader actions in Alfonso for 15 minutes\nRequested by: Alfonso";
 
 pub(super) fn screen_reader_request(reuse: bool) -> Frame {
     let sample = if reuse {
@@ -105,7 +105,7 @@ async fn screen_reader_summary_has_the_grant_limit_and_refusal() {
     let max = "é".repeat(200);
     let (f, provider) = rig_with_prompt(
         ProviderResult::Approved,
-        &format!("{max}\nRequested by: Alfonso Desktop"),
+        &format!("{max}\nRequested by: Alfonso"),
     );
     let (client, _rx) = ctx_fn(101);
     mark(&f, client.connection_id);

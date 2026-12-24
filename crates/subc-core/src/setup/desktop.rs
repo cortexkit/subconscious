@@ -50,7 +50,7 @@ struct Helper {
     missing_error: Option<&'static str>,
 }
 
-const LINUX_HELPERS: [Helper; 2] = [
+const LINUX_HELPERS: &[Helper] = &[
     Helper {
         name: "alfonso-desktop-page-view",
         missing_error: Some("the Alfonso Desktop page view helper is missing"),
@@ -59,8 +59,14 @@ const LINUX_HELPERS: [Helper; 2] = [
         name: "alfonso-desktop-pdf",
         missing_error: None,
     },
+    // Connects the app to the desktop. Without it no file or folder dialog
+    // opens, so an app that lacks it counts as incomplete and is placed again.
+    Helper {
+        name: "alfonso-desktop-bus",
+        missing_error: Some("the Alfonso app's helper for file and folder dialogs is missing"),
+    },
 ];
-const WINDOWS_HELPERS: [Helper; 2] = [
+const WINDOWS_HELPERS: &[Helper] = &[
     Helper {
         name: "alfonso-launcher.exe",
         missing_error: Some("the Alfonso Desktop launcher is missing"),
@@ -72,7 +78,7 @@ const WINDOWS_HELPERS: [Helper; 2] = [
 ];
 
 /// The programs beside the main one where they aren't inside a bundle.
-const HELPERS: [Helper; 2] = if cfg!(windows) {
+const HELPERS: &[Helper] = if cfg!(windows) {
     WINDOWS_HELPERS
 } else {
     LINUX_HELPERS
@@ -115,8 +121,8 @@ pub(super) fn main_program(target: AlphaTarget) -> &'static str {
 /// Whether `name` is placed inside the Linux or Windows app folder.
 pub(super) fn is_program(target: AlphaTarget, name: &str) -> bool {
     let helpers = match target {
-        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => &WINDOWS_HELPERS,
-        _ => &LINUX_HELPERS,
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => WINDOWS_HELPERS,
+        _ => LINUX_HELPERS,
     };
     name == main_program(target) || helpers.iter().any(|helper| helper.name == name)
 }

@@ -605,7 +605,7 @@ fn approve_review() -> Value {
 }
 
 const APPROVAL_TEXT: &str =
-    "Approve the review from Büro PC. Check code 4F2-9AC.\nRequested by: Alfonso Desktop";
+    "Approve the review from Büro PC. Check code 4F2-9AC.\nRequested by: Alfonso";
 
 fn answer(watch: u64, id: &Value, digest: &str) -> Value {
     json!({"op":"operator.review_answer", "watch":watch, "request_id":id, "review_digest":digest, "decision":"approve"})

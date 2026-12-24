@@ -2100,7 +2100,7 @@ impl ControlHandler {
         // Daemon control requests arrive on channel zero, not on the bound
         // module routes that can carry a paired-device harness and fingerprint.
         let opened_by = if marked_desktop {
-            "Alfonso Desktop".into()
+            crate::operator_confirm::ALFONSO_NAME.into()
         } else if let Some(id) = self
             .forwarding
             .module_id_for_connection(connection)

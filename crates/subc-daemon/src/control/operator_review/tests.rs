@@ -580,7 +580,10 @@ async fn operator_review_app_confirm_maps_provider_results_without_backoff() {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(line, "Approve the review from Büro PC. Check code 4F2-9AC.\nRequested by: Alfonso Desktop");
+            assert_eq!(
+                line,
+                "Approve the review from Büro PC. Check code 4F2-9AC.\nRequested by: Alfonso"
+            );
             send.send(result).unwrap();
         };
         let (frames, ()) = tokio::join!(request, provider);

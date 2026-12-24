@@ -80,6 +80,12 @@ If another account on this computer set CortexKit up before you, that task is th
 
 If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, which puts it back. To see why the service stopped, read its log; see [Where logs are](./logs.md).
 
+## Known limits
+
+**Antivirus programs and company networks that inspect encrypted connections.** Some antivirus programs, and many companies, open every encrypted connection and close it again with a certificate of their own. Your browser accepts that, because the certificate is on your computer's list. Most of CortexKit's modules don't use that list yet: `ck setup` can still download everything, but signing in and answers from an AI provider fail with a message about a certificate or a connection. Until that changes, exclude CortexKit's programs from the inspection (often called "HTTPS scanning" or "encrypted connections scanning"), or ask your company's IT for an exception. CortexKit's programs are in `~/.local/share/cortexkit/bin` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\bin` on Windows.
+
+**A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
+
 ## Ask a person
 
 If nothing here helps, write to [help@cortexkit.io](mailto:help@cortexkit.io). Say which system your computer runs, what you did, and what you saw, word for word if you can. You don't need an account for it.

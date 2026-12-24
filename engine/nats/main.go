@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.5"
+const version = "0.1.6"
 const patchID = "reload-signaturecb-1"
 
 type terminal struct {
@@ -46,10 +46,21 @@ func main() {
 // that page without a password, so every account of this computer could read
 // the names of subjects and streams there. Nothing of ours needs it: health
 // comes from the server itself.
+//
+// It also replaces the server's own guess at how much its streams may reserve.
+// Without a limit in the file, NATS takes three quarters of the disk space that
+// is free at its start, and refuses every new stream whose ceiling no longer
+// fits. Our streams name ceilings of a gigabyte that they hardly ever reach, so
+// on a nearly full disk the hub could not create them and never became ready.
+// NATS uses this same fixed size on Windows. A disk that is really full still
+// stops the server when it writes.
 func loadOptions(config string) (*server.Options, error) {
 	opts, err := server.ProcessConfigFile(config)
 	if err == nil {
 		opts.HTTPPort, opts.HTTPSPort = 0, 0
+		if opts.JetStreamMaxStore <= 0 {
+			opts.JetStreamMaxStore = server.JetStreamMaxStoreDefault
+		}
 	}
 	return opts, err
 }

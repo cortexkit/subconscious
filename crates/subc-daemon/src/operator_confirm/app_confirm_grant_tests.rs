@@ -61,7 +61,7 @@ async fn approve_grant_accepts_inclusive_limits_without_truncating() {
 async fn assert_confirmed(request: Frame, prompt: &str) {
     let (f, provider) = rig_with_prompt(
         ProviderResult::Approved,
-        &format!("{prompt}\nRequested by: Alfonso Desktop"),
+        &format!("{prompt}\nRequested by: Alfonso"),
     );
     let (client, _rx) = ctx_fn(101);
     mark(&f, client.connection_id);

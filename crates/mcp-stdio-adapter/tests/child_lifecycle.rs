@@ -258,9 +258,21 @@ async fn vault_miss_spawn_failed_refusal_fence_names_variable_not_handle_or_secr
 
 #[tokio::test]
 async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behind_it() {
-    // The deadline also covers the child's start. The first start of a new
-    // program took more than three seconds on Windows CI, and a call that runs
-    // out of time while the child is starting is refused with another code.
+    // The deadline also covers the child's start, and a call that runs out of
+    // time while the child is starting is refused with another code. Windows
+    // checks a new program at its first start, which took more than 15 seconds
+    // on CI, so one start without a deadline that matters comes first.
+    let warm = AdapterHandler::with_resolver(
+        registry(json!({"warm": {
+            "command": fixture_path(),
+            "deadline_ms": 120000,
+            "env": {"FIXTURE_MODE": {"value": "normal"}}
+        }})),
+        Arc::new(MissingResolver),
+        test_settings(),
+    );
+    call(&warm, "warm", "tools/call", json!({})).await;
+
     let handler = AdapterHandler::with_resolver(
         registry(json!({"wedged": {
             "command": fixture_path(),

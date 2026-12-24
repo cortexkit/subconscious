@@ -565,6 +565,24 @@ extension AskModelsTests {
         XCTAssertFalse(attachments[2].isLink, "a link without a url is not openable")
     }
 
+    /// A file that the asker replaced names the artifacts that stood in its place
+    /// before. An element that can't be read costs only itself.
+    func testReplacedFileNamesItsEarlierArtifacts() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "requestID": "ask-replaced", "question": "q", "askedAt": 1,
+            "attachments": [
+                ["artifactId": "art_3", "title": "design.md", "mime": "text/markdown", "kind": "file",
+                 "earlier": [["artifactId": "art_1", "sha256": "aa", "byteCount": 10, "attachedAtMs": 1], 7,
+                             ["artifactId": "art_2", "sha256": "bb", "byteCount": 10, "attachedAtMs": 1]]],
+                ["artifactId": "art_4", "title": "b", "mime": "text/plain"],
+                ["artifactId": "art_5", "title": "c", "mime": "text/plain", "earlier": "none"],
+            ],
+        ])
+        let attachments = try XCTUnwrap(try JSONDecoder().decode(AskRequest.self, from: data).attachments)
+        XCTAssertEqual(attachments.map(\.earlierArtifactIDs), [["art_1", "art_2"], [], []])
+        XCTAssertEqual(try JSONDecoder().decode([AskAttachment].self, from: JSONEncoder().encode(attachments)), attachments)
+    }
+
     /// The new fields survive an encode/decode round trip, so a client that caches
     /// asks does not lose a link's URL.
     func testLinkPointerRoundTrips() throws {

@@ -41,6 +41,7 @@ const PLATFORM: AlphaTarget = if cfg!(target_arch = "aarch64") {
 };
 const PAGE_VIEW_HELPER: &str = "alfonso-desktop-page-view";
 const PDF_HELPER: &str = "alfonso-desktop-pdf";
+const BUS_HELPER: &str = "alfonso-desktop-bus";
 
 fn key() -> SigningKey {
     let seed = base64::engine::general_purpose::STANDARD
@@ -78,6 +79,7 @@ fn release(
             PAGE_VIEW_HELPER,
             format!("helper for {version}").into_bytes(),
         ),
+        (BUS_HELPER, format!("bus helper for {version}").into_bytes()),
     ] {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
         zip.write_all(&contents).unwrap();
@@ -348,13 +350,17 @@ fn desktop_needs_an_explicit_request_or_a_first_install_on_every_system() {
 }
 
 #[test]
-fn desktop_still_requires_the_page_view_helper() {
+fn desktop_requires_the_page_view_and_bus_helpers() {
     let staging = ScratchDir::new("desktop-required-helper");
     fs::write(staging.join(PDF_HELPER), b"PDF helper").unwrap();
-    assert_eq!(
-        validate_helpers(&staging.join(LINUX_APP_ID)).unwrap_err(),
-        "the Alfonso Desktop archive has no alfonso-desktop-page-view at its root"
-    );
+    for helper in [PAGE_VIEW_HELPER, BUS_HELPER] {
+        assert_eq!(
+            validate_helpers(&staging.join(LINUX_APP_ID)).unwrap_err(),
+            format!("the Alfonso Desktop archive has no {helper} at its root")
+        );
+        fs::write(staging.join(helper), b"helper").unwrap();
+    }
+    validate_helpers(&staging.join(LINUX_APP_ID)).unwrap();
 }
 
 fn menu_fixture(root: &Path) -> (Place, Inventory, PathBuf) {

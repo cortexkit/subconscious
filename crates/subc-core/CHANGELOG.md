@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.25
+
+- When the CortexKit service can't start, `ck setup` says why, for example that another program uses its port. On Linux, `ck setup`, `ck upgrade` and `ck stack start` stop waiting as soon as systemd has given up, where Setup waited three minutes before. Setup shows "starting" once the download is through, and its log no longer repeats the same question thousands of times.
+- Linux: setup and `ck upgrade` also place `alfonso-desktop-bus`, without which Alfonso can't open a file or folder dialog. An Alfonso that was installed without it is completed by the next `ck upgrade`.
+- The message hub starts on a computer with only a few gigabytes of free disk space (`ck-nats-engine` 0.1.6). Setup ended there with "the message hub did not finish starting".
+
 ## 0.25.24
 
 - Linux: Alfonso opens again after the computer was restarted, and `ck app open` says when there is no desktop, or when the app closes again at once.

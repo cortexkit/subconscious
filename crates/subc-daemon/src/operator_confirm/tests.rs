@@ -616,6 +616,36 @@ async fn module_prompt_falls_back_to_id_without_display_name() {
 }
 
 #[tokio::test]
+async fn module_prompt_names_alfonso_only_when_the_route_carries_its_recognition() {
+    for (app, opener) in [
+        ("alfonso-desktop", "Alfonso"),
+        ("another-app", "a local program"),
+    ] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        let mut module = f.module("records", 1, "nonce").await;
+        f.forwarding
+            .alter_operator_binding_for_test(module.key, |binding| {
+                binding.operator_app = Some(crate::operator_apps::OperatorAppStamp::fixture(
+                    app,
+                    std::process::id(),
+                ));
+            });
+        assert!(f.request(&module, 4, "write a record").await.is_empty());
+        let shown = event(&mut events).await;
+        provider.release();
+        assert_eq!(
+            shown,
+            Event::Shown(format!(
+                "approve a request from records: write a record (requested by {opener})"
+            ))
+        );
+        assert_eq!(receive(&mut module.rx).await.header.ty, FrameType::Response);
+    }
+}
+
+#[tokio::test]
 async fn module_prompt_uses_generic_name_for_unsuitable_module_id() {
     let (dispatch, messages) = log_capture();
     let _guard = tracing::dispatcher::set_default(&dispatch);

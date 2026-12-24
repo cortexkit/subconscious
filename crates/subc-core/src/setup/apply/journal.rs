@@ -1270,19 +1270,37 @@ impl SetupBackend {
             Some(build),
             &mut recovery.control(target, None),
         )?;
-        launch_runtime_for_setup(
+        super::super::presentation::working(
+            self.active_part.unwrap_or(Component::Core),
+            if self.runtime_status.live {
+                "restarting the service"
+            } else {
+                "starting"
+            },
+        );
+        let started_after = std::time::SystemTime::now();
+        if let Err(error) = launch_runtime_for_setup(
             &mut recovery,
             &mut self.inventory,
             index,
             replace_definition,
             &self.paths.data_dir,
-        )?;
+        ) {
+            // systemd refuses a second start right after the service failed.
+            let mut control = recovery.control(target, None);
+            control.started_after = started_after;
+            return Err(activation::Control::explain_failed_start(
+                &mut control,
+                error,
+            ));
+        }
         let transaction = self
             .inventory
             .transaction()
             .expect("transaction still open after registration");
         let step = transaction.journal().step(index);
         let mut control = recovery.control(target, None);
+        control.started_after = started_after;
         activation::wait_verified(step, &mut control)?;
         transaction.journal().done(index)?;
         if let Some(module_control) = &self.module_control {
@@ -1341,6 +1359,7 @@ impl SetupBackend {
         let module = component
             .module_id()
             .expect("only modules are enabled by setup");
+        super::super::presentation::working(component, "starting");
         let target = self.module_target(component, module)?;
         let paths = &self.paths.runtime_paths;
         let mut recovery = SystemRecovery {

@@ -57,6 +57,7 @@ fn layout(target: AlphaTarget) -> Vec<Entry> {
             entry("alfonso-desktop", 0o755),
             entry("alfonso-desktop-page-view", 0o755),
             entry("alfonso-desktop-pdf", 0o755),
+            entry("alfonso-desktop-bus", 0o755),
         ],
     }
 }

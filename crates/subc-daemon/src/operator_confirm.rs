@@ -765,6 +765,9 @@ fn principal_label(principal: &Principal) -> String {
     }
 }
 
+/// What people call the desktop app, whose id is `alfonso-desktop`.
+pub(crate) const ALFONSO_NAME: &str = "Alfonso";
+
 pub(crate) struct PromptNames<'a> {
     requester: Option<&'a str>,
     opener_display_name: Option<&'a str>,
@@ -1236,6 +1239,15 @@ impl OperatorConfirms {
         }
         let requester = names.asked_by();
         let opener = match &binding.principal {
+            // The recognition that the service itself made when this route opened.
+            Principal::Direct
+                if binding
+                    .operator_app
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.app.app == "alfonso-desktop") =>
+            {
+                ALFONSO_NAME
+            }
             Principal::Direct => "a local program",
             Principal::Reserved { module_id } => {
                 module_prompt_name(module_id, names.opener_display_name).unwrap_or_else(|| {

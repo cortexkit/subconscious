@@ -257,6 +257,9 @@ pub struct StackResult {
     pub message: Option<String>,
     pub refusal: Option<StackRefusal>,
     pub login_start: LoginStartState,
+    /// The wait ended because the service manager gave up, not at the deadline.
+    #[serde(skip)]
+    pub(super) start_failed: bool,
 }
 
 impl Default for StackResult {
@@ -278,6 +281,7 @@ impl Default for StackResult {
             message: None,
             refusal: None,
             login_start: LoginStartState::Unknown,
+            start_failed: false,
         }
     }
 }
@@ -386,7 +390,7 @@ impl StackResult {
         if self.marker_removed {
             lines.push("Removed the stopped marker.".into());
         }
-        if self.daemon_unreachable {
+        if self.daemon_unreachable && !self.start_failed {
             lines.push(
                 "The CortexKit service did not answer supervisor.list by the deadline.".into(),
             );

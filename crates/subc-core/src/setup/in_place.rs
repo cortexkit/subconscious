@@ -344,6 +344,16 @@ pub(crate) enum Ended {
 pub(crate) fn hand_over(
     service: &mut dyn InPlaceService,
     approved: Approved,
+    service_is_down: impl FnMut() -> bool,
+) -> Ended {
+    hand_over_within(service, approved, evidence(), service_is_down)
+}
+
+/// [`hand_over`], which looks for evidence of an unknown outcome this long.
+fn hand_over_within(
+    service: &mut dyn InPlaceService,
+    approved: Approved,
+    evidence: Duration,
     mut service_is_down: impl FnMut() -> bool,
 ) -> Ended {
     let Approved { sha256, until } = approved;
@@ -376,7 +386,7 @@ pub(crate) fn hand_over(
                 }
             }
             HandOver::Unknown => {
-                let give_up = *give_up.get_or_insert_with(|| Instant::now() + evidence());
+                let give_up = *give_up.get_or_insert_with(|| Instant::now() + evidence);
                 if service_is_down() {
                     presentation::log("the service ended during the hand-over");
                     return Ended::Restart;

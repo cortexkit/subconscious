@@ -711,7 +711,7 @@ fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
 #[cfg(unix)]
 #[test]
 fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
-    let earlier = |more: Option<&str>| {
+    let earlier = |more: Option<&str>, change_too: Option<ChangeAction>| {
         let rig = Rig::new();
         let (daemon, _) = daemon_update(&rig, Some("0.60.1"));
         let saved = format!("{:x}", {
@@ -739,6 +739,15 @@ fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
                 ],
             );
         }
+        if let Some(action) = change_too {
+            update(
+                &rig,
+                vec![
+                    journaled(1, ChangeState::Done),
+                    change(action, ChangeState::Done),
+                ],
+            );
+        }
         let plan = rig.windows.undo_candidates().unwrap().remove(0);
         let dir = journal::dir(rig.windows.root(), &plan.snapshot.id).unwrap();
         let earlier = super::super::in_place::earlier(
@@ -758,7 +767,7 @@ fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
         Some("bin/ck-nats-server"),
         Some("licenses/core/ck-subc.md"),
     ] {
-        assert!(earlier(own).is_some(), "{own:?}");
+        assert!(earlier(own, None).is_some(), "{own:?}");
     }
     for other in [
         "bin/ck-aft",
@@ -768,7 +777,24 @@ fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
         "licenses/aft/ck-aft.md",
         "elsewhere/ck",
     ] {
-        assert!(earlier(Some(other)).is_none(), "{other}");
+        assert!(earlier(Some(other), None).is_none(), "{other}");
+    }
+    // A database that comes back, or one that the update made and that goes.
+    for database in [
+        ChangeAction::Snapshot {
+            index: 1,
+            captured_ms: 0,
+            module: "aft".into(),
+        },
+        ChangeAction::AbsentStore {
+            data_folder: "/kit".into(),
+            relative: "aft/state.sqlite".into(),
+            module: "aft".into(),
+            captured_ms: 0,
+            anchor: None,
+        },
+    ] {
+        assert!(earlier(None, Some(database)).is_none());
     }
 }
 

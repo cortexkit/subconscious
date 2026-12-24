@@ -44,6 +44,16 @@ fn run(
     looks: impl Into<VecDeque<HandOver>>,
     down: bool,
 ) -> (Ended, Vec<&'static str>) {
+    run_within(evidence(), prepares, commits, looks, down)
+}
+
+fn run_within(
+    evidence: Duration,
+    prepares: impl Into<VecDeque<Result<(), Refused>>>,
+    commits: impl Into<VecDeque<HandOver>>,
+    looks: impl Into<VecDeque<HandOver>>,
+    down: bool,
+) -> (Ended, Vec<&'static str>) {
     let mut script = Script {
         prepares: prepares.into(),
         commits: commits.into(),
@@ -53,7 +63,7 @@ fn run(
     let Asked::Approved(approved) = prepare(&mut script, "00") else {
         panic!("not approved");
     };
-    let ended = hand_over(&mut script, approved, || down);
+    let ended = hand_over_within(&mut script, approved, evidence, || down);
     (ended, script.said)
 }
 
@@ -137,6 +147,9 @@ fn an_unknown_outcome_waits_for_evidence_and_starts_nothing_meanwhile() {
     let (ended, said) = run([Ok(())], [HandOver::Unknown], [], true);
     assert_eq!(ended, Ended::Restart);
     assert_eq!(said, ["prepare", "commit"]);
+    // No evidence in time isn't one that the service is gone.
+    let (ended, _) = run_within(Duration::ZERO, [Ok(())], [HandOver::Unknown], [], false);
+    assert_eq!(ended, Ended::Unknown);
 }
 
 #[test]

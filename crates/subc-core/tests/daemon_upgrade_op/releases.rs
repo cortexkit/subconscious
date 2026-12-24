@@ -261,11 +261,17 @@ async fn a_release_and_its_undo_need_no_question_until_the_third_in_a_day() {
     let new = rig.candidate("new");
     copy_executable(&rig.daemon.executable, &rig.daemon.root.join("old"));
     // Both are the same build, so the list says which one is newer.
-    rig.list(1, service("0.0.1", "0.0.1", &rig.original));
-    rig.list(2, service("999.0.0", "0.0.1", &new));
+    let older = format!("{:064x}", 7);
+    rig.list(1, service("0.0.1", "0.0.1", &older));
+    rig.list(2, service("0.0.2", "0.0.1", &rig.original));
+    rig.list(3, service("999.0.0", "0.0.1", &new));
 
     for (name, digest) in [("new", &new), ("old", &rig.original), ("new", &new)] {
         assert!(rig.takes_releases().await);
+        if name == "old" {
+            // Only the version that ran before this one may come back.
+            rig.refused(&older, "not_newer").await;
+        }
         rig.upgrade(name, digest, true).await;
     }
     assert!(!rig.takes_releases().await);

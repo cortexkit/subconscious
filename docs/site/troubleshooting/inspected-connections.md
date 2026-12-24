@@ -18,9 +18,9 @@ These parts connect to the internet:
 | Model Runner | Everything your Fonsos send to a model and get back: your messages, files, pictures, the results of their tools, their answers and their thinking, and the sign-in or key you use at that model's provider. A model on your own computer isn't affected. |
 | Service Connections | Everything your Fonsos exchange with the services you connected, for example emails, calendar entries, issues, documents and search questions, with the key or sign-in that goes with each request. GitHub notices that come through CortexKit's server can be read, too. |
 | Credential Vault | The keys to your sign-ins. The vault renews them at each provider by itself, and in that connection the long-lived key of a sign-in can be read, and the new ones that come back. A new API key can be read once, when the vault checks it while you save it. Secrets for your Fonsos' programs aren't sent. |
-| Voice and Media | What you dictate or say in a call, the pictures and speech that a provider makes for you, and the key you use there. |
+| Voice and Media | Your voice messages and dictation, with the names sent along as spelling hints; the words of a call and the summary of your Fonso's recent work that goes to the voice; your requests for pictures, video and speech and what comes back; and the key you use there. The sound and camera of a call from your phone go straight from it to the provider. |
 | Automations | The web pages that an automation asks for and the answers it gets, with the key it sends, if you've allowed it one. |
-| Usage Limits | Your limits at each provider, and the sign-in or key they're read with. |
+| Usage Limits | Your limits, balances and plan at each provider, your email address there, and the sign-in or key they're read with. Also a saved reset, when one is used. |
 | Context and Memory Manager | Nothing with the settings of a new computer. If you set up an online service for search by meaning: the texts that are indexed, each search question, and the key for that service. |
 | Connected Devices | The names and addresses of your devices, and this computer's sign-in to the account service. Never what two of your devices say to each other. |
 | Backup and Restore | How large your backups are and when they're made, and this computer's sign-in to the backup service. Never what's in them. |

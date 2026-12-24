@@ -270,6 +270,8 @@ public actor FedSessionEngine {
         /// Share sessions never reach this engine (`FedShareClient` runs its
         /// own session and takes no provider), so they never send one.
         public var appAttestProvider: (any FedAppAttestProvider)?
+        /// How this side answers the computer's quantum-safe offer.
+        var link = FedLinkSupport()
 
         public init(
             transport: any FedSessionByteTransport,
@@ -379,7 +381,15 @@ public actor FedSessionEngine {
     private var listBusyBackoff = FedReconnectBackoff()
     private var listBusyRetryTasks: [Task<Void, Never>] = []
     public private(set) var lastFailure: FedFailure?
+    /// The frames this session has sent. A hello is kept without the answer to
+    /// the quantum-safe offer, because that holds a secret of the connection.
     public private(set) var emittedFrames: [FedFrame] = []
+    /// Whether the keys of this session also come from the quantum-safe
+    /// exchange (ML-KEM-768). False until the hellos are through.
+    public private(set) var hasQuantumSafeLink = false
+    /// What came behind the computer's hello in the same message. Only a
+    /// computer without the quantum-safe exchange may send any.
+    private var bytesBehindHello = Data()
 
     public init(deps: Dependencies) {
         self.deps = deps
@@ -451,19 +461,35 @@ public actor FedSessionEngine {
             ledgerEpoch: snapshot.global.localLedgerEpoch,
             connectionAttemptID: deps.connectionAttemptID
         )
-        try await sendFrame(localHello, negotiationComplete: false)
-        helloGate.noteLocalHelloSent()
-
-        let remoteHello = try await receiveOneFrame()
+        // The computer's hello goes first, because it can hold an offer that
+        // ours has to answer. It comes right behind the handshake, so waiting
+        // for it costs no round trip.
+        let (remoteHello, answer, protection) = try await receivePeerHello()
         let peerHelloReceivedAtMs = establishmentNowMs()
-        try helloGate.acceptRemote(
-            frame: remoteHello,
-            localPolicy: deps.helloPolicy,
-            localIncarnation: snapshot.global.localIncarnation,
-            localLedgerEpoch: snapshot.global.localLedgerEpoch,
-            connectionAttemptID: deps.connectionAttemptID,
-            hasUnresolvedEffects: hasUnresolved
-        )
+        var write: (@Sendable () async throws -> Void)?
+        if let answer { write = { try await answer.send(localHello) } }
+        try await sendFrame(localHello, negotiationComplete: false, writing: write)
+        helloGate.noteLocalHelloSent()
+        hasQuantumSafeLink = answer != nil
+        deps.link.log("Hello of an ordinary session, \(protection.logText)")
+
+        do {
+            try FedFrameCodec.validateHeader(remoteHello.header, type: FedFrameType.hello.rawValue,
+                                             negotiationComplete: false, negotiatedFeatures: [])
+            try helloGate.acceptRemote(
+                frame: remoteHello,
+                localPolicy: deps.helloPolicy,
+                localIncarnation: snapshot.global.localIncarnation,
+                localLedgerEpoch: snapshot.global.localLedgerEpoch,
+                connectionAttemptID: deps.connectionAttemptID,
+                hasUnresolvedEffects: hasUnresolved
+            )
+        } catch {
+            // Our hello had to go first, so that the computer knows which keys
+            // this goodbye is under.
+            await sayGoodbyeBeforeReady(FedHelloRefused.byeCode(forContentError: error))
+            throw error
+        }
         guard let negotiated = helloGate.negotiation else {
             throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
         }
@@ -562,6 +588,53 @@ public actor FedSessionEngine {
             localCatalogBytes: emptyCatalog.body.count,
             peerCatalogBytes: remoteCatalogFrame.body.count
         )
+    }
+
+    /// Reads the computer's hello and works out our answer to its offer. If the
+    /// hello can't be read or its offer is broken, the computer gets a `bye` in
+    /// the place of our hello, still under the handshake's keys.
+    private func receivePeerHello() async throws
+        -> (hello: FedFrame, answer: FedLinkAnswer?, protection: FedLinkProtection) {
+        do {
+            let first = try await receivePeerFirstFrame()
+            guard first.frame.knownType == .hello else {
+                // The computer has ended the session, so it gets nothing more.
+                // This throws the reason that its goodbye gives.
+                try helloGate.acceptRemote(
+                    frame: first.frame, localPolicy: deps.helloPolicy, localIncarnation: "",
+                    localLedgerEpoch: "", connectionAttemptID: nil, hasUnresolvedEffects: false
+                )
+                throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
+            }
+            let (answer, protection) = try await deps.link.answer(
+                to: first, enabled: deps.helloPolicy.quantumSafeLink, on: deps.transport
+            )
+            try checkEstablishmentActive()
+            bytesBehindHello = first.bytesBehind
+            return (first.frame, answer, protection)
+        } catch let refused as FedHelloRefused {
+            deps.link.log("Refused the computer's hello of an ordinary session: \(refused.byeCode)")
+            await sayGoodbyeBeforeReady(refused.byeCode)
+            await disconnect(reason: refused.underlying as? FedFailure ?? .framingViolation)
+            throw refused.underlying
+        }
+    }
+
+    private func receivePeerFirstFrame() async throws -> FedPeerFirstFrame {
+        var reader = FedPeerHelloReader()
+        while true {
+            try checkEstablishmentActive()
+            var bytes = try await deps.transport.receive()
+            try checkEstablishmentActive()
+            if let first = try reader.append(&bytes) { return first }
+        }
+    }
+
+    /// Best effort: the session ends for a reason that the caller reports, and
+    /// a goodbye that can't be written changes nothing about it.
+    private func sayGoodbyeBeforeReady(_ code: String) async {
+        let bye = FedFrame(type: FedFrameType.bye.rawValue, fields: ["code": .string(code)])
+        try? await sendFrame(bye, negotiationComplete: false)
     }
 
     private func establishmentNowMs() -> UInt64 { deps.clock.nowNanoseconds() / 1_000_000 }
@@ -1622,11 +1695,14 @@ public actor FedSessionEngine {
         }
     }
 
+    /// `write` replaces the plain write of the encoded frame, for the hello that
+    /// carries the answer to the quantum-safe offer. `frame` is what gets recorded.
     private func sendFrame(
         _ frame: FedFrame,
         negotiationComplete: Bool? = nil,
         preSendGate: FedManagementPreSendGate? = nil,
-        writeRecord: FedRequestWriteRecord? = nil
+        writeRecord: FedRequestWriteRecord? = nil,
+        writing write: (@Sendable () async throws -> Void)? = nil
     ) async throws {
         if cancelledActivities { throw FedFailure.cancelled }
         if FedSubscriptionCodec.frameTypes.contains(frame.typeName ?? "") {
@@ -1648,7 +1724,7 @@ public actor FedSessionEngine {
                 throw FedFailure.protocolViolation(byeCode: "fed_bad_frame")
             }
         }
-        let bytes = try encodeForPeer(frame, negotiationComplete: negotiationComplete)
+        let bytes = write == nil ? try encodeForPeer(frame, negotiationComplete: negotiationComplete) : Data()
         try await acquireFrameWriter()
         defer { releaseFrameWriter() }
         guard !cancelledActivities else { throw FedFailure.cancelled }
@@ -1669,7 +1745,7 @@ public actor FedSessionEngine {
                     try preSendGate?.checkAndNoteWriteAttempt(appliedCatalog: catalogStamp)
                     writeRecord?.noteReachedTransport()
                     do {
-                        try await deps.transport.send(bytes)
+                        if let write { try await write() } else { try await deps.transport.send(bytes) }
                     } catch {
                         // Also when the caller was already answered: a goodbye
                         // waiting behind this write must not follow half a frame.
@@ -1801,11 +1877,14 @@ public actor FedSessionEngine {
     private func receiveOneFrame() async throws -> FedFrame {
         while true {
             try checkEstablishmentActive()
-            if let buffered = try await appendOrdinaryFrames(Data()).first {
-                return buffered
+            let chunk: Data
+            if bytesBehindHello.isEmpty {
+                chunk = try await deps.transport.receive()
+                try checkEstablishmentActive()
+            } else {
+                chunk = bytesBehindHello
+                bytesBehindHello = Data()
             }
-            let chunk = try await deps.transport.receive()
-            try checkEstablishmentActive()
             let frames = try await appendOrdinaryFrames(chunk)
             if frames.contains(where: { $0.knownType == .pairingResult }) {
                 await disconnect(reason: .protocolViolation(byeCode: "fed_bad_frame"))

@@ -62,6 +62,9 @@ public struct FedShareUploadReport: Sendable, Equatable {
     public let upload: FedShareUploadRecord
     public let calls: [FedShareCallResult]
     public let byeCode: String?
+    /// Whether every session of this send also had keys from the quantum-safe
+    /// exchange (ML-KEM-768). False if no session got ready.
+    public internal(set) var hasQuantumSafeLink = false
 }
 
 struct FedShareUploadWork: Sendable {

@@ -410,7 +410,7 @@ public enum FedFrameCodec {
         return negotiatedMaximumBodyLength
     }
 
-    fileprivate static func validateHeader(
+    static func validateHeader(
         _ header: FedJSONObject,
         type: String,
         negotiationComplete: Bool,
@@ -780,6 +780,8 @@ public struct FedFrameStreamDecoder: Sendable {
     // Specialized sessions can reject foreign frames before buffering a body.
     var allowedFrameTypes: Set<String>?
     var headerPolicy: FedFrameHeaderPolicy?
+    /// False lets a hello through whose fields the caller checks itself.
+    var checksHelloFields = true
     private var isFirstFrame = true
 
     public init(
@@ -818,10 +820,22 @@ public struct FedFrameStreamDecoder: Sendable {
     }
 
     public mutating func append(_ bytes: Data) throws -> [FedFrame] {
-        if bytes.isEmpty { return [] }
+        try append(bytes, stoppingAfterFirst: false).frames
+    }
+
+    /// Reads up to the end of the first frame and returns the bytes behind it
+    /// unread, because they can belong to a part of the session with other rules.
+    mutating func appendFirstFrame(_ bytes: Data) throws -> (frame: FedFrame?, rest: Data) {
+        let bytes = Data(bytes)
+        let (frames, consumed) = try append(bytes, stoppingAfterFirst: true)
+        return (frames.first, Data(bytes.dropFirst(consumed)))
+    }
+
+    private mutating func append(_ bytes: Data, stoppingAfterFirst: Bool) throws -> (frames: [FedFrame], consumed: Int) {
+        if bytes.isEmpty { return ([], 0) }
         var frames: [FedFrame] = []
         var offset = 0
-        while offset < bytes.count {
+        while offset < bytes.count, !(stoppingAfterFirst && !frames.isEmpty) {
             switch phase {
             case .headerLength:
                 fourBytePrefix.append(bytes[offset])
@@ -859,7 +873,7 @@ public struct FedFrameStreamDecoder: Sendable {
                     }
                     if let headerPolicy {
                         try headerPolicy.validate(header, type, headerLength, isFirstFrame)
-                    } else {
+                    } else if checksHelloFields || type != FedFrameType.hello.rawValue {
                         try FedFrameCodec.validateHeader(header, type: type, negotiationComplete: negotiationComplete,
                                                          negotiatedFeatures: negotiatedFeatures)
                     }
@@ -940,7 +954,7 @@ public struct FedFrameStreamDecoder: Sendable {
                 }
             }
         }
-        return frames
+        return (frames, offset)
     }
 
     public mutating func finish() throws {
@@ -957,6 +971,9 @@ public struct FedFrameStreamDecoder: Sendable {
             frames.append(FedFrame(header: header, body: bodyBuffer))
         }
         phase = .headerLength
+        // The buffer keeps its memory for the next frame, and a hello can carry
+        // a random value that is secret for this connection.
+        if type == FedFrameType.hello.rawValue { headerBuffer.fedWipe() }
         headerBuffer.removeAll(keepingCapacity: true)
         bodyBuffer.removeAll(keepingCapacity: true)
         currentHeader = nil

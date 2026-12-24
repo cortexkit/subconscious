@@ -5,6 +5,7 @@ struct FedShareRemote: Sendable {
     let maximum: UInt32
     let readyAt: UInt64
     let v2: Bool
+    var hasQuantumSafeLink = false
     var features: Set<String> { v2 ? [FedShareCodec.feature, FedShareCodec.v2Feature] : [FedShareCodec.feature] }
 }
 
@@ -35,17 +36,37 @@ struct FedShareBudget: Sendable {
 extension FedShareClient {
     func negotiate(computer: FedShareDirectoryEntry, connection: FedShareConnection) async throws -> FedShareRemote {
         try await FedStageDeadlineRunner(clock: clock).run(stage: .fedNegotiation, duration: dialPolicy.fedNegotiation) {
+            let (first, answer, protection) = try await connection.receiveHello(link: link, enabled: policy.quantumSafeLink)
+            let peerHello = first.frame
+            // Its hello shows whether the computer takes shares at all. If not,
+            // it doesn't need to learn anything from ours.
+            if case .array(let offered) = peerHello.header["features"], !offered.contains(.string(FedShareCodec.feature)) {
+                throw ShareClose(code: nil)
+            }
             let hello = FedShareCodec.hello(policy: policy, incarnation: computer.originIncarnation,
                                             ledgerEpoch: computer.originLedgerEpoch)
-            try await connection.send(hello, maximum: UInt32(policy.maxBodyBytes), negotiating: true)
-            let parsed = try FedHelloCodec.parseRemoteHello(await connection.next())
-            guard parsed.versions.contains(1), parsed.features.contains(FedShareCodec.feature) else { throw ShareClose(code: nil) }
+            try await connection.sendHello(hello, answer: answer)
+            link.log("Hello of a share session, \(protection.logText)")
+            let content = Result {
+                try FedFrameCodec.validateHeader(peerHello.header, type: FedFrameType.hello.rawValue,
+                                                 negotiationComplete: false, negotiatedFeatures: [])
+                return try FedHelloCodec.parseRemoteHello(peerHello)
+            }
+            if case .failure(let error) = content {
+                await connection.sayGoodbyeBeforeReady(FedHelloRefused.byeCode(forContentError: error))
+            }
+            let parsed = try content.get()
+            guard parsed.versions.contains(1) else {
+                await connection.sayGoodbyeBeforeReady("fed_version_unsupported")
+                throw ShareClose(code: nil)
+            }
             let v2 = parsed.features.contains(FedShareCodec.v2Feature)
-            await connection.setFeatures(v2 ? [FedShareCodec.feature, FedShareCodec.v2Feature] : [FedShareCodec.feature])
+            try await connection.setFeatures(v2 ? [FedShareCodec.feature, FedShareCodec.v2Feature] : [FedShareCodec.feature],
+                                             bytesBehindHello: first.bytesBehind)
             guard try await connection.next().typeName == "share_ready" else { throw FedShareError.invalidFrame }
             await connection.startTimers(localIntervalMs: policy.keepaliveIntervalMs, peerIntervalMs: parsed.keepaliveIntervalMs)
             return FedShareRemote(epoch: parsed.ledgerEpoch, maximum: UInt32(min(parsed.maxBodyBytes, policy.maxBodyBytes)),
-                                  readyAt: clock.nowNanoseconds(), v2: v2)
+                                  readyAt: clock.nowNanoseconds(), v2: v2, hasQuantumSafeLink: answer != nil)
         }
     }
 
@@ -60,6 +81,7 @@ extension FedShareClient {
         let work = FedShareUploadWork(id: id, member: member)
         var calls: [FedShareCallResult] = []
         var bye: String?
+        var quantumSafe: Bool?
         let privateKey = try await keyStore.staticPrivateKey()
         let ownKey = try FedNoiseKeyPair(privateKey: privateKey).publicKey
         guard computer.advertisedShareV1, ownKey == computer.ownPublicKey else {
@@ -89,6 +111,7 @@ extension FedShareClient {
                 if let negotiation = failure.bye { bye = negotiation.code }
                 break
             }
+            quantumSafe = (quantumSafe ?? true) && remote.hasQuantumSafeLink
             let session: (calls: [FedShareCallResult], bye: String?, rollover: Bool)
             session = try await withTaskCancellationHandler {
                 do {
@@ -104,7 +127,7 @@ extension FedShareClient {
             if !session.rollover { break }
         }
         guard let upload = try await ledger.upload(id: id) else { throw FedShareError.invalidRequest }
-        return FedShareUploadReport(upload: upload, calls: calls, byeCode: bye)
+        return FedShareUploadReport(upload: upload, calls: calls, byeCode: bye, hasQuantumSafeLink: quantumSafe ?? false)
     }
 
     private func exchangeUpload(_ work: FedShareUploadWork, computer: FedShareDirectoryEntry, ownKey: Data,

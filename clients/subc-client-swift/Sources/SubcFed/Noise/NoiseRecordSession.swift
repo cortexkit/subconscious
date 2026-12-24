@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public protocol FedNoiseMessageCarrier: Sendable {
@@ -46,6 +47,8 @@ public actor FedNoiseRecordSession {
 
     private let carrier: any FedNoiseMessageCarrier
     private let transport: FedNoiseTransport
+    /// The hash of the handshake that made this session, if the caller knows it.
+    let handshakeHash: Data?
     private var closed = false
     // Actor-isolated methods can be reentered while a carrier await is suspended.
     // Hold direction ownership across those awaits so records cannot overtake a
@@ -59,8 +62,10 @@ public actor FedNoiseRecordSession {
         transportMaterial: FedNoiseTransportMaterial,
         carrier: any FedNoiseMessageCarrier,
         nextSendNonce: UInt64 = 0,
-        nextReceiveNonce: UInt64 = 0
+        nextReceiveNonce: UInt64 = 0,
+        handshakeHash: Data? = nil
     ) throws {
+        self.handshakeHash = handshakeHash
         self.transport = try FedNoiseTransport(
             material: transportMaterial,
             nextSendNonce: nextSendNonce,
@@ -87,6 +92,41 @@ public actor FedNoiseRecordSession {
     }
 
     func sendTransportPayload(_ plaintext: Data, didWrite: @Sendable () -> Void) async throws {
+        try await sendRecords(byteCount: plaintext.count, chunk: { plaintext.subdata(in: $0) }, didWrite: didWrite)
+    }
+
+    /// Sends `plaintext` under the present keys and changes both keys behind
+    /// it: the next record in either direction is under the new ones. The
+    /// nonces go on.
+    ///
+    /// Both directions are held until then. Another sender could otherwise slip
+    /// a record under the old key behind this one, and a reader could decrypt
+    /// the peer's first record under the new key with the old one.
+    func sendTransportPayload(_ plaintext: FedSecretBytes, thenChangingKeysTo keys: FedLinkKeys) async throws {
+        guard !receiving else {
+            // That read could decrypt under either key, depending on timing,
+            // and waiting for it would wait for a peer that waits for us.
+            await close()
+            throw FedNoiseError.handshakeState
+        }
+        receiving = true
+        defer { releaseReceiving() }
+        try await sendRecords(byteCount: plaintext.count, wipingChunks: true, chunk: { range in
+            plaintext.withUnsafeBytes { Data($0[range]) }
+        }, didWrite: {
+            transport.changeKeys(send: keys.dialerToAcceptor, receive: keys.acceptorToDialer)
+        })
+    }
+
+    /// Replaces both keys between two records. For a peer that has read our
+    /// hello and written its own.
+    func changeKeys(send: SymmetricKey, receive: SymmetricKey) {
+        transport.changeKeys(send: send, receive: receive)
+    }
+
+    private func sendRecords(
+        byteCount: Int, wipingChunks: Bool = false, chunk: (Range<Int>) -> Data, didWrite: () -> Void
+    ) async throws {
         guard !closed else { throw FedNoiseError.transportClosed }
         if sending {
             try await withCheckedThrowingContinuation { sendWaiters.append($0) }
@@ -99,7 +139,7 @@ public actor FedNoiseRecordSession {
         }
         try Task.checkCancellation()
         guard !closed else { throw FedNoiseError.transportClosed }
-        let chunkCount = max(1, (plaintext.count + Self.maximumPlaintextPerRecord - 1)
+        let chunkCount = max(1, (byteCount + Self.maximumPlaintextPerRecord - 1)
             / Self.maximumPlaintextPerRecord)
 
         for chunkIndex in 0..<chunkCount {
@@ -109,11 +149,12 @@ public actor FedNoiseRecordSession {
             }
             guard !closed else { throw FedNoiseError.transportClosed }
             let lowerBound = chunkIndex * Self.maximumPlaintextPerRecord
-            let upperBound = min(lowerBound + Self.maximumPlaintextPerRecord, plaintext.count)
-            let chunk = plaintext.subdata(in: lowerBound..<upperBound)
+            let upperBound = min(lowerBound + Self.maximumPlaintextPerRecord, byteCount)
+            var plaintext = chunk(lowerBound..<upperBound)
             let ciphertext: Data
             do {
-                ciphertext = try transport.encrypt(chunk)
+                defer { if wipingChunks { plaintext.fedWipe() } }
+                ciphertext = try transport.encrypt(plaintext)
             } catch {
                 await close()
                 throw error
@@ -145,10 +186,7 @@ public actor FedNoiseRecordSession {
     func takeBufferedTransportPayload() async throws -> Data? {
         guard !closed, !receiving, let buffered = carrier as? any FedBufferedNoiseMessageCarrier else { return nil }
         receiving = true
-        defer {
-            if !receiveWaiters.isEmpty { receiveWaiters.removeFirst().resume() }
-            else { receiving = false }
-        }
+        defer { releaseReceiving() }
         do {
             guard let ciphertext = await buffered.takeBufferedNoiseMessage() else { return nil }
             guard !closed else { throw FedNoiseError.transportClosed }
@@ -162,16 +200,8 @@ public actor FedNoiseRecordSession {
     }
 
     func receiveTransportPayload<State: Sendable>(observing read: @Sendable (Data) -> State) async throws -> (Data, State) {
-        guard !closed else { throw FedNoiseError.transportClosed }
-        if receiving {
-            try await withCheckedThrowingContinuation { receiveWaiters.append($0) }
-        } else {
-            receiving = true
-        }
-        defer {
-            if !receiveWaiters.isEmpty { receiveWaiters.removeFirst().resume() }
-            else { receiving = false }
-        }
+        try await acquireReceiving()
+        defer { releaseReceiving() }
         try Task.checkCancellation()
         guard !closed else { throw FedNoiseError.transportClosed }
         do {
@@ -188,6 +218,20 @@ public actor FedNoiseRecordSession {
             await close()
             throw error
         }
+    }
+
+    private func acquireReceiving() async throws {
+        guard !closed else { throw FedNoiseError.transportClosed }
+        if receiving {
+            try await withCheckedThrowingContinuation { receiveWaiters.append($0) }
+        } else {
+            receiving = true
+        }
+    }
+
+    private func releaseReceiving() {
+        if !receiveWaiters.isEmpty { receiveWaiters.removeFirst().resume() }
+        else { receiving = false }
     }
 
     public func receiveTransportPayload(
@@ -209,8 +253,8 @@ public actor FedNoiseRecordSession {
 }
 
 private final class FedNoiseTransport {
-    private let sendKey: Data
-    private let receiveKey: Data
+    private var sendKey: SymmetricKey
+    private var receiveKey: SymmetricKey
     private(set) var nextSendNonce: UInt64
     private(set) var nextReceiveNonce: UInt64
     private(set) var isClosed = false
@@ -224,11 +268,18 @@ private final class FedNoiseTransport {
         guard material.sendKey.count == 32, material.receiveKey.count == 32 else {
             throw FedNoiseError.invalidKeyLength
         }
-        self.sendKey = material.sendKey
-        self.receiveKey = material.receiveKey
+        self.sendKey = SymmetricKey(data: material.sendKey)
+        self.receiveKey = SymmetricKey(data: material.receiveKey)
         self.nextSendNonce = nextSendNonce
         self.nextReceiveNonce = nextReceiveNonce
         self.rekeyRequired = max(nextSendNonce, nextReceiveNonce) >= FedNoiseRecordSession.rekeyMessageCount
+    }
+
+    /// Keeps the nonces, because the limits for a rotation count the messages
+    /// of the whole session.
+    func changeKeys(send: SymmetricKey, receive: SymmetricKey) {
+        sendKey = send
+        receiveKey = receive
     }
 
     func encrypt(_ plaintext: Data) throws -> Data {

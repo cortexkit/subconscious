@@ -474,6 +474,7 @@ private actor SessionResetPeerTransport: FedSessionByteTransport {
     private var heldWrites: [CheckedContinuation<Void, Error>] = []
     private var closed = false
     private var helloSent = false
+    private var helloReceived = false
     private var holdNextCall = false
     private var failNextCall = false
     private(set) var calls: [FedFrame] = []
@@ -502,7 +503,7 @@ private actor SessionResetPeerTransport: FedSessionByteTransport {
         if closed { throw FedFailure.disconnected }
         var decoder = FedFrameStreamDecoder(
             negotiatedMaximumBodyLength: FedFrameCodec.defaultMaximumBodyLength,
-            negotiationComplete: helloSent,
+            negotiationComplete: helloReceived,
             negotiatedFeatures: Self.features
         )
         for frame in try decoder.append(bytes) {
@@ -510,8 +511,22 @@ private actor SessionResetPeerTransport: FedSessionByteTransport {
         }
     }
 
+    /// A computer sends its hello right behind the handshake, before it has
+    /// read anything. The phone waits for it.
+    private func sendHelloOnce() throws {
+        guard !helloSent else { return }
+        helloSent = true
+        try enqueue(FedHelloCodec.buildLocalHello(
+            policy: try FedHelloPolicy(features: Array(Self.features).sorted()),
+            incarnation: Self.peerIncarnation,
+            ledgerEpoch: liveEpoch,
+            connectionAttemptID: String(repeating: "f", count: 32)
+        ), negotiationComplete: false)
+    }
+
     func receive() async throws -> Data {
         if closed { throw FedFailure.disconnected }
+        try sendHelloOnce()
         if !inbound.isEmpty { return inbound.removeFirst() }
         return try await withCheckedThrowingContinuation { waiters.append($0) }
     }
@@ -554,13 +569,7 @@ private actor SessionResetPeerTransport: FedSessionByteTransport {
     private func answer(_ frame: FedFrame) async throws {
         switch frame.knownType {
         case .hello:
-            helloSent = true
-            try enqueue(FedHelloCodec.buildLocalHello(
-                policy: try FedHelloPolicy(features: Array(Self.features).sorted()),
-                incarnation: Self.peerIncarnation,
-                ledgerEpoch: liveEpoch,
-                connectionAttemptID: String(repeating: "f", count: 32)
-            ), negotiationComplete: false)
+            helloReceived = true
         case .catalog:
             try enqueue(FedFrame(
                 type: FedFrameType.catalog.rawValue,

@@ -457,9 +457,6 @@ class FedEffectsV2ReconciliationTests: XCTestCase {
         peer: Set<String>
     ) async throws {
         let task = Task { try await engine.establish() }
-        try await waitUntil {
-            try await transport.sentFrames(negotiationComplete: false).contains { $0.knownType == .hello }
-        }
         let hello = FedHelloCodec.buildLocalHello(
             policy: try FedHelloPolicy(features: Array(peer).sorted()),
             incarnation: peerIncarnation,

@@ -40,6 +40,19 @@ final class NetworkByteStreamTests: XCTestCase {
         await stream.close()
     }
 
+    /// Without TCP_NODELAY the end of a hello waits until the peer acknowledges
+    /// its beginning, which the peer may put off.
+    func testTheConnectionSendsSmallPacketsAtOnce() async throws {
+        let listener = try await TestTCPListener.start { connection in
+            Task { _ = try await FedNetworkByteStream.start(connection).read() }
+        }
+        defer { listener.stop() }
+        let stream = try await FedNetworkByteStream.connect(host: "127.0.0.1", port: listener.port)
+        let atOnce = await stream.sendsSmallPacketsAtOnce
+        XCTAssertTrue(atOnce)
+        await stream.close()
+    }
+
     func testReadReturnsNilOnCleanPeerClose() async throws {
         let listener = try await TestTCPListener.start { connection in
             Task {

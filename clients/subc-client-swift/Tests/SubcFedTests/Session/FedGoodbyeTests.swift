@@ -240,13 +240,15 @@ final class FedGoodbyeTests: XCTestCase {
             transport: transport, clock: FedFakeClock(), store: FedMemoryStateStore())
         let establishing = Finished { try? await engine.establish() }
         let answers = [
-            (phase: FedSessionEngine.Phase.negotiating, frame: try FedFrameCodec.encode(
+            // The phone writes nothing before the computer's hello, and then its
+            // own hello and catalog.
+            (phase: FedSessionEngine.Phase.negotiating, sent: 0, frame: try FedFrameCodec.encode(
                 GoodbyePeer.hello(), negotiationComplete: false)),
-            (phase: .exchangingCatalog, frame: try FedFrameCodec.encode(
+            (phase: .exchangingCatalog, sent: 2, frame: try FedFrameCodec.encode(
                 GoodbyePeer.catalog, negotiationComplete: true, negotiatedFeatures: GoodbyePeer.features)),
         ]
-        for (index, answer) in answers.enumerated() {
-            try await require { await transport.sent.count == index + 1 }
+        for answer in answers {
+            try await require { await transport.sent.count == answer.sent }
             let before = await engine.currentPhase
             XCTAssertEqual(before, answer.phase)
             let goodbye = await engine.disconnectSayingGoodbye(reason: .suspended)
@@ -569,6 +571,7 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
     private var receiveNonce: UInt64 = 0
     private var inbound: [Data] = []
     private var reader: CheckedContinuation<Data, Error>?
+    private var helloSent = false
 
     var types: [String] { read.compactMap(\.typeName) }
     var isHolding: Bool { held != nil }
@@ -596,8 +599,6 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
         }
         read.append(frame)
         switch type {
-        case "hello":
-            try pushHello(negotiated: false)
         case "catalog":
             try push(Self.catalog)
         default: break
@@ -619,6 +620,12 @@ private actor GoodbyePeer: FedNoiseMessageCarrier {
 
     func receiveNoiseMessage() async throws -> Data {
         if closes > 0 { throw FedNoiseError.transportClosed }
+        // A computer sends its hello right behind the handshake, before it has
+        // read anything. The phone waits for it.
+        if !helloSent {
+            helloSent = true
+            try pushHello(negotiated: false)
+        }
         if !inbound.isEmpty { return inbound.removeFirst() }
         return try await withCheckedThrowingContinuation { reader = $0 }
     }

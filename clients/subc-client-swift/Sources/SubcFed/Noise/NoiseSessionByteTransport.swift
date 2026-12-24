@@ -8,7 +8,7 @@ import Foundation
 /// this adapter is a direct passthrough of plaintext payloads. It adds no
 /// buffering and no error rewriting — Noise error classification (replay,
 /// failed tag, nonce backstop) surfaces unchanged to the engine.
-public struct FedNoiseSessionByteTransport: FedSessionByteTransport {
+public struct FedNoiseSessionByteTransport: FedSessionByteTransport, FedLinkKeyChangingTransport {
     private let session: FedNoiseRecordSession
 
     public init(session: FedNoiseRecordSession) {
@@ -25,6 +25,14 @@ public struct FedNoiseSessionByteTransport: FedSessionByteTransport {
 
     public func close() async {
         await session.close()
+    }
+
+    var handshakeHash: Data? {
+        get async { session.handshakeHash }
+    }
+
+    func sendHello(_ hello: FedSecretBytes, thenChangingKeysTo keys: FedLinkKeys) async throws {
+        try await session.sendTransportPayload(hello, thenChangingKeysTo: keys)
     }
 
     var nonceSummary: String {

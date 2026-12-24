@@ -41,12 +41,20 @@ public actor FedNetworkByteStream: FedTCPByteStream {
         }
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
+        // The same holds for a hello: without this, its end could wait until the
+        // peer acknowledges its beginning.
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: nwPort,
             using: NWParameters(tls: nil, tcp: tcpOptions)
         )
         return try await start(connection)
+    }
+
+    /// Whether the connection sends small packets at once, read from the
+    /// parameters it really uses.
+    var sendsSmallPacketsAtOnce: Bool {
+        (connection.parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay == true
     }
 
     /// Starts an unstarted connection and waits for `.ready`.

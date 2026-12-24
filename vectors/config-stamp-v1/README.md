@@ -39,6 +39,10 @@ reply.
 | `plan-get-unstamp.json` | `config.plan_get` for the unstamp digest, returning the same stored review. |
 | `apply-unstamp-approved.json` | `config.apply` after the trusted desktop's approval. Generation 2 turns approval off; no daemon restart is required. |
 | `status-after-unstamp.json` | `config.status` after unstamp. The files are authoritative again and earlier approval history remains visible. The approved-but-inactive rows show the final settings delivery waiting for module acknowledgements. |
+| `stamp-plan.programs.json` | `config.stamp` on a computer with three modules. `programs` in the view has a release, a build with a development record, and a program that is neither. Count the releases and name the others. |
+| `status.approval-on.json` | `config.status` after that stamp. `approval` says since when approval is on, and that a person confirmed it in the desktop app. |
+| `status.approval-unknown-since.json` | The same after an older service has rewritten the store. Approval is on; say nothing about since when. |
+| `status.approval-off-by-terminal.json` | `config.status` after somebody turned approval off in a terminal and confirmed it with "Verify it's you". A terminal can do that only when the service can't read its approved settings any more. An app shows that approval was turned off elsewhere. |
 
 The refusal names above are the current handler's exact behavior. In particular,
 an idle plan's one-hour lifetime has a separate `plan_expired` refusal, while the
@@ -51,11 +55,19 @@ From the repository root on Linux, without the `dev-desktop-approval` feature:
 
 ```sh
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_stamp_vectors_match_real_handler_bytes
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match_real_handler_bytes
 ```
 
-The test writes canonical sorted-key pretty JSON with one trailing LF and
-rewrites `SHA256SUMS`. Without `UPDATE_GOLDEN`, it compares every sample and every
+The second one records the samples with a dot after `stamp-plan` or `status`, and
+in `config-settings-v1` those of `config.plan_program`. The others are older than
+the members `programs` and `approval`, and show replies without them. Every time
+in `approval` is replaced by the same one. Only a test build of the service knows
+development records, so the word `development` is put in for other builds.
+
+The tests write canonical sorted-key pretty JSON with one trailing LF and their
+rows in `SHA256SUMS`. Without `UPDATE_GOLDEN`, they compare every sample and its
 checksum row byte for byte. `scripts/gate.sh fast` checks the sums independently.
 Git's `-text` attribute preserves the published bytes on every platform.
 
-This tagged set never changes in place. A new reply shape gets a new folder.
+A sample in this set never changes in place. A new member of a reply gets samples
+of its own beside them.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The changed program of one module can be approved by itself, with the new operation `config.plan_program`. Before, the only way was a plan that also approved everything else that waited. Changed settings files and other modules' programs keep waiting.
+- The plan that turns settings approval on says for every program file whether it's a CortexKit release, and which version, and on a Mac who signed it. The service doesn't start any of them for this.
+- `config.status` says since when settings approval is on or off, and how a person confirmed that (`approval`). It's unknown for a change made by an earlier version.
+
 ## 0.71.5
 
 - Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04. The service didn't recognise the app there, and its window stayed empty. On such a kernel, the service now proves by its own launch which connection is the app's, so another program can't take its place through a reused process number. Newer kernels work as before.

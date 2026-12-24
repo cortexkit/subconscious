@@ -277,6 +277,31 @@ fn a_new_setting_starts_with_its_built_in_value() {
     assert_eq!(module.last_generation(), after.last_generation);
 }
 
+/// A page shows what is new as often as it's opened, so the note may not
+/// depend on whether somebody has seen or changed the setting.
+#[test]
+fn a_note_about_a_new_setting_stays_until_the_next_update() {
+    let computer = computer!(a_note_about_a_new_setting_stays_until_the_next_update);
+    let mut module = Module::new(computer, json!({"limit": number(1)}), None);
+    let settings = json!({"limit": number(1), "added": setting("string", json!("fresh"))});
+    module.update("1.4.0", settings.clone());
+    let is_new = |module: &Module| {
+        module.assert_note("/added", notes::NEW, "New in version 1.4.0.");
+    };
+    is_new(&module);
+    is_new(&module);
+    module.write(json!({"added": "mine"}));
+    let generation = module.approve();
+    module.apply(generation);
+    assert_eq!(module.show().0["added"], "mine");
+    is_new(&module);
+    module.restart_service();
+    module.start().unwrap();
+    is_new(&module);
+    module.update("1.5.0", settings);
+    assert_eq!(module.note("/added"), None);
+}
+
 #[test]
 fn a_changed_built_in_value_is_only_a_suggestion() {
     let computer = computer!(a_changed_built_in_value_is_only_a_suggestion);

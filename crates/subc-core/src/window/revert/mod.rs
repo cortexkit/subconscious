@@ -92,6 +92,8 @@ impl Windows {
             &System {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
+                // Nothing is handed over here, and no check asks for it.
+                in_place: RefCell::new(None),
             },
         )
     }

@@ -20,6 +20,7 @@ const STATUS: &str = "hub.join_status";
 /// A first computer can take more than a minute to bring its projects and
 /// Fonsos here, after both computers are on the hub.
 const REPORT_WAIT: Duration = Duration::from_secs(3 * 60);
+const REPORT_USUALLY_HERE: Duration = Duration::from_secs(5);
 /// How long the message bus may take to reach a hub that is chosen already.
 const LINK_WAIT: Duration = Duration::from_secs(3 * 60);
 /// How long a computer that was paired a moment ago may take to name its hub.
@@ -217,6 +218,10 @@ pub(super) trait Front {
     fn arrived(&mut self, name: &Name) -> Result<(), Stop>;
     fn done(&mut self, name: &Name, changes: &[IdChange]) -> Result<(), Stop>;
     /// A time limit was reached. The lines are for a terminal.
+    /// The report hasn't come within a few seconds.
+    fn report_takes_long(&mut self, _name: &Name) -> Result<(), Stop> {
+        Ok(())
+    }
     fn timed_out(&mut self, _lines: &[&str]) -> Result<(), Stop> {
         Ok(())
     }
@@ -277,6 +282,13 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
             write_id_changes(out, changes)?;
             output_line(out, format_args!("done"))
         })
+    }
+
+    fn report_takes_long(&mut self, name: &Name) -> Result<(), Stop> {
+        self.note(format_args!(
+            "Waiting until {} has let this computer in. This can take three minutes…",
+            name.terminal
+        ))
     }
 
     fn timed_out(&mut self, lines: &[&str]) -> Result<(), Stop> {
@@ -848,6 +860,7 @@ async fn await_report(
     hub_id: &str,
     name: &Name,
     previous: Option<&Name>,
+    front: &mut impl Front,
 ) -> Result<Awaited, Stop> {
     let unreadable = || {
         refused(
@@ -856,7 +869,13 @@ async fn await_report(
         )
     };
     let mut poll = Poll::new(REPORT_WAIT);
+    let say_so_from = Instant::now() + REPORT_USUALLY_HERE;
+    let mut said = false;
     while poll.tick().await {
+        if !said && Instant::now() >= say_so_from {
+            said = true;
+            front.report_takes_long(name)?;
+        }
         let Ok(reply) =
             time::timeout_at(poll.deadline, registry_call(calls, REPORT, json!({}))).await
         else {
@@ -906,7 +925,7 @@ async fn join(
     let hub_id = snapshot.hub_id.as_deref().expect("linked hub");
     for refreshed in [false, true] {
         front.step(Step::ReadingReport)?;
-        let (report, value) = match await_report(calls, hub_id, name, previous).await? {
+        let (report, value) = match await_report(calls, hub_id, name, previous, front).await? {
             Awaited::Report(report, value) => (*report, value),
             Awaited::Arrived => {
                 snapshot.state = JoinState::Done;

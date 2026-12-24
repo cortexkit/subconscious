@@ -404,6 +404,7 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
         Err(CkError::RenderedExit { exit_code: 2 })
     ));
     assert_eq!(err, concat!(
+        "Waiting until Studio has let this computer in. This can take three minutes…\n",
         "A computer that's already in the fleet must be awake and connected. Run `ck hub join` again then.\n",
         "This computer stays on the fleet's hub.\n",
     ));

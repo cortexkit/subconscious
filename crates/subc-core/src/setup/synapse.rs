@@ -69,8 +69,8 @@ fn check_unusable_backends(stdout: &[u8]) -> SynapseBackendCheck {
         reason_details: Option<String>,
     }
 
-    // An engine that doesn't explain itself, or whose text doesn't fit a
-    // question, gets the general sentence.
+    // Setup shows this text on one line. If the engine gives none, or one that's
+    // too long or has line breaks, the general sentence takes its place.
     serde_json::from_slice::<Probe>(stdout)
         .ok()
         .and_then(|probe| {

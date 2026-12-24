@@ -29,6 +29,7 @@
 - `ck upgrade` does the same at the end of an update that went well, and says so in one line. If protection stays off, only `ck doctor` says why.
 - With settings protection on, `ck setup` asks one question for all modules that it adds, repairs or removes. It writes everything first and starts the modules one after the other once they are approved. A "no", or no answer, puts back what the run wrote and stops nothing. A module that doesn't work after its approval keeps its entry and program and is switched off, Setup says "Not finished", and the next run tries it again without a question. Setup used to stop at the first rescan, and undoing its own step could stop a module that worked.
 - With settings protection on, the lines that `ck upgrade` adds to `subc.jsonc` go through a plan as well.
+- `ck safety` and every sentence that said "Settings approval" now say "Settings protection", with the command that turns it off.
 - `ck config protect on` and `ck config protect off` turn settings protection on and off. `ck config stamp` and `unstamp` stay. `ck config status` and the help say "Settings protection" in place of "stamped" and "settings approval".
 - `ck doctor` has a note when settings protection is off, with the reason, and a finding when changes wait. It says nothing if the person turned it off.
 - The last lines of `ck setup --stream` and `ck upgrade --stream` can have `settings_protection`. Readers that don't know it can ignore it.

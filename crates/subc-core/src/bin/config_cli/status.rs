@@ -276,7 +276,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             shown,
-            "Settings approval is off. CortexKit uses its settings files as they are.\n\nNot used from projects' settings files; the rest of each file counts:\n  Warning: Agent Foundational Toolkit (aft) in pj-1, /limit: The value doesn't fit.\n  Agent Foundational Toolkit (aft) in pj-1, /later: This version doesn't know this setting.\n  Agent Foundational Toolkit (aft) in pj-1: 3 more lines.\n\nEvery detail: ck config status --json\n"
+            "Settings protection is off. CortexKit uses its settings files as they are.\n\nNot used from projects' settings files; the rest of each file counts:\n  Warning: Agent Foundational Toolkit (aft) in pj-1, /limit: The value doesn't fit.\n  Agent Foundational Toolkit (aft) in pj-1, /later: This version doesn't know this setting.\n  Agent Foundational Toolkit (aft) in pj-1: 3 more lines.\n\nEvery detail: ck config status --json\n"
         );
     }
 

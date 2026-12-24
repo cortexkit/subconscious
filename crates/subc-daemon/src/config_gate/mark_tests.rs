@@ -79,7 +79,7 @@ impl SupervisedRelease {
         approve(&self.rig, &self.owner, value);
     }
 
-    /// Settings approval is turned on with a configuration that no longer has
+    /// Settings protection is turned on with a configuration that no longer has
     /// `module`, although its process still runs.
     pub(crate) fn turn_approval_on_without(&self, module: &str) {
         let path = self.rig.path.join("subc.jsonc");

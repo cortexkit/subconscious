@@ -258,30 +258,36 @@ async fn vault_miss_spawn_failed_refusal_fence_names_variable_not_handle_or_secr
 
 #[tokio::test]
 async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behind_it() {
-    // The deadline also covers the child's start, and a call that runs out of
-    // time while the child is starting is refused with another code. Windows
-    // checks a new program at its first start, which took more than 15 seconds
-    // on CI, so one start without a deadline that matters comes first.
-    let warm = AdapterHandler::with_resolver(
-        registry(json!({"warm": {
-            "command": fixture_path(),
-            "deadline_ms": 120000,
-            "env": {"FIXTURE_MODE": {"value": "normal"}}
-        }})),
-        Arc::new(MissingResolver),
-        test_settings(),
-    );
-    call(&warm, "warm", "tools/call", json!({})).await;
-
     let handler = AdapterHandler::with_resolver(
         registry(json!({"wedged": {
             "command": fixture_path(),
             "deadline_ms": 15000,
-            "env": {"FIXTURE_MODE": {"value": "hang"}}
+            "env": {"FIXTURE_MODE": {"value": "hang-calls"}}
         }})),
         Arc::new(MissingResolver),
-        test_settings(),
+        LifecycleSettings {
+            idle_ttl_override: None,
+            ..test_settings()
+        },
     );
+    // The deadline also covers the child's start, and a call that runs out of
+    // time there is refused with another code. A start took more than 15 seconds
+    // on a busy Windows machine, so the child runs before the calls that count.
+    for attempt in 1.. {
+        let list = json!({
+            "server": "wedged",
+            "op": "tools/list",
+            "payload": { "method": "tools/list" },
+        });
+        match handler
+            .route_outcome(&serde_json::to_vec(&list).unwrap())
+            .await
+        {
+            HandlerOutcome::Response(_) => break,
+            refused if attempt == 3 => panic!("the fixture didn't start: {refused:?}"),
+            _ => {}
+        }
+    }
 
     // The first call wedges inside the child; the second starts while the
     // first is still waiting, so it can only complete if the wedged wait ends

@@ -62,7 +62,7 @@ fn main() {
             );
             continue;
         }
-        if mode == "hang" {
+        if mode == "hang" || mode == "hang-calls" && method == Some("tools/call") {
             // Simulate a wedged child: the request is consumed from stdin but
             // no response frame is ever written, while the process stays alive
             // and keeps its pipes open.

@@ -2,6 +2,7 @@
 
 ## 0.25.35
 
+- `ck doctor` no longer says on a slow or busy computer that the service didn't answer while it runs well. It waits five seconds for the answer, no longer two.
 - `ck setup` and `ck upgrade` read a `daemon.jsonc` with the new `question_details` setting also while the service doesn't run.
 - "Verify it's you" shows no checksums and no process numbers any more, unless `question_details` is on (`subc-daemon` 0.72.0). On macOS, the questions of `ck` read on from the system's own words (`subc-presence` 0.2.12).
 - Setup on a new computer says "Nothing is chosen yet." above the safety levels, no longer "Now: Custom, closest to Balanced" (`ck-ui` 0.9.52).

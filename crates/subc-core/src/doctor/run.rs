@@ -264,7 +264,10 @@ impl Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            describe: Duration::from_secs(2),
+            // As long as `local`, which the pass waits for anyway. The checks beside
+            // it can fill a small computer so that a healthy service needs more
+            // than two seconds, and doctor then called it unreachable.
+            describe: Duration::from_secs(5),
             rpc: Duration::from_secs(3),
             sweep: Duration::from_secs(30),
             window: Duration::from_secs(3),

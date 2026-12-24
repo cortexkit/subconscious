@@ -139,7 +139,7 @@ pub fn upgrade_current_summary(discovered: &[ManagedUpgradeTarget]) -> String {
                 .filter(|item| !item.target.is_self_replacing()),
         );
     for item in ordered {
-        if item.is_menu_first_placement() {
+        if item.is_first_placement() {
             continue;
         }
         let target = item.target;

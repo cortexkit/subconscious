@@ -1069,6 +1069,9 @@ async fn apply_command(
         }
     };
     let result = execution.result;
+    if let (Some(run), Some(line)) = (run, backend.removed_nvidia_part()) {
+        run.notice(line);
+    }
     summary.backup = execution.recorded;
     let finished = execution.finished_ms;
     summary.finished_record = finished.is_some();

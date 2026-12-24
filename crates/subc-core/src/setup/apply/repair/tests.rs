@@ -844,3 +844,69 @@ mod module_app {
         assert!(!fixture.root.join("apps").exists());
     }
 }
+
+/// `ck setup synapse` is what the engine's own check names when the driver is
+/// there and the program isn't.
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_of_the_engine_adds_a_missing_nvidia_part_only_with_the_driver() {
+    let root = ScratchDir::new("setup-check-nvidia-part");
+    let mut backend = super::super::tests::backend_without_user_manager(&root);
+    fs::create_dir_all(&backend.paths.binary_home).unwrap();
+    let mut assets = Map::new();
+    for binary in [
+        "ck-synapse",
+        "ck-synapse-worker-llama",
+        "ck-synapse-worker-vulkan",
+        cuda_bundle::WORKER,
+    ] {
+        let sha256 = "44".repeat(32);
+        let asset = json!({"url": "https://example.invalid/a.zip", "sha256": sha256, "bytes": 100});
+        assets.insert(binary.into(), asset);
+        if binary == cuda_bundle::WORKER {
+            continue;
+        }
+        let path = backend.paths.binary_home.join(binary);
+        write_program(&path, &program(binary, "0.1.0"));
+        let row = json!({
+            "component": "synapse", "version": "0.1.0", "archive_sha256": sha256,
+            "sha256": components::digest_file(&path).unwrap(),
+        });
+        let row = row.as_object().unwrap().clone();
+        backend.inventory.record("managed-binary", &path, row);
+    }
+    let index = serde_json::from_value(json!({
+        "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+        "components": {"synapse": {"version": "0.1.0", "release": "v0.1.0",
+                                   "assets": {"linux-x64": assets}}}
+    }))
+    .unwrap();
+    let index = SignedIndex {
+        bytes: Vec::new(),
+        signature: String::new(),
+        index,
+    };
+    let inspect = |driver| {
+        nvidia_driver::with(driver, || {
+            inspect(
+                &index,
+                TARGET,
+                Component::Synapse,
+                &backend.paths.binary_home,
+                &backend.inventory,
+            )
+        })
+        .unwrap()
+    };
+    let without = inspect(false);
+    assert!(without.problems.is_empty(), "{:?}", without.problems);
+    assert_eq!(without.download_bytes, 300);
+    let with = inspect(true);
+    assert_eq!(with.problems.len(), 1);
+    assert!(with.problems[0].ends_with("ck-synapse-worker-cuda is missing."));
+    assert_eq!(with.download_bytes, 400);
+    assert!(with
+        .programs
+        .iter()
+        .any(|program| program.binary == cuda_bundle::WORKER));
+}

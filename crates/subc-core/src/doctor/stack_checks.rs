@@ -273,7 +273,7 @@ pub(super) fn install(
                 Layer::Install,
                 Severity::Error,
                 format!("The installed {} {state} {path}", program.binary),
-                json!({"binary": program.binary, "path": path, "component": "plexus"}),
+                json!({"binary": program.binary, "path": path, "component": program.component.label()}),
             )
             .for_subject(path)
         })),

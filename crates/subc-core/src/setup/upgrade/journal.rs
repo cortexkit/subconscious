@@ -561,6 +561,31 @@ impl SystemUpgradeBackend {
         self.retire_owned_file(&flat, None)
     }
 
+    /// Without NVIDIA's driver the engine can't use its program for NVIDIA
+    /// cards. A new version of the engine takes an installed copy away, because
+    /// it would be from the old version. Returns whether it did.
+    pub(super) fn retire_nvidia_part(&mut self, engine: UpgradeTarget) -> Result<bool, String> {
+        if nvidia_driver::present() {
+            return Ok(false);
+        }
+        let home = self
+            .target(engine)?
+            .destination
+            .parent()
+            .ok_or("engine program has no parent")?
+            .to_owned();
+        match cuda_bundle::retire(&home, self.platform, &mut self.inventory)? {
+            cuda_bundle::Retired::NotInstalled => Ok(false),
+            cuda_bundle::Retired::Removed => Ok(true),
+            cuda_bundle::Retired::LeftInPlace(reason) => {
+                super::super::presentation::log(format!(
+                    "the part for NVIDIA cards was left in place: {reason}"
+                ));
+                Ok(false)
+            }
+        }
+    }
+
     pub(super) fn retire_unlisted_optional_companions(
         &mut self,
         component: Component,

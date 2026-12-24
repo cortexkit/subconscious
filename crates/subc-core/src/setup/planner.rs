@@ -1890,7 +1890,7 @@ fn plan_stopped_module_upgrade(
         return;
     }
     for target in &targets {
-        if let UpgradeState::UpdateAvailable { from, to, reason } = observed.target_state(*target) {
+        if let Some((from, to, reason)) = observed.target_state(*target).pending_change() {
             plan.outcomes.push(PlanOutcome::UpgradeAvailable {
                 target: *target,
                 from,

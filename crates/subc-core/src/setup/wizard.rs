@@ -536,6 +536,9 @@ impl SetupUpgradeService {
             Err(error) => Some(error.to_string()),
         };
         backend.finish_menu_upgrade(&ready.plan, &result);
+        if let Some(line) = backend.removed_nvidia_part() {
+            super::messages::notice(line.into());
+        }
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
             let refused = report.app_needs_newer_system().map(str::to_owned);
@@ -718,7 +721,7 @@ pub fn plan_rows(
                             };
                             (from, to, what)
                         }
-                        _ if item.is_menu_first_placement() => {
+                        _ if item.is_first_placement() => {
                             (String::new(), String::new(), "not installed".to_string())
                         }
                         _ => (

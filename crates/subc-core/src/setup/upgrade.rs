@@ -24,6 +24,7 @@ use super::{
         AlphaTarget, Component, ReleaseAvailability, UpgradeObserved, UpgradeState, UpgradeTarget,
     },
     release_index::{ReleaseIndex, ReleaseIndexStores, SignedIndex},
+    synapse::{cuda_bundle, nvidia_driver},
     update_cache::UpdateMetadata,
     update_check::{observed_from_metadata, InstalledBinary},
     upgrade_assets::{
@@ -52,6 +53,9 @@ mod approval_tests;
 #[cfg(all(test, unix))]
 #[path = "upgrade/health_tests.rs"]
 mod health_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "upgrade/nvidia_tests.rs"]
+mod nvidia_tests;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
@@ -91,8 +95,11 @@ impl ManagedUpgradeTarget {
         self.installed_version == VERSION_UNKNOWN
     }
 
-    pub(super) fn is_menu_first_placement(&self) -> bool {
-        self.target.binary == MENU_BINARY && self.installed_version.is_empty()
+    /// A program that isn't there yet and that an update may place.
+    pub(super) fn is_first_placement(&self) -> bool {
+        self.installed_version.is_empty()
+            && (self.target.binary == MENU_BINARY
+                || cuda_bundle::is_worker(self.target.component, self.target.binary))
     }
 
     /// Whether setup still needs to prepare the installed module's Chrome extension.
@@ -992,12 +999,12 @@ pub fn observed_upgrade_targets(
 ) -> UpgradeObserved {
     let first_placements = discovered
         .iter()
-        .filter(|item| item.is_menu_first_placement())
+        .filter(|item| item.is_first_placement())
         .map(|item| item.target)
         .collect();
     let installed = discovered
         .iter()
-        .filter(|item| !item.is_menu_first_placement())
+        .filter(|item| !item.is_first_placement())
         .map(|item| {
             (
                 item.target.label().to_string(),
@@ -1221,6 +1228,26 @@ pub fn observed_upgrade_targets(
             }
         }
     }
+    // A missing program for NVIDIA cards comes with a new version of the engine
+    // and is never an update of its own; until then, `ck setup synapse` adds it.
+    let engine_changes = observed.roster.iter().any(|target| {
+        target.module_id() == Some("synapse")
+            && matches!(
+                observed.target_state(*target),
+                UpgradeState::UpdateAvailable { .. }
+            )
+    });
+    if !engine_changes {
+        for item in discovered.iter().filter(|item| {
+            item.is_first_placement()
+                && cuda_bundle::is_worker(item.target.component, item.target.binary)
+        }) {
+            observed.roster.retain(|target| *target != item.target);
+            observed.targets.remove(item.target.label());
+            observed.releases.remove(item.target.label());
+            observed.skipped_for_unknown_version.remove(&item.target);
+        }
+    }
     match roster {
         Ok(modules) => {
             observed.supervised_modules = modules;
@@ -1282,9 +1309,13 @@ pub struct SystemUpgradeBackend {
     approval: approval::Approval,
     rollback: RollbackRule,
     in_place: in_place::InPlace,
+    /// Whether this update took the program for NVIDIA cards away.
+    nvidia_part_removed: bool,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
 }
+
+const NVIDIA_PART_REMOVED: &str = "Local AI Engine: the part for NVIDIA cards was removed, because this computer has no NVIDIA driver.";
 
 /// What decides whether a part that doesn't work goes back to its old version.
 #[derive(Default)]
@@ -1549,6 +1580,7 @@ impl SystemUpgradeBackend {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: in_place::InPlace::default(),
+            nvidia_part_removed: false,
             lines,
         }
     }
@@ -1724,6 +1756,12 @@ impl SystemUpgradeBackend {
     /// empty under [`UpgradeOutput::Terminal`], which printed them.
     pub fn take_warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.lines.kept)
+    }
+
+    /// What the person reads when this update took the program for NVIDIA cards
+    /// away. A terminal has shown it already.
+    pub fn removed_nvidia_part(&self) -> Option<&'static str> {
+        self.nvidia_part_removed.then_some(NVIDIA_PART_REMOVED)
     }
 
     pub fn set_supervised_modules(&mut self, modules: BTreeSet<String>) {
@@ -2195,6 +2233,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.core_cut.nats = None;
         } else if target.component == Component::Synapse {
             self.retire_owned_bin_file("ck-synapse-opctl", Component::Synapse)?;
+            if target.module_id().is_some() && self.retire_nvidia_part(target)? {
+                self.close_upgrade_journal(true)?;
+                self.nvidia_part_removed = true;
+                self.lines.completed(NVIDIA_PART_REMOVED.into());
+                return Ok(());
+            }
         } else if target.component == Component::Cerebellum {
             self.retire_unlisted_optional_companions(target.component)?;
         }
@@ -3828,6 +3872,7 @@ pub(super) mod tests {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4078,6 +4123,7 @@ pub(super) mod tests {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4530,6 +4576,7 @@ exit 1
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
@@ -4599,6 +4646,7 @@ exit 1
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 

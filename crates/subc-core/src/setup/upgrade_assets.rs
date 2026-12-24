@@ -25,7 +25,7 @@ pub struct UpgradeAssetNames {
 pub fn convention_asset_names(target: UpgradeTarget, platform: AlphaTarget) -> UpgradeAssetNames {
     let binary = if super::synapse::cuda_bundle::applies(target.component, platform, target.binary)
     {
-        super::synapse::cuda_bundle::EXE.into()
+        super::synapse::cuda_bundle::worker_file(platform).into()
     } else if target.component == super::model::Component::AlfonsoDesktop {
         super::desktop::PROGRAM.into()
     } else {
@@ -298,7 +298,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         app_bundle::extract(&archive, &extracted, runner)
             .and_then(|()| bundle.read_notices(&extracted))
     } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
-        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted).map(
+        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted, platform).map(
             |(prepared, notices)| {
                 cuda_bundle = Some(prepared);
                 notices
@@ -373,12 +373,19 @@ impl Drop for WorkspaceGuard {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    // In pieces, because a release archive can have hundreds of megabytes.
+    let mut hash = Sha256::new();
+    fs::File::open(path)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetError> {
+    // Two threads can read the same clock value, so the counter keeps their
+    // folders apart.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| UpgradeAssetError::Io {
@@ -387,7 +394,7 @@ fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetErr
         })?
         .as_nanos();
     let workspace = std::env::temp_dir().join(format!(
-        "ck-upgrade-{}-{}-{nonce}",
+        "ck-upgrade-{}-{}-{nonce}-{sequence}",
         target.label(),
         process::id()
     ));
@@ -728,6 +735,34 @@ mod tests {
             }
         );
         assert_eq!(fetcher.calls, vec![names.archive]);
+    }
+
+    /// Whoever finishes first deletes its folder, so a shared one would take the
+    /// files of the other away.
+    #[test]
+    fn preparations_at_the_same_moment_never_share_a_workspace() {
+        let target = upgrade_target("ck-aft");
+        let folders = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..500)
+                            .map(|_| temporary_workspace(target).unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let distinct: std::collections::BTreeSet<_> = folders.iter().collect();
+        let (made, distinct) = (folders.len(), distinct.len());
+        for folder in &folders {
+            let _ = fs::remove_dir_all(folder);
+        }
+        assert_eq!(made, distinct);
     }
 
     /// A failed preparation must not leave its temporary workspace behind:

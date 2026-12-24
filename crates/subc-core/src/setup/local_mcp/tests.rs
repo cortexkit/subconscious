@@ -379,11 +379,13 @@ fn local_mcp_missing_or_changed_programs_are_found_and_put_back() {
         [
             DamagedProgram {
                 binary: LAUNCHER,
+                component: Component::Plexus,
                 path: launcher,
                 missing: true
             },
             DamagedProgram {
                 binary: ADAPTER,
+                component: Component::Plexus,
                 path: adapter,
                 missing: false
             },

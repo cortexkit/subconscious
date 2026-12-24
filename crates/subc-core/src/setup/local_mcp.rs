@@ -29,6 +29,7 @@ use super::{
     release_index::{ReleaseIndex, SignedIndex},
     release_stores::ReleaseFormats,
     runtime::CommandRunner,
+    synapse::cuda_bundle,
     upgrade::stop_module_and_wait,
     upgrade_executor::RESTART_COMPLETION_TIMEOUT,
 };
@@ -201,17 +202,35 @@ fn matches_record(inventory: &Inventory, path: &Path) -> Result<bool, String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DamagedProgram {
     pub binary: &'static str,
+    /// The part whose setup puts it back.
+    pub component: Component,
     pub path: PathBuf,
     pub missing: bool,
 }
 
-/// The damaged local MCP programs of this computer's installation, for
-/// `ck doctor`.
+/// What `ck doctor` finds damaged in this computer's installation: the programs
+/// for local MCP servers, and the engine's program for NVIDIA cards.
 pub fn damaged_programs() -> Result<Vec<DamagedProgram>, String> {
-    damaged(
-        &super::upgrade::load_current_inventory_root()?.join("bin"),
-        components::host_alpha_target(),
-        &super::upgrade::load_current_inventory()?,
+    let binary_home = super::upgrade::load_current_inventory_root()?.join("bin");
+    let target = components::host_alpha_target();
+    let inventory = super::upgrade::load_current_inventory()?;
+    let mut programs = damaged(&binary_home, target, &inventory)?;
+    programs.extend(missing_nvidia_part(&binary_home, target, &inventory)?);
+    Ok(programs)
+}
+
+pub(super) fn missing_nvidia_part(
+    binary_home: &Path,
+    target: AlphaTarget,
+    inventory: &Inventory,
+) -> Result<Option<DamagedProgram>, String> {
+    Ok(
+        cuda_bundle::missing_file(binary_home, target, inventory)?.map(|path| DamagedProgram {
+            binary: cuda_bundle::WORKER,
+            component: Component::Synapse,
+            path,
+            missing: true,
+        }),
     )
 }
 
@@ -226,6 +245,7 @@ pub(super) fn damaged(
         if row(inventory, &path).is_some() && !matches_record(inventory, &path)? {
             damaged.push(DamagedProgram {
                 binary,
+                component: Component::Plexus,
                 missing: !path.is_file(),
                 path,
             });

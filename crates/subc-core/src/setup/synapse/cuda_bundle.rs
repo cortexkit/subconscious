@@ -1,4 +1,8 @@
-//! The Windows x64 CUDA worker carries its redistributable runtime and licenses.
+//! The Local AI Engine's program for NVIDIA cards. Its ZIP also carries NVIDIA's
+//! math libraries, which the program needs beside it, and their licenses.
+//!
+//! Linux releases from before the libraries came along have the program alone,
+//! without a manifest.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,25 +14,46 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::nvidia_driver;
 use crate::setup::{
+    components::OWNED_BINARY_KINDS,
+    file_modes,
     install_journal::{files, is_reparse_point},
     inventory::Inventory,
     model::{AlphaTarget, Component},
-    release_zip, text,
+    release_notices, release_zip, text,
 };
 
-const WORKER: &str = "ck-synapse-worker-cuda";
-pub(in crate::setup) const EXE: &str = "ck-synapse-worker-cuda.exe";
+pub(in crate::setup) const WORKER: &str = "ck-synapse-worker-cuda";
+/// What the largest published ZIP takes unpacked, rounded up. The release list
+/// names only the size of the ZIP itself.
+pub(in crate::setup) const UNPACKED_BYTES: u64 = 700_000_000;
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const KIND: &str = "managed-binary";
 const ASSET_FIELD: &str = "release_asset";
 
 #[cfg(test)]
-mod tests;
+pub(in crate::setup) mod tests;
+
+pub(in crate::setup) fn is_worker(component: Component, binary: &str) -> bool {
+    component == Component::Synapse && binary == WORKER
+}
 
 pub(in crate::setup) fn applies(component: Component, target: AlphaTarget, binary: &str) -> bool {
-    component == Component::Synapse && target == AlphaTarget::WindowsX64 && binary == WORKER
+    is_worker(component, binary)
+        && matches!(
+            target,
+            AlphaTarget::WindowsX64 | AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64
+        )
+}
+
+/// The program's file name, also when a test unpacks another system's release.
+pub(in crate::setup) fn worker_file(target: AlphaTarget) -> &'static str {
+    match target {
+        AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => "ck-synapse-worker-cuda.exe",
+        _ => WORKER,
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,7 +78,15 @@ impl Bundle {
     pub(in crate::setup) fn extract(
         archive: &Path,
         staging: &Path,
+        target: AlphaTarget,
     ) -> Result<(Self, Option<String>), String> {
+        let worker = worker_file(target);
+        let windows = target == AlphaTarget::WindowsX64;
+        if !windows && !has_manifest(archive).map_err(|error| error.to_string())? {
+            let notices = release_zip::extract(archive, staging, worker)?;
+            let sidecars = BTreeMap::new();
+            return Ok((Self { sidecars }, notices));
+        }
         let manifest = read_manifest(archive).map_err(|error| error.to_string())?;
         if manifest.schema != 1 {
             return Err(format!(
@@ -65,11 +98,12 @@ impl Bundle {
         let mut runtime_names = BTreeSet::new();
         for runtime in manifest.runtime_files {
             let name = runtime.file;
-            if !windows_name(&name)
-                || name.contains("..")
-                || !name.to_ascii_lowercase().ends_with(".dll")
-                || !runtime_names.insert(name.to_ascii_lowercase())
-            {
+            let fits = if windows {
+                windows_library(&name)
+            } else {
+                linux_library(&name)
+            };
+            if !fits || !runtime_names.insert(name.to_ascii_lowercase()) {
                 return Err(format!(
                     "invalid or repeated CUDA runtime filename {name:?}"
                 ));
@@ -79,32 +113,33 @@ impl Bundle {
 
         let mut selected = BTreeSet::new();
         let mut licenses = Vec::new();
-        let notices = release_zip::extract_selected(archive, staging, EXE, |name, directory| {
-            if Path::new(name) == Path::new(crate::setup::release_notices::NAME) {
-                return Ok(true);
-            }
-            let license = name.starts_with("licenses/");
-            if name != EXE && !sidecars.contains_key(name) && !license {
-                return Ok(false);
-            }
-            if license && directory {
-                return Ok(false); // The extractor creates only parents of selected files.
-            }
-            if directory
-                || !name.split('/').all(windows_name)
-                || !selected.insert(name.to_ascii_lowercase())
-            {
-                return Err(invalid(format!(
-                    "invalid or repeated CUDA archive entry {name:?}"
-                )));
-            }
-            if license {
-                licenses.push(name.to_owned());
-            }
-            Ok(true)
-        })?;
+        let notices =
+            release_zip::extract_selected(archive, staging, worker, |name, directory| {
+                if Path::new(name) == Path::new(release_notices::NAME) {
+                    return Ok(true);
+                }
+                let license = name.starts_with("licenses/");
+                if name != worker && !sidecars.contains_key(name) && !license {
+                    return Ok(false);
+                }
+                if license && directory {
+                    return Ok(false); // The extractor creates only parents of selected files.
+                }
+                if directory
+                    || !name.split('/').all(windows_name)
+                    || !selected.insert(name.to_ascii_lowercase())
+                {
+                    return Err(invalid(format!(
+                        "invalid or repeated CUDA archive entry {name:?}"
+                    )));
+                }
+                if license {
+                    licenses.push(name.to_owned());
+                }
+                Ok(true)
+            })?;
 
-        verify_digest(staging, EXE, &manifest.worker_sha256)?;
+        verify_digest(staging, worker, &manifest.worker_sha256)?;
         for (name, expected) in &sidecars {
             verify_digest(staging, name, expected)?;
         }
@@ -113,7 +148,20 @@ impl Bundle {
                 .ok_or_else(|| format!("CUDA archive did not contain {name:?}"))?;
             sidecars.insert(name, digest);
         }
+        if !windows {
+            // The archive decides nothing about access: only the program itself
+            // is executable.
+            for name in sidecars.keys() {
+                file_modes::set_new_file_mode(&staging.join(name), 0o644)?;
+            }
+        }
         Ok((Self { sidecars }, notices))
+    }
+
+    /// Whether the release has more than the program. Then the program alone
+    /// doesn't prove that a whole release is there.
+    pub(in crate::setup) fn has_side_files(&self) -> bool {
+        !self.sidecars.is_empty()
     }
 
     pub(in crate::setup) fn place(
@@ -230,8 +278,9 @@ pub(in crate::setup) fn owned_paths(
                 data
             } else if path.parent() == Some(binary_home)
                 && path
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| windows_library(name) || linux_library(name))
             {
                 binary_home
             } else {
@@ -244,6 +293,95 @@ pub(in crate::setup) fn owned_paths(
             Ok(path)
         })
         .collect()
+}
+
+/// Every file of the installed program for NVIDIA cards: the program itself,
+/// then its side files and licenses. Empty when setup didn't install it.
+pub(in crate::setup) fn installed_files(
+    binary_home: &Path,
+    target: AlphaTarget,
+    inventory: &Inventory,
+) -> Result<Vec<PathBuf>, String> {
+    let worker = binary_home.join(worker_file(target));
+    let mut files: Vec<_> = owned_row(inventory, &worker)
+        .is_some()
+        .then_some(worker)
+        .into_iter()
+        .collect();
+    files.extend(owned_paths(binary_home, inventory)?);
+    Ok(files)
+}
+
+/// The first file of the installed program for NVIDIA cards that is gone. The
+/// contents aren't compared: hashing hundreds of megabytes takes longer than a
+/// check may.
+pub(in crate::setup) fn missing_file(
+    binary_home: &Path,
+    target: AlphaTarget,
+    inventory: &Inventory,
+) -> Result<Option<PathBuf>, String> {
+    if !nvidia_driver::present() {
+        return Ok(None);
+    }
+    Ok(installed_files(binary_home, target, inventory)?
+        .into_iter()
+        .find(|path| !path.is_file()))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::setup) enum Retired {
+    NotInstalled,
+    Removed,
+    /// Why it is still there. A file that somebody changed is never deleted, and
+    /// is no reason to stop an update of the engine.
+    LeftInPlace(String),
+}
+
+/// Take the program for NVIDIA cards away with everything that came with it.
+/// The open install transaction brings all of it back when it is undone.
+pub(in crate::setup) fn retire(
+    binary_home: &Path,
+    target: AlphaTarget,
+    inventory: &mut Inventory,
+) -> Result<Retired, String> {
+    let installed = match installed_files(binary_home, target, inventory) {
+        Ok(files) if files.is_empty() => return Ok(Retired::NotInstalled),
+        Ok(files) => files,
+        Err(reason) => return Ok(Retired::LeftInPlace(reason)),
+    };
+    let mut present = Vec::new();
+    for path in &installed {
+        let digest = match files::digest(path) {
+            Ok(Some(digest)) => digest,
+            Ok(None) => continue,
+            // Something that isn't a plain file, such as a link, took its place.
+            Err(reason) => return Ok(Retired::LeftInPlace(reason)),
+        };
+        let recorded = owned_row(inventory, path).and_then(|row| row["sha256"].as_str());
+        if recorded != Some(digest.as_str()) {
+            return Ok(Retired::LeftInPlace(format!(
+                "{} was changed after it was installed",
+                path.display()
+            )));
+        }
+        present.push(path);
+    }
+    for path in present {
+        transaction(inventory)?.remove(path)?;
+    }
+    for path in &installed {
+        for kind in OWNED_BINARY_KINDS {
+            inventory.remove_owned_path(kind, path);
+        }
+    }
+    release_notices::remove(inventory, Component::Synapse, WORKER)?;
+    Ok(Retired::Removed)
+}
+
+fn owned_row<'a>(inventory: &'a Inventory, path: &Path) -> Option<&'a Value> {
+    OWNED_BINARY_KINDS
+        .iter()
+        .find_map(|kind| inventory.entry_for_path(kind, path))
 }
 
 fn data_dir(inventory: &Inventory) -> Result<&Path, String> {
@@ -305,6 +443,14 @@ fn transaction(
         .ok_or_else(|| "CUDA bundle placement requires an install transaction".into())
 }
 
+fn has_manifest(archive: &Path) -> io::Result<bool> {
+    // Any spelling counts, so that a release with a misspelled manifest is
+    // refused and not taken for one without libraries.
+    Ok(zip::ZipArchive::new(File::open(archive)?)?
+        .file_names()
+        .any(|name| name.eq_ignore_ascii_case(MANIFEST)))
+}
+
 fn read_manifest(archive: &Path) -> io::Result<Manifest> {
     let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
     if zip
@@ -342,6 +488,21 @@ fn verify_digest(staging: &Path, name: &str, expected: &str) -> Result<(), Strin
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn windows_library(name: &str) -> bool {
+    windows_name(name) && !name.contains("..") && name.to_ascii_lowercase().ends_with(".dll")
+}
+
+/// A shared library as Linux names it: `libx.so` or, with a version,
+/// `libx.so.13`. No other kind of file belongs beside the program.
+fn linux_library(name: &str) -> bool {
+    name.starts_with("lib")
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
+        && name.split('.').skip(1).any(|part| part == "so")
 }
 
 fn windows_name(name: &str) -> bool {

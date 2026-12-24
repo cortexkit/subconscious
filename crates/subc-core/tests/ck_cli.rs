@@ -2360,6 +2360,9 @@ impl SetupFixture {
             // Copied launchers skip the usual CLI isolation. Most fixture
             // releases omit the menu; desktop tests opt in explicitly.
             .env("CK_TEST_NO_DESKTOP_SESSION", "1")
+            // Whether the computer that runs the tests has the driver must not
+            // change what setup downloads here.
+            .env("CK_TEST_NVIDIA_DRIVER", "absent")
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum,insula");
         if args.first() == Some(&"setup")

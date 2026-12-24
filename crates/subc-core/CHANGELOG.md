@@ -33,6 +33,11 @@
 - Linux: when Setup needs the administrator's password, the system's window names CortexKit Setup and what the password is for. It showed a piece of shell code. Before polkit 123 (Debian 12, Ubuntu 22.04) the window still names only `/bin/sh`.
 - Windows: after a restart of the computer, `ck stack` no longer takes one of Windows' own protected services for a module that still runs, when that service got the module's old process number.
 - Windows: `ck upgrade` works after a fresh install. It refused with "ck setup did not install these … ckni.exe", because setup had recorded that file under the long spelling of its path (`\\?\C:\…`). An installation that has this row already is repaired by a newer `ck`: run the install line once, then `ck upgrade`.
+- Windows and Linux: Setup and `ck upgrade` download the Local AI Engine's part for NVIDIA cards only on a computer that has NVIDIA's driver. It is by far the largest download (392 MB on Windows). If the driver is installed later, `ck setup synapse` adds the part, and so does the next new version of the engine.
+- Without the driver, an update to a new version of the engine removes an installed part for NVIDIA cards and says so. `ck upgrade --undo` brings it back.
+- Linux: Setup and `ck upgrade` place the math libraries from NVIDIA that come with a release beside the program that needs them, so nobody has to install them. Releases without them still install as before.
+- The backup before an update counts the files of the part for NVIDIA cards, and the space that a new one takes while it is installed.
+- `ck doctor` reports a missing file of the installed part for NVIDIA cards and names `ck setup synapse`, but only on a computer with the driver.
 
 ## 0.25.34
 

@@ -3,6 +3,7 @@ use std::{path::Path, time::Duration};
 use super::{components, presentation};
 
 pub(super) mod cuda_bundle;
+pub(super) mod nvidia_driver;
 
 // GPU detection can take about 20 seconds on Linux and Windows.
 const BACKEND_CHECK_BOUND: Duration = Duration::from_secs(30);

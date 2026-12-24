@@ -1001,7 +1001,9 @@ impl SetupBackend {
                         .paths
                         .binary_home
                         .join(components::platform_binary(binary));
-                    let kept = components::is_new_component_module(component, binary)
+                    // An installed engine gets only its program for NVIDIA cards.
+                    let kept = (component == Component::Synapse
+                        || components::is_new_component_module(component, binary))
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
                     (!kept).then_some(bytes)
@@ -1124,7 +1126,8 @@ impl SetupBackend {
                         } else {
                             binary.to_string()
                         });
-                        if components::is_new_component_module(*component, binary)
+                        if (*component == Component::Synapse
+                            || components::is_new_component_module(*component, binary))
                             && destination.is_file()
                             && components::OWNED_BINARY_KINDS
                                 .iter()

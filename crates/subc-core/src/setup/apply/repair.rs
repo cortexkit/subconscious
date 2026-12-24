@@ -1,4 +1,4 @@
-use super::super::synapse::cuda_bundle;
+use super::super::synapse::{cuda_bundle, nvidia_driver};
 use super::super::{
     components::{self, ArtifactSource, ReleaseArtifactSource, OWNED_BINARY_KINDS},
     index_publication,
@@ -253,7 +253,9 @@ fn inspect(
             matches: problem.is_none(),
         });
     }
-    if cuda_bundle::applies(component, target, "ck-synapse-worker-cuda") {
+    // Without the driver the program isn't part of this release, so nothing
+    // could put its side files back.
+    if cuda_bundle::applies(component, target, cuda_bundle::WORKER) && nvidia_driver::present() {
         for path in cuda_bundle::owned_paths(binary_home, inventory)? {
             let actual = files::digest(&path)?;
             let expected = inventory
@@ -488,8 +490,9 @@ impl SetupBackend {
                     if cuda_bundle::applies(
                         component,
                         inspection.source.target(),
-                        "ck-synapse-worker-cuda",
-                    ) {
+                        cuda_bundle::WORKER,
+                    ) && nvidia_driver::present()
+                    {
                         for path in
                             cuda_bundle::owned_paths(&self.paths.binary_home, &self.inventory)?
                         {

@@ -1063,20 +1063,28 @@ fn assert_layout_reads(host: &Fixture, directories: &[&str]) {
 
 #[test]
 fn install_reports_missing_and_changed_programs_for_local_mcp_servers() {
-    use crate::setup::DamagedProgram;
+    use crate::setup::{Component, DamagedProgram};
 
     let mut host = Fixture::new("doctor-local-mcp");
     let path = |name| host.data.join("bin").join(name);
     host.damaged_programs = vec![
         DamagedProgram {
             binary: "ck-sandbox-launch",
+            component: Component::Plexus,
             path: path("ck-sandbox-launch"),
             missing: true,
         },
         DamagedProgram {
             binary: "ck-mcp-stdio-adapter",
+            component: Component::Plexus,
             path: path("ck-mcp-stdio-adapter"),
             missing: false,
+        },
+        DamagedProgram {
+            binary: "ck-synapse-worker-cuda",
+            component: Component::Synapse,
+            path: path("libcublas.so.13"),
+            missing: true,
         },
     ];
     let result = execute(host);
@@ -1089,6 +1097,12 @@ fn install_reports_missing_and_changed_programs_for_local_mcp_servers() {
         assert_eq!(evidence["binary"], binary);
         assert_eq!(evidence["component"], "plexus");
     }
+    // The component decides which setup command the person reads.
+    assert!(result.document.findings.iter().any(|finding| {
+        finding.id == "install.binary_missing"
+            && finding.evidence["binary"] == "ck-synapse-worker-cuda"
+            && finding.evidence["component"] == "synapse"
+    }));
 }
 
 #[test]

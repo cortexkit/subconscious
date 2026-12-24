@@ -21,6 +21,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         names: BTreeSet::from(["Fixture".into()]),
         bytes: 0,
         kept_app_bytes: 0,
+        nvidia_part_bytes: 0,
     };
     plan.file(root.join("module"), false, true);
     plan.file(root.join("companion"), false, true);
@@ -36,6 +37,8 @@ fn space_for_the_kept_app_counts_beside_the_backup() {
     assert_eq!(plan.needed_bytes(), 10);
     plan.kept_app_bytes = 32;
     assert_eq!(plan.needed_bytes(), 42);
+    plan.nvidia_part_bytes = 100;
+    assert_eq!(plan.needed_bytes(), 142);
     plan.kept_app_bytes = u64::MAX;
     assert_eq!(plan.needed_bytes(), u64::MAX);
     assert!(!plan.fits());
@@ -442,6 +445,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         names: BTreeSet::from(["Magic Context".into()]),
         bytes: 0,
         kept_app_bytes: 0,
+        nvidia_part_bytes: 0,
     };
     plan.file(destination.clone(), false, true);
     plan.files.get_mut(&destination).unwrap().module = Some(module.into());

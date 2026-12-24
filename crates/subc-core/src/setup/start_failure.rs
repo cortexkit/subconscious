@@ -235,6 +235,12 @@ fn error_output(line: &str, daemon: &Path) -> Option<String> {
     )
 }
 
+/// Whether a shown sentence already gives the reason why the service didn't start.
+pub(super) fn tells_why(sentence: &str) -> bool {
+    sentence.contains(COULD_NOT_START.trim_end())
+        || sentence.contains("so the CortexKit service couldn't start.")
+}
+
 #[cfg(test)]
 #[path = "start_failure_tests.rs"]
 mod tests;

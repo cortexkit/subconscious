@@ -435,6 +435,45 @@ mod tests {
     use ManagerState::{Loaded, NotLoaded, Running};
     use MarkerState::{Absent, Present, Stale};
 
+    /// Any further problem means that the service may still run, or that nobody
+    /// could tell: then a restart must not start a second one.
+    #[test]
+    fn only_a_stop_without_any_other_problem_has_only_modules_left() {
+        let stop = || StackResult {
+            exit: 1,
+            survivors: vec![Survivor {
+                name: "thalamus-harness".into(),
+                pid: 50,
+                start_time: None,
+                executable: None,
+                state: SurvivorState::Indeterminate,
+                reason: Some(SurvivorReason::ContainerUnproven),
+            }],
+            ..StackResult::default()
+        };
+        assert!(stop().only_modules_left());
+        let problems: [fn(&mut StackResult); 7] = [
+            |stop| stop.survivors.clear(),
+            |stop| stop.daemon_past_bound = true,
+            |stop| stop.relaunched_pid = Some(42),
+            |stop| stop.manager_error = Some("no answer".into()),
+            |stop| {
+                stop.roster_error = Some(RosterError {
+                    kind: RosterErrorKind::Unreadable,
+                    version: None,
+                    message: "no answer".into(),
+                });
+            },
+            |stop| stop.refusal = Some(StackRefusal::PresenceDeclined),
+            |stop| stop.message = Some("stopped late".into()),
+        ];
+        for (index, problem) in problems.into_iter().enumerate() {
+            let mut stop = stop();
+            problem(&mut stop);
+            assert!(!stop.only_modules_left(), "problem {index}");
+        }
+    }
+
     #[test]
     fn stack_status_summarizes_each_known_state() {
         for (manager, marker, login_start, stopped_by_person, summary) in [

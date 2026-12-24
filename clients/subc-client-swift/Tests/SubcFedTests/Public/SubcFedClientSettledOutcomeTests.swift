@@ -158,6 +158,85 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         XCTAssertEqual(attempted.count, 3)
     }
 
+    /// The computer may come back as another version, so a lookup never
+    /// answers from the catalog of the session that was lost.
+    func testLookupsWaitForTheReplacementAndAnswerFromItsCatalog() async throws {
+        let clock = FedFakeClock()
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let dials = DialAttempts(failures: [2])
+        let client = try await makeConnectedClient(
+            store: FedMemoryStateStore(), peer: peer, clock: clock,
+            replacementCatalogJSON: catalogJSON.replacingOccurrences(of: #""item.list""#, with: #""item.search""#),
+            beforeDial: { try await dials.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        _ = try await client.lookupOperation(moduleID: "example-module", method: "item.list")
+        let (call, finished, _) = try await startAdvisoryRecovery(client: client, peer: peer)
+        let retry = try await waitForReconnect(client)
+
+        let new = Task { try await client.lookupOperation(moduleID: "example-module", method: "item.search") }
+        let old = Task { try await client.lookupOperation(moduleID: "example-module", method: "item.list") }
+        let catalog = Task { try await client.appliedCatalog() }
+        try await waitUntil("three lookups wait beside the lost call") { await client.mutationRecoveryWaiterCount == 4 }
+
+        clock.advance(byNanoseconds: retry.deadline - clock.nowNanoseconds())
+        let replacement = try await waitForRecovery(on: peer, client: client)
+        // The new session is enough: the lost call is still unsettled here.
+        let found = try await withTimeout { try await new.value }
+        XCTAssertEqual(found.kind, "query")
+        let proof = try await withTimeout { try await catalog.value }
+        XCTAssertNoThrow(try proof.lookupOperation(moduleID: "example-module", method: "item.search"))
+        do {
+            _ = try await withTimeout { try await old.value }
+            XCTFail("the new catalog doesn't have the old operation")
+        } catch {
+            XCTAssertNotEqual(error as? FedFailure, .disconnected)
+        }
+        let settledEarly = await finished.isSet
+        XCTAssertFalse(settledEarly)
+        await replacement.releaseHeld()
+        _ = try await call.value.get()
+    }
+
+    func testAWaitingLookupEndsWithTheRecoveryOrItsOwnTask() async throws {
+        let clock = FedFakeClock()
+        let policy = FedDialPolicy(carrierConnect: .milliseconds(20), webSocketUpgrade: .milliseconds(20),
+                                   relayAuthentication: .milliseconds(20), noiseHandshake: .milliseconds(20),
+                                   fedNegotiation: .milliseconds(20))
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let dials = DialAttempts(failures: [2])
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock, dialPolicy: policy,
+                                                   beforeDial: { try await dials.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        let (call, finished, _) = try await startAdvisoryRecovery(client: client, peer: peer)
+        _ = try await waitForReconnect(client)
+        let kept = Task { try await client.lookupOperation(moduleID: "example-module", method: "item.list") }
+        let left = Task { try await client.lookupOperation(moduleID: "example-module", method: "item.list") }
+        try await waitUntil { await client.mutationRecoveryWaiterCount == 3 }
+
+        left.cancel()
+        do {
+            _ = try await withTimeout { try await left.value }
+            XCTFail("a cancelled lookup must not answer")
+        } catch { XCTAssertTrue(error is CancellationError) }
+
+        clock.advance(byMilliseconds: 120)
+        do {
+            _ = try await withTimeout { try await kept.value }
+            XCTFail("no session came of the recovery")
+        } catch { XCTAssertEqual(error as? FedFailure, .disconnected) }
+        try await waitUntil { await finished.isSet }
+        _ = await call.value
+
+        // Nothing is being replaced any more, so there is nothing to wait for.
+        do {
+            _ = try await withTimeout { try await client.lookupOperation(moduleID: "example-module", method: "item.list") }
+            XCTFail("there is no session")
+        } catch { XCTAssertEqual(error as? FedFailure, .disconnected) }
+    }
+
     func testRecoveryQueriesAgainIfReadyReplacementLosesStatusAnswers() async throws {
         let clock = FedFakeClock()
         let body = Data(#"{"recorded":true}"#.utf8)
@@ -1837,13 +1916,14 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
         deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
         candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
-        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil,
+        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil, replacementCatalogJSON: String? = nil,
         beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) throws -> SubcFedClient {
         let catalog = catalogJSON
         let factory = RecordingDialFactory { candidate, context in
             try await beforeDial(candidate)
-            let transport = await peer.nextTransport(catalogJSON: catalog)
+            let current = await peer.dialCount == 0 ? catalog : replacementCatalogJSON ?? catalog
+            let transport = await peer.nextTransport(catalogJSON: current)
             let engine = FedSessionEngine(deps: .init(
                 transport: transport,
                 store: context.stateStore,
@@ -1881,13 +1961,14 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
         deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
         candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
-        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil,
+        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil, replacementCatalogJSON: String? = nil,
         beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) async throws -> SubcFedClient {
         let client = try makeClient(
             store: store, peer: peer, sharedEffectLog: sharedEffectLog,
             clock: clock, dialPolicy: dialPolicy, deadlineMs: deadlineMs,
-            candidates: candidates, dialCandidates: dialCandidates, relayCandidate: relayCandidate, beforeDial: beforeDial
+            candidates: candidates, dialCandidates: dialCandidates, relayCandidate: relayCandidate,
+            replacementCatalogJSON: replacementCatalogJSON, beforeDial: beforeDial
         )
         try await withTimeout { try await client.connect() }
         guard case .ready = await client.state else {

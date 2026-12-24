@@ -1,10 +1,12 @@
 use serde::{ser::Error as _, Deserialize, Serialize, Serializer};
-use subc_config::RecordedValue;
+use subc_config::{Layer, RecordedValue};
+pub use subc_protocol::config::left_out_codes;
 
 use super::ConfigControlResponse;
 
-/// Values of [`ConfigSettingNote::code`]. More can follow; a reader that
-/// doesn't know one shows the note's sentence.
+/// Values of [`ConfigSettingNote::code`]. A note about a piece of a project's
+/// file that isn't used has one of [`left_out_codes`] instead. More can
+/// follow; a reader that doesn't know one shows the note's sentence.
 pub mod setting_note_codes {
     /// The setting is new, and the built-in value applies.
     pub const NEW: &str = "new";
@@ -16,13 +18,16 @@ pub mod setting_note_codes {
     pub const REMOVED: &str = "removed";
     /// Not used before a person approves it.
     pub const WAITING: &str = "waiting";
+    /// More pieces of a project's file aren't used than there are notes.
+    pub const MORE: &str = "more";
 }
 
 /// The [`ConfigSettingNote::source`] of a value that a new version keeps.
 pub const EARLIER_VERSION: &str = "earlier_version";
 
-/// What a module's update means for one of its settings, on a computer with
-/// settings approval on.
+/// What a person should know about one of a module's settings: what the
+/// module's update means for it on a computer with settings approval on, or
+/// why a piece of a project's file isn't used.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigSettingNote {
@@ -31,6 +36,13 @@ pub struct ConfigSettingNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub code: String,
+    /// The settings file that the note is about. Absent in notes after an
+    /// update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<Layer>,
+    /// The project expects a limit here that doesn't count on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning: bool,
     /// Where the value in force comes from, when no layer says it:
     /// [`EARLIER_VERSION`]. The `sources` map of `config.show` has `default`
     /// there, the closest layer that every reader knows.
@@ -60,6 +72,8 @@ impl ConfigSettingNote {
             path: path.into(),
             project_id: None,
             code: code.into(),
+            layer: None,
+            warning: false,
             source: None,
             version: None,
             suggested: None,
@@ -78,7 +92,8 @@ pub struct ConfigShowReply {
     /// A [`ConfigControlResponse::Show`].
     #[serde(flatten)]
     pub show: Box<ConfigControlResponse>,
-    /// What the module's last update means for its settings. Absent when empty.
+    /// What the module's last update means for its settings, and what of a
+    /// project's file isn't used. Absent when empty.
     #[serde(default)]
     pub notes: Vec<ConfigSettingNote>,
 }

@@ -281,14 +281,14 @@ async fn malformed_framed_request_returns_named_refusal_through_real_daemon() {
     harness.stop().await;
 }
 
-struct BinaryHarness {
-    daemon: LiveDaemon,
+pub(super) struct BinaryHarness {
+    pub(super) daemon: LiveDaemon,
     serving: tokio::task::JoinHandle<Result<(), SubcModuleError>>,
     _temp: ScratchDir,
 }
 
 impl BinaryHarness {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let workspace = workspace_root();
         let daemon_bin = ensure_binary(
             &workspace,
@@ -338,13 +338,13 @@ impl BinaryHarness {
         }
     }
 
-    async fn consumer(&self) -> SubcConsumer {
+    pub(super) async fn consumer(&self) -> SubcConsumer {
         SubcConsumer::connect(&self.daemon.connection_file, fast_consumer_options())
             .await
             .unwrap()
     }
 
-    async fn stop(mut self) {
+    pub(super) async fn stop(mut self) {
         self.daemon.kill_and_wait();
         assert!(self.serving.await.unwrap().is_ok());
     }

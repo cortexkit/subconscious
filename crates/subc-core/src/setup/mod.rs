@@ -179,6 +179,7 @@ pub use upgrade_executor::{
     execute_upgrade, RollbackDecision, UpgradeEvidence, UpgradeExecutionBackend,
     UpgradeExecutionFailure, UpgradeExecutionReport,
 };
+pub mod app_protection;
 pub mod operator_prompt;
 
 use std::{

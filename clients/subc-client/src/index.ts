@@ -104,7 +104,7 @@ export {
 export { SubcSocket, SocketClosedError, SocketTimeoutError } from "./socket.js";
 export {
   ModuleConfig, configLayerBytes,
-  type ConfigLayerSnapshot, type ConfigView, type ConfigDeclaration,
+  type ConfigLayerSnapshot, type ConfigLeftOut, type ConfigView, type ConfigDeclaration,
   type ConfigReviewRequest, type ConfigReviewReply, type ConfigFieldChange, type ConfigRecordedValue,
   type ConfigGetReply, type ConfigDeclarationPending, type ConfigAppliedRequest, type ConfigRefusal,
   type ConfigFileError, type ConfigWatchFileErrorRow, type ConfigStatusFileError,
@@ -185,6 +185,7 @@ export {
   type TrustTier,
   type VaultGrantInput,
 } from "./provider.js";
+export { readCatalogHooks, type CatalogHook, type CatalogHooks, type ModuleHookInput } from "./hooks.js";
 export {
   LIVE_UPGRADE_CAPABILITY,
   RESUME_REFUSED,

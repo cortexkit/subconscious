@@ -12,6 +12,7 @@ mod delivery_worker;
 mod fleet;
 mod pending_settings;
 mod phone;
+mod plan_names;
 pub(crate) mod project_work;
 use project_work::ModuleProjectWork;
 mod recovery;
@@ -1803,6 +1804,7 @@ impl ControlHandler {
         if prepared.capture_refused() {
             return Ok(Vec::new());
         }
+        prepared.module_names = self.plan_module_names(prepared);
         let mut fields = Vec::new();
         let mut edit_refusals = Vec::new();
         let mut unavailable_rereviews = Vec::new();
@@ -1905,13 +1907,11 @@ impl ControlHandler {
                     .filter_map(|layer| layer.path.as_ref().map(std::path::PathBuf::from))
                     .collect()
             };
+            // The module may read the files instead of the merged settings, so
+            // it gets the project's file without what isn't used of it.
+            let (base, candidate) = review.for_module(&tuple.module);
             let bytes = self
-                .review_config_tuple(
-                    runtime,
-                    &tuple.module,
-                    review.base.as_ref(),
-                    &review.approval.view,
-                )
+                .review_config_tuple(runtime, &tuple.module, base.as_ref(), &candidate)
                 .await
                 .map_err(|error| error.with_settings_review_paths(paths()))?;
             let reply: subc_protocol::config::ConfigReviewReply = serde_json::from_slice(&bytes)

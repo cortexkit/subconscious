@@ -127,6 +127,61 @@ fn twenty_status_checks_of_an_unchanged_bundle_verify_the_seal_once() {
     assert_eq!(cached.full_checks(), 3, "a failed check is never kept");
 }
 
+/// Alfonso opens several connections at its start, and each gets a first look.
+#[test]
+fn the_first_looks_at_an_apps_connections_verify_the_seal_once() {
+    for dev in [false, true] {
+        let mut app = app(dev, true);
+        let (_, cache) = clock();
+        let process = app.process.as_mut().unwrap();
+        let connections: Vec<_> = (0..6).map(|_| process.connect()).collect();
+        let look = |peer: &subc_os::local_peer::CapturedPeer| {
+            app.policy
+                .recognize_code_with(peer.clone(), dev_builds::ConnectionOpened::now(), &cache)
+                .and_then(|evidence| evidence.stamp)
+        };
+        for (_, peer) in &connections {
+            let (stamp, _) = look(peer).expect("each connection of the app is recognized");
+            assert_eq!(stamp.is_dev_build(), dev);
+        }
+        assert_eq!(cache.full_checks(), 1, "dev: {dev}");
+        // The check that a route needs on such a connection reuses it, too.
+        assert!(matches!(app.stamp.check_requirement_with(&cache), Ok(true)));
+        assert_eq!(cache.full_checks(), 1, "dev: {dev}");
+
+        // The kept verdict never lets in an app whose files were changed.
+        std::fs::write(
+            app.bundle.bundle().join("Contents/Resources/index.html"),
+            "changed",
+        )
+        .unwrap();
+        assert!(look(&connections[0].1).is_none());
+    }
+}
+
+/// A build that isn't trusted has a kept verdict as well. It must say only
+/// that the signature is good.
+#[test]
+fn a_kept_verdict_never_stands_in_for_the_trust_in_a_build() {
+    let mut app = app(true, true);
+    let (_, cache) = clock();
+    let (_socket, peer) = app.process.as_mut().unwrap().connect();
+    let look = |policy: &OperatorAppPolicy| {
+        policy
+            .recognize_code_with(peer.clone(), dev_builds::ConnectionOpened::now(), &cache)
+            .unwrap()
+    };
+    assert!(look(&app.policy).stamp.is_some());
+    let mut other = app.policy.clone();
+    other.trusted_builds = Arc::new(dev_builds::TrustedBuilds::memory_for_tests());
+    let evidence = look(&other);
+    assert!(evidence.stamp.is_none());
+    assert!(matches!(
+        evidence.dev_build,
+        Some(subc_control::ConnectionDevBuild::Untrusted { .. })
+    ));
+}
+
 #[test]
 fn kept_verdict_expires_after_ten_minutes() {
     let app = app(false, true);

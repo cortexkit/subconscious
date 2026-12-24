@@ -122,6 +122,19 @@ pub(crate) enum RpcError {
     ConnectionLost,
 }
 
+/// What the service says about its safety level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SafetyLevelState {
+    /// The settings match a level, or the person has approved values of their own,
+    /// which only another approval can change.
+    #[default]
+    InForce,
+    /// Nobody has set one, and the settings match none.
+    NeverSet,
+    /// The service answers no question about settings from this account.
+    Refused,
+}
+
 pub(crate) enum SetEnabledError {
     Reply(String),
     /// The daemon could ask nobody whether it's them. The sentence says why.
@@ -137,11 +150,21 @@ pub(super) fn set_enabled_refusal(body: subc_protocol::ErrorBody) -> SetEnabledE
         .map_or(SetEnabledError::Reply(body.code), SetEnabledError::NotAsked)
 }
 
+pub(crate) type SettingNotes =
+    std::collections::BTreeMap<String, Vec<subc_control::config::ConfigSettingNote>>;
+
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>>;
     fn config_modules(&self, _deadline: Instant) -> RpcResult<ConfigModulesResponse> {
+        Err(RpcError::Failed("unsupported".into()))
+    }
+    /// `setting_notes` of `config.status`, by module.
+    fn setting_notes(&self, _deadline: Instant) -> RpcResult<SettingNotes> {
+        Ok(SettingNotes::new())
+    }
+    fn safety_level(&self, _deadline: Instant) -> RpcResult<SafetyLevelState> {
         Err(RpcError::Failed("unsupported".into()))
     }
     /// The module catalog. It carries the names modules declare for people and
@@ -558,6 +581,28 @@ impl SystemDaemon {
         });
         receive_rpc(result, deadline)
     }
+
+    /// A call that reads settings. The service answers those only to the user
+    /// it runs as, and it knows a caller's user on the local socket or pipe,
+    /// not on doctor's usual TCP connection.
+    fn settings_read<T, F>(
+        &self,
+        deadline: Instant,
+        call: impl FnOnce(SubcConsumer) -> F + Send + 'static,
+    ) -> RpcResult<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let path = self.connection_file.clone();
+        let opts = self.consumer_options.clone();
+        self.request(deadline, move |_| async move {
+            let local = SubcConsumer::connect_local(&path, opts)
+                .await
+                .map_err(|error| error.to_string())?;
+            call(local).await
+        })
+    }
 }
 
 impl DoctorDaemon for SystemDaemon {
@@ -597,18 +642,38 @@ impl DoctorDaemon for SystemDaemon {
     }
 
     fn config_modules(&self, deadline: Instant) -> RpcResult<ConfigModulesResponse> {
-        // Settings reads check that the caller has the daemon owner's user ID.
-        // Only the local socket or pipe provides that identity, not TCP.
-        let path = self.connection_file.clone();
-        let opts = self.consumer_options.clone();
-        self.request(deadline, move |_| async move {
-            let local = SubcConsumer::connect_local(&path, opts)
-                .await
-                .map_err(|error| error.to_string())?;
+        self.settings_read(deadline, |local| async move {
             local
                 .config_modules()
                 .await
                 .map_err(|error| error.to_string())
+        })
+    }
+
+    fn setting_notes(&self, deadline: Instant) -> RpcResult<SettingNotes> {
+        self.settings_read(deadline, |local| async move {
+            local
+                .config_status()
+                .await
+                .map(|status| status.setting_notes)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn safety_level(&self, deadline: Instant) -> RpcResult<SafetyLevelState> {
+        self.settings_read(deadline, |local| async move {
+            match local.config_safety_levels().await {
+                Ok(levels)
+                    if levels.stamped || levels.matches.is_some() || levels.entries.is_empty() =>
+                {
+                    Ok(SafetyLevelState::InForce)
+                }
+                Ok(_) => Ok(SafetyLevelState::NeverSet),
+                Err(subc_client_rs::CallError::Module(body)) if body.code == "owner_required" => {
+                    Ok(SafetyLevelState::Refused)
+                }
+                Err(error) => Err(error.to_string()),
+            }
         })
     }
 

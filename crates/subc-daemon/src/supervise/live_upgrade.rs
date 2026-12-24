@@ -1234,6 +1234,11 @@ mod unix {
                 let selected = child
                     .as_mut()
                     .map(|child| match child.child.try_wait() {
+                        // The new image wouldn't know that the module still
+                        // waits for a restart, so this upgrade does it.
+                        Ok(None) if runtime.self_restart.waits_for(child.spawned_at) => {
+                            Selection::Restarting
+                        }
                         Ok(None) => {
                             select_child(child, registry, runtime.supervisor_handle.as_ref())
                                 .map_or(Selection::Restarting, |witness| {
@@ -5487,6 +5492,28 @@ mod unix {
                 carried.registration_spawn_kind,
                 RegistrationSpawnKind::Plain
             );
+            // The new image couldn't know of a restart the module waits for.
+            let runtime = old_supervisor.runtime_config();
+            let mut current = Some(child);
+            for waits in [false, true] {
+                if waits {
+                    assert!(runtime.self_restart.ask("declaration_changed".into()));
+                }
+                let (reply, selected) = oneshot::channel();
+                actor_request(
+                    ActorRequest::Select(reply),
+                    &helper,
+                    &runtime,
+                    &old_registry,
+                    &old_supervisor.process_liveness,
+                    &Arc::new(Mutex::new(SupervisorSnapshot::starting())),
+                    &mut current,
+                )
+                .await;
+                let selected = selected.await.unwrap().unwrap().unwrap();
+                assert_eq!(matches!(selected, Selection::Restarting), waits);
+            }
+            let child = current.unwrap();
             let row = live_children::read_record_entries(&old_path)
                 .unwrap()
                 .0

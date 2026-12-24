@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.1
+
+- `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of
+  a project's settings file that this computer doesn't use, each a
+  `ConfigLeftOut` with path, code and a finished sentence. When one of them is
+  present, the project layer's `bytes` and `digest` are those of the rest of the
+  file, and not of the file on disk.
+- Add `SubcProvider.restartSelf(reason)`. A module whose settings declaration
+  changed while it runs, for example because a person installed an add-on
+  package, asks the daemon for a planned restart with `declaration_changed`.
+  `true` means that it is scheduled, `false` that the daemon is too old. Don't
+  use it to get rid of a fault: exit instead, so that the daemon counts it.
+- The manifest accepts `hooks`: what the module does in chats, for the person to
+  allow before anything happens. `connect()` refuses a wrong shape with code
+  `invalid_manifest` and says which entry is wrong.
+- `CatalogEntry.hooks` is what a module declared. Read it with the new
+  `readCatalogHooks(entry)`, which returns `undeclared`, `declared` with the
+  entries, or `malformed` with the reason.
+
 ## 0.30.0
 
 - A module written with `SubcProvider` can be a full tool provider. Declare

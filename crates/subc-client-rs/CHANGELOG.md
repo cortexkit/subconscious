@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.25
+
+- Add `ModuleHandle::restart_self(reason)`: a module whose settings declaration changed while it runs, for example because a person installed an add-on package, asks the daemon for a planned restart. `true` means that it is scheduled, `false` that the daemon is too old. Don't use it to get rid of a fault: exit instead, so that the daemon counts it.
+- Add `CallError::refused_by_service`: whether the CortexKit service itself refused to open a route, or passed on the module's answer.
+- Export `HookEntry`, `ModuleHooks` and `ModuleHooksError`. A module declares with them what it does in chats (`ModuleManifest::builder(..).hooks(..)`), and a reader gets it in `CatalogEntry.hooks`.
+
 ## 0.52.24
 
 - Add `SubcConsumer::config_stamp` and `config_unstamp`, which prepare the plans that turn settings approval on and off. `programs` in the view of the first names every program file that it approves.

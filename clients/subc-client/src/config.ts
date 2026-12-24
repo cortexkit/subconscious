@@ -129,6 +129,27 @@ export interface ConfigView {
   sources: Record<string, ConfigLayerSnapshot["layer"]>;
   layers: ConfigLayerSnapshot[];
   status: string;
+  /**
+   * Pieces of the project's settings file that aren't used. When this or
+   * `more_left_out` is present, the project layer's `bytes` are the rest of the
+   * file, written as JSON, and `digest` belongs to those bytes. Don't compare
+   * it with the file on disk.
+   */
+  left_out?: ConfigLeftOut[];
+  /** How many more pieces aren't used than `left_out` names. */
+  more_left_out?: number;
+}
+
+export interface ConfigLeftOut {
+  /** JSON pointer into the file: a setting, or a whole group. */
+  path: string;
+  layer: string;
+  /** `unknown`, `invalid`, `not_allowed`, `waiting`, or a later one. */
+  code: string;
+  /** The piece holds a limit that the project expects and that doesn't count here. */
+  warning?: boolean;
+  /** A finished sentence for a person. */
+  message: string;
 }
 
 export interface ConfigDeclaration {

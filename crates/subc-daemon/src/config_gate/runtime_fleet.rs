@@ -102,6 +102,32 @@ pub(super) fn approved_schema(
     })
 }
 
+/// The schema of a stored view that belongs to `declaration`, which may be the
+/// one before the module's last update.
+pub(super) fn view_schema(
+    body: &StoreBody,
+    module: &str,
+    declaration: &ConfigDeclareRequest,
+) -> Option<Schema> {
+    let schema =
+        crate::config_gate::settings_fingerprint::normalized_schema(&declaration.schema).ok()?;
+    let Some(releases) = body.releases.modules.get(module) else {
+        return Some(schema);
+    };
+    let input = crate::config_gate::capture::declaration_input(module, declaration).ok()?;
+    let subc_config::InputState::Present { digest } = input.state else {
+        return Some(schema);
+    };
+    let kept = [&releases.settings, &releases.settings_before]
+        .into_iter()
+        .flatten()
+        .find(|settings| settings.declaration == digest);
+    Some(match kept {
+        Some(settings) => schema.carrying(&settings.carried).unwrap_or(schema),
+        None => schema,
+    })
+}
+
 /// Take every `x-ck-fleet` hint out of `schema`, visiting schema positions only.
 fn strip_marks(schema: &mut Value) {
     /// Keywords whose value is one schema or a list of schemas (`items` is
@@ -1086,7 +1112,9 @@ pub(super) fn rebuild_tuple_view(
             _ => {}
         }
     }
-    let reviewed = schema.review_tuple(module, project, fleet.cloned(), user, &recorded, None)?;
+    let reviewed = schema
+        .review_tuple(module, project, fleet.cloned(), user, &recorded, None)?
+        .tuple;
     let mut rebuilt = view.clone();
     rebuilt.effective = reviewed.effective;
     rebuilt.sources = reviewed.sources;

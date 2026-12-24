@@ -14,6 +14,7 @@ use std::{
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::hooks::ModuleHooks;
 use crate::provider_declarations::{deserialize_provider_declarations, ProviderDeclarations};
 use crate::PROTOCOL_VERSION;
 
@@ -239,6 +240,17 @@ pub struct ModuleManifest {
     /// nothing. Invalid shapes and sizes refuse HELLO rather than being dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_declarations: Option<ProviderDeclarations>,
+    /// What the module does in chats: which messages, answers and tool calls it
+    /// reads, changes or stops. `None` means that the module declared nothing.
+    ///
+    /// It is a promise to the person, who allows it before anything happens; it
+    /// doesn't restrain the program. A list that can't be read stays present as
+    /// malformed, with the reason, and never refuses HELLO; see [`ModuleHooks`].
+    /// The daemon checks the shape, relays the list through `catalog.list` and
+    /// doesn't interpret the names. The list is fixed until the next HELLO.
+    /// Absence preserves legacy bytes, and older daemons silently drop the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<ModuleHooks>,
 }
 
 /// Incrementally constructs a [`ModuleManifest`] without fabricating absent facts.
@@ -273,6 +285,7 @@ pub struct ModuleManifestBuilder {
     rich_ui: Option<RichUiDescriptor>,
     role_declarations: BTreeMap<String, serde_json::Map<String, Value>>,
     provider_declarations: Option<ProviderDeclarations>,
+    hooks: Option<ModuleHooks>,
 }
 
 impl ModuleManifest {
@@ -317,6 +330,7 @@ impl ModuleManifest {
             rich_ui: None,
             role_declarations: BTreeMap::new(),
             provider_declarations: None,
+            hooks: None,
         }
     }
 
@@ -563,6 +577,13 @@ impl ModuleManifestBuilder {
         self
     }
 
+    /// Declares what the module does in chats; see [`ModuleManifest::hooks`].
+    /// `None` (the default) omits the field.
+    pub fn hooks(mut self, hooks: Option<ModuleHooks>) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
     /// Finishes the manifest.
     pub fn build(self) -> ModuleManifest {
         ModuleManifest {
@@ -595,6 +616,7 @@ impl ModuleManifestBuilder {
             rich_ui: self.rich_ui,
             role_declarations: self.role_declarations,
             provider_declarations: self.provider_declarations,
+            hooks: self.hooks,
         }
     }
 }
@@ -681,6 +703,8 @@ struct ModuleManifestWire {
     role_declarations: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_provider_declarations")]
     provider_declarations: Option<ProviderDeclarations>,
+    #[serde(default, deserialize_with = "crate::hooks::deserialize_present")]
+    hooks: Option<ModuleHooks>,
 }
 
 impl<'de> Deserialize<'de> for ModuleManifest {
@@ -752,6 +776,7 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             )
             .operation_payload(wire.operation_payload)
             .provider_declarations(wire.provider_declarations)
+            .hooks(wire.hooks)
             .build();
         manifest
             .validate_operation_payload()

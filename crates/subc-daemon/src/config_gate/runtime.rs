@@ -901,6 +901,8 @@ pub struct PreparedPlan {
     settings_users: Option<BTreeSet<String>>,
     /// The program files that the plan view shows.
     programs: program_rows::ProgramRows,
+    /// The modules' names for a person, for the texts of the plan view.
+    pub(crate) module_names: BTreeMap<String, String>,
     pub candidate: CapturedConfiguration,
     pub bases: BTreeMap<String, ConfigView>,
     pub base_schemas: BTreeMap<String, subc_config::Schema>,
@@ -2191,6 +2193,7 @@ impl RuntimeOwner {
             project_capture: project_capture.take(),
             settings_users: None,
             programs: Default::default(),
+            module_names: Default::default(),
             candidate,
             bases,
             base_schemas,
@@ -2594,6 +2597,8 @@ impl RuntimeOwner {
             plan.view
                 .field_directions
                 .clone_from(&view.field_directions);
+            view.field_texts = plan.field_texts(previous_delivery.as_ref(), &prepared.module_names);
+            plan.view.field_texts.clone_from(&view.field_texts);
             view.tightening_only = plan.tightening_only(store);
             plan.view.tightening_only = view.tightening_only;
         }

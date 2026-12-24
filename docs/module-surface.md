@@ -92,6 +92,27 @@ The reserved key registry module (`callosum`) delivers the signed records with
 ([control-plane.md](control-plane.md#52-configfleet_deliver)); no other module
 may send it.
 
+### A project's file that doesn't fit completely
+
+A project's settings file can have settings that this version of your module
+doesn't know or accept, because somebody in the team uses a newer one. The
+service leaves those pieces out and uses the rest; the
+[rules](control-plane.md#module-settings) are in the control plane's reference.
+`effective` is then the merged result without them, and the view has:
+
+- `left_out`: one row for each piece, `{path, layer, code, warning?, message}`.
+  `path` is a JSON pointer into the file, `code` is `unknown`, `invalid`,
+  `not_allowed` or `waiting`, and `message` is a finished sentence. With
+  `warning: true` the piece holds a limit that doesn't count here. A reader that
+  doesn't know a code shows the sentence.
+- `more_left_out`: how many more pieces there are than rows.
+
+When one of the two is present, the project layer in `layers` isn't the file on
+disk: its `bytes` are the rest of the file, written as JSON, and its `digest`
+belongs to those bytes. So a module that builds its settings from `layers` sees
+the same settings as one that reads `effective`. Never compare that digest with
+the file. In `config.review` the project layer is the rest of the file, too.
+
 ### What a new version may change in the settings
 
 On a computer with settings approval on, a genuine CortexKit release starts
@@ -116,7 +137,7 @@ These don't:
 | --- | --- |
 | Another `default` for a setting nobody set | The value from before. Settings shows yours as a suggestion. |
 | A `default` for a setting that may still be without a value | Still no value. Your code has to work without one. |
-| A setting that a file already has a line for, or that a workspace or project may now set | Your `default`. The line waits for an approval. |
+| A setting that a file already has a line for, or that a workspace or project may now set | Your `default`. The line waits for an approval. In a project's file it has to be changed for that. |
 
 So never rely on a new `default` to change what a module does on computers that
 have it already. If your new version can't work with the value from before, make
@@ -177,7 +198,12 @@ of saved settings. Its optional `view_problems` array identifies settings views
 the new schema cannot use. Each problem has `scope` (`user` or `project`),
 `project_id` for a project, and the refusal `code`. When known, `pointer` names
 the key as a JSON pointer, `rule` names the failed validation rule, and `file`
-names the settings file to edit. No setting values or raw bytes are included.
+names the settings file to edit. When `pointer` and `rule` don't say what to
+fix on their own (for example, keys written twice in one settings file), the
+optional `detail` member holds a short explanation to show as text, such as
+which key paths stand twice, the line of each second occurrence and what to
+keep. `ck doctor` shows `detail` instead of its generic text when it is
+present. No setting values or raw bytes are included.
 
 The daemon checks the user view, then project views in project-id order, using
 live files on an unstamped install and immutable approved layers on a stamped
@@ -386,6 +412,79 @@ the daemon predates it, never that the machine has none.
   registration before applying `catalog.update`. It does not fetch or interpret
   the described manifest. The descriptor remains fixed for the registration's
   lifetime: `catalog.update` cannot accept or change it.
+- Optional `hooks`: what the module does in chats. A module that doesn't declare
+  it takes no part in them; see [below](#32-what-a-module-does-in-chats).
+
+### 3.2 What a module does in chats
+
+A module can take part in chats: read messages, add to them or change them, see
+what tools return, and stop a tool call. Such a module says beforehand what it
+does, with `hooks` in its manifest:
+
+```json
+"hooks": [
+  {"hook": "pre_user", "ops": ["replace"], "on_unavailable": "pass"},
+  {"hook": "post_tool", "ops": ["replace", "replace_structured"], "tools": ["bash"], "reads_structured": true},
+  {"hook": "pre_tool", "phase": "validate", "tools": ["bash", "write"]}
+]
+```
+
+Why to write it, and what it means:
+
+- **Nothing happens in a chat before the person has said yes.** The person sees
+  this list on a card and allows it there. A module that doesn't declare what it
+  does isn't asked about, and takes no part.
+- **An update that wants more asks again.** Declare what the module really uses,
+  not what it may need one day: every entry is something the person has to agree to.
+- **The list is a promise, not a protection against a bad program.** A module
+  runs as a program of its own with the person's rights, and the list doesn't
+  restrain it. It says what an honest module does.
+
+| Member | Values | Where |
+| --- | --- | --- |
+| `hook` | `pre_user` (a user message, before the model reads it), `post_assistant` (an answer, once it is complete), `pre_tool` (a tool call, before it runs), `post_tool` (what a tool returned) | Always. |
+| `ops` | `prepend`, `append`, `replace`, and `replace_structured` on `post_tool` | Required on every hook but `pre_tool`, where it doesn't belong. An empty list means that the module only reads. `replace_structured` needs `reads_structured: true` in the same entry; without it the list is malformed. |
+| `phase` | `mutate` (may change the call's input), `validate` (may stop the call), `approve` (may ask the person) | Required on `pre_tool`, and only there. Two phases are two entries. |
+| `tools` | Tool names | Only on `pre_tool` and `post_tool`. Leave it out for every tool; an empty list is malformed. |
+| `reads_structured` | `true`: the module also gets the data that a tool returns for programs (`structuredContent`), which can hold more than the text. `false`: it gets the text only. | Optional, only on `post_tool`. Without it, `false` applies. The service serves it as declared. |
+| `on_unavailable` | `pass` (the chat goes on without the module), `refuse` (what the entry covers is refused) | Optional. It says what happens while the module isn't running. Without it, `refuse` applies, except on `post_assistant`, where it is always `pass` and `refuse` is malformed. The service serves only what was declared and doesn't fill in the default. |
+
+The names are those of the public contract `step-transform-provider/v2` (crate
+`cortexkit-role-step-transform-provider`). They are open strings: the service
+doesn't interpret the list, and serves an entry with a name or a member that it
+doesn't know as it stands. The reader decides what to do with it.
+
+The service checks the shape only: the types, the rules in the "Where" column
+for the hooks in the table, and that no two entries are the same. A list has at
+most 32 entries, an entry at most 256 tools, and a name 1 to 128 bytes.
+
+**A list that breaks a rule doesn't cost the module its registration.** The
+service logs a warning with the reason, and the catalog says in place of the
+list that it can't be read. A reader then leaves the module out of chats. No
+entry of a broken list counts, also not the correct ones.
+
+`"hooks": []` says that the module takes no part in chats. Without the member it
+has said nothing, and older services drop the member. `catalog.update` can't
+change the list: it stays until the module registers again.
+
+In Rust, build the list with `HookEntry` and `ModuleHooks` and pass it to
+`ModuleManifestBuilder::hooks`; the constructors refuse a wrong shape. In
+TypeScript, set `hooks` in the manifest; `SubcProvider.connect()` refuses a wrong
+shape with `invalid_manifest`. `ck catalog <module-id>` shows the list in plain
+sentences. For readers, see
+[What a module declares about chats](control-plane.md#what-a-module-declares-about-chats).
+
+Beside the module's own claims, a card needs facts that the service knows. Any
+authenticated client connection can read them, also one that a module opened:
+
+| Fact | Where a reader finds it | Whose word it is |
+| --- | --- | --- |
+| Id | `module_id` in `catalog.list` | The service's: one id has one registration. |
+| Name | `display_name` and `module_name` in `catalog.list`; without them, use the id | The module's own claim. |
+| Path of the program | `daemon_observed.spawned_from` in `supervisor.provenance`, for a running module only. For a script module it is the runner (`ck-script-runner-…`), so show the script instead. | The service's, as it started the program. |
+| Script | `script.path` in `supervisor.list`, for a script module, also while it is stopped | The service's current settings. It is the script that is running if `pending_reload.spec.status` in the same row is `match`. |
+| Started by the service | `nonce_verified: true` in `catalog.list`: the registration is bound to a process that the service started. Left out otherwise, and for a module that isn't running. | The service's. |
+| First-party mark | `first_party` in `catalog.list`, for a running module only; see [First-party mark](#first-party-mark) | The service's. |
 
 ## 4. Routes: `route.bind`
 
@@ -973,6 +1072,35 @@ is listed under “No checks yet”.
   the candidate and drains the old process. If the candidate fails or misses
   its ready budget, the old process keeps serving. See
   [`module-readiness-and-swap.md`](module-readiness-and-swap.md).
+
+### A restart the module asks for
+
+A module declares its settings once, at its start. If it learns while it runs
+that it would declare something else now, for example because a person installed
+an add-on package with its own settings, it asks for a restart. Until then the
+settings page doesn't show the new settings.
+
+```rust
+if handle.restart_self(RESTART_SELF_DECLARATION_CHANGED).await? {
+    // Scheduled. Go on working; the usual drain notice comes when it's time.
+}
+```
+
+TypeScript: `await provider.restartSelf("declaration_changed")`. The daemon
+decides when, at most once in ten minutes for each module, and restarts it as a
+person's `ck module restart` would. A module with `overlap: "safe"` is swapped
+instead, so its callers see no gap. Don't exit yourself after asking: an exit
+that the daemon didn't ask for counts as a crash. A `false` means that the
+daemon is too old for this. The module then goes on, and its new settings show
+after its next start.
+
+Ask only when a declaration changed. To get rid of a fault, such as a leak or a
+broken state, exit instead: the daemon counts that and tells the person when it
+happens too often. A restart you ask for would hide it.
+
+An in-place upgrade of the daemon restarts a module whose request still waits.
+The rules and refusals of the operation are in
+[`control-plane.md`](control-plane.md#5-module-requests-to-the-daemon).
 
 ## 8. On macOS
 

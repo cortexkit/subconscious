@@ -478,7 +478,12 @@ async fn run_swap_inner(
                 .await;
                 let _ = reply.send(Err(failure.into_error(module_id, exit)));
                 if restart {
-                    if let Err(error) = restart_child(
+                    if let Some(reason) = &runtime.self_restart_reason {
+                        let _ = update_snapshot(snapshot, Some(module_id), |state| {
+                            state.drain_disposition_detail = Some(self_restart::detail(reason));
+                        });
+                    }
+                    if let Err(error) = restart_child_with_budget_policy(
                         spec,
                         runtime,
                         registry,
@@ -486,6 +491,7 @@ async fn run_swap_inner(
                         snapshot,
                         child,
                         runtime.drain_limit,
+                        runtime.self_restart_reason.is_none(),
                     )
                     .await
                     {
@@ -1399,8 +1405,15 @@ pub(super) async fn retire_incumbent(
             at_ms: exit_report.at_ms,
             disposition: TerminalDisposition::Restarting,
             exit_kind: exit_report.kind.into(),
-            disposition_detail: incumbent
-                .exit_cleanup_detail(Some("replaced by a blue/green swap".into())),
+            disposition_detail: incumbent.exit_cleanup_detail(Some(
+                match &runtime.self_restart_reason {
+                    Some(reason) => format!(
+                        "replaced by a blue/green swap; {}",
+                        self_restart::detail(reason)
+                    ),
+                    None => "replaced by a blue/green swap".into(),
+                },
+            )),
         };
         // Recorded as `daemon_shutdown` instead if the daemon has begun
         // shutting down (see `TerminalRing::record_exit`).
@@ -2667,12 +2680,22 @@ impl SupervisedModule {
         ready_timeout: Option<Duration>,
         requester: Option<Principal>,
     ) -> Result<SwapOutcome, SuperviseError> {
+        self.send_swap(ready_timeout, requester, None).await
+    }
+
+    pub(super) async fn send_swap(
+        &self,
+        ready_timeout: Option<Duration>,
+        requester: Option<Principal>,
+        module_reason: Option<String>,
+    ) -> Result<SwapOutcome, SuperviseError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.inner
             .commands
             .send(SupervisorCommand::Swap {
                 requester,
                 ready_timeout,
+                module_reason,
                 reply: reply_tx,
             })
             .await

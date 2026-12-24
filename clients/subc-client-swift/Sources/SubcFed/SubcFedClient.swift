@@ -1357,17 +1357,24 @@ public actor SubcFedClient {
     }
 
     /// Looks up a management operation in the authenticated remote catalog.
+    ///
+    /// While the client replaces its session after a lost answer, this waits for
+    /// the new session, as `callManagement` does for a query, and answers from
+    /// that session's catalog. It throws `FedFailure.disconnected` if there is no
+    /// session, or none came of the replacement, and `FedFailure.callTimedOut`
+    /// when the profile's default deadline passes first.
     public func lookupOperation(moduleID: String, method: String) async throws -> FedCatalogOperation {
         try await checkStateStoreLifetime()
-        guard let session = activeSession else { throw FedFailure.disconnected }
+        let session = try await sessionAfterRecovery()
         return try await session.engine.lookupOperation(moduleID: moduleID, method: method)
     }
 
     /// Captures the active session's applied catalog and its stamp together.
+    /// Waits for a session that is being replaced, as `lookupOperation` does.
     /// Throws `FedFailure.disconnected` if there is no active session.
     public func appliedCatalog() async throws -> FedAppliedCatalog {
         try await checkStateStoreLifetime()
-        guard let session = activeSession else { throw FedFailure.disconnected }
+        let session = try await sessionAfterRecovery()
         let catalog = try await session.engine.appliedCatalog()
         guard isCurrentSession(session) else { throw FedFailure.disconnected }
         return catalog
@@ -1667,22 +1674,10 @@ public actor SubcFedClient {
         let startedAtNs = clock.nowNanoseconds()
         let lifetime = recoveryLifetime
         let recoveryAdmissionDeadline = Self.deadline(from: startedAtNs, adding: policy.defaultDeadlineMs * 1_000_000)
-        var waitedForRecovery = false
-        while let recovery = automaticRecovery {
-            if requiredSession != nil { throw FedFailure.disconnected }
-            let readyEngine: FedSessionEngine? = if case .ready = connectionState,
-                                                    activeSession?.engine === recovery.replacement {
-                activeSession?.engine
-            } else { nil }
-            let wait = recovery.addWaiter(untilReady: readyEngine == nil)
-            defer { recovery.removeWaiter(wait.waiterID) }
-            if let readyEngine, !(await readyEngine.wasMutation(moduleID: target.moduleID, method: method)) {
-                if automaticRecovery != nil, activeSession?.engine !== readyEngine { continue }
-                break
-            }
-            try await waitForMutationRecovery(wait, until: recoveryAdmissionDeadline)
-            guard lifetime == recoveryLifetime else { throw FedFailure.disconnected }
-            waitedForRecovery = true
+        if requiredSession != nil, automaticRecovery != nil { throw FedFailure.disconnected }
+        // A mutation also waits until the new session has settled the lost one.
+        let waitedForRecovery = try await waitForRecovery(until: recoveryAdmissionDeadline) { engine in
+            !(await engine.wasMutation(moduleID: target.moduleID, method: method))
         }
         if waitedForRecovery {
             let now = clock.nowNanoseconds()
@@ -1993,6 +1988,40 @@ public actor SubcFedClient {
         [dialPolicy.carrierConnect, dialPolicy.webSocketUpgrade, dialPolicy.relayAuthentication,
          dialPolicy.noiseHandshake, dialPolicy.fedNegotiation, dialPolicy.fedNegotiation]
             .reduce(0) { Self.deadline(from: $0, adding: fedDurationNanoseconds($1)) }
+    }
+
+    /// The active session, after waiting for one that is being replaced.
+    private func sessionAfterRecovery() async throws -> FedDialedSession {
+        let deadline = Self.deadline(from: clock.nowNanoseconds(),
+                                     adding: activeProfile.admissionPolicy.defaultDeadlineMs * 1_000_000)
+        _ = try await waitForRecovery(until: deadline) { _ in true }
+        guard let session = activeSession else { throw FedFailure.disconnected }
+        return session
+    }
+
+    /// Waits while the client replaces its session after a lost answer. Once the
+    /// new session is ready, `mayUse` says whether the caller can go on with it
+    /// or needs the whole recovery to end. Returns whether it waited; without a
+    /// recovery it returns at once.
+    private func waitForRecovery(until deadline: UInt64, mayUse: (FedSessionEngine) async -> Bool) async throws -> Bool {
+        let lifetime = recoveryLifetime
+        var waited = false
+        while let recovery = automaticRecovery {
+            let readyEngine: FedSessionEngine? = if case .ready = connectionState,
+                                                    activeSession?.engine === recovery.replacement {
+                activeSession?.engine
+            } else { nil }
+            let wait = recovery.addWaiter(untilReady: readyEngine == nil)
+            defer { recovery.removeWaiter(wait.waiterID) }
+            if let readyEngine, await mayUse(readyEngine) {
+                if automaticRecovery != nil, activeSession?.engine !== readyEngine { continue }
+                break
+            }
+            try await waitForMutationRecovery(wait, until: deadline)
+            guard lifetime == recoveryLifetime else { throw FedFailure.disconnected }
+            waited = true
+        }
+        return waited
     }
 
     private func waitForMutationRecovery(_ wait: MutationRecoveryWait, until deadline: UInt64) async throws {

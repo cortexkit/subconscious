@@ -617,8 +617,9 @@ async fn config_settings_handler_refusals_and_capability_gate() {
     }
 }
 
-/// On a kernel without `SO_PEERPIDFD`, the socket's credentials tell whose
-/// connection it is: for settings, the vault's policy key and app trust.
+/// On a kernel that can't give out a handle for the peer's process, the socket's
+/// credentials tell whose connection it is: for settings, the vault's policy key
+/// and app trust.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn only_the_owners_credentials_count_without_a_peer_handle() {
@@ -633,7 +634,7 @@ async fn only_the_owners_credentials_count_without_a_peer_handle() {
         // Another account, even with a PID of this one.
         (81, own + 1, true, false),
         (82, 0, true, own == 0),
-        // The kernel has handles, and couldn't give one out for this peer.
+        // The kernel supports process handles, and couldn't give one out here.
         (83, own, false, false),
     ] {
         let (mut ctx, _rx) = context();

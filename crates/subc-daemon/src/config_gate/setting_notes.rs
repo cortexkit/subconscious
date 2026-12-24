@@ -181,7 +181,8 @@ fn when(version: Option<&str>) -> String {
     )
 }
 
-fn within(outer: &str, inner: &str) -> bool {
+/// Whether the pointer `inner` is `outer` or lies in it.
+pub(super) fn within(outer: &str, inner: &str) -> bool {
     inner
         .strip_prefix(outer)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))

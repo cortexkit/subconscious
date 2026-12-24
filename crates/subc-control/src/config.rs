@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub use subc_config::{ApprovalChannel, Digest, Generation, Plan};
+pub use subc_config::{ApprovalChannel, ConfigFieldText, Digest, Generation, Plan};
 pub use subc_protocol::config::ConfigDeclarationPending;
 
 mod safety_levels;
@@ -413,6 +413,12 @@ pub struct ConfigPlanView {
     /// the labels were not computed. Not part of the approval digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_directions: Vec<ConfigFieldDirection>,
+    /// Every changed setting in words, in `plan.changeset.fields` order. An
+    /// empty list means the texts were not computed. For display only, and not
+    /// part of the approval digest: whoever shows them must also show the path
+    /// and the plain values when asked, because a person approves those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_texts: Vec<ConfigFieldText>,
     /// Every program file that turning settings approval on with this plan
     /// approves. For display only, and not part of the approval digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -431,6 +437,9 @@ pub struct ConfigPlanView {
     pub skipped: Vec<ConfigPlanRefusal>,
 }
 
+// These two stay declared here although `subc-config` has the same ones: they
+// are published under this path, and the check of published crates can't follow
+// a name that another crate exports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigFieldDirection {
@@ -462,6 +471,23 @@ pub enum FieldDirection {
     Unknown,
 }
 
+/// A module's approval card carries the same rows in `subc-config`'s types.
+impl From<&ConfigFieldDirection> for subc_config::ConfigFieldDirection {
+    fn from(row: &ConfigFieldDirection) -> Self {
+        let direction = match row.direction {
+            FieldDirection::Tightens => subc_config::FieldDirection::Tightens,
+            FieldDirection::Loosens => subc_config::FieldDirection::Loosens,
+            FieldDirection::Unknown => subc_config::FieldDirection::Unknown,
+        };
+        Self::of(
+            row.module_id.clone(),
+            row.project_id.clone(),
+            row.path.clone(),
+            direction,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigSettingsFileChange {
     pub label: String,
@@ -489,6 +515,7 @@ impl ConfigPlanView {
             unstamped: false,
             tightening_only: false,
             field_directions: Vec::new(),
+            field_texts: Vec::new(),
             programs: Vec::new(),
             program_changes: Vec::new(),
         })
@@ -538,7 +565,9 @@ pub struct ConfigStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_programs: Vec<ConfigWaitingProgram>,
     /// By module: values that a new version would set differently or no
-    /// longer accepts, and lines of settings files that wait for an approval.
+    /// longer accepts, lines of settings files that wait for an approval, and
+    /// pieces of projects' files that aren't used. The last have `layer` and
+    /// `project_id`, and can be there with settings approval off, too.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setting_notes: BTreeMap<String, Vec<ConfigSettingNote>>,
     /// Present only while the daemon is asking for approval of changed settings files.

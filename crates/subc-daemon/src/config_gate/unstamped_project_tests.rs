@@ -43,10 +43,7 @@ async fn declared_project_view_problem_matches_get_and_reuses_warm_project_captu
     );
     rig.owner.refresh_settings_projects(true).await.unwrap();
     let mut declaration = rig.rig.declaration.clone();
-    declaration.schema["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("limit");
+    declaration.schema["properties"]["limit"]["x-ck-bound"] = json!("lower_only");
     std::fs::write(&declaration.user_file, b"{}").unwrap();
     rig.owner.disconnected(CONNECTION);
     let mut wire = Wire::new(&rig);
@@ -76,10 +73,10 @@ async fn declared_project_view_problem_matches_get_and_reuses_warm_project_captu
         subc_protocol::config::ConfigViewScope::Project
     );
     assert_eq!(problem.project_id.as_deref(), Some("P"));
-    assert_eq!(problem.code, "value_invalid");
+    assert_eq!(problem.code, "bound_violated");
     assert_eq!(problem.pointer.as_deref(), Some("/limit"));
     assert_eq!(problem.file.as_deref(), file.to_str());
-    assert_eq!(problem.rule.as_deref(), Some("undeclared"));
+    assert_eq!(problem.rule.as_deref(), Some("bound"));
     let refused = wire.get_frame(Some("P")).await;
     assert_eq!(refused.header.ty, FrameType::Error);
     let refused: subc_protocol::ErrorBody = serde_json::from_slice(&refused.body).unwrap();
@@ -253,10 +250,15 @@ async fn unstamped_poll_shares_observation_between_equal_declarations() {
     while let Ok(hint) = hints.try_recv() {
         assert!(recipients.insert(hint.connection));
     }
+    // Each declaration has a view of its own of the changed file. The one that
+    // allows no more than 9 doesn't use the new value.
     assert_eq!(
         recipients,
-        std::collections::HashSet::from([CONNECTION, other])
+        std::collections::HashSet::from([CONNECTION, other, different])
     );
+    let view = get(&rig, different, "P").await.unwrap();
+    assert_eq!(view.effective["limit"], 1);
+    assert_eq!(view.left_out[0].path, "/limit");
 }
 
 #[tokio::test]
@@ -782,6 +784,15 @@ async fn unstamped_projects_stuck_root_does_not_delay_wire_push_or_bare_get() {
 
 #[tokio::test]
 async fn unstamped_projects_present_files_cannot_bypass_validation() {
+    // A project's file can't set any of these. They have no effect, and the view
+    // says so.
+    let unused = |view: &ConfigView| -> Vec<(String, String)> {
+        view.left_out
+            .iter()
+            .map(|row| (row.path.clone(), row.code.clone()))
+            .collect()
+    };
+    let row = |path: &str, code: &str| vec![(path.to_owned(), code.to_owned())];
     let rig = unstamped();
     let p = root(&rig.project_scratch, "p");
     rig.set_projects(vec![member("P", None, &[&p])]);
@@ -798,17 +809,16 @@ async fn unstamped_projects_present_files_cannot_bypass_validation() {
     rig.owner
         .declare(alternate, "a", declaration, true)
         .unwrap();
-    assert_eq!(
-        get(&rig, alternate, "P").await.unwrap_err().code,
-        "project_apply_kind_unsupported"
-    );
+    let view = get(&rig, alternate, "P").await.unwrap();
+    assert_eq!(view.effective["limit"], 1);
+    assert_eq!(unused(&view), row("/limit", "not_allowed"));
     std::fs::write(&path, br#"{"section":{"enabled":true}}"#).unwrap();
-    assert_eq!(
-        get(&rig, alternate, "P").await.unwrap_err().code,
-        "credential_layer_unsupported"
-    );
+    let view = get(&rig, alternate, "P").await.unwrap();
+    assert_eq!(view.effective["section"]["enabled"], false);
+    assert_eq!(unused(&view), row("/section", "not_allowed"));
     std::fs::write(&path, br#"{"limit":"{env:sensitive-literal}"}"#).unwrap();
-    let error = get(&rig, alternate, "P").await.unwrap_err();
-    assert_eq!(error.code, "value_invalid");
-    assert!(!error.detail.contains("sensitive-literal"));
+    let view = get(&rig, CONNECTION, "P").await.unwrap();
+    assert_eq!(view.effective["limit"], 1);
+    assert_eq!(unused(&view), row("/limit", "invalid"));
+    assert!(!format!("{:?}", view.left_out).contains("sensitive-literal"));
 }

@@ -40,9 +40,11 @@ mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
 pub(crate) mod ck_upgrade_in_place;
 use ck_upgrade_in_place::DAEMON_HELP;
+mod catalog_text;
 mod ckni;
 mod config_cli;
 mod connection_choice;
+use catalog_text::catalog_readiness_text;
 use connection_choice::{discover_connection_file, fetch_supervised_roster};
 pub(crate) mod doctor_cli;
 #[cfg(test)]
@@ -106,7 +108,7 @@ use ck_ui::{metrics::format_minor_amount, quota::shorten_uuid_label};
 use cortexkit_log::ParsedLevel;
 use serde::Serialize;
 use serde_json::{json, Value};
-use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, NotReadyReason};
+use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse};
 #[cfg(test)]
 use subc_daemon::log_reader::parse_r1_line;
 use subc_daemon::log_reader::{
@@ -176,7 +178,7 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
     --lane <source>         select module, stderr, daemon, or a harness lane
   ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A service restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
-const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module, exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
+const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module and what it declares that it does in chats,\n                     exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
 const ROUTES_HELP: &str = "ck routes — inspect live route consumers and openers\n\nusage: ck [--json] routes [<module-id>]\n\n  ck routes          live routes for every connected module\n  ck routes <id>     live routes for one connected module";
 
@@ -2468,6 +2470,11 @@ async fn catalog_report(
             ]);
         }
         print_table(&["module", "version", "ready", "roles"], rows);
+        if let (Some(_), Some(entry)) = (module_id, selected.first()) {
+            catalog_text::hook_lines(entry)
+                .iter()
+                .for_each(|line| println!("  {line}"));
+        }
     }
 
     // A named module that is absent exits non-zero so a harness can poll this verb
@@ -2477,27 +2484,6 @@ async fn catalog_report(
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
     Ok(())
-}
-
-/// The catalog's readiness cell, with the reason when a module is not
-/// routable so an operator does not have to guess why `route.open` is refused.
-fn catalog_readiness_text(entry: &CatalogEntry) -> String {
-    if entry.ready {
-        return "ready".to_string();
-    }
-    match &entry.not_ready {
-        Some(reason) if reason.reason == NotReadyReason::REQUIRED_CAPABILITY_UNPROVIDED => {
-            match &reason.capability {
-                Some(capability) => format!("not ready (requires {capability}: no provider)"),
-                None => "not ready (a required capability has no provider)".to_string(),
-            }
-        }
-        Some(reason) if reason.reason == NotReadyReason::DECLARED_NOT_READY => {
-            "not ready (declared by module)".to_string()
-        }
-        Some(reason) => format!("not ready ({})", humanize_identifier(&reason.reason)),
-        None => "not ready".to_string(),
-    }
 }
 
 async fn provenance(

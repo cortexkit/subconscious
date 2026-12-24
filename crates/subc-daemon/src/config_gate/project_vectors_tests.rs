@@ -4,6 +4,9 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use subc_protocol::config::ConfigGetReply;
 
+#[path = "plan_texts_vectors_tests.rs"]
+mod plan_texts_vectors;
+
 type Sample = (&'static str, Value);
 
 pub(super) fn assert_samples(samples: impl IntoIterator<Item = Sample>) {
@@ -146,11 +149,10 @@ fn normalize_value(value: Value, path: &impl Fn(&str) -> String, fingerprints: b
 
 fn plan_sample(rig: &CaptureRig, request: Value, reply: Value) -> Value {
     let mut reply = normalize(reply, rig, false);
-    // Keep the original project plan samples without the advisory labels.
-    reply["view"]
-        .as_object_mut()
-        .unwrap()
-        .remove("field_directions");
+    // Keep the original project plan samples without the display rows.
+    let view = reply["view"].as_object_mut().unwrap();
+    view.remove("field_directions");
+    view.remove("field_texts");
     reply["view"]["plan"]["daemon_incarnation"] = json!("example-daemon");
     let plan: subc_config::Plan = serde_json::from_value(reply["view"]["plan"].clone()).unwrap();
     reply["view"]["digest"] = json!(plan.digest().unwrap());
@@ -564,6 +566,35 @@ pub(super) fn assert_watch_samples(samples: impl IntoIterator<Item = Sample>, ri
             .into_iter()
             .map(|(name, sample)| (name, normalize(sample, rig, false))),
     );
+}
+
+/// What the three readers of a project's file with two wrong lines get.
+pub(super) fn assert_left_out_samples(
+    shown: Value,
+    status: Value,
+    delivered: &subc_protocol::config::ConfigView,
+    rig: &CaptureRig,
+) {
+    let get = serde_json::to_value(ConfigGetReply::new(Some(delivered.clone()), None)).unwrap();
+    let show = json!({"op":"config.show","module_id":"a","project_id":"P"});
+    assert_samples([
+        (
+            "project-get-left-out.json",
+            normalize(
+                json!({"request":{"op":"config.get","project_id":"P"},"reply":get}),
+                rig,
+                false,
+            ),
+        ),
+        (
+            "project-show-left-out.json",
+            normalize(json!({"request":show,"reply":shown}), rig, false),
+        ),
+        (
+            "project-status-left-out.json",
+            normalize_status(status, rig),
+        ),
+    ]);
 }
 
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {

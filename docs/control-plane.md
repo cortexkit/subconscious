@@ -391,6 +391,41 @@ The optional `confirm_operations` and `routine_operations` lists are omitted
 when absent or dropped from the decoded manifest.
 `rich_ui` is opaque and fixed for the registration's lifetime.
 
+### What a module declares about chats
+
+`hooks` in a `catalog.list` entry is what the module declares that it does in
+chats, for running modules and for those that aren't. The author's side and the
+members are in [module-surface.md](module-surface.md#32-what-a-module-does-in-chats).
+The member has three forms:
+
+| `hooks` | Meaning | What a reader does |
+| --- | --- | --- |
+| absent | The module declared nothing, or the daemon predates the member. | The module takes no part in chats. |
+| a list | As the module declared it. Entries with an unknown hook, name or member are served as they stand. | Ask the person about it. Don't use an entry that you don't fully understand. |
+| `{"malformed": "<reason>"}` | The module declared something that can't be read. | Leave the module out, and say that its declaration can't be read. |
+
+A malformed list has its own form in the same member, so that no reader takes
+the module for one that declared nothing. The reason is a short English
+text such as `hooks[1].tools must not be empty; leave it out for every tool`. It
+names the place and the rule, and the daemon's log has the same text. It is for
+people: show it, don't parse it.
+
+The daemon checks the shape, but it doesn't interpret the list and grants nothing
+because of it. A registration with another list raises the catalog generation,
+so `catalog.watch` pushes and a reader compares again. An entry that isn't
+running shows the module's last registration, also after a daemon restart, or
+what its program answers to `--manifest` if it never registered. A manifest
+that an older daemon stored has no `hooks` until the module registers again.
+
+`hooks` is in none of the `*_declarations_digest` members. Those cover the
+provider-owned entries that a grant for a paired device is checked against. A
+reader that wants to know whether an allowed list is still the same compares the
+list itself.
+
+In Rust, `ModuleHooks::entries()` returns the entries or the reason. In
+TypeScript, `readCatalogHooks(entry)` returns `undeclared`, `declared` or
+`malformed`. The Swift client doesn't read the member.
+
 ### Provider declarations for paired devices
 
 A module's HELLO `provider_declarations` contains its requested provider-owned
@@ -712,7 +747,10 @@ absolute settings path. Project and workspace files also include `layer`
 user settings file; without either field, the error concerns the combined
 settings. `pointer` is the JSON pointer of the setting at fault, omitted for
 errors that do not single out a setting, such as a whole-file parse error.
-Apps should use `code` and `pointer` to interpret a diagnostic and display
+For a file with repeated keys, `code` stays `value_invalid` and `message`
+names the repeated JSON Pointers in file order (at most five, then how many
+more there are), the line of each second occurrence and what to keep, never a
+setting value. Apps should use `code` and `pointer` to interpret a diagnostic and display
 `message` as human-readable text, never parse it. A shared workspace file can
 produce a row for each project that reads it, with the same layer and path.
 A file that fails validation for one module and project marks only that
@@ -746,7 +784,8 @@ the sentence.
 
 A reply with `through` has no notes, because it shows a preview and not the
 values in force. `config.status` has the notes `kept`, `replaced` and `waiting`
-of the user settings of all modules in `setting_notes`, by module. The
+of the user settings of all modules in `setting_notes`, by module, and the ones
+about projects' files described next. The
 generation that an update records has them in
 `changeset.apply_plan.setting_notes`.
 
@@ -755,6 +794,49 @@ Reading it, changing the setting, approving and restarting don't end it, and
 neither does an update with the same settings. The note names its version, so it
 stays true. A page can rely on that: it shows the note as often as it's opened,
 and needs no memory of its own. Turning settings approval off ends all notes.
+
+**A project's file that doesn't fit completely.** Everybody who works in a
+repository shares its `.cortexkit/<module>.jsonc`, and their computers have
+different versions of the module. So the service leaves out the smallest piece
+of that file that doesn't fit, and the rest counts:
+
+- A setting that this version doesn't know, one with a value it doesn't accept,
+  or one that a project's file can't set is left out alone. A list is one value.
+- An object goes as a whole when it lacks a member that it needs.
+- An object that exists only because of this file, such as a new entry of a
+  map, goes as a whole when a limit in it (`x-ck-bound`) doesn't fit. If the
+  object is also in a lower layer, that layer's limit counts, and only the
+  member goes.
+- A setting marked `x-ck-fleet` goes as a whole when a part of it doesn't fit
+  and there is a value for all computers, so that value stays.
+
+What remains is then checked like any other file. If it still doesn't fit, for
+example because it loosens a bound or a required setting of the root is missing,
+the whole file is refused. So is a file that isn't JSONC or has no object at its
+root. The user's and a workspace's files stay strict: any mistake refuses them.
+An edit of a project's file through the service is refused when its value
+doesn't fit.
+
+The result is always the one that the same file would have without the lines
+left out. A project's file can't rely on a limit that an older version doesn't
+know: that version leaves the limit out and uses the rest.
+
+`config.show` with a `project_id` names each piece in `notes`, and
+`config.status` in `setting_notes`, also with settings approval off. These notes
+have `layer: "project"`, `project_id` and one of these codes:
+
+| `code` | Meaning |
+| --- | --- |
+| `unknown` | This version of the module doesn't know the setting, or a part of it. |
+| `invalid` | The value has another type or shape, or isn't allowed. |
+| `not_allowed` | The setting exists, but a project's file can't set it. |
+| `waiting` | The file was approved before this version knew the setting, so nobody has decided about the line. It counts once it is changed and the change is approved. |
+| `more` | Only with an empty `path`: how many more pieces aren't used. `config.show` names up to 512 of them, and `config.status` up to 64 for each project and module. |
+
+`warning: true` says that the piece holds a limit that the project expects and
+that doesn't count on this computer. `config.show` keeps the file as it is in
+`layers`. What modules get is described in
+[the module surface](module-surface.md#a-projects-file-that-doesnt-fit-completely).
 
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the
@@ -1011,6 +1093,59 @@ ordering, `loosens` if only the reverse does, and `unknown` otherwise. Unbounded
 missing, null, credential and opaque values are not classified. An absent or
 empty array means directions were not computed. These labels are outside the
 signed plan and do not affect approval eligibility or the plan digest.
+
+**A plan's changes in words.** `view.field_texts` comes with the same operations
+and in the same order: one row for each entry of `plan.changeset.fields`, so that
+an app without settings pages can say what changes.
+
+```json
+{"module_id": "demo", "path": "/search/wait", "module_name": "Example Tools",
+ "title": "Waiting time", "from": "30 min", "to": "2 h 15 min"}
+```
+
+`project_id` is there when the change has one. `module_name` is the plain name
+that the module declares (`display_name`), or its id. `title` is the setting's
+title. Where two settings of one module would read the same, the title of their
+section comes first (`Search: Enabled`). An entry of a map is named after the
+entry (`Fable's limit`), and a setting without a title after its path (`rerank
+candidates`). The values read like this:
+
+| Setting | Text |
+| --- | --- |
+| no value | `not set` |
+| yes or no | `On`, `Off` |
+| `duration` | `30 min`, `2 h 15 min`, `1 day` |
+| `bytes` | `4 GB`, counted by 1024, and never rounded |
+| `percent` | `80 %` |
+| another number | `50` |
+| a choice | its declared title, else the value |
+| `schedule` | `Off`, `Every day at 03:00`, else the cron line |
+| text, a path, a model or project id | the text, cut after 80 characters with `…`, or `empty` |
+| a list of texts or numbers | its entries, as many as fit in 80 characters: `a.example, b.example and 4 more` |
+| another list, a map, free JSON | `3 entries` |
+| `credential_ref`, or anything else that its schema marks as secret | `a saved key`, and nothing else about it |
+
+Titles come from a module and values from a file, so nobody has checked what they
+say. The service makes each text one line of at most 120 characters, turns line
+breaks into spaces, and puts `?` for characters that can't be seen or that change
+the direction of the text. Show the texts as plain text, never as markup.
+
+The texts are outside the plan and its digest. Whoever shows them must also show
+the path and the plain values when the person asks for them, because only those
+are what the person approves. Two long texts or lists can differ after the cut,
+and two maps can have the same number of entries.
+
+An absent or empty list means that the texts were not computed. A plan that is
+too large to be delivered with them comes without them. The rows are always all
+there or none.
+
+**The phone card.** The `consent/v1` request to Connected Devices has the optional
+members `field_directions` and `field_texts` beside `plan`, with the same rows.
+`plan_digest` doesn't cover them. Each list has exactly one row for every change,
+in the plan's order, or is absent. The service leaves a list out when it would
+take more than 16 KB. A sample is `consent-request-field-texts.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md), and
+`plan-field-texts.json` there is the same plan as an app reads it.
 
 `settings_changes` is read before applying the plan. It governs explicit
 settings edits on a stamped store, not stamp, unstamp, rollback, recovery,
@@ -1343,8 +1478,17 @@ with the supervisor's in-force configuration and reports known differences by
 `module_id` and `entry` in `approved_but_inactive`. Sensitive values are
 fingerprinted, not printed. A `restart_required: true` apply reply means the
 applied generation includes such a deferred daemon configuration change.
-Startup still reads live `subc.jsonc` until approved-snapshot bootstrap is
-available, so a restart is not itself evidence of approved configuration.
+A start uses the approved copy of `subc.jsonc`, so an edit that nobody approved
+has no effect after a restart either.
+
+**Which files wait for an approval.** While settings approval is on, a change to
+one of these files in the configuration folder has no effect before a person
+approves it: `subc.jsonc`, `daemon.jsonc`, and `<module_id>.jsonc` for every row
+of `config.modules` with `gated: true`. Such a module gets its settings from the
+service. Nothing else in that folder is held back: a module that declares no
+settings, or a program outside the service such as a plugin of another app, reads
+its own file as it stands. A program that drops a question of its own because the
+service asks must check the name against these rows each time.
 
 Unstamp validates the files before planning and, after approval, reconciles
 them immediately as an Execute rescan would. It cancels proposals, keeps store
@@ -2733,6 +2877,7 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
+| `module.restart_self` | Request | Ask for one planned restart of the calling module, because what it declared at its start has changed (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
@@ -2748,6 +2893,49 @@ They do not count other replies or timeouts as failures.
 | `permission.setup_show`, `permission.setup_withdraw` | Request | On macOS, ask an attached Alfonso Desktop to help the person give this module a macOS permission, or take the request back. Refused `desktop_unavailable` when no trusted Desktop is watching; a reply never says whether the permission was given. |
 | `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
 | `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
+
+**A restart that a module asks for.** A module declares its settings once, at
+its start. When a person adds something that needs new settings, such as an
+add-on package, the module sends
+`{"op":"module.restart_self","reason":"declaration_changed"}` and gets
+`{"op":"module.restart_self","state":"scheduled"}` at once. The daemon takes the
+module from the connection, so the request names none. `reason` is an open
+string of at most 64 bytes; `declaration_changed` is the only defined value. The
+old process's terminal record (`ck module status`, `supervisor.terminals`) keeps
+it as the module's own words. How a module uses this, and when it shouldn't, is
+in [`module-surface.md`](module-surface.md#a-restart-the-module-asks-for).
+
+The restart is the one that `supervisor.restart` does, with the same drain and
+the same `restart` reason on the routes, but it leaves the crash budget as it
+is: it neither spends from it nor gives it back. For a module configured with
+`overlap: "safe"` the daemon does a `supervisor.swap` instead, so callers see no
+gap. If the swap's candidate fails, the old process goes on and the request is
+over.
+
+The daemon waits with the restart while an update by `ck upgrade` or `ck setup`
+runs, a restart of the daemon is announced, a rescan, an approval or a person's
+command holds the supervisor, the module itself starts, drains or swaps, or an
+exclusive module isn't ready yet. It also waits until ten minutes have passed
+since the last restart or swap that this operation caused for the module.
+Several waiting requests become one, and any newer process of the module fulfils
+them, no matter who restarted it. A stop or disable forgets them. An in-place
+upgrade of the daemon restarts a module with a waiting request instead of
+carrying it over, and the ten minutes then start afresh.
+
+| Refusal | Cause |
+| --- | --- |
+| `invalid_control_body` | `reason` is missing or longer than 64 bytes, or the body has another member. |
+| `not_registered` | The connection has not registered a module. |
+| `not_supervised` | The daemon didn't start this process. |
+| `restart_self_refused` | `detail.reason` is `candidate` (a swap candidate before its cutover), `draining` or `stopping`. |
+| `busy` | The daemon can't confirm the module's current launch yet. Retry. |
+
+With settings approval on, the new process's `config.declare` is decided as after
+any restart. If its program file isn't approved, the old process keeps running
+and the request waits. Tests:
+`a_request_is_one_planned_restart_that_leaves_the_crash_budget` (`crates/subc-daemon/src/control/self_restart_tests.rs`),
+`the_ten_minutes_count_across_the_restart` (`crates/subc-daemon/src/control/self_restart_tests.rs`),
+`a_module_that_declares_more_after_its_restart` (`crates/subc-core/tests/restart_self.rs`).
 
 **Windows desktop app launches.** On Windows, a ready daemon advertises
 `app-launch-suspended/v1` in `HELLO_ACK.subc_capabilities` only for the current

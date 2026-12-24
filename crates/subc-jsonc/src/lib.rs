@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod duplicate;
 mod edit;
 
+pub use duplicate::{jsonc_duplicate_keys, JsoncDuplicateKey};
 pub use edit::{
     apply_edits, insert_member, insert_member_with, insert_object_member,
     insert_object_member_with, push_element, read_document, remove_element, remove_member,

@@ -580,7 +580,14 @@ pub(super) fn ownership_outcomes(
                 .iter()
                 .any(|item| item.target.is_self_replacing())
         {
-            unowned.push(executable.to_path_buf());
+            // A copy somewhere else, such as the one that was downloaded first.
+            // It has nothing to replace, and the installed one can do the update.
+            match owned_program(&owned, "ck").filter(|path| path.is_file()) {
+                Some(installed) => outcomes.push(super::PlanOutcome::Refusal {
+                    reason: super::text::upgrade_from_a_copy_refusal(executable, installed),
+                }),
+                None => unowned.push(executable.to_path_buf()),
+            }
         }
         if !unowned.is_empty() {
             outcomes.push(super::PlanOutcome::Refusal {

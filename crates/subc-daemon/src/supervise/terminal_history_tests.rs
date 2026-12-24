@@ -302,6 +302,7 @@ fn module_with_recovery_snapshot(
             provenance_probe: supervisor.provenance_probe.clone(),
             retained: runtime.child_roster.retained_view(),
             update_hold: Default::default(),
+            self_restart: runtime.self_restart,
         }),
     }
 }

@@ -3,7 +3,8 @@
 //! them.
 
 use serde::{Deserialize, Serialize};
-use subc_config::{setting_path, CarriedSettings, Digest, Layer, RecordedValue};
+use subc_config::{setting_path, CarriedSettings, Digest, IgnoredSetting, Layer, RecordedValue};
+use subc_protocol::config::{ConfigLayer, ConfigView};
 
 use super::{CommitKind, HistoryEntry, ModuleReleases, Snapshot, StoreBody};
 use crate::config_gate::InputKey;
@@ -73,6 +74,34 @@ fn declaration<'a>(snapshot: &'a Snapshot, module: &str) -> Option<&'a RecordedV
     snapshot.get(&serde_json::to_string(&InputKey::Declaration(module.into())).ok()?)
 }
 
+/// A line of a project's file that an update keeps unused stays so as long as an
+/// approved file has it. When the last one was approved without the line,
+/// writing it again is an ordinary change that a person sees.
+fn forget_changed_project_lines<'a>(
+    ignored: &mut Vec<IgnoredSetting>,
+    views: Option<&std::collections::BTreeMap<String, ConfigView>>,
+    mut projects: impl Iterator<Item = &'a str>,
+) {
+    if ignored.iter().all(|line| line.layer != Layer::Project)
+        || !projects.all(|project| views.is_some_and(|views| views.contains_key(project)))
+    {
+        return;
+    }
+    let documents: Vec<_> = views
+        .into_iter()
+        .flat_map(|views| views.values())
+        .flat_map(|view| &view.layers)
+        .filter(|layer| layer.layer == ConfigLayer::Project)
+        .filter_map(|layer| subc_config::parse_layer(layer.bytes.as_deref()?).ok())
+        .collect();
+    ignored.retain(|line| {
+        line.layer != Layer::Project
+            || documents
+                .iter()
+                .any(|document| line.applies_to(Layer::Project, document).is_some())
+    });
+}
+
 impl StoreBody {
     /// What the approved declaration of `module` keeps from before its release.
     pub(crate) fn release_settings(&self, module: &str) -> Option<&ReleaseSettings> {
@@ -96,7 +125,10 @@ impl StoreBody {
         let forget_all =
             entry.kind == CommitKind::Unstamp || (entry.kind == CommitKind::Stamp && !self.stamped);
         let Self {
-            approved, releases, ..
+            approved,
+            releases,
+            versions,
+            ..
         } = self;
         for (module, releases) in &mut releases.modules {
             if forget_all || declaration(approved, module) != declaration(next, module) {
@@ -104,6 +136,16 @@ impl StoreBody {
                 // showed.
                 releases.forget_settings();
                 continue;
+            }
+            if let (Some(settings), Some(delivery)) = (&mut releases.settings, &entry.delivery) {
+                forget_changed_project_lines(
+                    &mut settings.carried.ignored,
+                    delivery.project_views.get(module),
+                    versions
+                        .iter()
+                        .filter(|(tuple, _)| tuple.module == *module)
+                        .filter_map(|(tuple, _)| tuple.project.as_deref()),
+                );
             }
             let view = entry
                 .delivery

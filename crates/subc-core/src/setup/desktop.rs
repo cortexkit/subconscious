@@ -408,7 +408,10 @@ pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
         let name = entry.file_name();
         if name != PROGRAM
             && !HELPERS.iter().any(|helper| name == helper.name)
-            && !(name == ARCHIVE_ICON && entry.path().is_file())
+            && !([ARCHIVE_ICON, super::release_notices::NAME]
+                .iter()
+                .any(|other| name == *other)
+                && entry.path().is_file())
         {
             return Err(format!(
                 "the Alfonso Desktop archive has an unexpected entry {}",

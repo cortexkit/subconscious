@@ -245,6 +245,13 @@ await provider.closed;
 - `connect()` checks `capabilities` before it connects. An unknown member, a bad
   capability name or a repeated one rejects with code `invalid_manifest`; the
   message and `detail.field` name the member, such as `capabilities.provides[0]`.
+- A module that reads or changes chats declares it in `hooks`, and nothing
+  happens before the person has allowed it. `connect()` refuses a wrong shape the
+  same way. See
+  [What a module does in chats](https://github.com/cortexkit/subconscious/blob/master/docs/module-surface.md#32-what-a-module-does-in-chats).
+  To read what other modules declare, call `readCatalogHooks(entry)` on a catalog
+  entry. It keeps `malformed` (say that the declaration can't be read, and leave
+  the module out) apart from `undeclared`.
 
 Declare a capability only when the module does what it promises. Some of them
 make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and

@@ -120,6 +120,7 @@ pub struct TerminalRenderer<W: Write> {
     frame: usize,
     epilogue: Vec<String>,
     summary_notes: Vec<String>,
+    unfinished: bool,
     details_shown: bool,
     last_prompt: Option<String>,
     error: Option<(io::ErrorKind, String)>,
@@ -147,6 +148,7 @@ impl<W: Write> TerminalRenderer<W> {
             frame: 0,
             epilogue: Vec::new(),
             summary_notes: Vec::new(),
+            unfinished: false,
             details_shown: false,
             last_prompt: None,
             error: None,
@@ -225,6 +227,10 @@ impl<W: Write> TerminalRenderer<W> {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::Unfinished => {
+                self.unfinished = true;
                 Ok(())
             }
             SetupEvent::Log { line } => self.log_line(&line),
@@ -363,7 +369,7 @@ impl<W: Write> TerminalRenderer<W> {
         self.freeze();
         let line = summary_done_line(
             summary_count(&self.parts, &self.states, self.choosing),
-            any_failed(self.states.values()),
+            self.unfinished || any_failed(self.states.values()),
             self.removing,
             self.choosing,
         );
@@ -1296,6 +1302,29 @@ mod tests {
                 out,
                 include_bytes!("../../../tests/golden/setup/choose-leave.txt")
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_step_outside_the_plan_keeps_the_plain_summary_from_saying_done() {
+        for unfinished in [false, true] {
+            let scratch = ScratchDir::new("setup-render-unfinished");
+            let mut renderer = renderer(&scratch, false);
+            renderer.handle(SetupEvent::Started {
+                parts: parts(),
+                total_download_bytes: 0,
+                dry_run: false,
+                removing: false,
+            });
+            if unfinished {
+                renderer.handle(SetupEvent::Unfinished);
+            }
+            renderer.handle(SetupEvent::Summary {
+                settings_path: PathBuf::from("subc.jsonc"),
+            });
+            let text = normalized(&renderer);
+            assert_eq!(text.contains("\nNot finished: "), unfinished, "{text}");
+            assert_eq!(text.contains("\nDone. "), !unfinished, "{text}");
         }
     }
 

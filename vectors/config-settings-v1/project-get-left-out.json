@@ -1,0 +1,51 @@
+{
+  "reply": {
+    "active": {
+      "effective": {
+        "limit": 1
+      },
+      "generation": 0,
+      "layers": [
+        {
+          "layer": "user",
+          "module_id": "a",
+          "path": "/home/example/cortexkit/a.jsonc",
+          "project_id": "P"
+        },
+        {
+          "bytes": "e30=",
+          "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "layer": "project",
+          "module_id": "a",
+          "path": "/home/example/repos/project/.cortexkit/a.jsonc",
+          "project_id": "P"
+        }
+      ],
+      "left_out": [
+        {
+          "code": "unknown",
+          "layer": "project",
+          "message": "This version doesn't know this setting, so it isn't used. A newer version may know it.",
+          "path": "/later"
+        },
+        {
+          "code": "invalid",
+          "layer": "project",
+          "message": "The value doesn't fit this version (it has to be a whole number), so it isn't used. Careful: the project expects a limit here that doesn't count on this computer.",
+          "path": "/limit",
+          "warning": true
+        }
+      ],
+      "project_id": "P",
+      "sources": {
+        "/limit": "default"
+      },
+      "status": "unstamped"
+    },
+    "op": "config.get"
+  },
+  "request": {
+    "op": "config.get",
+    "project_id": "P"
+  }
+}

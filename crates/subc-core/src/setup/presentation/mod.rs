@@ -131,6 +131,9 @@ pub enum SetupEvent {
     Notice { line: String },
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
+    /// A step that is no part of the plan failed. The summary notes say which; the
+    /// closing line must not say "Done.".
+    Unfinished,
     /// A follow-up that the stream reader can offer as an action.
     StreamNote {
         kind: &'static str,

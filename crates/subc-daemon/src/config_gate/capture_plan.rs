@@ -713,6 +713,23 @@ pub(crate) struct CaptureReview {
     pub schema: Schema,
     pub base: Option<ConfigView>,
     pub base_schema: Option<Schema>,
+    /// What of the project's file can be used.
+    pub fit: Option<subc_config::ProjectFit>,
+}
+
+impl CaptureReview {
+    /// The approved view and the new one as the module gets them.
+    pub(crate) fn for_module(&self, module: &str) -> (Option<ConfigView>, ConfigView) {
+        let view = |schema: &Schema, view: &ConfigView| {
+            ProjectLayerSchema::new(schema.clone()).for_module(module, view.clone())
+        };
+        (
+            self.base
+                .as_ref()
+                .map(|base| view(self.base_schema.as_ref().unwrap_or(&self.schema), base)),
+            view(&self.schema, &self.approval.view),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,14 +789,16 @@ pub(super) fn build_review(
         1
     };
     let present_workspace = usize::from(workspace_end == 2 && layers[1].bytes.is_some());
-    let prefix = schema.review_tuple(
-        module,
-        project,
-        fleet.clone(),
-        user,
-        &recorded[..present_workspace],
-        None,
-    )?;
+    let prefix = schema
+        .review_tuple(
+            module,
+            project,
+            fleet.clone(),
+            user,
+            &recorded[..present_workspace],
+            None,
+        )?
+        .tuple;
     let view = |reviewed: subc_config::ReviewedTuple, layers: Vec<ConfigLayerSnapshot>| {
         let mut view = ConfigView::new(
             0,
@@ -803,7 +822,7 @@ pub(super) fn build_review(
     let workspace = view(prefix, layers[..workspace_end].to_vec())?;
     Ok(CaptureReview {
         approval: ProjectReview {
-            view: view(reviewed, layers)?,
+            view: view(reviewed.tuple, layers)?,
             cutoffs: ProjectCutoffs { user, workspace },
             declaration: captured.declaration.clone(),
             reviewed_build,
@@ -812,6 +831,7 @@ pub(super) fn build_review(
         schema: captured.schema.clone(),
         base,
         base_schema,
+        fit: reviewed.fit,
     })
 }
 

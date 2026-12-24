@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- Add `jsonc_duplicate_keys` and `JsoncDuplicateKey`: finds keys written more than once in the same object by walking the existing JSONC tokens once. Each result carries the key's JSON Pointer (built from unescaped names, with `~` and `/` escaped) and the one-based line of its second occurrence in the file as written, in the order second occurrences appear. No setting values are returned.
+
 ## 0.1.6
 
 - One byte order mark at the start of a document is skipped, and an edit keeps it. Some Windows editors write it, and the file was refused as invalid JSON although nothing wrong is visible in it.

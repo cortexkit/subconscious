@@ -430,6 +430,7 @@ struct FakeDaemon {
     stamped: bool,
     catalog_rows: Vec<subc_control::CatalogEntry>,
     callosum_devices: Option<serde_json::Value>,
+    safety_level: super::host::SafetyLevelState,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
     tail: Reply,
@@ -483,6 +484,10 @@ impl DoctorDaemon for FakeDaemon {
             modules: self.settings.clone(),
             stamped: self.stamped,
         })
+    }
+
+    fn safety_level(&self, _: Instant) -> RpcResult<super::host::SafetyLevelState> {
+        Ok(self.safety_level)
     }
 
     fn catalog(&self, _: Instant) -> RpcResult<Vec<subc_control::CatalogEntry>> {
@@ -704,6 +709,90 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
     assert_eq!(coverage.summary, "Some project settings could not be checked; check Settings again when the project folders are available.");
 }
 
+/// A lost limit is a warning, comes first, and is named also in a long list.
+#[test]
+fn doctor_names_what_isnt_used_of_a_projects_file() {
+    let mut notes: Vec<Value> = (0..12)
+        .map(|index| {
+            json!({"path":format!("/later_{index}"), "project_id":"pj-1", "layer":"project",
+                "code":"unknown", "message":"This version doesn't know this setting."})
+        })
+        .collect();
+    notes.push(
+        json!({"path":"/limit", "project_id":"pj-1", "layer":"project", "code":"invalid",
+        "warning":true, "message":"The value doesn't fit."}),
+    );
+    notes.push(json!({"path":"/kept", "code":"kept", "message":"About an update."}));
+    let notes = BTreeMap::from([(
+        "sample".to_owned(),
+        serde_json::from_value(json!(notes)).unwrap(),
+    )]);
+    let findings = module_checks::unused_project_settings(notes);
+    assert_eq!(findings.len(), 11);
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert_eq!(
+        findings[0].summary,
+        "sample: in the settings file of project pj-1, `/limit`: The value doesn't fit."
+    );
+    assert_eq!(findings[0].evidence["code"], "invalid");
+    assert_eq!(findings[1].severity, Severity::Info);
+    assert_eq!(
+        findings[1].summary,
+        "sample: in the settings file of project pj-1, `/later_0`: This version doesn't know this setting."
+    );
+    assert_eq!(findings[10].id, "module.project_settings_unused_partial");
+    assert_eq!(
+        findings[10].summary,
+        "sample: this computer doesn't use 3 more lines of projects' settings files. See `ck config status`."
+    );
+}
+
+#[test]
+fn doctor_repeated_key_view_problem_shows_detail_file_and_machine_fields() {
+    let first = "/providers/google stands twice; keep one of the two (second on line 7)";
+    let second = "/limit (line 3), /model (line 5) stand twice; keep one of each";
+    let rows = vec![serde_json::from_value(json!({
+        "module_id":"sample", "gated":true, "status":"active",
+        "view_problems":[
+            {"scope":"user", "code":"value_invalid", "file":"/config/cortexkit/sample.jsonc",
+             "detail": first},
+            {"scope":"user", "code":"value_invalid", "file":"/config/cortexkit/sample.jsonc",
+             "detail": second}
+        ]
+    }))
+    .unwrap()];
+    let findings = module_checks::settings_view_problems(rows);
+    assert_eq!(
+        findings.len(),
+        2,
+        "both detailed problems are reported: {findings:?}"
+    );
+    assert_eq!(
+        findings[0].summary,
+        format!("sample: in `/config/cortexkit/sample.jsonc`, {first}.")
+    );
+    assert_eq!(
+        findings[1].summary,
+        format!("sample: in `/config/cortexkit/sample.jsonc`, {second}.")
+    );
+    assert_eq!(findings[0].evidence["code"], "value_invalid");
+    assert_eq!(findings[0].evidence["detail"], first);
+    assert_eq!(
+        findings[0].evidence["file"],
+        "/config/cortexkit/sample.jsonc"
+    );
+    assert!(findings[0].evidence.get("pointer").is_none());
+    assert!(findings[0].evidence.get("rule").is_none());
+
+    let without_file = vec![serde_json::from_value(json!({
+        "module_id":"sample", "gated":true, "status":"active",
+        "view_problems":[{"scope":"user", "code":"value_invalid", "detail": first}]
+    }))
+    .unwrap()];
+    let findings = module_checks::settings_view_problems(without_file);
+    assert_eq!(findings[0].summary, format!("sample: {first}."));
+}
+
 #[test]
 fn doctor_says_once_that_project_settings_could_not_be_checked() {
     let row = |id: &str, extra: serde_json::Value| {
@@ -771,6 +860,36 @@ fn doctor_saved_settings_summaries_are_readable() {
     assert_eq!(findings[0].owner, "prefrontal");
     assert_eq!(findings[0].evidence["project_id"], "pj-123");
     assert_eq!(findings[0].evidence["code"], "value_invalid");
+}
+
+#[test]
+fn doctor_says_when_no_safety_level_is_in_force() {
+    use super::host::SafetyLevelState::{InForce, NeverSet, Refused};
+    for (state, expected) in [
+        (InForce, None),
+        (NeverSet, Some(("never_set", "ck safety set balanced"))),
+        // Setting one would be refused again.
+        (Refused, Some(("refused", "ck doctor --issue"))),
+    ] {
+        let mut host = Fixture::new("doctor-safety-level");
+        host.set_daemon(FakeDaemon {
+            safety_level: state,
+            ..FakeDaemon::default()
+        });
+        let result = execute(host);
+        let Some((reason, command)) = expected else {
+            assert!(!ids(&result).contains(&"service.no_safety_level"));
+            continue;
+        };
+        let row = finding(&result, "service.no_safety_level");
+        assert_eq!(
+            (row.severity, row.layer),
+            (Severity::Warning, Layer::Service)
+        );
+        assert_eq!(row.evidence, json!({"reason": reason, "command": command}));
+        assert!(row.summary.starts_with("No safety level"));
+        assert_eq!(result.exit_code, 0);
+    }
 }
 
 #[test]

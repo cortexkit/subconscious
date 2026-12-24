@@ -2,7 +2,6 @@
 #include <sys/un.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 int main(void) {
     char path[104];
@@ -13,9 +12,7 @@ int main(void) {
         memcpy(address.sun_path, path, strlen(path) + 1);
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address))) return 2;
-        char byte;
-        while (read(fd, &byte, 1) > 0) {}
-        close(fd);
+        // Stays open until the program ends: a test may hold several at once.
     }
     return 0;
 }

@@ -769,7 +769,7 @@ mod accepting_drain {
             let registry = rig.registry.clone();
             let snapshot = rig.snapshot.clone();
             async move {
-                super::super::restart::restart_child(
+                super::super::restart::restart_child_with_budget_policy(
                     &spec,
                     &runtime,
                     &registry,
@@ -777,6 +777,7 @@ mod accepting_drain {
                     &snapshot,
                     &mut None,
                     DrainLimit::NotSet,
+                    true,
                 )
                 .await
             }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.17
+
+- Add `Schema::fit_project`: what of a project's settings file this version of a module can use. The smallest piece that doesn't fit is left out (`Misfit`, with its path, `MisfitKind` and the `Refusal`), and `ProjectFit::document` is the rest, which still has to pass `review_tuple`. All other checks of a file are as strict as before.
+- A list with `uniqueItems`, a list whose entries have ids, a `subset_only` bound and the merge of maps with many entries take time in proportion to the file. A file of one MiB could need minutes.
+- `parse_layer` now returns `LayerParseError::DuplicateKeys` when a file has repeated keys instead of `InvalidJson`. Its display message names the first five repeated keys' JSON Pointers in the order they repeat with the line of each second occurrence in the file, says how many more there are, and says to keep one. It never includes setting values; valid files, `InvalidJson` for non-duplicate syntax errors and `NonCanonical` are unchanged.
+- Add texts that say a changed setting in words. `value_text` turns one value into words with its schema ("On", "30 min", "4 GB", "Every day at 03:00", "3 entries", "not set"), and never shows a credential. `setting_names` gives settings their readable names, with the section before two that would read the same. `field_texts` makes the rows of a plan (`ConfigFieldText`) from its `ChangedSetting`s.
+- `ConfigFieldDirection` and `FieldDirection`: the rows of an approval card in `subc-protocol`, with the same form as those in `subc_control::config`.
+
 ## 0.2.16
 
 - Add `Schema::carrying` and `CarriedSettings`: a new schema that keeps built-in values from before an update and leaves out lines of settings files that it refuses. `Schema::changes_since` says which settings are new and which have another built-in value, `Schema::setting_places` and `setting_path` map settings to their place in the schema, and `Schema::without_ignored` returns a file without the lines left out.

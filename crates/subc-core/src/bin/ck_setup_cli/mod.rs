@@ -317,7 +317,7 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
-    let mut operator_prompt = operator_prompt::plan(request, session);
+    let mut operator_prompt = operator_prompt::plan(request, &plan, session);
     let started = backend.presentation_start(&observed, &plan, request);
     let parts = match &started {
         SetupEvent::Started { parts, .. } => parts.clone(),

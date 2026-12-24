@@ -26,6 +26,8 @@ When the same setting appears in more than one place, the most specific one wins
 
 A workspace file counts only in a workspace you have approved, and a project file only in a project CortexKit accepts. See [Approve a project folder](../using-ck/approve-a-project.md). A module decides which of its settings a workspace or project file may change; some settings can be set only in your user file.
 
+A project's file belongs to everybody who works in the project, and some may have a newer version of a module than you. If your version doesn't know a setting in that file, or doesn't accept its value, CortexKit leaves out only that setting and uses the rest of the file. `ck config status` and `ck doctor` name what isn't used and why, with a warning when it is a limit. So don't rely on a limit in a project's file that an older version of the module doesn't know.
+
 Settings never hold secrets such as API keys or passwords. A setting that needs one names a credential, and the secret itself stays in the [Credential Vault](./vault.md).
 
 ## Settings for all computers

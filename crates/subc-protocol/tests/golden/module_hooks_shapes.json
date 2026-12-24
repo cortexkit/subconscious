@@ -1,0 +1,518 @@
+{
+  "readable": [
+    [],
+    [
+      {
+        "hook": "pre_user",
+        "ops": []
+      },
+      {
+        "hook": "pre_user",
+        "ops": [
+          "prepend",
+          "append"
+        ]
+      }
+    ],
+    [
+      {
+        "hook": "post_assistant",
+        "ops": [
+          "append"
+        ],
+        "on_unavailable": "pass"
+      },
+      {
+        "hook": "post_tool",
+        "ops": [
+          "replace_structured"
+        ],
+        "on_unavailable": "refuse",
+        "reads_structured": true
+      }
+    ],
+    [
+      {
+        "hook": "post_tool",
+        "ops": [],
+        "reads_structured": true
+      },
+      {
+        "hook": "post_tool",
+        "ops": [
+          "replace"
+        ],
+        "reads_structured": false
+      },
+      {
+        "hook": "on_idle",
+        "ops": [
+          "replace_structured"
+        ],
+        "reads_structured": true
+      }
+    ],
+    [
+      {
+        "hook": "pre_tool",
+        "phase": "mutate"
+      },
+      {
+        "hook": "pre_tool",
+        "phase": "approve",
+        "tools": [
+          "bash"
+        ]
+      },
+      {
+        "hook": "pre_tool",
+        "phase": "approve"
+      }
+    ],
+    [
+      {
+        "hook": "pre_compact",
+        "phase": "late",
+        "ops": [
+          "summarize"
+        ],
+        "tools": [
+          "bash"
+        ],
+        "on_unavailable": "ask",
+        "limits": {
+          "bytes": 10
+        }
+      },
+      {
+        "hook": "on_idle"
+      }
+    ],
+    [
+      {
+        "hook": "pre_tool",
+        "phase": "observe",
+        "on_unavailable": "queue"
+      },
+      {
+        "hook": "pre_user",
+        "ops": [
+          "redact"
+        ],
+        "scope": null
+      }
+    ]
+  ],
+  "malformed": [
+    {
+      "hooks": null,
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": "pre_user",
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": {
+        "hook": "pre_user",
+        "ops": [
+          "replace"
+        ]
+      },
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": {
+        "malformed": 7
+      },
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": {
+        "malformed": "line\nbreak"
+      },
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": {
+        "malformed": ""
+      },
+      "reason": "hooks must be a list"
+    },
+    {
+      "hooks": [
+        "pre_user"
+      ],
+      "reason": "hooks[0] must be an object"
+    },
+    {
+      "hooks": [
+        null
+      ],
+      "reason": "hooks[0] must be an object"
+    },
+    {
+      "hooks": [
+        []
+      ],
+      "reason": "hooks[0] must be an object"
+    },
+    {
+      "hooks": [
+        {
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].hook is required"
+    },
+    {
+      "hooks": [
+        {
+          "hook": 1,
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].hook must be a string"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "",
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].hook has an empty name"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_tool",
+          "phase": null
+        }
+      ],
+      "reason": "hooks[0].phase must be a string"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_tool",
+          "phase": ""
+        }
+      ],
+      "reason": "hooks[0].phase has an empty name"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_tool"
+        }
+      ],
+      "reason": "hooks[0].phase is required on pre_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "phase": "mutate",
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].phase belongs only on pre_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "phase": "mutate",
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].phase belongs only on pre_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user"
+        }
+      ],
+      "reason": "hooks[0].ops is required; an empty list means that it only reads"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_assistant"
+        }
+      ],
+      "reason": "hooks[0].ops is required; an empty list means that it only reads"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool"
+        }
+      ],
+      "reason": "hooks[0].ops is required; an empty list means that it only reads"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_tool",
+          "phase": "validate",
+          "ops": []
+        }
+      ],
+      "reason": "hooks[0].ops doesn't belong on pre_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": "replace"
+        }
+      ],
+      "reason": "hooks[0].ops must be a list of names"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [
+            1
+          ]
+        }
+      ],
+      "reason": "hooks[0].ops must be a list of names"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [
+            ""
+          ]
+        }
+      ],
+      "reason": "hooks[0].ops has an empty name"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [],
+          "tools": [
+            "bash"
+          ]
+        }
+      ],
+      "reason": "hooks[0].tools belongs only on pre_tool and post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_assistant",
+          "ops": [],
+          "tools": [
+            "bash"
+          ]
+        }
+      ],
+      "reason": "hooks[0].tools belongs only on pre_tool and post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "ops": [],
+          "tools": []
+        }
+      ],
+      "reason": "hooks[0].tools must not be empty; leave it out for every tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "on_idle",
+          "tools": []
+        }
+      ],
+      "reason": "hooks[0].tools must not be empty; leave it out for every tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "on_idle",
+          "phase": 2
+        }
+      ],
+      "reason": "hooks[0].phase must be a string"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "ops": [],
+          "tools": null
+        }
+      ],
+      "reason": "hooks[0].tools must be a list of names"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "ops": [],
+          "reads_structured": null
+        }
+      ],
+      "reason": "hooks[0].reads_structured must be true or false"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "on_idle",
+          "reads_structured": "true"
+        }
+      ],
+      "reason": "hooks[0].reads_structured must be true or false"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [],
+          "reads_structured": true
+        }
+      ],
+      "reason": "hooks[0].reads_structured belongs only on post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_assistant",
+          "ops": [],
+          "reads_structured": false
+        }
+      ],
+      "reason": "hooks[0].reads_structured belongs only on post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_tool",
+          "phase": "validate",
+          "reads_structured": true
+        }
+      ],
+      "reason": "hooks[0].reads_structured belongs only on post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "ops": [
+            "replace",
+            "replace_structured"
+          ]
+        }
+      ],
+      "reason": "hooks[0].ops has replace_structured, which needs reads_structured: true"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_tool",
+          "ops": [
+            "replace_structured"
+          ],
+          "reads_structured": false
+        }
+      ],
+      "reason": "hooks[0].ops has replace_structured, which needs reads_structured: true"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [
+            "replace_structured"
+          ]
+        }
+      ],
+      "reason": "hooks[0].ops has replace_structured, which belongs only on post_tool"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [],
+          "on_unavailable": true
+        }
+      ],
+      "reason": "hooks[0].on_unavailable must be a string"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "post_assistant",
+          "ops": [],
+          "on_unavailable": "refuse"
+        }
+      ],
+      "reason": "hooks[0].on_unavailable can't be refuse on post_assistant"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [
+            "replace"
+          ]
+        },
+        {
+          "hook": "pre_tool",
+          "phase": "validate"
+        },
+        {
+          "ops": [
+            "replace"
+          ],
+          "hook": "pre_user"
+        }
+      ],
+      "reason": "hooks[2] is the same as hooks[0]"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "on_idle",
+          "limits": {
+            "a": 1,
+            "b": 2
+          }
+        },
+        {
+          "hook": "on_idle",
+          "limits": {
+            "b": 2,
+            "a": 1
+          }
+        }
+      ],
+      "reason": "hooks[1] is the same as hooks[0]"
+    },
+    {
+      "hooks": [
+        {
+          "hook": "pre_user",
+          "ops": [
+            "replace"
+          ]
+        },
+        {
+          "hook": "pre_tool"
+        }
+      ],
+      "reason": "hooks[1].phase is required on pre_tool"
+    }
+  ]
+}

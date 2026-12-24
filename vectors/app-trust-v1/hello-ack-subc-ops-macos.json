@@ -59,6 +59,7 @@
   "catalog.update",
   "catalog.update_role_declarations",
   "module.drain_ready",
+  "module.restart_self",
   "supervisor.live_roots",
   "supervisor.agent_commands",
   "scope.sync",

@@ -577,6 +577,7 @@ impl SupervisedModule {
         &self,
         requester: Option<Principal>,
     ) -> Result<(), SuperviseError> {
+        self.inner.self_restart.forget();
         match self.state()? {
             ModuleState::Stopped => return Ok(()),
             ModuleState::Failed
@@ -620,6 +621,7 @@ impl SupervisedModule {
         &self,
         requester: Option<Principal>,
     ) -> Result<(), SuperviseError> {
+        self.inner.self_restart.forget();
         match self.state()? {
             ModuleState::Stopped => return Ok(()),
             ModuleState::Failed

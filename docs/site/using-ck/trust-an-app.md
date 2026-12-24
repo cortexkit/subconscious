@@ -14,7 +14,7 @@ When the desktop app connects, the service checks which build it is.
 
 Trust belongs to one exact build, identified by its code hash on macOS or its SHA-256 checksum on Windows and Linux. When you rebuild the app, trust the new build again. Putting a different build at the same path doesn't carry the trust over.
 
-On Linux, CortexKit can recognize the app only with Linux 5.9 or newer, and only when other programs aren't allowed to change a running one (`kernel.yama.ptrace_scope` is 1 or higher). `ck doctor` tells you if one of these is missing and what to do.
+On Linux, CortexKit can recognize the app only with Linux 5.9 or newer, and only when other programs aren't allowed to change a running one (`kernel.yama.ptrace_scope` is 1 or higher). `ck doctor` tells you if one of these is missing. To turn the setting on, run `ck setup operator-prompt`.
 
 ## ck app trust
 

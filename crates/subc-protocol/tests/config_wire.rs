@@ -376,6 +376,29 @@ fn config_wire_declare_receipt_keeps_exact_legacy_bytes_without_diagnostics() {
 }
 
 #[test]
+fn config_wire_view_problem_detail_is_optional_and_absent_by_default() {
+    let mut problem = ConfigViewProblem::new(None, "value_invalid");
+    problem.file = Some("/config/cortexkit/sample.jsonc".into());
+    let plain = serde_json::to_value(&problem).unwrap();
+    assert!(plain.get("detail").is_none());
+    assert_eq!(
+        serde_json::from_value::<ConfigViewProblem>(plain).unwrap(),
+        problem
+    );
+
+    problem.detail = Some("/a stands twice; keep one of the two (second on line 3)".into());
+    let detailed = serde_json::to_value(&problem).unwrap();
+    assert_eq!(
+        detailed["detail"],
+        "/a stands twice; keep one of the two (second on line 3)"
+    );
+    assert_eq!(
+        serde_json::from_value::<ConfigViewProblem>(detailed).unwrap(),
+        problem
+    );
+}
+
+#[test]
 fn config_wire_readers_ignore_extensions_but_require_operation_tags() {
     extensible_fixed_tag::<ConfigReviewRequest>("config_review_request", "op");
     extensible_fixed_tag::<ConfigReviewReply>("config_review_reply", "op");
@@ -447,6 +470,30 @@ fn config_wire_consent_v1_requester_and_responder_decode_shared_golden() {
     assert_eq!(CONSENT_V1, "consent/v1");
     extensible_fixed_tag::<ConsentRequest>("consent_v1_request", "protocol");
     extensible_fixed_tag::<ConsentResponse>("consent_v1_response_approved", "protocol");
+}
+
+#[test]
+fn config_wire_consent_v1_display_rows_are_optional_and_outside_the_binding() {
+    let bare = consent_request();
+    let mut wire = serde_json::to_value(&bare).unwrap();
+    for member in ["field_directions", "field_texts"] {
+        assert!(wire.get(member).is_none(), "{member}");
+    }
+    wire["field_directions"] = json!([{"module_id":"sample","path":"/wait","direction":"loosens"}]);
+    wire["field_texts"] = json!([{"module_id":"sample","path":"/wait","module_name":"Sample",
+        "title":"Waiting time","from":"30 min","to":"2 h 15 min"}]);
+    let shown: ConsentRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&shown).unwrap(), wire);
+    assert_eq!(
+        shown,
+        bare.clone()
+            .with_field_directions(shown.field_directions.clone())
+            .with_field_texts(shown.field_texts.clone())
+    );
+    assert!(shown.is_consistent());
+    assert_eq!(shown.plan_digest, bare.plan_digest);
+    // An answer to the card approves the plan, whichever rows the card had.
+    assert!(ConsentResponse::new(&shown, ConsentDecision::Approved).approves(&bare));
 }
 
 #[test]

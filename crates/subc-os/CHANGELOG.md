@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.88
+
+- Tests: a test's signed program on macOS keeps every connection it opened, so a
+  test can hold several at once.
+
 ## 0.1.87
 
 - On Linux, `LinuxSocketPeer::handle_unsupported()` and `local_peer::peer_handle_unsupported()` tell a kernel that has no `SO_PEERPIDFD` (before 6.5) from one that failed to answer it.

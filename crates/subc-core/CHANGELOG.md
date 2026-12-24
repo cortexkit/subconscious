@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.34
+
+- Windows: `ck setup alfonso-desktop` and `ck upgrade` install Alfonso again. They refused its package because of the license file in it.
+- `ck upgrade` started from a copy of `ck`, such as the one that was downloaded first, names the installed one that can do the update. It asked to move the copy aside and to run setup again.
+- When a settings file fails because keys repeat, `ck config status` and `ck doctor` now say which key paths stand twice, the line of each second occurrence and to keep one (or how many more repeat beyond the first five), instead of a generic unique-keys or refused-value text. The refusal code stays `value_invalid`. Raised `subc-daemon`, `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
+- `ck config status` and `ck doctor` name the lines of projects' settings files that this computer doesn't use, and why. A limit among them is a warning. The rest of such a file counts now; before, one line that didn't fit cost the project all of its settings on that computer.
+- On a further computer, Setup offers to make a recovery key when none of your computers has one, and says so plainly while another computer hasn't answered yet. It used to name a command that needs a key from the other computer, even when there was none. Setup learns this from the next Credential Vault; with an older one it says that the answer is missing.
+- Linux: setup and `ck setup operator-prompt` offer to change the setting without which Alfonso isn't recognized and its window stays empty (`kernel.yama.ptrace_scope`, 0 on Debian and Red Hat). The administrator's password is typed once for this and for "Verify it's you". The change lasts over a restart, in `/etc/sysctl.d/60-cortexkit.conf`; if another file turns it off again, setup names that file. `ck doctor` names `ck setup operator-prompt`, too, instead of a command whose effect is gone after a restart. Removing CortexKit names the file that stays.
+- Linux: while Linux waits for the administrator's password, no other program can exchange the rule for "Verify it's you" that setup is about to install.
+- `ck doctor` reports when no safety level is in force on this computer, and when the service refuses to set one.
+- Setup ends with "Not finished" when the safety level couldn't be set; it began its summary with "Done." and named the failure only in a later line. When the service refuses for good, setup and `ck safety set` say why, and no longer advise to try again.
+- `ck catalog <module>` says in plain sentences what the module declares that it does in chats, or that its declaration can't be read.
+
 ## 0.25.33
 
 - CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.

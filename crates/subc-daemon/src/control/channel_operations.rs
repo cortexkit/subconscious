@@ -19,12 +19,14 @@
 //! | `trust.keys_get` (builds with the `key-list` feature only) | yes | yes | yes |
 //! | `supervisor.live_roots`, `scope.served_by` | yes | yes | yes |
 //! | `supervisor.agent_commands` | yes | no | no |
+//! | `module.restart_self` | yes | no | no |
 //!
 //! "Current" is the spawn serving the module, "candidate" a swap candidate
 //! before cutover, and "draining" the incumbent after cutover until its drain
-//! ends. The last two rows keep the requirement each operation had before
-//! registration channels existed: any registration of the module for the
-//! first, the module's current launch for the second. Each handler enforces
+//! ends. The rows for `supervisor.live_roots` and `supervisor.agent_commands`
+//! keep the requirement each operation had before registration channels
+//! existed: any registration of the module for the first, the module's current
+//! launch for the second. Each handler enforces
 //! its own role rule: config delivery accepts only the active or candidate
 //! target, `route.authorize` reads only active registrations, and scope sync
 //! authority and Fonso command declarations go only to the current launch
@@ -74,6 +76,7 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     "supervisor.agent_commands",
     subc_control::SCOPE_SERVED_BY_OP,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
+    subc_protocol::session::MODULE_RESTART_SELF_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
     #[cfg(feature = "key-list")]
     subc_protocol::session::TRUST_KEYS_GET_OP,

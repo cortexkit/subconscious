@@ -66,6 +66,9 @@ pub(super) enum SupervisorCommand {
         /// When the request entered the command queue, so the handler can log
         /// how long it waited behind the loop's other work.
         queued_at: Instant,
+        /// Set when the module itself asked for this restart: its own words.
+        /// Such a restart doesn't give the crash budget back.
+        module_reason: Option<String>,
         reply: oneshot::Sender<Result<(), SuperviseError>>,
     },
     Reload {
@@ -91,6 +94,8 @@ pub(super) enum SupervisorCommand {
         /// How long the candidate may take to register and declare itself
         /// ready. `None` uses [`DEFAULT_SWAP_READY_TIMEOUT`].
         ready_timeout: Option<Duration>,
+        /// Set when the module itself asked for this swap: its own words.
+        module_reason: Option<String>,
         /// Answered at cutover or failure; the incumbent's drain follows.
         reply: oneshot::Sender<Result<SwapOutcome, SuperviseError>>,
     },
@@ -1664,6 +1669,7 @@ pub(super) async fn handle_supervisor_command(
             drain_timeout_ms,
             received_at_generation,
             queued_at,
+            module_reason,
             reply,
         } => {
             // Without this line a restart that waited in the queue (behind a
@@ -1745,7 +1751,13 @@ pub(super) async fn handle_supervisor_command(
                 // configured limit (already in the runtime with the daemon-wide
                 // fallback), else the default for the kind of drain.
                 let drain_limit = DrainLimit::from_ms(drain_timeout_ms).or(runtime.drain_limit);
-                if let Err(err) = restart_child(
+                if let Some(reason) = &module_reason {
+                    info!(module_id = %spec.module_id, reason = reason.as_str(), "restarting the module at its own request");
+                    let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+                        state.drain_disposition_detail = Some(self_restart::detail(reason));
+                    });
+                }
+                if let Err(err) = restart_child_with_budget_policy(
                     spec,
                     runtime,
                     registry,
@@ -1753,6 +1765,7 @@ pub(super) async fn handle_supervisor_command(
                     snapshot,
                     child,
                     drain_limit,
+                    module_reason.is_none(),
                 )
                 .await
                 {
@@ -1883,6 +1896,7 @@ pub(super) async fn handle_supervisor_command(
         SupervisorCommand::Swap {
             requester,
             ready_timeout,
+            module_reason,
             reply,
         } => {
             if spec.carry_containment
@@ -1895,6 +1909,7 @@ pub(super) async fn handle_supervisor_command(
             }
             let mut swap_runtime = runtime.clone();
             swap_runtime.start_requester = requester;
+            swap_runtime.self_restart_reason = module_reason;
             let before = lock_snapshot(snapshot)
                 .ok()
                 .map(|state| state.spawn_generation);

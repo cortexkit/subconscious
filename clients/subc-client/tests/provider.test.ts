@@ -2545,6 +2545,7 @@ async function withDrainPeer(
   run: (provider: SubcProvider, socket: Socket, reader: SocketReader) => Promise<void>,
   options: Partial<Pick<SubcProviderConnectOptions, "handler" | "onBound">> = {},
   capabilities: readonly string[] = [],
+  ops: readonly string[] = [],
 ): Promise<void> {
   const server = await listenFakeServer();
   const dir = trackedTempDir("subc-provider-drain-");
@@ -2558,7 +2559,7 @@ async function withDrainPeer(
         await authenticateFakeServer(reader, connected, deadline);
         const hello = await readFrame(reader, deadline);
         await writeFrame(connected, buildFrame(FrameType.HelloAck, CONTROL_FLAGS, 0, 0, hello.header.corr, encodeJson({
-          negotiated_ver: PROTOCOL_VERSION, subc_ops: [], subc_capabilities: capabilities,
+          negotiated_ver: PROTOCOL_VERSION, subc_ops: ops, subc_capabilities: capabilities,
         })), deadline);
         resolve(reader);
       })().catch(reject);
@@ -2583,6 +2584,34 @@ async function withDrainPeer(
     server.server.close();
   }
 }
+
+for (const [name, answer, expected] of [
+  ["true once the restart is scheduled", { op: "module.restart_self", state: "scheduled" }, true],
+  ["true for a state from a newer service", { op: "module.restart_self", state: "later" }, true],
+  ["the service's code when it refuses", { code: "restart_self_refused", message: "no" }, "restart_self_refused"],
+] as const) {
+  test(`restartSelf returns ${name}`, async () => {
+    await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+      const deadline = Date.now() + 1_000;
+      const asked = provider.restartSelf("declaration_changed").catch((error: SubcProviderError) => error.code);
+      const request = await readFrame(reader, deadline);
+      expect(request.header.channel).toBe(0);
+      expect(parseJson(request.body)).toEqual({ op: "module.restart_self", reason: "declaration_changed" });
+      await writeFrame(socket, buildFrame(
+        "code" in answer ? FrameType.Error : FrameType.Response, CONTROL_FLAGS, 0, 0, request.header.corr, encodeJson(answer),
+      ), deadline);
+      expect(await asked).toBe(expected);
+    }, {}, [], ["module.restart_self"]);
+  });
+}
+
+test("restartSelf is a plain false on an older service and sends nothing", async () => {
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    expect(await provider.restartSelf("declaration_changed")).toBe(false);
+    // The first frame after HELLO is the answer to this PING.
+    await expectDrainPong(socket, reader);
+  });
+});
 
 test("accepting drain is reported per notice and sends a channel-0 readiness request", async () => {
   const accepting: boolean[] = [];

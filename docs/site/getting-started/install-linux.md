@@ -69,6 +69,12 @@ Verify it's you isn't set up on this computer; run `ck setup operator-prompt`
 
 An update of CortexKit can bring a newer version of the rule. Run the same command again to install it. To remove it, run `ck setup operator-prompt --uninstall`.
 
+### The setting that Alfonso needs
+
+On some Linux systems, such as Debian and Red Hat, any of your programs may change another one while it runs. CortexKit then can't tell whether Alfonso itself approves something, so it doesn't recognize it, and Alfonso's window stays empty. When Alfonso is installed on such a computer, `ck setup` and `ck setup operator-prompt` offer to turn that off, with the same password.
+
+They write one file, `/etc/sysctl.d/60-cortexkit.conf`, which sets `kernel.yama.ptrace_scope` to 1, now and after each restart. Afterwards a debugger needs `sudo` to look into a program that already runs. `ck setup operator-prompt --uninstall` removes the file again. If you remove CortexKit, the file stays, and `ck` names the command that deletes it.
+
 ### On a server, without a screen
 
 Without a desktop, the question appears in the terminal in which you typed the command, also over SSH:

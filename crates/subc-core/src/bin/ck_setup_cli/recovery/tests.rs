@@ -97,9 +97,9 @@ fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
     for (devices, existing, account, expected) in [
         (None, false, First, Decision::Create),
         (Some(&only_this), true, First, Decision::Create),
-        (Some(&remote_hub), true, Fleet, Decision::ImportLater),
-        (Some(&other_computer), true, Fleet, Decision::ImportLater),
-        (Some(&remote_unpaired), true, Fleet, Decision::ImportLater),
+        (Some(&remote_hub), true, Fleet, Decision::Unheard),
+        (Some(&other_computer), true, Fleet, Decision::Unheard),
+        (Some(&remote_unpaired), true, Fleet, Decision::Unheard),
         (
             Some(&malformed),
             true,
@@ -112,7 +112,11 @@ fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
         assert_eq!(actual, account);
         assert_eq!(decide(Some(&no_key), true, actual), expected);
     }
-    assert_eq!(decide(Some(&no_key), true, Fleet), Decision::ImportLater);
+    // Another computer may keep a key; nothing on this one says so yet.
+    assert_eq!(decide(Some(&no_key), true, Fleet), Decision::Unheard);
+    let nobody = nobody_has_a_key();
+    assert_eq!(decide(Some(&nobody), true, Fleet), Decision::Create);
+    assert_eq!(decide(Some(&nobody), false, Fleet), Decision::CreateLater);
     let mut request = subc_core::setup::SetupRequest::install(Vec::new());
     for (stdin, stdout, yes) in [
         (false, true, false),
@@ -122,7 +126,12 @@ fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
         request.yes = yes;
         let may_ask = super::super::setup_would_ask(&request, stdin, stdout);
         assert_eq!(decide(Some(&no_key), may_ask, First), Decision::CreateLater);
-        assert_eq!(decide(Some(&no_key), may_ask, Fleet), Decision::ImportLater);
+        assert_eq!(decide(Some(&no_key), may_ask, Fleet), Decision::Unheard);
+        let elsewhere = status(false, false, true, false);
+        assert_eq!(
+            decide(Some(&elsewhere), may_ask, Fleet),
+            Decision::ImportLater
+        );
         let kept = status(true, false, false, false);
         assert_eq!(decide(Some(&kept), may_ask, First), Decision::Kept);
     }
@@ -153,8 +162,35 @@ fn retries_fleet_status_with_one_waiting_notice_and_never_creates_on_timeout() {
     assert_eq!(retries, [true, false, false, false, false]);
     assert_eq!(
         decide(Some(&unresolved), true, Membership::Fleet),
-        Decision::ImportLater
+        Decision::Unheard
     );
+
+    // Once every computer has said that it keeps none, there's nothing to wait for.
+    let mut retries = 0;
+    let told = retry_fleet_status(nobody_has_a_key(), |_| {
+        retries += 1;
+        None
+    });
+    assert_eq!(retries, 0);
+    assert_eq!(
+        decide(Some(&told), true, Membership::Fleet),
+        Decision::Create
+    );
+}
+
+fn nobody_has_a_key() -> Status {
+    Status {
+        fleet_recovery_key_known: true,
+        ..status(false, false, false, false)
+    }
+}
+
+/// Only a key that exists can be brought here, so only then the command is named.
+#[test]
+fn without_word_from_the_other_computer_no_command_is_named_that_cannot_work() {
+    assert!(!UNHEARD.contains("import"));
+    assert!(!UNHEARD.contains("<id>"));
+    assert!(!WAITING.contains("ID"));
 }
 
 #[derive(Debug, PartialEq, Eq)]

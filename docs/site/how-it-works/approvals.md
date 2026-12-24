@@ -39,7 +39,7 @@ On Linux, Verify it's you needs a one-time setup with administrator rights:
 ck setup operator-prompt
 ```
 
-`ck setup` offers it at its end. It installs a polkit policy for your user with `sudo`. Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
+`ck setup` offers it at its end. It installs a polkit policy for your user with `sudo`. If Alfonso is installed and your system lets programs change each other, it also offers [the setting that Alfonso needs](../getting-started/install-linux.md#the-setting-that-alfonso-needs). Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
 
 ### On a Linux server
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.13
+
+- `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of a project's settings file that this computer doesn't use, each a `ConfigLeftOut` with path, code and a finished sentence. When one of them is present, the project layer's `bytes` and `digest` are those of the rest of the file, and not of the file on disk. The same holds for the project layer in `config.review`.
+- `ConfigViewProblem` has an optional `detail` string member, omitted from JSON when absent. It holds a plain-text explanation for a refusal that `pointer` and `rule` don't describe on their own (such as keys written twice in a settings file). `code`, `pointer` and `rule` are unchanged and `detail` never carries setting values.
+- Add the `module.restart_self` bodies `ModuleRestartSelf` and `ModuleRestartSelfReply`, with which a module asks the daemon for one planned restart of itself, the reason `declaration_changed` and the refusal code `restart_self_refused`.
+- `ConsentRequest` has the optional members `field_directions` and `field_texts` beside the plan: whether each change loosens a protection, and each change in words. Set them with `with_field_directions` and `with_field_texts`. Each has one row for every entry of `plan.changeset.fields`, in the same order, or is empty. The digest doesn't cover them, and `is_consistent` stays as it was. Older readers ignore them.
+- Add the optional manifest member `hooks` with the types `hooks::ModuleHooks` and `hooks::HookEntry`: what a module does in chats, for the person to allow before anything happens. Set it with `ModuleManifestBuilder::hooks`; the constructors refuse a wrong shape. An entry says also what happens while the module isn't running (`on_unavailable`) and whether the module gets the data that a tool returns for programs (`reads_structured`, declared with `HookEntry::post_tool_reading_structured`). Entries with unknown names or members are kept as declared. A list that can't be read never refuses HELLO: it stays present as malformed, `ModuleHooks::entries` returns the reason, and on the wire it is `{"malformed": "<reason>"}`. Manifests without `hooks` have the same bytes as before.
+
 ## 0.40.12
 
 - No change in behaviour: its dependencies are newer.

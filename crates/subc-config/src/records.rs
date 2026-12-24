@@ -269,6 +269,52 @@ impl FieldChange {
     }
 }
 
+/// Whether one changed setting loosens a protection. For display only, and not
+/// part of the plan's digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigFieldDirection {
+    pub module_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub path: String,
+    pub direction: FieldDirection,
+}
+
+impl ConfigFieldDirection {
+    pub fn new(field: &FieldChange, direction: FieldDirection) -> Self {
+        Self::of(
+            field.module_id.clone(),
+            field.project_id.clone(),
+            field.path.clone(),
+            direction,
+        )
+    }
+    pub fn of(
+        module_id: String,
+        project_id: Option<String>,
+        path: String,
+        direction: FieldDirection,
+    ) -> Self {
+        Self {
+            module_id,
+            project_id,
+            path,
+            direction,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FieldDirection {
+    Tightens,
+    Loosens,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Changeset {

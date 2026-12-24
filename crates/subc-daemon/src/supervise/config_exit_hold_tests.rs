@@ -85,6 +85,7 @@ async fn held_pending_work(work: &str, operator_restart: bool) {
             drain_timeout_ms: None,
             received_at_generation: 0,
             queued_at: Instant::now(),
+            module_reason: None,
             reply,
         }
     } else {

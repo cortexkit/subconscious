@@ -62,6 +62,7 @@ import {
 } from "./socket.js";
 
 import { ModuleConfig, type ModuleConfigOptions } from "./config.js";
+import { hooksProblem, type ModuleHookInput } from "./hooks.js";
 import { LIVE_UPGRADE_CAPABILITY, LOCAL_ENDPOINT_CLIENTS_ONLY, RESUME_REFUSED,
   raceAbort, resumeDeadline, untilResumeDeadline } from "./live-upgrade.js";
 import {
@@ -233,6 +234,13 @@ export interface ManifestInput {
   rich_ui?: RichUiDescriptor;
   /** Opaque per-role objects; each role owns its schema, and older daemons drop this field. */
   role_declarations?: Record<string, Record<string, unknown>>;
+  /**
+   * What the module does in chats, for the person to allow before anything
+   * happens. An empty list says that it takes no part; leaving it out says
+   * nothing. `SubcProvider.connect()` refuses a wrong shape with
+   * `invalid_manifest`. Older daemons drop this field.
+   */
+  hooks?: ModuleHookInput[];
 }
 
 /**
@@ -1043,6 +1051,32 @@ export class SubcProvider {
     await this.controlCall({ op: "module.drain_ready" });
   }
 
+  /**
+   * Ask the daemon for one planned restart of this module, because what it
+   * declared at its start no longer fits: a person installed an add-on, and the
+   * module now has settings for it. The reason for that is
+   * `declaration_changed`; others are free text of at most 64 bytes. The
+   * restart's record keeps it as the module's own words.
+   *
+   * `true` means that the restart is scheduled. The module goes on working and
+   * must not exit by itself: the daemon drains and restarts it when nothing
+   * stands in the way, at most once in ten minutes. A later request waits, and
+   * several become one. `false` means that the daemon is too old to do this.
+   * Nothing was sent then, and the module goes on as before. A refusal throws
+   * with the daemon's code, such as `restart_self_refused`.
+   *
+   * Don't use this to get rid of a fault. Exit instead, so that the daemon
+   * counts it.
+   */
+  async restartSelf(reason: "declaration_changed" | (string & {})): Promise<boolean> {
+    this.checkControlSendAllowed();
+    const op = "module.restart_self";
+    if (!this.advertisesControlOp(op)) return false;
+    const reply = await this.controlCall({ op, reason }) as { state?: unknown };
+    if (typeof reply.state !== "string") throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    return true;
+  }
+
   private checkControlSendAllowed(): void {
     this.checkUpgradeFence();
     if (this.closedErr) throw this.closedErr;
@@ -1181,8 +1215,9 @@ export class SubcProvider {
       );
     }
 
-    // HELLO is built after the socket opens; refuse bad capabilities before that.
+    // HELLO is built after the socket opens; refuse bad declarations before that.
     if (opts.manifest.capabilities !== undefined) normalizeCapabilities(opts.manifest.capabilities);
+    if (opts.manifest.hooks !== undefined) normalizeHooks(opts.manifest.hooks);
 
     const normalized = await normalizeProviderConnectOptions(opts);
     const opened = await SubcProvider.openConnection(normalized);
@@ -2536,7 +2571,20 @@ export function normalizeManifest(manifest: ManifestInput, sentNonce: string | u
       ? {}
       : { role_declarations: { ...manifest.role_declarations } }),
     ...(manifest.provider_declarations === undefined ? {} : { provider_declarations: { ...manifest.provider_declarations } }),
+    ...(manifest.hooks === undefined ? {} : { hooks: normalizeHooks(manifest.hooks) }),
   };
+}
+
+/**
+ * Refuses a list that the service would serve as malformed, so that the author
+ * sees it here and not on the person's card.
+ */
+function normalizeHooks(hooks: ModuleHookInput[]): ModuleHookInput[] {
+  const problem = hooksProblem(hooks);
+  if (problem !== undefined) {
+    throw new SubcProviderError(`invalid manifest: ${problem}`, "invalid_manifest", undefined, { field: "hooks" });
+  }
+  return hooks.map((entry) => ({ ...entry }));
 }
 
 /** The value isn't quoted in the message, because a misplaced credential could be in it. */

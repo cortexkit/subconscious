@@ -99,7 +99,9 @@ use reconnect::ReconnectWaiter;
 #[cfg(test)]
 mod reconnect_request_tests;
 mod route_open;
+mod route_open_refusal;
 use route_open::{ends_route_open_retries, RouteOpenCapabilities, CAPABILITY_PROBE_TIMEOUT};
+use route_open_refusal::{OpenRefusal, RouteOpenRefusals, RouteOpenRefused};
 mod slots;
 use slots::*;
 mod pinned;
@@ -1536,8 +1538,9 @@ impl SubcConsumer {
             // plain route.open does, so a caller can tell "retry shortly"
             // (module_warming) from "this configuration will never work"
             // (admission_facts_not_permitted).
-            TerminalFrame::Error { body, .. } => {
-                return Err(CallError::route_open_refused(target_label, body));
+            TerminalFrame::Error { body, flags } => {
+                let refusal = self.shared.open_refusal(body, flags);
+                return Err(CallError::route_open_refused(target_label, refusal));
             }
             _ => {
                 return Err(CallError::not_sent_with_cause(
@@ -3070,7 +3073,27 @@ impl CallError {
             Self::NotSent(err) => err
                 .downcast_ref::<NotSentSource>()
                 .and_then(|source| source.refusal.as_ref())
-                .map(|refused| &refused.body),
+                .map(|refused| &refused.refusal.body),
+            _ => None,
+        }
+    }
+
+    /// Who wrote the refusal that [`Self::route_open_refusal`] returns:
+    /// `Some(true)` for the CortexKit service itself, `Some(false)` for the
+    /// module, whose answer the service passed on unchanged. Both can use the
+    /// same code, but only the service decides whether it accepts this program.
+    ///
+    /// `None` when this isn't a refused route.open, or when the service is
+    /// older than 0.37.15, which didn't mark its own answers yet.
+    pub fn refused_by_service(&self) -> Option<bool> {
+        match self {
+            Self::NotSent(err) => {
+                err.downcast_ref::<NotSentSource>()?
+                    .refusal
+                    .as_ref()?
+                    .refusal
+                    .by_service
+            }
             _ => None,
         }
     }
@@ -3133,135 +3156,12 @@ impl Error for CallError {
     }
 }
 
-/// A route.open the daemon refused, kept typed inside [`CallError::NotSent`]
-/// so the refusal's code and `detail` survive. Read it through
-/// [`CallError::route_open_refusal`].
-#[derive(Debug, Clone)]
-struct RouteOpenRefused {
-    target: String,
-    body: ErrorBody,
-    /// The last refusal of a retry loop, when it is not `body`: kept so the
-    /// message still says what the daemon answered most recently.
-    most_recent: Option<ErrorBody>,
-}
-
 /// Terminal refusals requiring the caller to supply the scope's current proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScopeBindProofRefusal {
     Required,
     Mismatch,
-}
-
-impl fmt::Display for RouteOpenRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "route.open failed for target {}: {}",
-            self.target,
-            DescribeRefusal(&self.body)
-        )?;
-        if let Some(most_recent) = &self.most_recent {
-            write!(
-                f,
-                "; the most recent refusal was {}",
-                DescribeRefusal(most_recent)
-            )?;
-        }
-        Ok(())
-    }
-}
-
-impl Error for RouteOpenRefused {}
-
-/// A refusal as `code (reason r) (message)`, the reason read from
-/// `detail.reason` and omitted when the daemon sent none.
-struct DescribeRefusal<'a>(&'a ErrorBody);
-
-impl fmt::Display for DescribeRefusal<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.code)?;
-        if let Some(reason) = refusal_reason(self.0) {
-            write!(f, " (reason {reason})")?;
-        }
-        write!(f, " ({})", self.0.message)
-    }
-}
-
-fn refusal_reason(body: &ErrorBody) -> Option<&str> {
-    body.detail.as_ref()?.get("reason")?.as_str()
-}
-
-/// The daemon's reasons for refusing a route.open because too many binds are
-/// already in flight, on the consumer's connection or towards the target module
-/// (`crates/subc-daemon/src/control/route_open.rs`, `route_open_capacity_refusal`
-/// and `route_open_target_capacity_refusal`). Both are sent as `target_unavailable`.
-const ADMISSION_PRESSURE_REASONS: [&str; 2] = ["open_admission_full", "target_binds_full"];
-/// Markers in the messages of those same admission-pressure refusals. The
-/// daemon currently logs the reason but leaves it out of the refusal's detail,
-/// so the message is the only way to recognise them.
-const ADMISSION_PRESSURE_MESSAGES: [&str; 2] =
-    ["route.open binds in flight", "route.bind relays in flight"];
-
-/// How much a route.open refusal says about why the target was unreachable,
-/// highest first: the module was changing state (reloading or warming); a
-/// delegation was not registered; admission pressure; anything else.
-fn route_open_refusal_rank(body: &ErrorBody) -> u8 {
-    if body.code == error_codes::MODULE_RELOADING || body.code == error_codes::MODULE_WARMING {
-        return 3;
-    }
-    let reason = refusal_reason(body);
-    if body.code == "delegation_not_registered" || reason == Some("delegation_not_registered") {
-        return 2;
-    }
-    if body.code == error_codes::TARGET_UNAVAILABLE {
-        let admission_pressure = match reason {
-            Some(reason) => ADMISSION_PRESSURE_REASONS.contains(&reason),
-            None => ADMISSION_PRESSURE_MESSAGES
-                .iter()
-                .any(|marker| body.message.contains(marker)),
-        };
-        if admission_pressure {
-            return 1;
-        }
-    }
-    0
-}
-
-/// The route.open refusals one retry loop has seen. When the deadline runs out,
-/// the error is built from the best-ranked one: after a module restart the most
-/// recent refusal is often admission pressure ("8 binds in flight"), which
-/// points a reader at the consumer's concurrency when the module was simply down.
-#[derive(Default)]
-struct RouteOpenRefusals {
-    best: Option<ErrorBody>,
-    /// Set only while the latest refusal ranked below `best`.
-    most_recent: Option<ErrorBody>,
-}
-
-impl RouteOpenRefusals {
-    fn record(&mut self, body: ErrorBody) {
-        // At equal rank the newer refusal wins: it describes the target's latest state.
-        let outranks = self
-            .best
-            .as_ref()
-            .is_none_or(|best| route_open_refusal_rank(&body) >= route_open_refusal_rank(best));
-        if outranks {
-            self.best = Some(body);
-            self.most_recent = None;
-        } else {
-            self.most_recent = Some(body);
-        }
-    }
-
-    fn into_error(self, target: String) -> Option<CallError> {
-        let body = self.best?;
-        Some(CallError::from_route_open_refusal(RouteOpenRefused {
-            target,
-            body,
-            most_recent: self.most_recent,
-        }))
-    }
 }
 
 /// The label a route.open refusal names its target by, the same spelling the
@@ -3278,10 +3178,10 @@ fn route_target_label(target: &RouteTarget) -> String {
 }
 
 impl CallError {
-    fn route_open_refused(target: String, body: ErrorBody) -> Self {
+    fn route_open_refused(target: String, refusal: OpenRefusal) -> Self {
         Self::from_route_open_refusal(RouteOpenRefused {
             target,
-            body,
+            refusal,
             most_recent: None,
         })
     }
@@ -3290,7 +3190,7 @@ impl CallError {
         Self::NotSent(Box::new(NotSentSource {
             message: refusal.to_string(),
             cause: NotSentCause::RouteOpenRefused {
-                code: refusal.body.code.clone(),
+                code: refusal.refusal.body.code.clone(),
             },
             never_forwarded: true,
             route_reason: None,
@@ -3335,7 +3235,7 @@ struct OpenAttempt {
 #[derive(Clone)]
 enum OpenAttemptResult {
     Opened(RouteState),
-    Refused(ErrorBody),
+    Refused(OpenRefusal),
     StaleTransport,
 }
 
@@ -4179,7 +4079,7 @@ impl Shared {
                     self.sleep_until_retry(route_deadline, self.jittered(opts.route_retry.base))
                         .await?;
                 }
-                Ok(OpenAttemptResult::Refused(body)) => {
+                Ok(OpenAttemptResult::Refused(refusal)) => {
                     // The deadline is the ONLY binder for retryable refusals.
                     // An attempt cap used to share this condition, and because
                     // the capped backoff sums to seconds it strictly dominated
@@ -4188,10 +4088,10 @@ impl Shared {
                     // few seconds failed every managed caller. A restart
                     // legitimately keeps routes refused for about a minute;
                     // capped per-attempt backoff bounds pressure.
-                    if !error_codes::is_retryable_route_open_refusal(&body) {
-                        return Err(CallError::route_open_refused(key.target_label(), body));
+                    if !error_codes::is_retryable_route_open_refusal(&refusal.body) {
+                        return Err(CallError::route_open_refused(key.target_label(), refusal));
                     }
-                    refusals.record(body);
+                    refusals.record(refusal);
                     if Instant::now() >= route_deadline {
                         // A refusal was just recorded, so the fallback is unreachable.
                         return Err(std::mem::take(&mut refusals)

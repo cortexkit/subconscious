@@ -94,7 +94,17 @@ enum Reason {
     Declined,
     Unavailable,
     Failed,
+    /// The service changes no setting for this caller, so another try ends alike.
+    Refused,
 }
+
+/// The service's word for a caller that isn't the account it runs under, or that
+/// it can't recognize as such.
+fn refuses_this_caller(error: &CkError) -> bool {
+    matches!(error, CkError::Rejected { code: Some(code), .. } if code == "owner_required")
+}
+
+const REFUSED: &str = "The CortexKit service changes settings only for the account that it runs under, and it couldn't tell that this request came from it. Trying again won't help. If you ran ck with sudo, run it without. Otherwise, please send a report: ck doctor --issue";
 
 struct Outcome {
     level: SafetyLevel,
@@ -121,6 +131,7 @@ impl Outcome {
 
     fn from_error(level: SafetyLevel, error: &CkError, changed: bool) -> Self {
         let reason = match error {
+            error if refuses_this_caller(error) => Reason::Refused,
             CkError::Rejected {
                 code: Some(code), ..
             } if !changed => match code.as_str() {
@@ -149,7 +160,13 @@ impl Outcome {
     }
 
     fn answered(&self) -> bool {
-        self.reason != Some(Reason::Failed)
+        !matches!(self.reason, Some(Reason::Failed | Reason::Refused))
+    }
+
+    /// Whether setup has to say that it isn't finished. A person who declines the
+    /// check has decided it.
+    fn unfinished(&self) -> bool {
+        !matches!(self.reason, None | Some(Reason::Declined))
     }
 
     /// The result for a person who runs setup in the app.
@@ -165,6 +182,9 @@ impl Outcome {
             }
             Some(Reason::Unavailable | Reason::Failed) => {
                 format!("The safety level couldn't be set. {LATER}")
+            }
+            Some(Reason::Refused) => {
+                "The safety level couldn't be set, because the CortexKit service refuses every change of a setting on this computer. Please tell us: help@cortexkit.io.".into()
             }
         }
     }
@@ -189,6 +209,9 @@ impl Outcome {
             Some(Reason::Declined) => print(&format!("Safety level {name}: declined")),
             Some(Reason::Unavailable) => print(&format!("Safety level {name}: unavailable. This change needs the desktop app or a trusted phone.")),
             Some(Reason::Failed) => print(&format!("Safety level {name}: failed")),
+            Some(Reason::Refused) => {
+                return print(&format!("Safety level {name}: not set. {REFUSED}"));
+            }
         }
         if self.reason.is_some() {
             print(&format!(
@@ -204,7 +227,7 @@ impl Reason {
         match self {
             Self::Declined => "declined",
             Self::Unavailable => "unavailable",
-            Self::Failed => "failed",
+            Self::Failed | Self::Refused => "failed",
         }
     }
 }
@@ -341,6 +364,10 @@ pub(super) async fn run(
 }
 
 fn read_failed(level: SafetyLevel, error: &CkError, print: &dyn Fn(&str)) -> Outcome {
+    if refuses_this_caller(error) {
+        // `finish` says it in words.
+        return Outcome::from_error(level, error, false);
+    }
     text::error(error, print);
     Outcome::failed(level, Some(false))
 }
@@ -402,6 +429,9 @@ pub(super) async fn after_setup(
         emit(outcome.app_note(nutshell.into_inner()));
     } else {
         outcome.finish(&|line| emit(SetupEvent::SummaryNote { line: line.into() }));
+        if outcome.unfinished() {
+            emit(SetupEvent::Unfinished);
+        }
     }
 }
 
@@ -498,6 +528,8 @@ async fn offer(
         &nutshell,
     )
     .await
+    // Every start of the app would say it. `ck setup` and `ck doctor` do.
+    .filter(|outcome| explicit.is_some() || outcome.reason != Some(Reason::Refused))
 }
 
 /// `nutshell` gets the texts of the level the person picked, before it is applied.
@@ -524,6 +556,12 @@ async fn offer_with(
     .await;
     let (mut client, mut status, mut question) = match started {
         Ok(started) => started,
+        // Without a level that the person named, a service that can't answer yet is
+        // no news. One that refuses for good is.
+        Err(error) if refuses_this_caller(&error) => {
+            let level = explicit.unwrap_or(SafetyLevel::Balanced);
+            return Some(read_failed(level, &error, print));
+        }
         Err(error) => return explicit.map(|level| read_failed(level, &error, print)),
     };
     let use_daemon = question.is_some();

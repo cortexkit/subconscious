@@ -13,8 +13,8 @@ use presentation::{SetupEvent, SetupSession};
 
 const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
-const WAITING: &str =
-    "Waiting for the Credential Vault to find the recovery key ID from your other computer.";
+const WAITING: &str = "Checking whether your other computer keeps a recovery key.";
+const UNHEARD: &str = "Your other computer hasn't said yet whether it keeps a recovery key. Look again later: in Alfonso under Sign-ins & keys, or with \"ck auth status\".";
 const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
 const CONFLICT: &str =
@@ -34,6 +34,10 @@ struct Status {
     recovery_change_pending: bool,
     fleet_recovery_key_id: KeyId,
     fleet_recovery_key_conflict: bool,
+    /// Every paired computer has said whether it keeps a recovery key, so no
+    /// ID means that none does. An older vault leaves this out.
+    #[serde(default)]
+    fleet_recovery_key_known: bool,
 }
 
 // Unlike an Option field, this requires the member to be present even when null.
@@ -56,12 +60,16 @@ fn decode_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String
 #[derive(Debug, PartialEq, Eq)]
 enum Decision<'a> {
     Kept,
-    Pending { kept: bool },
+    Pending {
+        kept: bool,
+    },
     Conflict,
     Create,
     Import(&'a str),
     CreateLater,
     ImportLater,
+    /// Another computer may keep a key and hasn't said so yet.
+    Unheard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +116,7 @@ fn awaiting_fleet_key(status: &Status) -> bool {
         && !status.recovery_change_pending
         && status.fleet_recovery_key_id.0.is_none()
         && !status.fleet_recovery_key_conflict
+        && !status.fleet_recovery_key_known
 }
 
 fn decide(status: Option<&Status>, may_ask: bool, membership: Membership) -> Decision<'_> {
@@ -129,12 +138,19 @@ fn decide(status: Option<&Status>, may_ask: bool, membership: Membership) -> Dec
     if status.fleet_recovery_key_conflict {
         return Decision::Conflict;
     }
-    if !may_ask {
-        return later;
-    }
     match status.fleet_recovery_key_id.0.as_deref() {
-        Some(id) => Decision::Import(id),
-        None if membership == Membership::First => Decision::Create,
+        Some(id) if may_ask => Decision::Import(id),
+        Some(_) => Decision::ImportLater,
+        // Nobody has a key: this computer is like a first one.
+        None if membership == Membership::First || status.fleet_recovery_key_known => {
+            if may_ask {
+                Decision::Create
+            } else {
+                Decision::CreateLater
+            }
+        }
+        // The commands for another computer's key would lead nowhere if there is none.
+        None if membership == Membership::Fleet => Decision::Unheard,
         None => Decision::ImportLater,
     }
 }
@@ -486,8 +502,8 @@ impl<'a> Offer<'a> {
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
             Decision::Create if self.session.stream().is_some() => Summary::NotSetUp,
-            Decision::Create => self.ask_if_healthy(None)?,
-            Decision::Import(id) => self.ask_if_healthy(Some(id))?,
+            Decision::Create => self.ask_if_healthy(None, membership)?,
+            Decision::Import(id) => self.ask_if_healthy(Some(id), membership)?,
             decision => self.report_decision(decision, membership),
         };
         self.summarize(summary);
@@ -511,11 +527,11 @@ impl<'a> Offer<'a> {
                 }
                 Summary::Conflict
             }
-            Decision::CreateLater | Decision::ImportLater => {
-                self.important(if decision == Decision::CreateLater {
-                    LATER
-                } else {
-                    IMPORT_LATER
+            Decision::CreateLater | Decision::ImportLater | Decision::Unheard => {
+                self.important(match decision {
+                    Decision::CreateLater => LATER,
+                    Decision::Unheard => UNHEARD,
+                    _ => IMPORT_LATER,
                 });
                 Summary::NotSetUp
             }
@@ -598,7 +614,11 @@ impl<'a> Offer<'a> {
         command
     }
 
-    fn ask_if_healthy(&mut self, id: Option<&str>) -> Result<Summary, String> {
+    fn ask_if_healthy(
+        &mut self,
+        id: Option<&str>,
+        membership: Membership,
+    ) -> Result<Summary, String> {
         if !self.healthy(STATUS_TIMEOUT) {
             self.session
                 .important("The Credential Vault is not healthy yet.");
@@ -609,10 +629,10 @@ impl<'a> Offer<'a> {
             }));
             return Ok(Summary::NotSetUp);
         }
-        self.ask_and_run(id)
+        self.ask_and_run(id, membership)
     }
 
-    fn ask_and_run(&mut self, id: Option<&str>) -> Result<Summary, String> {
+    fn ask_and_run(&mut self, id: Option<&str>, membership: Membership) -> Result<Summary, String> {
         if let (Some(stream), Some(id)) = (self.session.stream(), id) {
             return self.import_from_stream(stream, id);
         }
@@ -620,7 +640,19 @@ impl<'a> Offer<'a> {
         let Some(id) = id else {
             let summary = offer_create(
                 |question| Self::ask_on_terminal(session, question),
-                || self.run_on_terminal(None, false),
+                || {
+                    // The person has read a page meanwhile, and another computer may have
+                    // told of its key. A second key would be worse than none.
+                    let status = self.status();
+                    match decide(status.as_ref(), true, membership) {
+                        Decision::Create => self.run_on_terminal(None, false),
+                        Decision::Import(_) => {
+                            self.important(IMPORT_LATER);
+                            Ok(Summary::NotSetUp)
+                        }
+                        changed => Ok(self.report_decision(changed, membership)),
+                    }
+                },
             )?;
             return Ok(summary.unwrap_or_else(|| {
                 session.important(LATER);

@@ -7,6 +7,8 @@ use subc_os::local_peer::{ObservedPeer, PeerObservation, PeerUser};
 use subc_protocol::{Frame, FrameType};
 use tokio::sync::mpsc::error::TryRecvError;
 
+#[path = "left_out_tests.rs"]
+mod left_out_tests;
 #[cfg(target_os = "linux")]
 #[path = "project_vectors_tests.rs"]
 mod project_vectors;
@@ -1127,7 +1129,8 @@ async fn project_settings_poll_reuses_only_unchanged_nonracy_inputs() {
     assert!(counts().2 > before.2);
 
     let mut declaration = rig.rig.declaration.clone();
-    declaration.schema["properties"]["limit"]["maximum"] = json!(5);
+    // With another schema the same file breaks a rule that refuses all of it.
+    declaration.schema["properties"]["limit"]["x-ck-bound"] = json!("lower_only");
     rig.owner
         .declare(ConnectionId::new(44), "a", declaration, true)
         .unwrap();

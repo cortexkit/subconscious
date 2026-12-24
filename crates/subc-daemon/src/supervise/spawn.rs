@@ -839,6 +839,8 @@ impl Supervisor {
     pub(super) fn runtime_config(&self) -> SupervisorRuntimeConfig {
         let shared_drain_limit = Arc::new(Mutex::new(self.drain_limit));
         SupervisorRuntimeConfig {
+            self_restart: self_restart::Slot::new(self.child_roster.clone()),
+            self_restart_reason: None,
             registry: self.registry.clone(),
             config_delivery: self.config_delivery.clone(),
             recovery_is_daemon: true,
@@ -932,6 +934,7 @@ impl Supervisor {
                 provenance_probe: self.provenance_probe.clone(),
                 retained: runtime.child_roster.retained_view(),
                 update_hold: Default::default(),
+                self_restart: Arc::clone(&runtime.self_restart),
             }),
         };
         // Identity gates and the configured mark must precede the roster entry,

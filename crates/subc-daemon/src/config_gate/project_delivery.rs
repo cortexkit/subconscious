@@ -193,6 +193,22 @@ fn load_view(
     Ok(view)
 }
 
+/// A stored view in the form that the module gets.
+fn module_view(body: &StoreBody, key: &Tuple, view: ConfigView) -> ConfigView {
+    let schema = body
+        .generations
+        .get(&view.generation)
+        .and_then(|entry| entry.delivery.as_ref()?.declarations.get(&key.module))
+        .and_then(|declaration| {
+            super::super::runtime_fleet::view_schema(body, &key.module, declaration)
+        });
+    match schema {
+        Some(schema) => crate::config_gate::project_layers::ProjectLayerSchema::new(schema)
+            .for_module(&key.module, view),
+        None => view,
+    }
+}
+
 impl RuntimeOwner {
     pub(crate) fn enable_project_settings(mut self) -> Self {
         self.project_capture_enabled = true;
@@ -302,10 +318,12 @@ impl RuntimeOwner {
         let mut reply = ConfigGetReply::new(
             active
                 .map(|id| load_view(body, &key, id, own.is_some(), ConfigStatus::Active))
-                .transpose()?,
+                .transpose()?
+                .map(|view| module_view(body, &key, view)),
             pending
                 .map(|id| load_view(body, &key, id, true, ConfigStatus::Pending))
-                .transpose()?,
+                .transpose()?
+                .map(|view| module_view(body, &key, view)),
         );
         let approval = versions
             .and_then(|v| v.pending.or(v.active))

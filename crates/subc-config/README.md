@@ -186,6 +186,12 @@ Layers in ascending precedence:
 There is no agent layer. When building a snapshot, the caller resolves canonical
 project and workspace roots, maps registered projects to workspaces, includes a shared
 root only once, and enumerates all affected projects. This crate does not look up paths.
+`review_tuple` refuses a file with any mistake. For a project's file, call
+`Schema::fit_project` first: it leaves out the smallest pieces that don't fit, names each as a
+`Misfit`, and returns the rest, which then has to pass `review_tuple`. The result equals the
+strict check of the same file without those lines. A project's file can't rely on a limit that
+an older version doesn't know.
+
 Re-review **the approved settings for every affected project** when a lower layer
 changes, even when the changeset does not edit that project's file.
 

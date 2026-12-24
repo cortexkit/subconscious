@@ -557,6 +557,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
+| `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `network.inspected` | `hint:string` (what the person should know or can do), `reason:string` (the technical reason): a program on this computer or in its network inspects encrypted connections. Present only when `ck`'s own request to `cortexkit.io` fails because nobody on the built-in list signed the certificate. `ck` then asks once more with this computer's own certificate list. If that request gets an answer, `severity` is `info`: CortexKit works there. If the issuer isn't on that list either, or the system didn't give the list within three seconds, `severity` is `warning`: CortexKit can't connect. `layer` is `service` and `owner` is `ck`. A missing or slow network, or any other failure, adds nothing. The stream puts the hint after the finding's `sentence` |
@@ -581,6 +582,8 @@ uses the following fields (`?` here denotes an optional key):
 | `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
 | `module.config_view_problem` | the entry of `view_problems` in the [declaration receipt](module-surface.md#2-start-up) |
 | `module.config_view_problems_partial` | `more_view_problems:number` (how many problems of this module don't fit in the report) |
+| `module.project_setting_unused` | one note of `setting_notes` in [`config.status`](control-plane.md#module-settings) with `layer:"project"`: a piece of a project's settings file that this computer doesn't use. A `warning` when it holds a limit, otherwise `info`; at most 10 for each module |
+| `module.project_settings_unused_partial` | `more_unused_lines:number` (how many more there are for this module) |
 | `module.config_project_scan_incomplete` | `modules:[string]` (ids of the modules whose project settings could not all be checked). One finding for the computer, with the owner `ck` |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 
@@ -923,16 +926,23 @@ the action `configure`. It isn't a module: `module_id` is null and nothing is
 downloaded. It comes last, after everything else is installed, and it never makes
 setup fail:
 
+The same part changes the one Linux setting that Alfonso needs,
+`kernel.yama.ptrace_scope`, when it is 0 and Alfonso is installed. The person
+types one password for both. The row, the question's kind and the states are the
+same, whether one of the two is missing or both; only the texts differ.
+
 1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
    means "Not now" and gives the state `not_now`. The question is missing when there
    is nothing an administrator could install; then the row goes straight to
    `limited`.
 2. `prompt`, while the system's own window asks for the administrator's password, then
    `prompt_end`. Closing that window also gives `not_now`.
-3. `done`, or `limited` with a sentence: the administrator's password was refused, or
-   the account has no password that CortexKit could ask for.
+3. `done`, or `limited` with a sentence: the administrator's password was refused,
+   the account has no password that CortexKit could ask for, another file on the
+   computer turns the setting off again at the next start, or the kernel has no such
+   setting.
 
-A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
+A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
 In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it
 says how to do it later.
 
@@ -1671,10 +1681,11 @@ are omitted when no window was resolved. Read `outcome`, not the message:
   operation_delivery?:{[operation:string]:string},
   operation_payload?:{[operation:string]:{max_bytes:number}},
   flow_operations?:[string],
-  role_declarations?:{[role:string]:object}, nonce_verified?:boolean,
+  role_declarations?:{[role:string]:object},
+  hooks?:[hook]|{malformed:string}, nonce_verified?:boolean,
   hosts_third_party_code?:boolean, effective_declarations_digest?:string,
   effective_declarations?:{[provider:string]:object}}`.
-  The `role`, `capabilities`, `self_signal`, `event` and `rich_ui` shapes are
+  The `role`, `capabilities`, `self_signal`, `event`, `rich_ui` and `hook` shapes are
   described below. An older daemon that omits `ready` is shown as `ready:true`.
   Empty operation/role maps and false `nonce_verified` are omitted.
   `operation_delivery` recognizes `"watch"`; other string values are retained.
@@ -1736,6 +1747,11 @@ The remaining catalog declarations are:
 - Each `event` in `events` is `{name:string,version:number,headers:[string],
   summary?:string}`.
 - `rich_ui`: `{schema:string,manifest_digest:string,bytes:number,chunks:number}`.
+- Each `hook` in `hooks` is `{hook:string,phase?:string,ops?:[string],
+  tools?:[string],reads_structured?:boolean,on_unavailable?:string}` with any
+  member that a newer module declares. `{malformed:string}` in place of the list
+  means that it can't be read, and why. See
+  [What a module declares about chats](control-plane.md#what-a-module-declares-about-chats).
 
 #### Pending reload and running images
 

@@ -550,6 +550,43 @@ async fn channel_operations_registration_reads_row_keeps_each_existing_requireme
     ok(&ask(&mut swap.candidate, &agents).await);
 }
 
+#[tokio::test]
+async fn channel_operations_restart_self_row_serves_only_the_current_spawn() {
+    let rig = rig().await;
+    let mut swap = swap_candidate(&rig, "roles-restart").await;
+    let restart = subc_protocol::session::ModuleRestartSelf::new("declaration_changed");
+    let refused = |reply: Frame| {
+        assert_eq!(code(&reply), "restart_self_refused");
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["detail"]["reason"].clone()
+    };
+    assert_eq!(
+        refused(ask(&mut swap.candidate, &restart).await),
+        "candidate"
+    );
+    assert_eq!(
+        ok(&ask(&mut swap.incumbent, &restart).await)["state"],
+        "scheduled"
+    );
+    let _release = cut_over(&rig, &mut swap).await;
+    assert_eq!(
+        refused(ask(&mut swap.incumbent, &restart).await),
+        "draining"
+    );
+    assert_eq!(
+        ok(&ask(&mut swap.candidate, &restart).await)["state"],
+        "scheduled"
+    );
+
+    // A program that the service didn't start, before and after its HELLO.
+    let mut stranger = Net::new(rig.router.clone()).await;
+    assert_eq!(code(&ask(&mut stranger, &restart).await), "not_registered");
+    assert_eq!(
+        stranger.call(hello("roles-stranger")).await.header.ty,
+        FrameType::HelloAck
+    );
+    assert_eq!(code(&ask(&mut stranger, &restart).await), "not_supervised");
+}
+
 fn operation_body(op: &str) -> Value {
     if op == "claim.mint" {
         serde_json::to_value(ClaimMintRequest::new(ClaimPurpose::SelfConnection)).unwrap()
@@ -584,6 +621,7 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("policy_root.get", true),
     ("policy_root.rotate", true),
     ("module.drain_ready", true),
+    ("module.restart_self", true),
     ("config.fleet_deliver", true),
     #[cfg(feature = "key-list")]
     ("trust.keys_get", true),

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.71.7
+
+- Mac: Alfonso no longer waits at "Connecting" on a busy computer. At its start the service checked the whole app again for each of its connections; now it does that once, as long as no file of the app has changed.
+- Settings files with repeated keys now refuse with a message naming the repeated JSON Pointers (first five in file order), the line of each second occurrence in the file as written, and what to keep, without values. The machine-readable code stays `value_invalid`. The text reaches `file_error` and `file_errors` `message`, `view_problems[].detail` and the module's `config.get` `ErrorBody.message`. Raised `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
+- One setting in a project's file (`.cortexkit/<module>.jsonc`) that this computer's version of the module doesn't accept no longer costs the project all of its settings here. Only the smallest piece that doesn't fit is left out, for example a setting that only a newer version knows. Modules, `config.show` and `config.status` name each piece with a sentence, and a limit that doesn't count is a warning. The settings files of the person and of a workspace are checked as before, and so is an edit of a project's file in the app.
+- A line that a project's approved file has but that wasn't used stays unused when an update of the module brings the setting. It counts after somebody changes the line and the change is approved.
+- A project's file of one MiB with many entries is checked in about a second or less. It could need minutes.
+- Serve `module.restart_self {reason}`: a supervised module asks for one planned restart of itself, for example because it has new settings to declare. The daemon answers `scheduled` at once and does it when no update, rescan, stop or other restart is under way, at most once in ten minutes for each module. It spends no crash budget and gives none back. A module with `overlap: "safe"` is swapped, so callers see no gap. A person's stop forgets a waiting request, a newer process fulfils it, and an in-place upgrade restarts a module that has one.
+- A plan says its changed settings in words: `config.plan`, `config.plan_get` and `config.plan_level` have `field_texts` with the module's name, the setting's title and both values, such as "Waiting time", "30 min" and "2 h 15 min". A saved key is only ever "a saved key". The digest doesn't cover the texts.
+- The settings card for the phone gets `field_texts` and `field_directions`, too, each when it takes at most 16 KB.
+- `catalog.list` serves the manifest's new optional `hooks`: what a module declares that it does in chats, for running and stopped modules. An entry with an unknown name is served as it stands. A list with a wrong shape doesn't refuse the module: it is served as `{"malformed": "<reason>"}`, and the log names the reason. No digest changes.
+
 ## 0.71.6
 
 - The changed program of one module can be approved by itself, with the new operation `config.plan_program`. Before, the only way was a plan that also approved everything else that waited. Changed settings files and other modules' programs keep waiting.

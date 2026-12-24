@@ -54,7 +54,7 @@ nkeys = "=0.4.5"
 serde_json = "1"
 sha2 = "0.10"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.27" }
-subc-os = { path = "../subc-os", version = "0.1.86" }
+subc-os = { path = "../subc-os", version = "0.1.90" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.13" }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 
@@ -64,13 +64,13 @@ windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.0"
-cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.2" }
+cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.4" }
 syn = { version = "2", features = ["full", "visit"] }
 cortexkit-test-support = "0.1.3"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-config = { path = "../subc-config", version = "0.2.18" }
-subc-control = { path = "../subc-control", version = "0.52.18" }
+subc-control = { path = "../subc-control", version = "0.52.20" }
 subc-core = { path = "../subc-core", version = "0.25.36", features = ["test-support"] }
 subc-daemon = { path = "../subc-daemon", version = "0.72.1", features = ["test-support"] }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.6" }

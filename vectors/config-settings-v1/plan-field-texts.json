@@ -157,7 +157,7 @@
           "module_name": "Example Tools",
           "path": "/hosts",
           "title": "Allowed websites",
-          "to": "3 entries"
+          "to": "example.com, example.org, example.net"
         },
         {
           "from": "not set",

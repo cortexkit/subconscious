@@ -1121,7 +1121,8 @@ candidates`). The values read like this:
 | a choice | its declared title, else the value |
 | `schedule` | `Off`, `Every day at 03:00`, else the cron line |
 | text, a path, a model or project id | the text, cut after 80 characters with `…`, or `empty` |
-| a list, a map, free JSON | `3 entries` |
+| a list of texts or numbers | its entries, as many as fit in 80 characters: `a.example, b.example and 4 more` |
+| another list, a map, free JSON | `3 entries` |
 | `credential_ref`, or anything else that its schema marks as secret | `a saved key`, and nothing else about it |
 
 Titles come from a module and values from a file, so nobody has checked what they
@@ -1131,8 +1132,8 @@ the direction of the text. Show the texts as plain text, never as markup.
 
 The texts are outside the plan and its digest. Whoever shows them must also show
 the path and the plain values when the person asks for them, because only those
-are what the person approves. Two long texts can differ after the cut, and two
-lists can have the same number of entries.
+are what the person approves. Two long texts or lists can differ after the cut,
+and two maps can have the same number of entries.
 
 An absent or empty list means that the texts were not computed. A plan that is
 too large to be delivered with them comes without them. The rows are always all

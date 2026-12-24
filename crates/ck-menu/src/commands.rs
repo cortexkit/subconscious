@@ -46,7 +46,8 @@ pub enum Background {
 /// Build commands from the running menu's path, never from PATH or the working directory.
 #[derive(Clone)]
 pub struct Commands {
-    ck: PathBuf,
+    /// Where `ck` can be, the current place first.
+    places: Vec<PathBuf>,
     platform: Platform,
 }
 
@@ -71,16 +72,28 @@ impl Commands {
         } else {
             parent
         };
-        let ck = bin.join(if platform == Platform::Windows {
+        let name = if platform == Platform::Windows {
             "ck.exe"
         } else {
             "ck"
-        });
-        Ok(Self { ck, platform })
+        };
+        // The installer and setup put `ck` in `cmd` beside `bin`; older
+        // installs have it in `bin`, beside the menu.
+        let cmd = bin
+            .parent()
+            .filter(|_| bin.ends_with("bin"))
+            .map(|install| install.join("cmd").join(name));
+        let places = cmd.into_iter().chain([bin.join(name)]).collect();
+        Ok(Self { places, platform })
     }
 
+    /// The first place that has `ck`, looked up for each command, because setup
+    /// can move it while the menu runs.
     pub fn ck_path(&self) -> &Path {
-        &self.ck
+        self.places
+            .iter()
+            .find(|place| place.is_file())
+            .unwrap_or(&self.places[0])
     }
 
     /// The caller sets background deadlines and handles failed reads without dialogs.
@@ -94,7 +107,7 @@ impl Commands {
     }
 
     fn ck(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
-        let mut command = Command::new(&self.ck);
+        let mut command = Command::new(self.ck_path());
         command
             .args(args)
             .arg("--json")
@@ -499,7 +512,7 @@ impl Commands {
         if self.platform == Platform::Windows {
             self.windows_upgrade_line().to_string_lossy().into_owned()
         } else {
-            format!("{} upgrade", shell_quote(&self.ck.to_string_lossy()))
+            format!("{} upgrade", shell_quote(&self.ck_path().to_string_lossy()))
         }
     }
 
@@ -550,7 +563,7 @@ impl Commands {
                 // Linux path reaches the shell unchanged as its $1.
                 terminal
                     .args([separator, "/bin/sh", "-c", LINUX_UPGRADE_SCRIPT, "sh"])
-                    .arg(&self.ck);
+                    .arg(self.ck_path());
                 terminal
             })
             .collect(),
@@ -573,7 +586,7 @@ impl Commands {
 
     fn windows_upgrade_line(&self) -> OsString {
         let mut line = OsString::from("\"");
-        line.push(&self.ck);
+        line.push(self.ck_path());
         line.push("\" upgrade");
         line
     }
@@ -645,6 +658,33 @@ mod tests {
 
     fn args(command: &Command) -> Vec<&OsStr> {
         command.get_args().collect()
+    }
+
+    #[test]
+    fn ck_comes_from_cmd_and_in_an_older_install_from_bin() {
+        for (platform, menu, name) in [
+            (Platform::Linux, "bin/ck-menu", "ck"),
+            (Platform::Windows, "bin/ck-menu.exe", "ck.exe"),
+            (
+                Platform::MacOs,
+                "bin/CortexKit.app/Contents/MacOS/ck-menu",
+                "ck",
+            ),
+        ] {
+            let install = tempfile::tempdir().unwrap();
+            let [current, older] = ["cmd", "bin"].map(|directory| {
+                fs::create_dir(install.path().join(directory)).unwrap();
+                install.path().join(directory).join(name)
+            });
+            let commands = Commands::for_platform(&install.path().join(menu), platform).unwrap();
+            assert_eq!(commands.ck_path(), current);
+            fs::write(&older, "").unwrap();
+            assert_eq!(commands.ck_path(), older);
+            fs::write(&current, "").unwrap();
+            assert_eq!(commands.ck_path(), current);
+            let status = commands.background(Background::StackStatus);
+            assert_eq!(status.get_program(), current.as_os_str());
+        }
     }
 
     #[test]

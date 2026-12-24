@@ -422,7 +422,7 @@ async fn audit_registration_recovery_restamp_reports_commit_while_actor_reconcil
     fixture.handler.record_local_connection(connection);
     fixture.handler.record_captured_peer(
         connection,
-        subc_os::local_peer::ObservedPeer::Unobserved.into(),
+        subc_os::local_peer::CapturedPeer::from(subc_os::local_peer::ObservedPeer::Unobserved),
     );
     fixture.handler.record_observed_peer(
         connection,
@@ -566,7 +566,7 @@ async fn committed_enable_ordered(
     handler.record_local_connection(ConnectionId::new(50));
     handler.record_captured_peer(
         ConnectionId::new(50),
-        subc_os::local_peer::ObservedPeer::Unobserved.into(),
+        subc_os::local_peer::CapturedPeer::from(subc_os::local_peer::ObservedPeer::Unobserved),
     );
     registration_declaration_poll(handler.clone(), "config.status").await;
     let plan = fixture

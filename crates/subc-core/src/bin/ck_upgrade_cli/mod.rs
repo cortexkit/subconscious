@@ -16,7 +16,7 @@ use subc_core::setup::{
     update_run::{self, Begin, Phase, Recorder, UpdateRun},
     upgrade_preview::{
         answer, confirms_module_control, plan_error, restarts_modules_after_the_service,
-        FINISHES_LAST,
+        OffModules, ServiceStep, FINISHES_LAST,
     },
 };
 
@@ -33,6 +33,14 @@ pub(super) mod record;
 pub(super) mod stream;
 mod undo_command;
 use planning::{Out, Planned, Planning, Request};
+
+/// The connection that can replace the running service without stopping it.
+fn in_place(subc: Option<&Path>) -> Option<Box<dyn setup::in_place::InPlaceService>> {
+    let path = subc
+        .map(Path::to_path_buf)
+        .or_else(|| discover_connection_file(None).ok().map(|found| found.path));
+    super::ck_upgrade_in_place::staged::release::service(path)
+}
 
 /// The app and CLI read the same daemon catalog when planning upgrades.
 pub(super) struct CkUpgradeDaemon {
@@ -52,6 +60,10 @@ impl setup::wizard::UpgradeDaemon for CkUpgradeDaemon {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<String>, String>> + Send + '_>> {
         Box::pin(fetch_supervised_roster(self.subc.as_deref()))
+    }
+
+    fn in_place(&self) -> Option<Box<dyn setup::in_place::InPlaceService>> {
+        in_place(self.subc.as_deref())
     }
 
     fn catalog(
@@ -416,11 +428,12 @@ async fn look(
     if review {
         summary.review = Some(review_of(&planned, source.checked_at_ms(&cache)).await?);
     }
+    let in_place = dry_run && goes_in_place(&planned);
+    let off = off_after(&planned, in_place);
     let Planned {
         plan,
         observed,
         discovered,
-        off,
         waiting,
         backup,
         connection,
@@ -436,6 +449,9 @@ async fn look(
             out.line(format_args!(
                 "{module} will start again because CortexKit will restart."
             ));
+        }
+        if in_place {
+            out.line("Your chats go on while CortexKit changes to the new version.");
         }
         for part in &waiting {
             out.line(&part.sentence);
@@ -499,6 +515,30 @@ async fn look(
     Ok(())
 }
 
+/// Whether the running service hands over to its new version and doesn't stop.
+fn goes_in_place(planned: &Planned) -> bool {
+    let connection = planned.connection.as_deref();
+    tokio::task::block_in_place(|| {
+        setup::replaces_service_in_place(
+            &planned.plan,
+            &planned.discovered,
+            &planned.index,
+            connection,
+            in_place(connection),
+        )
+    })
+}
+
+/// Which modules that are off now stay off. Only a real start of the service
+/// starts those again that somebody stopped for the time being.
+fn off_after(planned: &Planned, in_place: bool) -> OffModules {
+    let mut off = planned.off.clone();
+    if in_place {
+        off.stay_off.append(&mut off.start_again);
+    }
+    off
+}
+
 /// The `plan` of a dry run, or its `error`.
 async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value, Value>, CkError> {
     let preview = match &planned.preview {
@@ -517,15 +557,19 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
             changes && confirms_module_control(connection),
         )
     });
+    let in_place = goes_in_place(planned);
     if let Some((_, detail)) = &backup.refusal {
         tracing::debug!(%detail, "no backup is possible");
     }
     Ok(Ok(preview.plan(
         checked_at_ms,
         &backup,
-        &planned.off,
-        asks,
-        asks && restarts_modules_after_the_service(&planned.plan),
+        &off_after(planned, in_place),
+        ServiceStep {
+            asks,
+            asks_again: asks && (in_place || restarts_modules_after_the_service(&planned.plan)),
+            in_place,
+        },
     )))
 }
 
@@ -739,23 +783,8 @@ async fn apply_command(
             run.notice(update_run::FINISHING_LAST);
         }
     }
-    let Planned {
-        hold: install_hold,
-        authorization,
-        connection: connection_path,
-        discovered,
-        index,
-        observed,
-        plan,
-        off,
-        waiting,
-        has_vault,
-        backup: backup_plan,
-        preview,
-        recovered: _,
-        completed: _,
-    } = match planning {
-        Ok(Planning::Planned(planned)) => *planned,
+    let planned = match planning {
+        Ok(Planning::Planned(planned)) => planned,
         Ok(Planning::Recovered { backup, .. }) => {
             summary.backup = backup;
             if let Some(run) = run {
@@ -779,6 +808,23 @@ async fn apply_command(
             return Err(*stopped.error);
         }
     };
+    let off = off_after(&planned, goes_in_place(&planned));
+    let Planned {
+        hold: install_hold,
+        authorization,
+        connection: connection_path,
+        discovered,
+        index,
+        observed,
+        plan,
+        off: _,
+        waiting,
+        has_vault,
+        backup: backup_plan,
+        preview,
+        recovered: _,
+        completed: _,
+    } = *planned;
     let has_devices = discovered
         .iter()
         .any(|found| found.target.component == setup::Component::Callosum);
@@ -885,6 +931,7 @@ async fn apply_command(
     if let Some((decision, control)) = authorization {
         backend.set_lifecycle_decision(decision);
         backend.set_module_control(Some(control));
+        backend.set_in_place(in_place(connection_path.as_deref()));
     }
     backend.set_supervised_modules(observed.supervised_modules.clone());
     backend.set_data_changes(&backup_plan, use_backup);

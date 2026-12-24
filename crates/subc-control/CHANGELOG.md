@@ -6,6 +6,8 @@
 - `ConfigPlanView` has `field_texts`: for every changed setting a `ConfigFieldText` with the module's name, the setting's title and both values in words. It is for display and outside the digest. Empty means that the texts were not computed.
 - A `config::ConfigFieldDirection` converts into the type of the same name in `subc-config`, which a module's approval card carries.
 - Add the optional member `CatalogEntry.hooks` and `CatalogEntry::with_hooks`: what a module declares that it does in chats. `ModuleHooks::entries` returns an error for a declaration that can't be read; don't treat such a module as one that declared nothing. Entries without the member have the same bytes as before.
+- `DaemonPrepareUpgradeRequest` has the optional member `release` (`as_release`, `is_release`): the candidate is a published CortexKit release, and the service checks that instead of asking the person. Send it only to a service whose `server.describe` lists `release-upgrade/v1` (`RELEASE_UPGRADE_CAPABILITY`), because an older one ignores the member.
+- Add the refusal `UPGRADE_RELEASE_REFUSED` (`upgrade_release_refused`) with its reasons in `release_refusals`.
 
 ## 0.52.17
 

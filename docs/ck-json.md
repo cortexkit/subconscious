@@ -1490,6 +1490,7 @@ prints one object to stdout once the command has been accepted:
         stays_off:[{module_id:string, name:string}],
         starts_again:[{module_id:string, name:string}],
         held:[object], asks:boolean, asks_again:boolean, note:string|null,
+        in_place?:true,
         needs_approval?:[object]}|null,
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
@@ -1537,7 +1538,13 @@ report's. `asks` is true when the person will be asked "Verify it's you" before
 anything changes. That depends on this computer's `confirm_module_control`, which
 only the safety level Locked turns on: an update installs only programs that
 CortexKit has signed. `asks_again` is true when the question comes a second time,
-after the service has restarted. Older versions of `ck` leave `asks` out. `needs_approval` has the rows
+after the service has restarted or handed over. Older versions of `ck` leave
+`asks` out. `in_place` is there, and true, only when the update has a new version
+of the service and the running service said just now that it can hand over to it.
+Chats go on then: running answers aren't cut, and modules that can be carried
+over keep running. Without the member, the service restarts, or the update has
+no new version of it. If the service can't hand over after all, it restarts,
+once. `needs_approval` has the rows
 described above; their modules are in `parts` as well. `note` is a sentence to show, or
 null: the last update stopped between two parts, and this one completes it first.
 

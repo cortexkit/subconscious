@@ -130,6 +130,10 @@ impl Stack {
         &self.root
     }
 
+    pub(crate) fn daemon_path(&self) -> &Path {
+        &self.paths.daemon
+    }
+
     #[cfg(test)]
     pub(crate) fn with_test_paths(
         root: &Path,

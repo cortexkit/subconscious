@@ -13,6 +13,8 @@ mod prepare;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod reconcile;
 
+pub(in super::super) mod release;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod serving;
 

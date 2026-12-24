@@ -99,6 +99,7 @@ fn reviewed(expires: u64) -> review::ReviewedPrepare {
         request: DaemonPrepareUpgradeRequest::new(D).unwrap(),
         boot: boot(),
         expires_at_monotonic_ns: expires,
+        unasked: false,
     }
 }
 

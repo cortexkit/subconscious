@@ -40,6 +40,8 @@ mod approval;
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
 mod health;
+mod in_place;
+pub use in_place::replaces_service_in_place;
 mod journal;
 pub(super) use journal::stop_module_and_wait;
 #[cfg(all(test, unix))]
@@ -1277,6 +1279,7 @@ pub struct SystemUpgradeBackend {
     left_stopped: BTreeSet<String>,
     approval: approval::Approval,
     rollback: RollbackRule,
+    in_place: in_place::InPlace,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
 }
@@ -1543,6 +1546,7 @@ impl SystemUpgradeBackend {
             left_stopped: BTreeSet::new(),
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
+            in_place: in_place::InPlace::default(),
             lines,
         }
     }
@@ -2102,9 +2106,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn module_control_stopped(&self) -> bool {
-        self.module_control
-            .as_ref()
-            .is_some_and(super::ModuleControl::stopped)
+        self.in_place.not_confirmed()
+            || self
+                .module_control
+                .as_ref()
+                .is_some_and(super::ModuleControl::stopped)
     }
 
     fn pause_rollback_prompt(&mut self) -> Result<(), String> {
@@ -2130,7 +2136,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
     fn undo_unstarted(&mut self) -> Option<Result<String, String>> {
         // The old version still runs, so this needs no approval.
-        let undo = self.rollback.unattended
+        let undo = (self.rollback.unattended || self.in_place.not_confirmed())
             && self.rollback.started.is_empty()
             && self.inventory.transaction_is_open();
         undo.then(|| {
@@ -2492,7 +2498,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .prepared
             .remove(target.label())
             .ok_or_else(|| format!("no verified candidate was prepared for {target}"))?;
-        let result = self.journal_place(target, &destination, &prepared);
+        let ready = if target.is_daemon() {
+            self.prepare_in_place(&destination, &prepared.candidate)
+        } else {
+            Ok(())
+        };
+        let result = ready.and_then(|()| self.journal_place(target, &destination, &prepared));
         prepared.cleanup();
         result
     }
@@ -2636,6 +2647,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         &mut self,
         drain_timeout: Duration,
     ) -> Result<String, String> {
+        if self.replace_in_place()? {
+            return Ok("replaced the running service without stopping it".into());
+        }
         let lifecycle = self.lifecycle();
         let paths = self.runtime_paths()?;
         let platform = super::runtime::RuntimePlatform::current();
@@ -2693,6 +2707,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if let Some(module_control) = &self.module_control {
             module_control.authorize_after_first_start()?;
         }
+        self.restart_message_servers();
         self.ask_the_new_service();
         Ok(format!(
             "daemon service is live and healthy {:.0}s after restart (budget {}s)",
@@ -2868,6 +2883,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+        if self.in_place.unknown() {
+            // The hand-over may still end well. Going back would start another
+            // service meanwhile, so the next command finds out what happened.
+            return RollbackDecision::Declined;
+        }
         if self.rollback.unattended {
             return if self.prepare_rollback() {
                 RollbackDecision::Accepted
@@ -3776,6 +3796,7 @@ pub(super) mod tests {
             left_stopped: BTreeSet::new(),
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
+            in_place: Default::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4025,6 +4046,7 @@ pub(super) mod tests {
             left_stopped: BTreeSet::new(),
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
+            in_place: Default::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4476,6 +4498,7 @@ exit 1
             left_stopped: BTreeSet::new(),
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
+            in_place: Default::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
@@ -4544,6 +4567,7 @@ exit 1
             left_stopped: BTreeSet::new(),
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
+            in_place: Default::default(),
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 

@@ -140,6 +140,8 @@ pub struct RuntimeOwner {
     route_policy_authority: std::sync::OnceLock<std::sync::Arc<dyn RoutePolicyAuthority>>,
     mark_publisher: std::sync::OnceLock<std::sync::Arc<dyn mark::MarkPublisher>>,
     refused_program_watch: Mutex<refused_programs::RefusedProgramWatch>,
+    /// The date of the newest release list this service has seen while it runs.
+    newest_list_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) origin_rechecks: std::sync::Arc<crate::program_origin::recheck::OriginRechecks>,
     binding_retirements: Mutex<BTreeMap<usize, Box<dyn Fn() + Send + Sync>>>,
     canceled_approvals: Mutex<Vec<u64>>,
@@ -1029,6 +1031,8 @@ mod release_rule;
 pub use release_rule::refused_after_restore;
 #[path = "program_check.rs"]
 mod program_check;
+#[path = "service_release.rs"]
+mod service_release;
 pub use program_check::refused_by_list;
 #[path = "program_plan.rs"]
 mod program_plan;
@@ -1299,6 +1303,7 @@ impl RuntimeOwner {
             route_policy_authority: std::sync::OnceLock::new(),
             mark_publisher: std::sync::OnceLock::new(),
             refused_program_watch: Default::default(),
+            newest_list_ms: Default::default(),
             origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
             canceled_approvals: Mutex::new(Vec::new()),

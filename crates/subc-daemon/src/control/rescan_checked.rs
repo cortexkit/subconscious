@@ -452,6 +452,14 @@ impl ControlHandler {
             capabilities.push(RESCAN_CANDIDATE_PREVIEW_CAPABILITY.to_string());
         }
         capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self
+            .upgrade
+            .as_ref()
+            .is_some_and(|upgrade| upgrade.release_refusal().is_none())
+        {
+            capabilities.push(subc_control::upgrade_in_place::RELEASE_UPGRADE_CAPABILITY.into());
+        }
         capabilities
     }
 

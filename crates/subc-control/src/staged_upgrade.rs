@@ -63,6 +63,8 @@ object_body! {
     pub struct DaemonPrepareUpgradeRequest {
         op: PrepareOp,
         executable_sha256: CanonicalHex<64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        release: bool,
     }
 }
 
@@ -73,7 +75,26 @@ impl DaemonPrepareUpgradeRequest {
         Ok(Self {
             op: PrepareOp::Prepare,
             executable_sha256: digest(executable_sha256)?,
+            release: false,
         })
+    }
+
+    /// Say that the candidate is a published CortexKit release. The daemon
+    /// looks the digest up in its signed release lists and asks nobody, unless
+    /// its settings confirm every restart. If it can't admit the candidate it
+    /// refuses with [`UPGRADE_RELEASE_REFUSED`]. Send this only to a daemon
+    /// whose `server.describe` lists [`RELEASE_UPGRADE_CAPABILITY`]: an older
+    /// one ignores the member and asks the person.
+    ///
+    /// [`UPGRADE_RELEASE_REFUSED`]: crate::upgrade_in_place::UPGRADE_RELEASE_REFUSED
+    /// [`RELEASE_UPGRADE_CAPABILITY`]: crate::upgrade_in_place::RELEASE_UPGRADE_CAPABILITY
+    pub fn as_release(mut self) -> Self {
+        self.release = true;
+        self
+    }
+
+    pub fn is_release(&self) -> bool {
+        self.release
     }
 
     pub fn executable_sha256(&self) -> &str {

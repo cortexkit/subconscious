@@ -2896,6 +2896,77 @@ approval means no placement; no uncertainty authorizes retry, undo, launch,
 or restart. The isolated test driver in `crates/subc-core/tests/common/staged_parent.rs`
 uses private fixtures, not a deployment script.
 
+### A release replaces the service without a question (Linux and macOS)
+
+`ck upgrade` and `ck upgrade --undo` run the same prepare and commit in their own
+process, without the two pipes. They send `daemon.prepare_upgrade` with
+`"release": true`. The service then looks the digest up in the signed release
+lists it keeps and asks nobody, because a published CortexKit release is what the
+person started the update for. A service that takes such a request lists
+`release-upgrade/v1` in `server.describe.capabilities`. Send the member only then:
+an older service ignores it and asks the person.
+
+A release is admitted when all of this is true:
+
+- a release list with a valid signature names the digest as the service program
+  (`ck-subc`) of the core release for this kind of computer;
+- a current list knows the version, and none has withdrawn it. "Current" is
+  relative to the newest list the service has seen since its cold start, so
+  deleting that list doesn't bring an older one back;
+- the version is newer than that of the running service, or the program is
+  exactly the one that handed over to it, which is an undo.
+  `counters.replaced_executable_sha256` names that program.
+
+Anything else is refused with `upgrade_release_refused`, which is final, and never
+turned into a question. `detail.reason` is `not_listed`, `not_newer`, `withdrawn`,
+`no_current_list`, `too_many` or `last_check_failed`. Where
+`confirm_module_control` is on, an admitted release is still asked about, as
+every start and stop is there. At its startup path the service accepts the
+requested release as well as its own program, so a commit that was refused as
+busy can be prepared and tried again after placement. The checks of the file at
+commit are the same as for every other upgrade.
+
+**What this gives a program of the same user, and what bounds it.** Such a
+program can already stop the service, replace its program and start it cold. What
+a hand-over would give it on top is the connections of the carried modules, and
+only if it wins the race described above, between the last check and the start.
+Nobody is asked now, so the number of tries is limited:
+
+- After three releases have replaced the service without a question within 24
+  hours, further ones are refused (`too_many`).
+- After an upgrade that found another file at the last check, or whose start
+  failed, all are refused (`last_check_failed`).
+
+Both are part of the hand-over record and pass from one service to the next, also
+through upgrades that a person confirmed. Only a cold start begins again at zero.
+While either applies, the service doesn't list the capability. A withdrawal that
+is in no list on this computer isn't known here.
+
+**When `ck` restarts the service instead.** It does so once, and through the
+service manager, which ends the old process first:
+
+- no service answers, or it doesn't list the capability;
+- the new program would lie at another path than the running one, the service
+  manager needs another definition, or the message server's settings change;
+- prepare or commit is refused with a final code. `upgrade_busy` is tried again
+  for two minutes first;
+- the hand-over failed and the old service goes on, or the new one can't settle a
+  module's old process (`blocked`).
+
+If the person says no or can't be asked, the update ends, and the service isn't
+restarted instead. If nothing proves how a hand-over ended, `ck` looks for
+evidence for up to 15 minutes. Then it stops with an error, having started
+nothing, and the next `ck upgrade` finds out what happened.
+
+An undo goes this way only if it puts back nothing but programs of the service's
+own release, their notices, the records and the release list. For databases,
+settings, the service definition or the program of a module it stops the service
+first, because the service holds those files.
+
+The message servers `nats-server` and `nats-hub` are carried over with the program
+they were started from. When the update replaced that program, `ck` restarts them
+after the hand-over.
+
 ## 5. Module requests to the daemon
 
 A module sends these on the connection it registered with `HELLO`; the same

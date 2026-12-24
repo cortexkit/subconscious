@@ -36,8 +36,12 @@ impl PrepareBoot {
         Self { path, digest }
     }
 
+    /// `candidate` is accepted at the path as well. Only a release may already
+    /// be there: an earlier commit of it was refused as busy after placement,
+    /// and the next commit checks the file itself.
     pub(in crate::control) async fn check_path(
         &self,
+        candidate: Option<HexBytes<32>>,
         work: impl Send + 'static,
         #[cfg(test)] before_hash: Option<ImageCheckHook>,
     ) -> Result<(), ErrorBody> {
@@ -53,7 +57,8 @@ impl PrepareBoot {
                 hook();
             }
             let (stamp, digest) = hash_candidate(&file)?;
-            Ok::<_, io::Error>(digest == expected && stamp.matches_path(&path))
+            let known = digest == expected || Some(digest) == candidate;
+            Ok::<_, io::Error>(known && stamp.matches_path(&path))
         })
         .await;
         if matches!(checked, Ok(Ok(true))) {

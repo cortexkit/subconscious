@@ -8,6 +8,10 @@
 - `ck setup` and `ck upgrade` read a `daemon.jsonc` with the new `question_details` setting also while the service doesn't run.
 - "Verify it's you" shows no checksums and no process numbers any more, unless `question_details` is on (`subc-daemon` 0.72.0). On macOS, the questions of `ck` read on from the system's own words (`subc-presence` 0.2.12).
 - Setup on a new computer says "Nothing is chosen yet." above the safety levels, no longer "Now: Custom, closest to Balanced" (`ck-ui` 0.9.52).
+- macOS and Linux: `ck upgrade` replaces the running service without stopping it, so chats go on through an update and running answers aren't cut. Nobody is asked for it, because the service checks that the new program is a published CortexKit release; a computer that confirms every start and stop asks as before. The first update to this version still restarts the service, because the version before can't do this yet.
+- Where the service can't hand over, it is restarted once, as before. If nothing proves how a hand-over ended, `ck` waits for evidence and never starts a second service.
+- `ck upgrade --undo` goes the same way when it puts back only CortexKit's own programs.
+- The review of an update (`ck --json upgrade --dry-run`) has `in_place: true` when the service can do this, and the terminal says that chats go on.
 
 ## 0.25.34
 

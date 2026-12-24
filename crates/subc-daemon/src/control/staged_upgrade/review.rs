@@ -1,9 +1,12 @@
-use super::{busy, control_error_body_frame, unsupported, ControlHandler, Ownership, PrepareTask};
+use super::{
+    busy, control_error_body_frame, release, unsupported, ControlHandler, Ownership, PrepareTask,
+};
 use crate::{
     control::upgrade_in_place::prepare_image::PrepareBoot,
     operator_confirm::{staged_upgrade::Clock, DeclineKey, Outcome},
     privileged_prompt::{gate_question, PrivilegedOperation},
     router::{RouteCtx, RouterError},
+    supervise::handover::HexBytes,
     Frame,
 };
 use std::time::Duration;
@@ -38,6 +41,8 @@ pub(crate) struct ReviewedPrepare {
     pub(crate) request: DaemonPrepareUpgradeRequest,
     pub(crate) boot: PrepareBoot,
     pub(crate) expires_at_monotonic_ns: u64,
+    /// A release that nobody was asked about.
+    pub(crate) unasked: bool,
 }
 
 #[derive(Debug)]
@@ -77,8 +82,13 @@ impl ControlHandler {
                 "running executable identity is unavailable",
             ));
         };
+        let placed = request
+            .is_release()
+            .then(|| HexBytes::from_hex(request.executable_sha256().as_bytes()))
+            .flatten();
         let check_path = || async {
             boot.check_path(
+                placed,
                 task.begin_image_check()?,
                 #[cfg(test)]
                 options.before_hash.clone(),
@@ -100,6 +110,35 @@ impl ControlHandler {
             return refuse(refusal);
         }
         let caller = self.resolve_caller(ctx.connection_id).await;
+        if request.is_release() {
+            let release = match self.admit_release(runtime, &request).await {
+                Ok(release) => release,
+                Err(reason) => return refuse(release::refused(reason)),
+            };
+            if !self.confirms_every_restart() {
+                let Some(expires_at_monotonic_ns) = options.clock.approval_expiry() else {
+                    return Ok(PrepareReview::Refused(
+                        Outcome::unavailable("approval_clock").frame(frame),
+                    ));
+                };
+                // Reading the release lists takes a moment.
+                if let Some(refusal) = blocker()? {
+                    return refuse(refusal);
+                }
+                tracing::info!(
+                    %release,
+                    executable_sha256 = request.executable_sha256(),
+                    caller = %caller.description(),
+                    "service upgrade to a CortexKit release approved without a question"
+                );
+                return Ok(PrepareReview::Reviewed(ReviewedPrepare {
+                    request,
+                    boot,
+                    expires_at_monotonic_ns,
+                    unasked: true,
+                }));
+            }
+        }
         let digest = request.executable_sha256();
         let description = format!(
             "Prepare CortexKit service update. Requester-supplied SHA-256, not yet verified: {digest}"
@@ -189,6 +228,7 @@ impl ControlHandler {
             request,
             boot,
             expires_at_monotonic_ns,
+            unasked: false,
         }))
     }
 }

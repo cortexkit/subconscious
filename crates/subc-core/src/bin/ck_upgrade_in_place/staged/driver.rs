@@ -89,7 +89,7 @@ async fn drive(
     if let Err(reason) = wait_for_commit(input, output, &prepared.client, &deadline).await {
         return signalled.not_sent(reason);
     }
-    match dispatch(&mut prepared, output, &deadline).await {
+    match dispatch(&mut prepared, Some(output), &deadline).await {
         Ok((corr, called_at_ms)) => {
             signalled.reconciled(reconcile::after_dispatch(prepared, corr, called_at_ms).await)
         }
@@ -116,10 +116,10 @@ async fn signal_approval(
     })
     .map_err(|_| "invalid_staged_output")?;
     line.push(b'\n');
-    check_live(&prepared.client, output, deadline)?;
+    check_live(&prepared.client, Some(output), deadline)?;
     output
         .write_line_checked(&line, deadline.until, EXPIRED, || {
-            check_binding(&prepared.client, output, deadline)
+            check_binding(&prepared.client, Some(output), deadline)
         })
         .await
 }
@@ -133,7 +133,7 @@ async fn wait_for_commit(
     let mut line = [0; COMMIT_LINE.len()];
     let mut used = 0;
     while used < line.len() {
-        check_live(client, output, deadline)?;
+        check_live(client, Some(output), deadline)?;
         let n = input
             .read_some(&mut line[used..], deadline.next_check())
             .await
@@ -152,9 +152,11 @@ async fn wait_for_commit(
     Ok(())
 }
 
+/// Send the commit once. `output` is the parent's pipe, if there is a parent
+/// that may have gone.
 async fn dispatch(
     prepared: &mut Prepared,
-    output: &Pipe,
+    output: Option<&Pipe>,
     deadline: &Deadline<'_, impl Fn() -> Result<u64, &'static str>>,
 ) -> Result<(u64, u64), &'static str> {
     let client = &mut prepared.client;
@@ -211,7 +213,7 @@ async fn finish_write(
 
 fn check_binding(
     client: &PinnedClient,
-    output: &Pipe,
+    output: Option<&Pipe>,
     deadline: &Deadline<'_, impl Fn() -> Result<u64, &'static str>>,
 ) -> Result<(), &'static str> {
     client.check_record().map_err(|_| CONNECTION_FILE_CHANGED)?;
@@ -220,7 +222,7 @@ fn check_binding(
 
 fn check_live(
     client: &PinnedClient,
-    output: &Pipe,
+    output: Option<&Pipe>,
     deadline: &Deadline<'_, impl Fn() -> Result<u64, &'static str>>,
 ) -> Result<(), &'static str> {
     // After the prepare reply and before sending commit, no reply is due.
@@ -230,8 +232,17 @@ fn check_live(
     {
         return Err(CONNECTION_LOST);
     }
-    check_output(output)?;
+    if let Some(output) = output {
+        check_output(output)?;
+    }
     deadline.check()
+}
+
+/// Send the commit for a caller in this process, on the clock of the approval.
+pub(super) async fn commit(prepared: &mut Prepared) -> Result<(u64, u64), &'static str> {
+    let expires = prepared.approval.expires_at_monotonic_ns();
+    let deadline = Deadline::new(expires, &prepare::approval_clock)?;
+    dispatch(prepared, None, &deadline).await
 }
 
 fn check_output(output: &Pipe) -> Result<(), &'static str> {

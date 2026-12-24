@@ -2,6 +2,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
+#[path = "daemon_upgrade_op/releases.rs"]
+mod releases;
 #[path = "daemon_upgrade_op/staged.rs"]
 mod staged;
 #[path = "daemon_upgrade_op/staged_outcomes.rs"]
@@ -196,6 +198,9 @@ impl Daemon {
                 let alternate = root.join(value);
                 copy_executable(&common::ckdev_subc(), &alternate);
                 launch.env(key, alternate);
+            } else if key == "daemon.jsonc" {
+                // The service's own settings, which it reads at its start.
+                fs::write(root.join("config/cortexkit").join(key), value).unwrap();
             } else {
                 launch.env(key, value);
             }
@@ -444,6 +449,7 @@ fn daemon_command(root: &Path, executable: &Path, connection: &Path) -> Command 
         .env("SUBC_PORT", "0")
         .env("SUBC_CGROUP_PLACEMENT", "disabled")
         .env("SUBC_CONNECTION_FILE", connection)
+        .env("CK_TEST_RELEASE_INDEX_PUBKEY", releases::public_key())
         .env_remove("SUBC_TEST_UPGRADE_TARGET_MARKER")
         .kill_on_drop(true)
         .stdin(Stdio::null());

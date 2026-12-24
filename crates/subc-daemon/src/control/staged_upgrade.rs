@@ -17,6 +17,8 @@ use tokio::sync::watch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod delivery;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod release;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod review;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(super) mod tests;
@@ -440,6 +442,7 @@ impl ControlHandler {
                             frame,
                             request.executable_sha256(),
                             Some(id),
+                            grant.unasked,
                         );
                     }
                     (Some(grant), None) if grant.matches(&request) => unsupported(),

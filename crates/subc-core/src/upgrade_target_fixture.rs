@@ -2,6 +2,23 @@
 
 use std::{ffi::OsString, os::unix::fs::FileTypeExt};
 
+/// Marks the end of a program that stands in for another release. What follows
+/// is a JSON object that replaces members of its build information.
+const TRAILER: &[u8] = b"\nck-test-build:";
+
+/// What the trailer of this program says about its build.
+pub(crate) fn trailer() -> Option<serde_json::Map<String, serde_json::Value>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut program = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    program.seek(SeekFrom::End(-256)).ok()?;
+    let mut end = Vec::new();
+    program.read_to_end(&mut end).ok()?;
+    let at = end
+        .windows(TRAILER.len())
+        .rposition(|bytes| bytes == TRAILER)?;
+    serde_json::from_slice(&end[at + TRAILER.len()..]).ok()
+}
+
 pub(crate) fn run(args: &[OsString]) -> bool {
     if args == ["--build-info"] && std::env::var_os("SUBC_TEST_UPGRADE_FORMAT_3").is_some() {
         // Keep the real daemon identity, but negotiate as if the replacement

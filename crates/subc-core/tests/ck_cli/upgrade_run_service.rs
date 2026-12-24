@@ -11,14 +11,23 @@ use common::kit::ShortRoot;
 use rusqlite::Connection;
 
 /// The service of an install, run from the program that the tests build.
-struct Service {
-    folder: ShortRoot,
-    install: Install,
+pub(super) struct Service {
+    pub(super) folder: ShortRoot,
+    pub(super) install: Install,
+}
+
+/// A service that runs from the installed program, as on a person's computer.
+pub(super) struct Installed<'a> {
+    pub(super) program: &'a [u8],
+    /// How its module behaves; see the module fixture.
+    pub(super) module: &'a str,
+    /// Whether it accepts the signature of the release lists that `ck` keeps.
+    pub(super) trusts_lists: bool,
 }
 
 /// The version that the new service reports. `ck` and `ck-subc-mcp` belong to
 /// the same release component, so the release list names it for them too.
-const CORE: &str = env!("CARGO_PKG_VERSION");
+pub(super) const CORE: &str = env!("CARGO_PKG_VERSION");
 const OLD_MODULE: &[u8] = b"\nck-test-release:old";
 const NEW_MODULE: &[u8] = b"\nck-test-release:new";
 
@@ -33,6 +42,10 @@ impl Service {
     /// `first` and `second` are the person's answers before and after the
     /// service has restarted.
     fn start(first: &str, second: &str) -> Self {
+        Self::launch(first, second, None)
+    }
+
+    pub(super) fn launch(first: &str, second: &str, installed: Option<Installed<'_>>) -> Self {
         let build = Command::new(common::ckdev_subc_under_test())
             .arg("--build-info")
             .output()
@@ -57,24 +70,56 @@ impl Service {
         settings["modules"]["aft"] = json!({
             "program": install.root.join("bin/ck-aft"),
             "registration_channel": true,
+            "reserved": installed.is_some(),
             "restart": {"max_restarts": 0},
             "drain_timeout_ms": 900,
             "env": {
                 "CHANNEL_MODULE_ROOT": folder.path(),
-                "CHANNEL_MODULE_UPGRADE_FIXTURE": "plain",
+                "CHANNEL_MODULE_UPGRADE_FIXTURE":
+                    installed.as_ref().map_or("plain", |installed| installed.module),
             },
         });
         fs::write(config.join("subc.jsonc"), settings.to_string()).unwrap();
         fs::write(
             config.join("daemon.jsonc"),
-            r#"{"confirm_module_control": true}"#,
+            json!({"confirm_module_control": installed.is_none()}).to_string(),
         )
         .unwrap();
         fs::write(folder.join("answers"), first).unwrap();
         fs::write(folder.join("answers.next"), second).unwrap();
-        for name in ["data", "runtime", "tools"] {
+        let own_data = installed.is_none().then_some("data");
+        for name in own_data.into_iter().chain(["runtime", "tools"]) {
             subc_os::create_private_directory_exclusive(&folder.join(name)).unwrap();
         }
+        let (program, port) = match &installed {
+            None => (common::ckdev_subc_under_test(), 0),
+            Some(installed) => {
+                let program = install.root.join("bin/ck-subc");
+                write_program(&program, installed.program);
+                // Exactly what this version of `ck` writes. The service has to
+                // be restarted for anything else.
+                let unit = format!(
+                    "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\n\
+                     ExecStart=\"{}\" --config-store-root \"{}\"\nRestart=on-failure\n\
+                     Delegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\n\
+                     TimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
+                    program.display(),
+                    install.root.join("config-store").display(),
+                );
+                fs::write(runtime_definition(home), unit).unwrap();
+                // As on a person's computer, the service keeps its data in the
+                // folder of the installation. The path has to be short for
+                // its socket.
+                let data = install.root.parent().unwrap();
+                std::os::unix::fs::symlink(data, folder.join("data")).unwrap();
+                let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                (program, port.local_addr().unwrap().port())
+            }
+        };
+        let trusted = installed.as_ref().is_none_or(|it| it.trusts_lists);
+        let signer = if trusted { 0x42 } else { 0x43 };
+        let key = base64::engine::general_purpose::STANDARD
+            .encode(SigningKey::from_bytes(&[signer; 32]).verifying_key());
         let short = folder.path().display();
         let connection = install.fixture.connection_file.display();
         write_executable(
@@ -85,13 +130,13 @@ cd /
 rm -f '{connection}'
 setsid env -i PATH=/usr/bin:/bin HOME='{home}' \
 XDG_CONFIG_HOME='{home}/.config' XDG_DATA_HOME='{short}/data' XDG_RUNTIME_DIR='{short}/runtime' \
-SUBC_CONNECTION_FILE='{connection}' SUBC_PORT=0 SUBC_CGROUP_PLACEMENT=disabled \
+SUBC_CONNECTION_FILE='{connection}' SUBC_PORT={port} CK_TEST_RELEASE_INDEX_PUBKEY='{key}' SUBC_CGROUP_PLACEMENT=disabled \
 SUBC_TEST_CONFIG_GATE=1 SUBC_TEST_OPERATOR_SCRIPT='{short}/answers' \
 '{program}' --config-store-root '{short}/authority' </dev/null >>'{short}/service.log' 2>&1 &
 echo $! > '{short}/pid'
 ",
                 home = home.display(),
-                program = common::ckdev_subc_under_test().display(),
+                program = program.display(),
             ),
         );
         // The run file is copied when the service is told to stop, so a test can
@@ -104,7 +149,14 @@ echo \"$*\" >> '{short}/manager'
 case \"$2\" in
   show) echo \"FragmentPath={definition}\"; echo 'NeedDaemonReload=no' ;;
   is-enabled) echo enabled ;;
-  is-active) echo active ;;
+  is-active)
+    if grep -q '^State:.[^Z]' \"/proc/$(cat '{short}/pid')/status\"; then echo active
+    else echo inactive; exit 3; fi ;;
+  stop)
+    old=$(cat '{short}/pid')
+    kill -TERM \"$old\"
+    while [ -d \"/proc/$old\" ] && ! grep -q '^State:.Z' \"/proc/$old/status\"; do sleep 0.05; done ;;
+  start) '{short}/start' ;;
   restart)
     cat '{updates}'/*.jsonl > '{short}/at-restart'
     old=$(cat '{short}/pid')
@@ -127,7 +179,7 @@ esac
         service
     }
 
-    fn command(&self, index: &SignedIndex, args: &[&str]) -> Command {
+    pub(super) fn command(&self, index: &SignedIndex, args: &[&str]) -> Command {
         let mut command = self.install.command(index, args);
         let path = std::env::join_paths(
             std::iter::once(self.folder.join("tools"))
@@ -144,22 +196,22 @@ esac
         command
     }
 
-    fn json(&self, index: &SignedIndex, args: &[&str]) -> Value {
+    pub(super) fn json(&self, index: &SignedIndex, args: &[&str]) -> Value {
         let output = self.command(index, args).output().unwrap();
         serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{error}: {output:?}\n{}", self.log()))
     }
 
-    fn pid(&self) -> i32 {
+    pub(super) fn pid(&self) -> i32 {
         let text = fs::read_to_string(self.folder.join("pid")).unwrap();
         text.trim().parse().unwrap()
     }
 
-    fn module_pid(&self) -> Option<String> {
+    pub(super) fn module_pid(&self) -> Option<String> {
         fs::read_to_string(self.folder.join("aft.registered")).ok()
     }
 
-    fn until_module_runs(&self) {
+    pub(super) fn until_module_runs(&self) {
         // The service publishes its connection file after it has begun to start
         // its modules.
         let connection = &self.install.fixture.connection_file;
@@ -176,7 +228,7 @@ esac
         }
     }
 
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         let read = |name: &str| fs::read_to_string(self.folder.join(name)).unwrap_or_default();
         // `ck` asks for the state again and again.
         let manager = read("manager");
@@ -217,7 +269,7 @@ esac
         );
     }
 
-    fn assert_no_journal(&self, said: &[Value]) {
+    pub(super) fn assert_no_journal(&self, said: &[Value]) {
         assert!(
             !self.install.root.join("installer.journal").exists(),
             "an install journal is open\n{}",
@@ -226,7 +278,7 @@ esac
     }
 
     /// What the run said, its log and what the service says.
-    fn story(&self, said: &[Value]) -> String {
+    pub(super) fn story(&self, said: &[Value]) -> String {
         let said: Vec<_> = said.iter().map(Value::to_string).collect();
         let log = lines(said[0].as_bytes())[0]["log_path"].clone();
         let log = fs::read_to_string(log.as_str().unwrap_or_default()).unwrap_or_default();
@@ -355,7 +407,12 @@ fn broken_module(service: &Service, store: &Path) -> String {
     )
 }
 
-fn stream(service: &Service, index: &SignedIndex, digest: &str, backup: &str) -> Vec<Value> {
+pub(super) fn stream(
+    service: &Service,
+    index: &SignedIndex,
+    digest: &str,
+    backup: &str,
+) -> Vec<Value> {
     let output = service
         .command(index, &["upgrade", "--stream", "--plan", digest, backup])
         .output()

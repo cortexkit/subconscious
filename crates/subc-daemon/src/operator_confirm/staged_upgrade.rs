@@ -32,6 +32,11 @@ impl Clock {
         u64::try_from(subc_uptime::suspend_inclusive_now().as_nanos()).ok()
     }
 
+    /// When an approval given now expires.
+    pub(crate) fn approval_expiry(&self) -> Option<u64> {
+        self.now()?.checked_add(APPROVAL_WINDOW_NS)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(read: impl Fn() -> Option<u64> + Send + Sync + 'static) -> Self {
         Self {
@@ -49,7 +54,7 @@ impl Request {
         else {
             return None;
         };
-        clock.now()?.checked_add(APPROVAL_WINDOW_NS)
+        clock.approval_expiry()
     }
 }
 

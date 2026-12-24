@@ -15,6 +15,7 @@ use subc_protocol::{
 const ID: &str = "00112233445566778899aabbccddeeff";
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const PREPARE: &str = include_str!("golden/daemon_prepare_upgrade_request.json");
+const PREPARE_RELEASE: &str = include_str!("golden/daemon_prepare_upgrade_release_request.json");
 const COMMIT: &str = include_str!("golden/daemon_commit_upgrade_request.json");
 const APPROVAL: &str = include_str!("golden/daemon_prepare_upgrade_approved.json");
 const RECEIPT: &str = include_str!("golden/daemon_commit_upgrade_receipt.json");
@@ -39,6 +40,26 @@ fn staged_upgrade_requests_are_standalone_and_match_golden_bytes() {
     assert_eq!(ops::DAEMON_COMMIT_UPGRADE, DaemonCommitUpgradeRequest::OP);
     for wire in [PREPARE, COMMIT] {
         assert!(serde_json::from_str::<ClientControlRequest>(wire).is_err());
+    }
+}
+
+#[test]
+fn a_release_is_named_only_when_asked_for() {
+    let release = DaemonPrepareUpgradeRequest::new(DIGEST)
+        .unwrap()
+        .as_release();
+    assert_golden(PREPARE_RELEASE, &release);
+    assert!(release.is_release());
+    for wire in [PREPARE.to_owned(), PREPARE_RELEASE.replace("true", "false")] {
+        let request: DaemonPrepareUpgradeRequest = serde_json::from_str(&wire).unwrap();
+        assert!(!request.is_release(), "{wire}");
+    }
+    for other in ["null", "1", "\"true\""] {
+        let wire = PREPARE_RELEASE.replace("true", other);
+        assert!(
+            serde_json::from_str::<DaemonPrepareUpgradeRequest>(&wire).is_err(),
+            "{wire}"
+        );
     }
 }
 

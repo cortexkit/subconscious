@@ -160,6 +160,7 @@ use subc_protocol::{
 };
 pub use subc_protocol::{
     call_mode::{CallMode, CALL_MODES_CAPABILITY},
+    hooks::{HookEntry, ModuleHooks, ModuleHooksError},
     manifest::{
         build_provenance, CapabilityDeclarations, CapabilityNeed, CapabilityRequirement,
         ExecutionMode, LaunchNonceSource, ManifestProvenance, ProvenanceFormError, ProviderRole,

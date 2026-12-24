@@ -10,6 +10,7 @@
 - Serve `module.restart_self {reason}`: a supervised module asks for one planned restart of itself, for example because it has new settings to declare. The daemon answers `scheduled` at once and does it when no update, rescan, stop or other restart is under way, at most once in ten minutes for each module. It spends no crash budget and gives none back. A module with `overlap: "safe"` is swapped, so callers see no gap. A person's stop forgets a waiting request, a newer process fulfils it, and an in-place upgrade restarts a module that has one.
 - A plan says its changed settings in words: `config.plan`, `config.plan_get` and `config.plan_level` have `field_texts` with the module's name, the setting's title and both values, such as "Waiting time", "30 min" and "2 h 15 min". A saved key is only ever "a saved key". The digest doesn't cover the texts.
 - The settings card for the phone gets `field_texts` and `field_directions`, too, each when it takes at most 16 KB.
+- `catalog.list` serves the manifest's new optional `hooks`: what a module declares that it does in chats, for running and stopped modules. An entry with an unknown name is served as it stands. A list with a wrong shape doesn't refuse the module: it is served as `{"malformed": "<reason>"}`, and the log names the reason. No digest changes.
 
 ## 0.71.6
 

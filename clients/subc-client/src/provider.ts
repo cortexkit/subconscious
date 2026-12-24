@@ -62,6 +62,7 @@ import {
 } from "./socket.js";
 
 import { ModuleConfig, type ModuleConfigOptions } from "./config.js";
+import { hooksProblem, type ModuleHookInput } from "./hooks.js";
 import { LIVE_UPGRADE_CAPABILITY, LOCAL_ENDPOINT_CLIENTS_ONLY, RESUME_REFUSED,
   raceAbort, resumeDeadline, untilResumeDeadline } from "./live-upgrade.js";
 import {
@@ -233,6 +234,13 @@ export interface ManifestInput {
   rich_ui?: RichUiDescriptor;
   /** Opaque per-role objects; each role owns its schema, and older daemons drop this field. */
   role_declarations?: Record<string, Record<string, unknown>>;
+  /**
+   * What the module does in chats, for the person to allow before anything
+   * happens. An empty list says that it takes no part; leaving it out says
+   * nothing. `SubcProvider.connect()` refuses a wrong shape with
+   * `invalid_manifest`. Older daemons drop this field.
+   */
+  hooks?: ModuleHookInput[];
 }
 
 /**
@@ -1207,8 +1215,9 @@ export class SubcProvider {
       );
     }
 
-    // HELLO is built after the socket opens; refuse bad capabilities before that.
+    // HELLO is built after the socket opens; refuse bad declarations before that.
     if (opts.manifest.capabilities !== undefined) normalizeCapabilities(opts.manifest.capabilities);
+    if (opts.manifest.hooks !== undefined) normalizeHooks(opts.manifest.hooks);
 
     const normalized = await normalizeProviderConnectOptions(opts);
     const opened = await SubcProvider.openConnection(normalized);
@@ -2562,7 +2571,20 @@ export function normalizeManifest(manifest: ManifestInput, sentNonce: string | u
       ? {}
       : { role_declarations: { ...manifest.role_declarations } }),
     ...(manifest.provider_declarations === undefined ? {} : { provider_declarations: { ...manifest.provider_declarations } }),
+    ...(manifest.hooks === undefined ? {} : { hooks: normalizeHooks(manifest.hooks) }),
   };
+}
+
+/**
+ * Refuses a list that the service would serve as malformed, so that the author
+ * sees it here and not on the person's card.
+ */
+function normalizeHooks(hooks: ModuleHookInput[]): ModuleHookInput[] {
+  const problem = hooksProblem(hooks);
+  if (problem !== undefined) {
+    throw new SubcProviderError(`invalid manifest: ${problem}`, "invalid_manifest", undefined, { field: "hooks" });
+  }
+  return hooks.map((entry) => ({ ...entry }));
 }
 
 /** The value isn't quoted in the message, because a misplaced credential could be in it. */

@@ -412,6 +412,79 @@ the daemon predates it, never that the machine has none.
   registration before applying `catalog.update`. It does not fetch or interpret
   the described manifest. The descriptor remains fixed for the registration's
   lifetime: `catalog.update` cannot accept or change it.
+- Optional `hooks`: what the module does in chats. A module that doesn't declare
+  it takes no part in them; see [below](#32-what-a-module-does-in-chats).
+
+### 3.2 What a module does in chats
+
+A module can take part in chats: read messages, add to them or change them, see
+what tools return, and stop a tool call. Such a module says beforehand what it
+does, with `hooks` in its manifest:
+
+```json
+"hooks": [
+  {"hook": "pre_user", "ops": ["replace"], "on_unavailable": "pass"},
+  {"hook": "post_tool", "ops": ["replace", "replace_structured"], "tools": ["bash"], "reads_structured": true},
+  {"hook": "pre_tool", "phase": "validate", "tools": ["bash", "write"]}
+]
+```
+
+Why to write it, and what it means:
+
+- **Nothing happens in a chat before the person has said yes.** The person sees
+  this list on a card and allows it there. A module that doesn't declare what it
+  does isn't asked about, and takes no part.
+- **An update that wants more asks again.** Declare what the module really uses,
+  not what it may need one day: every entry is something the person has to agree to.
+- **The list is a promise, not a protection against a bad program.** A module
+  runs as a program of its own with the person's rights, and the list doesn't
+  restrain it. It says what an honest module does.
+
+| Member | Values | Where |
+| --- | --- | --- |
+| `hook` | `pre_user` (a user message, before the model reads it), `post_assistant` (an answer, once it is complete), `pre_tool` (a tool call, before it runs), `post_tool` (what a tool returned) | Always. |
+| `ops` | `prepend`, `append`, `replace`, and `replace_structured` on `post_tool` | Required on every hook but `pre_tool`, where it doesn't belong. An empty list means that the module only reads. `replace_structured` needs `reads_structured: true` in the same entry; without it the list is malformed. |
+| `phase` | `mutate` (may change the call's input), `validate` (may stop the call), `approve` (may ask the person) | Required on `pre_tool`, and only there. Two phases are two entries. |
+| `tools` | Tool names | Only on `pre_tool` and `post_tool`. Leave it out for every tool; an empty list is malformed. |
+| `reads_structured` | `true`: the module also gets the data that a tool returns for programs (`structuredContent`), which can hold more than the text. `false`: it gets the text only. | Optional, only on `post_tool`. Without it, `false` applies. The service serves it as declared. |
+| `on_unavailable` | `pass` (the chat goes on without the module), `refuse` (what the entry covers is refused) | Optional. It says what happens while the module isn't running. Without it, `refuse` applies, except on `post_assistant`, where it is always `pass` and `refuse` is malformed. The service serves only what was declared and doesn't fill in the default. |
+
+The names are those of the public contract `step-transform-provider/v2` (crate
+`cortexkit-role-step-transform-provider`). They are open strings: the service
+doesn't interpret the list, and serves an entry with a name or a member that it
+doesn't know as it stands. The reader decides what to do with it.
+
+The service checks the shape only: the types, the rules in the "Where" column
+for the hooks in the table, and that no two entries are the same. A list has at
+most 32 entries, an entry at most 256 tools, and a name 1 to 128 bytes.
+
+**A list that breaks a rule doesn't cost the module its registration.** The
+service logs a warning with the reason, and the catalog says in place of the
+list that it can't be read. A reader then leaves the module out of chats. No
+entry of a broken list counts, also not the correct ones.
+
+`"hooks": []` says that the module takes no part in chats. Without the member it
+has said nothing, and older services drop the member. `catalog.update` can't
+change the list: it stays until the module registers again.
+
+In Rust, build the list with `HookEntry` and `ModuleHooks` and pass it to
+`ModuleManifestBuilder::hooks`; the constructors refuse a wrong shape. In
+TypeScript, set `hooks` in the manifest; `SubcProvider.connect()` refuses a wrong
+shape with `invalid_manifest`. `ck catalog <module-id>` shows the list in plain
+sentences. For readers, see
+[What a module declares about chats](control-plane.md#what-a-module-declares-about-chats).
+
+Beside the module's own claims, a card needs facts that the service knows. Any
+authenticated client connection can read them, also one that a module opened:
+
+| Fact | Where a reader finds it | Whose word it is |
+| --- | --- | --- |
+| Id | `module_id` in `catalog.list` | The service's: one id has one registration. |
+| Name | `display_name` and `module_name` in `catalog.list`; without them, use the id | The module's own claim. |
+| Path of the program | `daemon_observed.spawned_from` in `supervisor.provenance`, for a running module only. For a script module it is the runner (`ck-script-runner-…`), so show the script instead. | The service's, as it started the program. |
+| Script | `script.path` in `supervisor.list`, for a script module, also while it is stopped | The service's current settings. It is the script that is running if `pending_reload.spec.status` in the same row is `match`. |
+| Started by the service | `nonce_verified: true` in `catalog.list`: the registration is bound to a process that the service started. Left out otherwise, and for a module that isn't running. | The service's. |
+| First-party mark | `first_party` in `catalog.list`, for a running module only; see [First-party mark](#first-party-mark) | The service's. |
 
 ## 4. Routes: `route.bind`
 

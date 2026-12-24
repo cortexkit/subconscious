@@ -29,6 +29,7 @@ import {
   SUBSCRIPTION_FLAG,
   type Frame,
 } from "./envelope.js";
+import type { CatalogHook } from "./hooks.js";
 import { launchNonceOrUndefinedAsync } from "./launch-nonce.js";
 import { bindConsumer, boundIdentityOverride, hasClaimBinding } from "./registration-channel.js";
 import { RequestGate, type RequestSlot } from "./request-gate.js";
@@ -278,6 +279,11 @@ export interface CatalogEntry {
   rich_ui?: CatalogRichUiDescriptor;
   /** Opaque per-role objects mirrored unchanged from the registered manifest. */
   role_declarations?: Record<string, Record<string, unknown>>;
+  /**
+   * What the module declares that it does in chats. Read it with
+   * `readCatalogHooks`: a list that can't be read is an object with a reason.
+   */
+  hooks?: CatalogHook[] | { malformed: string };
   /** True only when HELLO passes the launch-nonce check required for a reserved module or swap candidate. */
   nonce_verified?: true;
 }

@@ -12,6 +12,12 @@
   package, asks the daemon for a planned restart with `declaration_changed`.
   `true` means that it is scheduled, `false` that the daemon is too old. Don't
   use it to get rid of a fault: exit instead, so that the daemon counts it.
+- The manifest accepts `hooks`: what the module does in chats, for the person to
+  allow before anything happens. `connect()` refuses a wrong shape with code
+  `invalid_manifest` and says which entry is wrong.
+- `CatalogEntry.hooks` is what a module declared. Read it with the new
+  `readCatalogHooks(entry)`, which returns `undeclared`, `declared` with the
+  entries, or `malformed` with the reason.
 
 ## 0.30.0
 

@@ -27,6 +27,7 @@ use subc_control::{
 use subc_protocol::{
     call_mode::{derive_call_mode, CALL_MODES_CAPABILITY},
     error_codes,
+    hooks::ModuleHooks,
     manifest::{
         validate_hello_capability_grammar, validate_hello_confirm_operations,
         validate_hello_display_name, validate_hello_event_declarations,

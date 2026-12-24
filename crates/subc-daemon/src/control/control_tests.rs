@@ -58,10 +58,12 @@ mod route_opener {
 }
 mod catalog_declarations {
     include!("catalog_tests.rs");
+    include!("catalog_hooks_tests.rs");
     #[cfg(unix)]
     mod installed {
         use super::*;
         include!("catalog_installed_tests.rs");
+        include!("catalog_hooks_installed_tests.rs");
         include!("catalog_state_vectors_tests.rs");
         include!("catalog_complete_tests.rs");
     }

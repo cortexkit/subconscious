@@ -620,6 +620,8 @@ struct FakeHost {
     daemon_epochs: VecDeque<u64>,
     image_reasons: BTreeMap<u32, SurvivorReason>,
     reads: Vec<&'static str>,
+    /// Whether a container whose place is on record reads as empty.
+    recorded_containers_are_empty: bool,
 }
 impl Host for FakeHost {
     fn list(&mut self, _: Duration) -> Option<SupervisorListResponse> {
@@ -678,8 +680,8 @@ impl Host for FakeHost {
     fn same_boot(&mut self, _: &LiveChild) -> Option<bool> {
         Some(true)
     }
-    fn container_empty(&mut self, _: &LiveChild) -> bool {
-        false
+    fn container_empty(&mut self, child: &LiveChild) -> bool {
+        self.recorded_containers_are_empty && child.container.is_some()
     }
 }
 
@@ -1377,6 +1379,40 @@ fn restart_starts_again_when_only_a_module_is_not_proven_gone() {
             result.human_restart(),
             "Stack restarted.\nThird-Party Harnesses may not have ended before the restart."
         );
+    }
+}
+
+/// The service records a module that keeps its container across restarts twice.
+#[test]
+fn a_stop_accepts_both_rows_of_a_container_that_has_emptied() {
+    for module_of_the_process in ["thalamus-harness", "other"] {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let mut container = entry("thalamus-harness", 50);
+        container.cgroup_name = Some("m-thalamus-harness_1".into());
+        container.container = Some(subc_daemon::ContainerIdentity::default());
+        let mut process = entry(module_of_the_process, 50);
+        process.cgroup_name = container.cgroup_name.clone();
+        let mut host = FakeHost {
+            rosters: VecDeque::from([Ok(Some(roster(vec![container, process])))]),
+            recorded_containers_are_empty: true,
+            ..FakeHost::default()
+        };
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, Duration::from_secs(61)),
+            StopIntent::Stop,
+            Update,
+            &mut host,
+            &mut runner,
+        );
+        let left: Vec<_> = result.survivors.iter().map(|row| &row.name).collect();
+        if module_of_the_process == "other" {
+            assert_eq!(left, ["other"]);
+        } else {
+            assert!(left.is_empty(), "{left:?}");
+            assert_eq!(result.exit, 0, "{result:?}");
+        }
     }
 }
 

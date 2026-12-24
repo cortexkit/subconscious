@@ -13,7 +13,11 @@ const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const CANCEL: &str = "hub.join_cancel";
 const STATUS: &str = "hub.join_status";
-const REPORT_WAIT: Duration = Duration::from_secs(60);
+/// A first computer can take more than a minute to bring its projects and
+/// Fonsos here, after both computers are on the hub.
+const REPORT_WAIT: Duration = Duration::from_secs(3 * 60);
+/// How long the message bus may take to reach a hub that is chosen already.
+const LINK_WAIT: Duration = Duration::from_secs(3 * 60);
 /// How long a computer that was paired a moment ago may take to name its hub.
 const HUB_CLAIM_WAIT: Duration = Duration::from_secs(60);
 const STILL_CONNECTING: &str = "This computer is still connecting to the hub. Try again shortly.";
@@ -159,7 +163,7 @@ pub(super) async fn run(
         // A declined or timed-out join leaves the hub selected, and Connected
         // Devices can select it by itself after a pairing. A pending join is
         // resumed only if it belongs to the link we have now.
-        let (id, state) = resume(calls).await?;
+        let (id, state) = resume(calls, &name, output.err).await?;
         snapshot.hub_id = Some(id);
         snapshot.state = state;
         join(calls, &name, None, &mut snapshot, &mut output).await
@@ -256,11 +260,36 @@ pub(super) async fn cancel(
     }
 }
 
-async fn resume(calls: &mut impl ModuleCalls) -> Result<(String, JoinState), CkError> {
-    let bus = status::read_bus(calls, None)
-        .await
-        .map_err(|_| message(STILL_CONNECTING))?;
-    let id = bus.linked_id().ok_or_else(|| message(STILL_CONNECTING))?;
+/// The join that belongs to the hub this computer is on. Connected Devices
+/// chooses a hub by itself right after a pairing, and the message bus then needs
+/// up to a minute to get there.
+async fn resume(
+    calls: &mut impl ModuleCalls,
+    name: &str,
+    err: &mut impl Write,
+) -> Result<(String, JoinState), CkError> {
+    let mut poll = Poll::new(LINK_WAIT);
+    let mut told = false;
+    while poll.tick().await {
+        if let Some(found) = resume_now(calls).await? {
+            return Ok(found);
+        }
+        if !told {
+            told = true;
+            output_line(err, format_args!("Connecting to the hub on {name}…"))?;
+        }
+    }
+    Err(message(STILL_CONNECTING))
+}
+
+/// `None` while this computer is still on its way to the hub.
+async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, JoinState)>, CkError> {
+    let Ok(bus) = status::read_bus(calls, None).await else {
+        return Ok(None);
+    };
+    let Some(id) = bus.linked_id() else {
+        return Ok(None);
+    };
     let status = read_join_status(calls)
         .await
         .map_err(|_| message("Could not check whether a join is waiting. Try again shortly."))?;
@@ -269,13 +298,13 @@ async fn resume(calls: &mut impl ModuleCalls) -> Result<(String, JoinState), CkE
             if status::has_records_of(calls, id).await {
                 Err(message(SAME_HUB))
             } else {
-                Ok((id.to_owned(), JoinState::Connecting))
+                Ok(Some((id.to_owned(), JoinState::Connecting)))
             }
         }
         JoinState::JoinPending | JoinState::Applying if status.hub_id.as_deref() == Some(id) => {
-            Ok((id.to_owned(), status.state))
+            Ok(Some((id.to_owned(), status.state)))
         }
-        _ => Err(message(STILL_CONNECTING)),
+        _ => Ok(None),
     }
 }
 

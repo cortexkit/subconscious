@@ -17,12 +17,14 @@ pub(crate) use fleet::FLEET_STORE_BYTES_FOR_TEST;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
 mod records;
+mod releases;
 #[cfg(feature = "test-support")]
 pub mod testing;
 #[cfg(test)]
 mod tests;
 
 pub use records::*;
+pub use releases::*;
 
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -920,6 +922,17 @@ impl ConfigStore {
         }
         result
     }
+    /// Forget the refusals of a module whose program may start again.
+    pub(crate) fn clear_program_refusals(&mut self, module: &str) -> Result<(), StoreError> {
+        self.delivery_ready()?;
+        let mut body = self.envelope.body.clone();
+        body.program_refusals
+            .retain(|refusal| refusal.module != module);
+        if body.program_refusals.len() == self.envelope.body.program_refusals.len() {
+            return Ok(());
+        }
+        self.publish(body, false, wall_time_ms())
+    }
     /// No approval/delivery may rely on a pending revision before this succeeds.
     pub fn delivery_ready(&mut self) -> Result<(), StoreError> {
         self.check()?;
@@ -1003,6 +1016,7 @@ fn approval_version_floor(channel: ApprovalChannel) -> Result<Option<&'static st
         )),
         ApprovalChannel::NoCheckBySetting => Ok(Some(FIRST_RELEASE_READING_NO_CHECK_BY_SETTING)),
         ApprovalChannel::FleetRecord => Ok(Some(fleet::FIRST_RELEASE_READING_FLEET_RECORD)),
+        ApprovalChannel::Release => Ok(Some(releases::FIRST_RELEASE_READING_RELEASES)),
         _ => Ok(None),
     }
 }
@@ -1181,11 +1195,23 @@ impl ConfigStore {
     /// file. Publish their intents and the generation at the same commit point.
     pub(crate) fn commit_generation_with_project_files(
         &mut self,
+        entry: HistoryEntry,
+        approved: Snapshot,
+        observed: Snapshot,
+        files: Vec<ProjectFileApproval>,
+        now_ms: u64,
+    ) -> Result<u64, StoreError> {
+        self.commit(entry, approved, observed, files, now_ms, None)
+    }
+
+    fn commit(
+        &mut self,
         mut entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
         files: Vec<ProjectFileApproval>,
         now_ms: u64,
+        admitted: Option<(&str, ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
         self.delivery_ready()?;
         let kind = entry.kind;
@@ -1221,8 +1247,8 @@ impl ConfigStore {
         entry.bind_project_bases(&self.envelope.body);
         entry.initialize_project_outcomes();
         let mut body = self.envelope.body.clone();
-        if body.min_daemon_version.is_none() {
-            body.min_daemon_version = floor.map(str::to_owned);
+        if let Some(floor) = floor {
+            body.raise_version_floor(floor);
         }
         body.apply_project_file_approvals(files, id)?;
         body.last_generation = id;
@@ -1265,6 +1291,9 @@ impl ConfigStore {
             kind,
             CommitKind::Development | CommitKind::DeclarationApproval
         ) {
+            if admitted.is_none() {
+                body.note_replaced_programs(kind, &approved);
+            }
             body.approved = approved;
             if kind == CommitKind::Unstamp {
                 body.program_refusals.clear();
@@ -1287,6 +1316,20 @@ impl ConfigStore {
                     });
                 body.versions[index].1.pending = Some(id);
             }
+        }
+        if let Some((module, mut records)) = admitted {
+            // A development generation keeps the record of an earlier release,
+            // with the number it has.
+            if kind != CommitKind::Development {
+                if let Some(admitted) = records
+                    .modules
+                    .get_mut(module)
+                    .and_then(|releases| releases.admitted.as_mut())
+                {
+                    admitted.generation = id;
+                }
+            }
+            body.releases = records;
         }
         body.generations.insert(id, entry);
         body.fail_projects_on_rejected_bases();

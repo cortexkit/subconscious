@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15
+
+- Add `ApprovalChannel::Release` (`release`) for a generation that the service recorded itself because a module's program is a CortexKit release from the signed list. No setting changes in such a generation.
+
 ## 0.2.14
 
 - Add `plan_member` and `PlanMember` (`Bookkeeping`, `Shown`, `Refusal`), so that an approval card can tell what to do with each top-level member of `plan.changeset.apply_plan`. An unknown name returns `None`, and a card then offers only declining. `review` as a whole is `Shown`.

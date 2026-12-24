@@ -194,6 +194,7 @@ const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\
 #[tokio::main]
 pub(crate) async fn main() {
     let argv = env::args_os().collect::<Vec<_>>();
+    ck_startup::prepare(&argv);
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
     ck_help::dispatch_early(&argv, ckni).await;
     let result = run(argv).await;
@@ -4695,9 +4696,8 @@ fn print_status_table(
         .filter(|value| value != "-")
         .unwrap_or_else(|| display_field(module, "health"));
     println!(
-        "{module_id} — {}, {}",
-        terminal_safe_string(&module_status_text(module)),
-        terminal_safe_string(&health_sentence_status(&health_status))
+        "{module_id} — {}",
+        module_status::headline(module, &health_status)
     );
 
     let pid = observed

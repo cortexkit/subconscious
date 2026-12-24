@@ -129,7 +129,7 @@ fn upgrade_record_current_is_silent_with_no_active_record_and_undo_refuses_none_
 }
 
 #[test]
-fn upgrade_record_begin_refuses_when_protection_cannot_be_confirmed() {
+fn upgrade_record_begin_refuses_when_the_service_does_not_answer() {
     let data = TempDir::new("ck-record-offline-install");
     fs::create_dir(data.join("cortexkit")).unwrap();
     let connection = data.join("connection.json");
@@ -149,7 +149,7 @@ fn upgrade_record_begin_refuses_when_protection_cannot_be_confirmed() {
         .unwrap();
     assert_exit(&output, 2);
     assert!(
-        text(&output.stderr).contains("can't be confirmed unprotected"),
+        text(&output.stderr).contains("the CortexKit service isn't answering"),
         "{output:?}"
     );
     assert!(output.stdout.is_empty());

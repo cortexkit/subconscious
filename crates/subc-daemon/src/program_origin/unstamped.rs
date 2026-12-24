@@ -165,14 +165,7 @@ pub(crate) struct ReleaseMatcher<'a> {
 
 impl<'a> ReleaseMatcher<'a> {
     pub(crate) fn for_program(program: &'a CapturedProgram) -> Option<Self> {
-        let name = program.resolved.file_name()?.to_str()?;
-        // Index keys omit the Windows installer suffix. This comparison is
-        // exact, unlike the exclusion for code-hosting binaries.
-        let binary = if cfg!(windows) {
-            name.strip_suffix(".exe")?
-        } else {
-            name
-        };
+        let binary = binary_name(&program.resolved)?;
         Some(Self {
             target: current_target()?,
             binary,
@@ -190,12 +183,32 @@ impl<'a> ReleaseMatcher<'a> {
     }
 }
 
-pub(crate) fn match_generation(
-    index: &ReleaseIndex,
+/// The key of a program in a release list, which omits `.exe`. Keys are
+/// compared exactly, also where the file system ignores case.
+pub(crate) fn binary_name(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    if cfg!(windows) {
+        name.strip_suffix(".exe")
+    } else {
+        Some(name)
+    }
+}
+
+/// The component of `index` that lists a program with this name and content.
+pub(crate) enum Listed<'a> {
+    None,
+    One(&'a str, &'a cortexkit_release_index::IndexComponent),
+    Several,
+}
+
+/// The one lookup of a program in a signed list, for computers with and
+/// without settings approval.
+pub(crate) fn listed_component<'a>(
+    index: &'a ReleaseIndex,
     target: &str,
     binary: &str,
     digest_matches: impl Fn(&str) -> bool,
-) -> GenerationMatch {
+) -> Listed<'a> {
     let mut matches = index.components.iter().filter(|(_, component)| {
         component
             .assets
@@ -204,17 +217,29 @@ pub(crate) fn match_generation(
             .and_then(|asset| asset.executable_sha256.as_deref())
             .is_some_and(&digest_matches)
     });
-    let Some((key, component)) = matches.next() else {
-        return GenerationMatch::None;
-    };
-    if matches.next().is_some() {
-        return GenerationMatch::Rejected;
+    match (matches.next(), matches.next()) {
+        (None, _) => Listed::None,
+        (Some((key, component)), None) => Listed::One(key, component),
+        _ => Listed::Several,
     }
+}
+
+pub(crate) fn match_generation(
+    index: &ReleaseIndex,
+    target: &str,
+    binary: &str,
+    digest_matches: impl Fn(&str) -> bool,
+) -> GenerationMatch {
+    let (key, component) = match listed_component(index, target, binary, digest_matches) {
+        Listed::None => return GenerationMatch::None,
+        Listed::Several => return GenerationMatch::Rejected,
+        Listed::One(key, component) => (key, component),
+    };
     let Some(version) = component.version.as_deref().and_then(|v| v.parse().ok()) else {
         return GenerationMatch::Rejected;
     };
     GenerationMatch::One(ReleaseMatch {
-        component: key.clone(),
+        component: key.to_owned(),
         binary: binary.to_owned(),
         version,
     })

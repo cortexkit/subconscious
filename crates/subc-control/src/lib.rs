@@ -126,6 +126,8 @@ mod staged_upgrade;
 pub use staged_upgrade::*;
 mod stop_for_update;
 pub use stop_for_update::*;
+mod stopped;
+pub use stopped::{codes as stopped_codes, StoppedReason};
 mod tree;
 pub use tree::*;
 mod update_run;
@@ -3351,6 +3353,12 @@ pub struct SupervisorEntry {
     /// module lacks its support declaration, not a crash to restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_refused: Option<String>,
+    /// Why the module isn't running, with a sentence for a person. Absent while
+    /// it runs or is about to, and on older daemons. A module whose program or
+    /// settings the daemon refused has `state` `failed`, which older readers
+    /// know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<StoppedReason>,
     /// Estimated Unix milliseconds of the next retry after restart-budget
     /// exhaustion. Recomputed from the daemon's monotonic remaining delay on
     /// each read; on macOS the countdown pauses during sleep. Absent otherwise.
@@ -3546,6 +3554,7 @@ impl SupervisorEntry {
             script: None,
             state: state.into(),
             admission_refused: None,
+            stopped: None,
             next_retry_at_ms: None,
             waiting_for_previous_pid: None,
             waiting_for_previous_detail: None,
@@ -3585,6 +3594,13 @@ impl SupervisorEntry {
     #[must_use]
     pub fn with_admission_refused(mut self, reason: Option<String>) -> Self {
         self.admission_refused = reason;
+        self
+    }
+
+    /// Set or clear why the module isn't running.
+    #[must_use]
+    pub fn with_stopped(mut self, stopped: Option<StoppedReason>) -> Self {
+        self.stopped = stopped;
         self
     }
 

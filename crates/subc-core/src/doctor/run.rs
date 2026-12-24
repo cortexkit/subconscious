@@ -633,7 +633,10 @@ fn pass(
     let account_deadline = (start + account_checks::BUDGET).min(local_deadline);
     let account_deletion = launch(account_deadline, {
         let host = host.clone();
-        move || host.pending_account_deletion(account_deadline)
+        // This pass stops waiting at the deadline and `ck` may exit then, so a
+        // program that hangs has to be ended a little earlier.
+        let program_deadline = account_deadline - account_checks::ENDING;
+        move || host.pending_account_deletion(program_deadline)
     });
     let service = launch(start + limits.budget(Budget::Manager), {
         let host = host.clone();

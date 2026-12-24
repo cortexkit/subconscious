@@ -161,12 +161,20 @@ pub(crate) fn service_review_document(
             "30 minutes or until the requesting connection closes".into(),
         ));
     }
+    // The program's own name would be a claim that anybody can choose, so only
+    // its whole path is shown.
     let requester = match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => {
             let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
-            format!("pid {pid} ({path})")
+            entry(
+                "A program on this computer",
+                format!("{path} (process {pid})"),
+            )
         }
-        None => caller.description(),
+        None => OperatorReviewEntry {
+            label: caller.description(),
+            detail: None,
+        },
     };
     OperatorReview::new(
         &title,
@@ -177,10 +185,7 @@ pub(crate) fn service_review_document(
             },
             OperatorReviewSection {
                 heading: "Who asked".into(),
-                entries: vec![OperatorReviewEntry {
-                    label: requester,
-                    detail: None,
-                }],
+                entries: vec![requester],
             },
         ],
     )
@@ -202,7 +207,7 @@ pub(crate) fn module_control_prompt_text(caller: &CallerIdentity) -> String {
     const TAIL: &str = " to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?";
     match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => {
-            let prefix = format!("Allow pid {pid} (");
+            let prefix = format!("Allow process {pid} (");
             let budget = SUMMARY_LIMIT - prefix.chars().count() - 1 - TAIL.chars().count();
             let path = shorten_path(&sanitize(&path.to_string_lossy()), budget);
             format!("{prefix}{path}){TAIL}")
@@ -212,7 +217,7 @@ pub(crate) fn module_control_prompt_text(caller: &CallerIdentity) -> String {
 }
 
 fn resolved_prompt_text(operation: PrivilegedOperation<'_>, pid: u32, path: &Path) -> String {
-    let prefix = format!("{} — requested by pid {pid} (", operation.description());
+    let prefix = format!("{} — requested by process {pid} (", operation.description());
     let path_budget = SUMMARY_LIMIT - prefix.chars().count() - 1;
     let path = shorten_path(&sanitize(&path.to_string_lossy()), path_budget);
     format!("{prefix}{path})")
@@ -250,7 +255,7 @@ pub(crate) fn gate_prompt_text(
     }
     let text = match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => {
-            let prefix = format!("{description} — requested by pid {pid} (");
+            let prefix = format!("{description} — requested by process {pid} (");
             let budget = SUMMARY_LIMIT.checked_sub(prefix.chars().count() + 1)?;
             if budget < 3 {
                 return None;
@@ -366,7 +371,7 @@ mod tests {
         for (operation, description) in cases {
             assert_eq!(
                 resolved(operation),
-                format!("{description} — requested by pid 4121 (/bin/node)")
+                format!("{description} — requested by process 4121 (/bin/node)")
             );
         }
     }
@@ -379,7 +384,7 @@ mod tests {
         };
         assert_eq!(
             resolved(upgrade(&digest)),
-            format!("Upgrade the CortexKit service in place to the program with SHA-256 {digest} — requested by pid 4121 (/bin/node)")
+            format!("Upgrade the CortexKit service in place to the program with SHA-256 {digest} — requested by process 4121 (/bin/node)")
         );
         for wrong in ["", "abc", &"g".repeat(64), &"a".repeat(65)] {
             let text = resolved(upgrade(wrong));
@@ -394,7 +399,7 @@ mod tests {
     fn rescan_covers_the_config_read_after_approval_without_a_module_count() {
         assert_eq!(
             resolved(PrivilegedOperation::Rescan),
-            "Apply the service config file as it reads when approved (rescan) — requested by pid 4121 (/bin/node)"
+            "Apply the service config file as it reads when approved (rescan) — requested by process 4121 (/bin/node)"
         );
     }
 
@@ -494,7 +499,7 @@ mod tests {
         );
         assert!(
             summary.starts_with(&format!(
-                "Restart module aft — requested by pid {} (",
+                "Restart module aft — requested by process {} (",
                 caller.0.id()
             )),
             "{summary}"
@@ -516,7 +521,7 @@ mod tests {
             };
             assert_eq!(
                 resolved(PrivilegedOperation::Restart { module_id: &target }),
-                format!("Restart module {expected} — requested by pid 4121 (/bin/node)")
+                format!("Restart module {expected} — requested by process 4121 (/bin/node)")
             );
         }
     }
@@ -539,7 +544,7 @@ mod tests {
                     4121,
                     Path::new(&path)
                 ),
-                "Restart module a?ft — requested by pid 4121 (/bin/n?de)"
+                "Restart module a?ft — requested by process 4121 (/bin/n?de)"
             );
         }
     }
@@ -577,7 +582,7 @@ mod tests {
         );
         assert_eq!(summary.chars().count(), 200);
         assert!(summary.starts_with(&format!(
-            "Restart module {}?{}… — requested by pid 4121 (…",
+            "Restart module {}?{}… — requested by process 4121 (…",
             "界".repeat(31),
             "界".repeat(31)
         )));
@@ -591,7 +596,7 @@ mod tests {
         ] {
             let summary = resolved_prompt_text(operation, u32::MAX, Path::new(&long_filename));
             assert_eq!(summary.chars().count(), 200);
-            assert!(summary.contains(" — requested by pid 4294967295 (…"));
+            assert!(summary.contains(" — requested by process 4294967295 (…"));
             assert!(summary.ends_with("…)"));
         }
     }

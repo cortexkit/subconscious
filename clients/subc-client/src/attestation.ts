@@ -15,6 +15,32 @@ export interface CallerAttestation {
   declaration_digest?: string;
 }
 
+/** What the daemon read from the operating system about the process that opened the route. An observation, not an authorization. */
+export interface ObservedPeer {
+  /** Only `observed` carries facts about the peer; treat every other value as none. */
+  status: "observed" | "unobserved" | (string & {});
+  /** Effective user id (macOS and Linux). */
+  uid?: number;
+  /** User SID (Windows). */
+  sid?: string;
+  exe?: string;
+  /** Code-signing identifier, present only when the platform checked a valid signature. */
+  signing_id?: string;
+}
+
+/** The daemon recognised the opening connection as an operator app. It does not authorize a write: ask with `confirmOperator` first. */
+export interface OperatorApp {
+  app: string;
+  pid: number;
+}
+
+/** Facts that the daemon sends beside a bind's own members, each only to a module that provides its capability. */
+export interface BindPeerFacts {
+  observed_peer?: ObservedPeer;
+  operator_app?: OperatorApp;
+  peer_build?: string;
+}
+
 /** Attestation captured for the target when this route opened, not a live catalog view. */
 export interface RouteOpenTarget {
   incarnation: string;
@@ -70,6 +96,43 @@ export function readCaller(value: unknown): CallerAttestation | undefined {
       declaration_digest: value.declaration_digest as string,
     } : {}),
   };
+}
+
+/**
+ * @internal The facts are read as one value, as in Rust: if one is malformed,
+ * all are absent. The bind still reaches the handler, which decides without them.
+ */
+export function readBindPeerFacts(body: { observed_peer?: unknown; operator_app?: unknown; peer_build?: unknown }): BindPeerFacts {
+  const { observed_peer: peer, operator_app: app, peer_build: build } = body;
+  const absent = (value: unknown): boolean => value === undefined || value === null;
+  const isText = (value: unknown): value is string => typeof value === "string";
+  const isU32 = (value: unknown): value is number =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff;
+  const facts: BindPeerFacts = {};
+  let wrong: string | undefined;
+  if (!absent(peer)) {
+    if (!object(peer) || !isText(peer.status) || !(absent(peer.uid) || isU32(peer.uid))
+      || ![peer.sid, peer.exe, peer.signing_id].every((value) => absent(value) || isText(value))) wrong = "observed_peer";
+    else {
+      facts.observed_peer = { status: peer.status };
+      if (isU32(peer.uid)) facts.observed_peer.uid = peer.uid;
+      for (const field of ["sid", "exe", "signing_id"] as const) {
+        const value = peer[field];
+        if (isText(value)) facts.observed_peer[field] = value;
+      }
+    }
+  }
+  if (!absent(app)) {
+    if (!object(app) || !isText(app.app) || !isU32(app.pid)) wrong = "operator_app";
+    else facts.operator_app = { app: app.app, pid: app.pid };
+  }
+  if (!absent(build)) {
+    if (!isText(build)) wrong = "peer_build";
+    else facts.peer_build = build;
+  }
+  if (wrong === undefined) return facts;
+  console.warn(`route.bind ${wrong} is malformed; treating observed_peer, operator_app and peer_build as absent`);
+  return {};
 }
 
 /** @internal */

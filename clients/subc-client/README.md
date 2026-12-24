@@ -171,6 +171,85 @@ inherits `call()`'s retry and eviction behaviour. `call()` with
 refuses locally with code `tool_provider_requires_call_tool` before opening a
 route.
 
+### Writing a tool provider
+
+A module that serves agent tools declares two things: the `tool_provider` role,
+which lists its tools, and `tool-provider/v1` in `capabilities.provides`, which
+is how other modules find it. `onBind` then learns who opened each route:
+
+```ts
+import { PROTOCOL_VERSION, SubcProvider, type RouteHandle } from "@cortexkit/subc-client";
+
+const callers = new Map<RouteHandle, string>();
+
+const provider = await SubcProvider.connect({
+  connectionFile: process.env.SUBC_CONNECTION_FILE!,
+  manifest: {
+    module_id: process.env.SUBC_MODULE_ID ?? "greeter",
+    module_version: "1.0.0",
+    protocol_ver: PROTOCOL_VERSION,
+    trust_tier: "reviewed",
+    capabilities: { provides: ["tool-provider/v1"] },
+    provides: [{
+      role: "tool_provider",
+      tools: [{
+        name: "greet",
+        description: "Say hello to the calling agent.",
+        execution_mode: "pure",
+        schema: { type: "object", properties: {} },
+      }],
+      identity_scope: ["session"],
+      concurrency: "stateless_parallel",
+      emits_push: false,
+      sub_supervises: false,
+    }],
+    consumes: [],
+    bindings: {
+      storage: { kind: "sqlite", scope: "project", owns_schema: false },
+      vault_grants: [],
+      identity: { requires: [], optional: [] },
+    },
+  },
+  onBind: ({ handle, scope, role_versions }) => {
+    const version = role_versions?.["tool-provider"] ?? "v1";
+    if (version !== "v1") return { accept: false, message: `tool-provider ${version} is not supported` };
+    // No scope means that the daemon doesn't vouch for any agent on this route.
+    if (!scope?.owner_authorized || !scope.attributes.agent_id) {
+      return { accept: false, message: "this module serves agents only" };
+    }
+    callers.set(handle, `${scope.attributes.agent_id} (${scope.kind})`); // "agent-7 (worker)"
+    return true;
+  },
+  onRouteGone: (handle) => { callers.delete(handle); },
+  handler: (handle, body) => {
+    const call = JSON.parse(new TextDecoder().decode(body)) as { name: string; arguments: unknown };
+    if (call.name !== "greet") throw new Error(`unknown tool ${call.name}`);
+    return new TextEncoder().encode(JSON.stringify(`Hello, ${callers.get(handle)}`));
+  },
+});
+await provider.closed;
+```
+
+- `scope` comes from the daemon, never from the caller, and stays the same while
+  the route is open. `scope.kind` is `head` for an agent's main session and
+  `worker` for a session that works for one; `scope.parent` names the session
+  it belongs to. Its members keep the daemon's names, such as `ref` and
+  `scope_epoch`.
+- `agent_id` says who is calling. Act on the agent's behalf only when
+  `owner_authorized` and `attributes.delegates` are both true.
+- When a route has no scope, `scope` is absent. Don't work one out from
+  `identity`: the caller writes that itself.
+- When the daemon sends a scope that this SDK can't read, the SDK refuses the
+  bind with `invalid_request` before `onBind`, as the Rust SDK does.
+- `role_versions` is what the caller says it speaks. It grants nothing.
+- `connect()` checks `capabilities` before it connects. An unknown member, a bad
+  capability name or a repeated one rejects with code `invalid_manifest`; the
+  message and `detail.field` name the member, such as `capabilities.provides[0]`.
+
+Declare a capability only when the module does what it promises. Some of them
+make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and
+`scope.project_id`, and `call-modes/v1` adds `scope.expires_at_ms`.
+
 ### Operator reviews
 
 Inside a provider handler, pass its route handle to
@@ -416,6 +495,7 @@ all three XDG homes so tests cannot reach the operator's daemon data or config.
 | `src/client.ts` | `SubcClient`: route handles, channel-0 RPCs, epoch-aware corr-mux |
 | `src/launch-nonce.ts` | the one launch-nonce reader: descriptor 3 or the environment copy, cached |
 | `src/provider.ts` | provider bind publication, epoch validation, and routed serving |
+| `src/scope-stamp.ts` | strict reader for the scope, role versions and call mode of a bind |
 # Supervised registration channels
 
 Modules using the registration channel declare `registration_channel: true` in

@@ -60,6 +60,7 @@ struct ExternalDomainDiagnostics {
     unreadable: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
 struct ExternalDomainLookup {
     candidates: BTreeMap<String, ExternalDomainCandidate>,
     diagnostics: ExternalDomainDiagnostics,
@@ -76,6 +77,13 @@ pub(super) fn external_domain_candidates() -> BTreeMap<String, ExternalDomainCan
 /// a `ck-<domain>` entry found there, looks exactly like a missing binary
 /// unless it is reported.
 fn external_domain_lookup() -> ExternalDomainLookup {
+    let (directories, data_home_bin) = domain_directories();
+    external_domain_lookup_in(&directories, data_home_bin.as_deref())
+}
+
+/// The managed bin folder first, then every folder on PATH, and the managed
+/// one once more by itself.
+fn domain_directories() -> (Vec<PathBuf>, Option<PathBuf>) {
     // Setup and command lookup must agree on the data home where managed binaries live.
     let data_home_bin = setup::data_directory()
         .ok()
@@ -87,30 +95,25 @@ fn external_domain_lookup() -> ExternalDomainLookup {
     if let Some(path_var) = env::var_os("PATH") {
         directories.extend(env::split_paths(&path_var));
     }
-    external_domain_lookup_in(&directories, data_home_bin.as_deref())
+    (directories, data_home_bin)
 }
 
 fn external_domain_lookup_in(
     directories: &[PathBuf],
     data_home_bin: Option<&Path>,
 ) -> ExternalDomainLookup {
-    // A renamed copy of this executable is not a domain: probing it would run
-    // ck again, and the new process would discover and probe the same copy.
-    let own_executable = env::current_exe()
-        .ok()
-        .and_then(|exe| fs::canonicalize(exe).ok());
-    let mut candidates = BTreeMap::new();
-    let mut diagnostics = ExternalDomainDiagnostics::default();
+    let own = own_program();
+    let mut lookup = ExternalDomainLookup::default();
     for directory in directories {
         let is_data_home_bin = data_home_bin.is_some_and(|bin| directory.as_path() == bin);
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(error) => {
-                // A missing folder is the normal first-run state, not news:
+                // A missing folder is the normal state before anything runs;
                 // only a folder that exists but cannot be listed explains a
                 // binary away.
                 if is_data_home_bin && error.kind() != std::io::ErrorKind::NotFound {
-                    diagnostics.data_home_read_error = Some(error.to_string());
+                    lookup.diagnostics.data_home_read_error = Some(error.to_string());
                 }
                 continue;
             }
@@ -122,61 +125,106 @@ fn external_domain_lookup_in(
                 continue;
             };
             let name = name.strip_suffix(".exe").unwrap_or(name);
-            // A domain name has no dots. Placement tooling leaves rollback
-            // snapshots beside the live binary under names like
-            // `ck-broca.bak-20260914T004527` and `ck-aft.rollback-<stamp>`
-            // (275 of them, 3.6 GB, across the fleet on 2026-09-20); without
-            // this line every one is an executable `ck-*` on PATH and gets
-            // spawned once with `--ck-domain`, which runs an old module binary
-            // unsupervised. The probe cache hides the cost after the first
-            // run, which is why it went unnoticed.
-            if name.is_empty() || name.contains('.') || candidates.contains_key(name) {
-                continue;
+            if is_domain_name(name) && !lookup.candidates.contains_key(name) {
+                lookup.consider(name, entry.path(), is_data_home_bin, own.as_deref());
             }
-            let path = entry.path();
-            let executable = match fs::metadata(&path) {
-                Ok(metadata) => is_candidate_executable(&metadata),
-                Err(error) => {
-                    if is_data_home_bin {
-                        diagnostics
-                            .unreadable
-                            .entry(name.to_string())
-                            .or_insert_with(|| error.to_string());
-                    }
-                    false
-                }
-            };
-            if !executable {
-                continue;
-            }
-            // Resolved only to recognise ck itself. The candidate is probed and
-            // run by its discovered path, never by the file a symlink points
-            // to: one binary can carry several faces chosen by argv[0]
-            // (`ck-projects` and `ck-workspaces` both link to `ck-entorhinal`),
-            // and running the link target would hand every face the module's
-            // own name.
-            if own_executable.is_some() && own_executable == fs::canonicalize(&path).ok() {
-                continue;
-            }
-            let invoked = if path.is_absolute() {
-                path
-            } else {
-                env::current_dir()
-                    .map(|current| current.join(&path))
-                    .unwrap_or_else(|_| PathBuf::from(name))
-            };
-            candidates.insert(
-                name.to_string(),
-                ExternalDomainCandidate {
-                    name: name.to_string(),
-                    path: invoked,
-                },
-            );
         }
     }
-    ExternalDomainLookup {
-        candidates,
-        diagnostics,
+    lookup
+}
+
+/// Finds the one command `domain` without listing any folder, and stops at the
+/// first folder that has it. A folder on PATH can lie on a network drive or on
+/// a disk that doesn't answer, and a command of CortexKit's own must not wait
+/// for it.
+fn external_domain_named<'a>(
+    domain: &str,
+    directories: impl IntoIterator<Item = &'a PathBuf>,
+    data_home_bin: Option<&Path>,
+) -> ExternalDomainLookup {
+    let mut lookup = ExternalDomainLookup::default();
+    if !is_domain_name(domain) {
+        return lookup;
+    }
+    let own = own_program();
+    let file = format!("ck-{domain}{}", env::consts::EXE_SUFFIX);
+    for directory in directories {
+        let is_data_home_bin = data_home_bin.is_some_and(|bin| directory.as_path() == bin);
+        lookup.consider(
+            domain,
+            directory.join(&file),
+            is_data_home_bin,
+            own.as_deref(),
+        );
+        if lookup.candidates.contains_key(domain) {
+            break;
+        }
+    }
+    lookup
+}
+
+/// A domain name has no dots. Placement tooling leaves rollback snapshots
+/// beside the live binary under names like `ck-broca.bak-20260914T004527` and
+/// `ck-aft.rollback-<stamp>` (275 of them, 3.6 GB, across the fleet on
+/// 2026-09-20); without this rule every one is an executable `ck-*` on PATH
+/// and gets spawned once with `--ck-domain`, which runs an old module binary
+/// unsupervised. The probe cache hides the cost after the first run, which is
+/// why it went unnoticed.
+fn is_domain_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['.', '/', '\\'])
+}
+
+/// This program's own file. A copy or link of `ck` named `ck-<name>` is no
+/// domain: probing it would run ck again, and the new process would discover
+/// and probe the same copy.
+fn own_program() -> Option<PathBuf> {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| fs::canonicalize(exe).ok())
+}
+
+impl ExternalDomainLookup {
+    /// Adds `path` as the command `name` if it can be run.
+    fn consider(&mut self, name: &str, path: PathBuf, is_data_home_bin: bool, own: Option<&Path>) {
+        let executable = match fs::metadata(&path) {
+            Ok(metadata) => is_candidate_executable(&metadata),
+            Err(error) => {
+                // A missing file is no news, but a link that leads nowhere is.
+                if is_data_home_bin
+                    && (error.kind() != std::io::ErrorKind::NotFound
+                        || fs::symlink_metadata(&path).is_ok())
+                {
+                    self.diagnostics
+                        .unreadable
+                        .entry(name.to_string())
+                        .or_insert_with(|| error.to_string());
+                }
+                false
+            }
+        };
+        // Resolved only to recognise ck itself. The candidate is probed and
+        // run by its discovered path, never by the file a symlink points
+        // to: one binary can carry several faces chosen by argv[0]
+        // (`ck-projects` and `ck-workspaces` both link to `ck-entorhinal`),
+        // and running the link target would hand every face the module's
+        // own name.
+        if !executable || (own.is_some() && fs::canonicalize(&path).ok().as_deref() == own) {
+            return;
+        }
+        let invoked = if path.is_absolute() {
+            path
+        } else {
+            env::current_dir()
+                .map(|current| current.join(&path))
+                .unwrap_or(path)
+        };
+        self.candidates.insert(
+            name.to_string(),
+            ExternalDomainCandidate {
+                name: name.to_string(),
+                path: invoked,
+            },
+        );
     }
 }
 
@@ -428,7 +476,8 @@ pub(super) fn dispatch_external(
     cache: bool,
 ) -> Result<(), CkError> {
     let module_ids = module_command_ids();
-    let mut lookup = external_domain_lookup();
+    let (directories, data_home_bin) = domain_directories();
+    let mut lookup = external_domain_named(domain, &directories, data_home_bin.as_deref());
     let candidate = lookup.candidates.remove(domain);
     let Some(candidate) = candidate else {
         return if let Some(module_id) = module_ids.get(domain) {
@@ -535,6 +584,64 @@ mod tests {
         assert!(message.contains("could not be listed"), "{message}");
         assert!(message.contains(&detail), "{message}");
         assert!(message.contains("Run ck --help."), "{message}");
+    }
+
+    #[cfg(unix)]
+    fn executable(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A folder on PATH can lie on a disk that takes 20 seconds to answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_of_our_own_folder_never_waits_for_path() {
+        let root = cortexkit_test_support::ScratchDir::new("ck-named-managed");
+        let bin = root.join("bin");
+        let managed = executable(&bin, "ck-models");
+        let mut folders = [&bin].into_iter();
+        let directories =
+            std::iter::from_fn(|| Some(folders.next().unwrap_or_else(|| panic!("asked for PATH"))));
+        let lookup = super::external_domain_named("models", directories, Some(&bin));
+        assert_eq!(lookup.candidates["models"].path, managed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_command_is_found_on_path_without_listing_a_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = cortexkit_test_support::ScratchDir::new("ck-named-path");
+        let (bin, first, second) = (root.join("bin"), root.join("first"), root.join("second"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let expected = executable(&first, "ck-models");
+        executable(&second, "ck-models");
+        executable(&first, "ck-models.rollback-1");
+        // Such a folder can be searched for a name but not listed.
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let directories = [bin.clone(), first.clone(), second];
+        let find = |name: &str| super::external_domain_named(name, &directories, Some(&bin));
+        let found = find("models").candidates;
+        let refused = ["", "models.rollback-1", "../first/ck-models", "other"]
+            .map(|name| find(name).candidates.len());
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(found["models"].path, expected);
+        assert_eq!(refused, [0; 4]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_link_that_leads_nowhere_is_named() {
+        let root = cortexkit_test_support::ScratchDir::new("ck-named-dangling");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), bin.join("ck-models")).unwrap();
+        let find = |name: &str| super::external_domain_named(name, [&bin], Some(&bin));
+        assert!(find("models").diagnostics.unreadable.contains_key("models"));
+        assert!(find("other").diagnostics.unreadable.is_empty());
     }
 
     #[test]

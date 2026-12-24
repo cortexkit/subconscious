@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.88
+
+- Built with subc-config 0.2.15. Nothing else changes.
+
 ## 0.13.87
 
 - The manifest says that this module runs no code of others (`hosts_third_party_code: false`). A CortexKit release of it is now recognised as such, as the other modules are.

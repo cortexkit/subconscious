@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.87"
+version = "0.13.88"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.47"
+version = "0.9.48"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -975,14 +975,14 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-fleet-records"
-version = "0.2.0"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b6305c0faa09784c04b50fccfcfc4667f6a1f2baec0cebfa389d4131610e350"
+checksum = "46f42a338e48f2b76a5127dfe8f75ec7772f82a4bcc90c34d609a76c62081503"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "p256",
- "rsa",
+ "ring",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -1022,9 +1022,9 @@ checksum = "d14cf5bd9d4b76fcf4d5380550dd11f9191598309ecaacc4805e317b2d6deb90"
 
 [[package]]
 name = "cortexkit-project-identity"
-version = "0.1.6"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e42e832c4c81e4446de0b7c8eb5193a369ab195b448c0a162be3b497a00f4731"
+checksum = "b45e72c0266ce022169ad28e8f92e4b5d31f08e2b9936327258c201e170f902d"
 dependencies = [
  "serde",
  "serde_json",
@@ -2458,9 +2458,6 @@ name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
-dependencies = [
- "spin",
-]
 
 [[package]]
 name = "libappindicator"
@@ -2609,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -2811,45 +2808,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint-dig"
-version = "0.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e661dda6640fad38e827a6d4a310ff4763082116fe217f279885c97f511bb0b7"
-dependencies = [
- "lazy_static",
- "libm",
- "num-integer",
- "num-iter",
- "num-traits",
- "rand 0.8.8",
- "smallvec",
- "zeroize",
-]
-
-[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
-
-[[package]]
-name = "num-integer"
-version = "0.1.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "num-iter"
-version = "0.1.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
-dependencies = [
- "num-integer",
- "num-traits",
-]
 
 [[package]]
 name = "num-traits"
@@ -2858,7 +2820,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
- "libm",
 ]
 
 [[package]]
@@ -3159,17 +3120,6 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
-]
-
-[[package]]
-name = "pkcs1"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
-dependencies = [
- "der",
- "pkcs8",
- "spki",
 ]
 
 [[package]]
@@ -3677,27 +3627,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
-name = "rsa"
-version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
-dependencies = [
- "const-oid",
- "digest",
- "num-bigint-dig",
- "num-integer",
- "num-traits",
- "pkcs1",
- "pkcs8",
- "rand_core 0.6.4",
- "sha2",
- "signature",
- "spki",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "rsqlite-vfs"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4152,12 +4081,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-
-[[package]]
 name = "spki"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4226,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.21"
+version = "0.52.22"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4251,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "regex",
  "ryu",
@@ -4263,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.14"
+version = "0.52.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -4273,7 +4196,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4315,7 +4238,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.8",
+ "subc-presence 0.2.9",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4332,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.69.4"
+version = "0.70.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4363,7 +4286,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.8",
+ "subc-presence 0.2.9",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4405,7 +4328,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.50"
+version = "0.2.51"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4433,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.84"
+version = "0.1.85"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4466,7 +4389,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "block2",
  "objc2",
@@ -4482,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.10"
+version = "0.40.11"
 dependencies = [
  "base64 0.22.1",
  "serde",

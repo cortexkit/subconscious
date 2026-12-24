@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.15
+
+- Add `StoppedReason`, a code and a finished sentence that say why a module isn't running. `SupervisorEntry` and `SupervisorHealthReport` carry it as the optional member `stopped`. The codes are in `stopped_codes`, among them `needs_approval`, `older_version`, `withdrawn_version` and `release_list_missing`; a reader that doesn't know one shows the sentence.
+- `ConfigStatus` has the new member `waiting_programs`: the modules whose program file the service won't start as it is now, each with the same code and sentence. `pending_proposals` counts them too.
+
 ## 0.52.14
 
 - Add `operator_prompt::ACCOUNT_WITHOUT_PASSWORD` (`account_without_password`), the reason of a refused "Verify it's you" question when the account has no password, and its sentence `ACCOUNT_WITHOUT_PASSWORD_REFUSAL`. `refusal_sentence` knows it.

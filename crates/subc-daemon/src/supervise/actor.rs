@@ -466,6 +466,7 @@ pub(super) async fn supervise_loop(
                     let exited_spawn=active_child.spawned_at;
                     let spawn=active_child.config_delivery.clone();
                     let refusal=active_child.spawn_failure.as_deref().filter(|detail|detail.starts_with("program_refused:") && !active_child.live_program_binding.as_ref().is_some_and(|binding|binding.is_refused())).zip(active_child.admission_base.clone()).map(|(detail,base)|(base,subc_config::raw_digest(detail.as_bytes())));
+                    let refused_now=active_child.live_program_binding.as_ref().is_some_and(|binding|binding.is_refused());
                     let module_id=spec.module_id.clone();
                     // Publication may own the store mutex for local durable I/O.
                     // Keep commands selectable until the child's exit is recorded;
@@ -475,6 +476,8 @@ pub(super) async fn supervise_loop(
                             delivery.0.on_blocking(move |owner| {
                                 if let Some(spawn)=spawn { owner.delivery_child_exited(&spawn)?; }
                                 if let Some((base,identity))=refusal {owner.record_program_refusal(&module_id,&base,identity)?;}
+                                // A file that is still refused has its record already.
+                                else if !refused_now {let _=owner.end_refusal_if_resolved(&module_id);}
                                 Ok(())
                             }).await
                         } else {Ok(())}
@@ -1028,10 +1031,31 @@ pub(super) async fn handle_supervisor_command(
         let _ = reply.send(result);
         return true;
     }
-    let blocked = runtime
+    let starts = matches!(
+        command,
+        SupervisorCommand::Restart { .. }
+            | SupervisorCommand::Reload { .. }
+            | SupervisorCommand::Swap { .. }
+            | SupervisorCommand::SetEnabled { enabled: true, .. }
+    );
+    let mut held = runtime
         .config_delivery
         .as_ref()
-        .and_then(|delivery| delivery.0.check_module_hold(&spec.module_id).err())
+        .and_then(|delivery| delivery.0.check_module_hold(&spec.module_id).err());
+    if let Some(delivery) = runtime
+        .config_delivery
+        .as_ref()
+        .filter(|_| starts && held.is_some())
+    {
+        // Reading a refused program again can take a while.
+        let module = spec.module_id.clone();
+        held = delivery
+            .0
+            .on_blocking(move |owner| owner.check_start(&module))
+            .await
+            .err();
+    }
+    let blocked = held
         .filter(|error| error.code != "config_delivery_deferred")
         .map(|error| {
             config_delivery::gate_hold_error(spec, error, runtime.config_delivery.as_ref())

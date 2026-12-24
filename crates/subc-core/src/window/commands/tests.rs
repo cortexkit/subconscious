@@ -897,64 +897,30 @@ fn directory_and_file_syncs_precede_begin_and_store_publication_records() {
 }
 
 #[test]
-fn stamped_and_unconfirmed_begin_refuse_without_writes() {
+fn updates_are_saved_with_settings_approval_on_but_not_without_an_answer() {
     let mut rig = Rig::new("window-stamped");
     let id = id::candidate(NOW, 1);
-    rig.host.stamped = Some(true);
-    assert_eq!(
-        rig.windows
-            .begin_with(None, &mut rig.host, NOW, || 1, || Ok(()))
-            .unwrap_err()
-            .message,
-        PROTECTED
-    );
-    assert_eq!(
-        rig.windows.current_with(&mut rig.host).unwrap_err().message,
-        PROTECTED
-    );
-    assert_eq!(
-        rig.close(None, Closing::Keep).unwrap_err().message,
-        PROTECTED
-    );
-    assert_eq!(
-        rig.windows.list_with(&mut rig.host).unwrap_err().message,
-        PROTECTED
-    );
-    assert!(!rig.windows.root().join("windows").exists());
     rig.host.stamped = None;
     assert_eq!(
         rig.windows
             .begin_with(None, &mut rig.host, NOW, || 1, || Ok(()))
             .unwrap_err()
             .message,
-        UNCONFIRMED
+        NO_ANSWER
     );
     assert!(!rig.windows.root().join("windows").exists());
-    rig.host.stamped = Some(false);
-    assert_eq!(rig.begin(None), id);
     rig.host.stamped = Some(true);
+    assert_eq!(rig.windows.current_with(&mut rig.host).unwrap(), None);
+    assert_eq!(rig.begin(None), id);
     let target = rig.file("file", "old bytes");
-    let snapshot = rig.file("snapshot", "db content");
     let tagged = RecordRequest::File {
-        target: target.clone(),
+        target,
         new: None,
         module: Some("worker".into()),
         role: Some(Role::Binary),
     };
-    let store = RecordRequest::Store {
-        store: target,
-        snapshot,
-        module: "worker".into(),
-    };
-    assert_eq!(rig.record(&id, tagged).unwrap_err().message, PROTECTED);
-    assert_eq!(rig.record(&id, store).unwrap_err().message, PROTECTED);
-    assert_eq!(
-        rig.close(Some(&id), Closing::Abandon).unwrap_err().message,
-        PROTECTED
-    );
-    assert!(!rig.path(&id, "saved").exists());
-    rig.host.stamped = None;
-    rig.close(Some(&id), Closing::Abandon).unwrap();
+    rig.record(&id, tagged).unwrap();
+    assert!(rig.path(&id, "saved").exists());
 }
 
 #[tokio::test]

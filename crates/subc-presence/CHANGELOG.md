@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.9
+
+- New feature `test-support` for programs built for tests: every question is answered `NoPresence` and nothing appears on the screen, unless `SUBC_TEST_REAL_PROMPT=1` is set. The person at the computer never sees a test's question. Without the feature nothing changes.
+
 ## 0.2.8
 
 - Windows: without Windows Hello, an account that has no password could never confirm anything, and it looked like a "no". When the person types nothing and Windows answers that such an account can't sign in this way, the outcome is now `ProviderErrorWithReason` with the new `ACCOUNT_WITHOUT_PASSWORD` (`account_without_password`). A wrong or empty password on an account that has one stays `Declined`.

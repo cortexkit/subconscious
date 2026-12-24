@@ -273,9 +273,8 @@ async fn superseded_program_exit(release_before_park: bool) {
             .unwrap();
         assert!(fixture.module.status().unwrap().process_alive);
     }
-    let replacement = fixture.rig.path.join("replacement");
-    std::fs::copy(fixture.rig.path.join("program"), &replacement).unwrap();
-    std::fs::rename(replacement, fixture.rig.path.join("program")).unwrap();
+    let changed = changed_program(&fixture.rig);
+    replace_program(&fixture.rig, &changed);
     let generation = approve(&fixture.rig, &fixture.owner, PlanKind::Change);
     fixture
         .owner

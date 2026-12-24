@@ -1246,26 +1246,12 @@ fn in_process_operator_script_non_ckdev_falls_back_and_warns() {
     assert_eq!(state.limits.queue_wait, defaults.queue_wait);
     assert_eq!(state.limits.prompt_timeout, defaults.prompt_timeout);
     assert_eq!(state.limits.stuck_grace, defaults.stuck_grace);
-    // Without the per-user polkit action, Linux's OS provider refuses before
-    // reaching polkit, so no prompt is shown. Skip where the action is
-    // installed or the test runs as root, since either reaches polkit. Do not
-    // invoke the real provider on platforms where it would require a person.
-    #[cfg(target_os = "linux")]
-    {
-        let uid = std::fs::read_to_string("/proc/self/status")
-            .unwrap()
-            .lines()
-            .find_map(|line| line.strip_prefix("Uid:"))
-            .and_then(|ids| ids.split_whitespace().nth(1).map(str::to_owned))
-            .unwrap();
-        let action = format!("/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u{uid}.policy");
-        if uid != "0" && !std::path::Path::new(&action).exists() {
-            assert_eq!(
-                state.provider.prompt("text", Box::new(|_| {})),
-                ProviderResult::SetupRequired
-            );
-        }
-    }
+    // The provider of the system stays in place, and in a test build it asks
+    // nobody.
+    assert_eq!(
+        state.provider.prompt("text", Box::new(|_| {})),
+        ProviderResult::NoPresence
+    );
 }
 
 #[cfg(feature = "test-support")]
@@ -2215,7 +2201,7 @@ async fn privileged_log_names_the_caller_on_the_local_endpoint() {
         .await
         .unwrap();
     let logs = crate::router::test_log::captured_logs(&logs);
-    let caller = format!("requested by pid {} (", std::process::id());
+    let caller = format!("requested by process {} (", std::process::id());
     assert!(logs.contains(&caller), "{logs}");
 }
 
@@ -2747,7 +2733,7 @@ async fn privileged_three_person_declines_from_one_executable_start_a_ten_minute
     )
     .await;
     assert!(
-        text.contains(&format!("pid {}", caller.child.id())),
+        text.contains(&format!("process {}", caller.child.id())),
         "{text}"
     );
     assert_eq!(

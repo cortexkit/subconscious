@@ -127,15 +127,10 @@ impl ConfigStore {
             .as_ref()
             .is_some_and(|fleet| !fleet.rows.is_empty() || !fleet.tombstones.is_empty());
         body.fleet_settings = fleet;
-        if let Some(floor) = (holds_rows || !entries.is_empty())
-            .then_some(FIRST_RELEASE_READING_FLEET_RECORD)
-            .filter(|floor| {
-                body.min_daemon_version
-                    .as_deref()
-                    .is_none_or(|current| version_below(current, floor))
-            })
+        if let Some(floor) =
+            (holds_rows || !entries.is_empty()).then_some(FIRST_RELEASE_READING_FLEET_RECORD)
         {
-            body.min_daemon_version = Some(floor.into());
+            body.raise_version_floor(floor);
         }
         let mut ids = Vec::with_capacity(entries.len());
         if !entries.is_empty() {

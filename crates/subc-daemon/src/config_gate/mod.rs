@@ -32,8 +32,10 @@ mod value_diagnostics;
 
 pub(crate) use apply::Transition;
 pub use approval::*;
+pub use runtime::refused_after_restore;
 pub(crate) use safety_asked::default_safety_data_directory;
 pub use safety_asked::{record_safety_asked, safety_asked_path};
+pub(crate) use snapshot::{same_programs, same_stored_input, FILE_OBJECT};
 pub use snapshot::{CapturedInput, GateSnapshot, InputKey};
 
 /// The settings edit base advances only when a retained generation names the module.
@@ -551,7 +553,11 @@ impl ConfigGate {
                 ));
             }
             for (key, now) in candidate.inputs.iter().filter(|(key, _)| key.is_program()) {
-                if target.inputs.get(key) != Some(now) {
+                if !target
+                    .inputs
+                    .get(key)
+                    .is_some_and(|then| then.same_program(now))
+                {
                     rollback_programs.push(serde_json::json!({
                         "module_id":key.module(),
                         "input":key,

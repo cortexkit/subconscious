@@ -465,6 +465,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Module, "module.crash_loop") => P::say(format!("{owner} has crashed at least three times in ten minutes")).run(module_logs()),
         (Layer::Module, "module.admission_refused") if text("reason") == Some("registration_channel_unsupported") => P::say(format!("The CortexKit service refused to run {owner} because it doesn't declare support for registration")).run("ck upgrade"),
         (Layer::Module, "module.admission_refused") => P::say(format!("The CortexKit service refused to admit {owner}")).run(module_status()),
+        (Layer::Module, "module.refused") => P::say(format!("{owner} is stopped. {}", text("message").unwrap_or_default())),
         (Layer::Module, "module.failed") => P::say(format!("{owner} stopped after a failure")).run(module_logs()),
         (Layer::Module, "module.unresponsive") => P::say(format!("{owner} isn't responding")).run(module_status()),
         (Layer::Module, "module.starting") => P::say(format!("{owner} is starting")),

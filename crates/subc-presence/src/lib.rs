@@ -136,6 +136,18 @@ pub struct Program {
 
 type Publish = Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>;
 
+/// Whether this program may ask the person at this computer. A program built
+/// for tests may not: whoever sits there didn't start the test, and a yes would
+/// be given to it. Set `SUBC_TEST_REAL_PROMPT=1` to try a real prompt by hand.
+fn may_ask() -> bool {
+    let may = !cfg!(feature = "test-support")
+        || std::env::var_os("SUBC_TEST_REAL_PROMPT").is_some_and(|value| value == "1");
+    if !may {
+        tracing::warn!("a test build asks nobody; set SUBC_TEST_REAL_PROMPT=1 for a real prompt");
+    }
+    may
+}
+
 /// Show the exact sentence and wait for the OS result without an app owner.
 /// Use [`prompt_with_owner`] to associate the prompt with a Windows app window.
 pub fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
@@ -167,6 +179,9 @@ pub fn prompt_with_deadline(
     deadline: Option<Instant>,
     publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
 ) -> Outcome {
+    if !may_ask() {
+        return Outcome::NoPresence;
+    }
     quick_decline::prompt_again_after_quick_decline(
         text,
         deadline,
@@ -187,6 +202,9 @@ pub fn prompt_for_program(
     deadline: Option<Instant>,
     publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
 ) -> Outcome {
+    if !may_ask() {
+        return Outcome::NoPresence;
+    }
     quick_decline::prompt_again_after_quick_decline(
         text,
         deadline,
@@ -227,6 +245,19 @@ pub fn no_presence(hello_available: bool, input_desktop_available: bool) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_test_build_asks_nobody() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shown = std::sync::Arc::clone(&asked);
+        let outcome = prompt(
+            "A test must not ask this",
+            Box::new(move |_| shown.store(true, std::sync::atomic::Ordering::SeqCst)),
+        );
+        assert_eq!(outcome, Outcome::NoPresence);
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn windows_precheck_covers_all_four_combinations() {

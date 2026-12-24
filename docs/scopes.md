@@ -771,7 +771,7 @@ The legacy capabilities remain supported in this release and retire only after a
 census in a later release.
 
 For an older daemon that admits a dual-declaring provider through its legacy capability
-and omits `call_mode`, the Rust SDK derives `RouteBindRequest.call_mode` from the bind's
+and omits `call_mode`, the Rust and TypeScript SDKs derive `RouteBindRequest.call_mode` from the bind's
 scope: codemode for a run, flow for a flow, classic otherwise. A missing field is not a
 blanket classic default. A daemon that predates call modes rejects `run_id` together with
 `delegates: true` during record validation, so it never sends a delegating run bind.
@@ -940,8 +940,8 @@ grant the reader support. Unregistered client connections are refused `not_regis
 and never receive a stamp. Writers need not wait for legacy readers to upgrade.
 The Rust SDK exposes the attribute on both
 `RouteBindRequest.scope.attributes` and `ScopeDescribeReply.scope.attributes`.
-Swift's management decoder preserves unknown stamp fields; the TypeScript provider has
-no typed scope stamp and its client has no describe decoder, so neither needs a new field.
+The TypeScript provider exposes it on `RouteBindRequest.scope.attributes`; the TypeScript
+client has no describe decoder. Swift's management decoder preserves unknown stamp fields.
 
 Describe similarly returns `attributes.flow_version`, `attributes.flow_code_hash`
 and `attributes.flow_install_id` only for a caller whose registered manifest
@@ -1281,7 +1281,7 @@ The daemon sends run-scoped binds only to providers declaring `call-modes/v1` or
 
 Callosum removes `flow-scopes/v1`, `agent-run-scopes/v1`, and `call-modes/v1` declarations from manifests it re-exports: a remote provider's ability to read these bind fields must not claim that the intervening federation relay can read them.
 
-Rust providers upgrade their wire crates before declaring `call-modes/v1`, construct scope stamps with `ScopeStamp::new` and its setters instead of struct literals that must enumerate every new optional wire field, and handle optional `call_mode` in raw `RouteBind` values. TypeScript ignores extra bind fields and has no `scope.describe` reply decoder; Swift preserves describe deadlines in management replies but has no provider-side `route.bind` decoder.
+Rust providers upgrade their wire crates before declaring `call-modes/v1`, construct scope stamps with `ScopeStamp::new` and its setters instead of struct literals that must enumerate every new optional wire field, and handle optional `call_mode` in raw `RouteBind` values. The TypeScript provider reads `scope` and `call_mode` as the Rust SDK does and has no `scope.describe` reply decoder; Swift preserves describe deadlines in management replies but has no provider-side `route.bind` decoder.
 
 For a provider declaring new and legacy capabilities, an older-daemon bind may omit `call_mode`; the SDK then derives codemode for run scopes, flow mode for flow scopes, and classic mode for plain or unscoped binds (§9). Owners send delegating run records only after deploying a daemon that supports delegating runs.
 
@@ -1422,7 +1422,7 @@ The following implementation rules resolve ambiguous wording above; where they d
 - **Configured owner** means present in the supervisor's module map.
 - **Old modules.** A stamped `route.bind` decodes in modules built before scopes, because
   `RouteBind` does not refuse unknown fields. A test decodes the golden stamped bind with the 0.26
-  shape, and the TypeScript provider accepts it.
+  shape. TypeScript providers older than `RouteBindRequest.scope` accept it without reading it.
 - **Close reasons in older SDKs.** Both SDKs map an unknown `route.closed` reason to
   must-not-reopen (`subc-client-rs` `RouteCloseReason::from_wire`, TypeScript
   `parseRouteCloseReason`), which is right for the four new scope reasons. The Swift client has no

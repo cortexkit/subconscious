@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.85
+
+- On macOS, add `name_the_input_terminal()`: a program whose standard input is `/dev/tty` gets the terminal under its own name instead, because macOS can't wait for key presses on `/dev/tty`.
+- On macOS, add `answer_for_itself()`: a program that was started in a terminal starts again in place under its own identity. Only then may it change an app of its own maker without a permission for the terminal.
+
 ## 0.1.84
 
 - Add `glibc_version()`: the version of the GNU C library that the program runs with on Linux, such as `2.35`.

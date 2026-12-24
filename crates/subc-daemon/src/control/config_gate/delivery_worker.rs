@@ -460,6 +460,7 @@ async fn poll_settings(handler: std::sync::Weak<ControlHandler>, projects: bool)
                 let Some(owner) = &control.config_runtime else { break };
                 owner.origin_rechecks.poll_settings_tick();
                 let _ = owner.on_blocking(|owner| owner.poll_store_integrity()).await;
+                let _ = owner.on_blocking(|owner| owner.follow_program_files()).await;
                 #[cfg(all(test, unix))]
                 if let Some(idle) = &control.settings_poll_test_idle {
                     let (resume, released) = tokio::sync::oneshot::channel();

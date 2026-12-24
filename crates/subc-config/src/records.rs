@@ -374,6 +374,9 @@ pub enum ApprovalChannel {
     /// users; the variant can't simply go first because serde requires the
     /// `other` variant to stay last.
     FleetRecord = 7,
+    /// The program is a CortexKit release from the signed list, so the daemon
+    /// recorded it without asking anybody. No setting changed.
+    Release = 8,
     /// A channel from a newer writer. This is not a valid channel for new approvals.
     #[serde(other)]
     Unrecognized = 6,
@@ -390,6 +393,7 @@ impl ApprovalChannel {
             Self::NoCheckBySetting => "no check by setting",
             Self::Unrecognized => "unrecognized",
             Self::FleetRecord => "fleet setting record",
+            Self::Release => "CortexKit release",
         }
     }
 }
@@ -469,6 +473,7 @@ mod approval_channel_tests {
                 "fleet_record",
                 "fleet setting record",
             ),
+            (ApprovalChannel::Release, "release", "CortexKit release"),
         ] {
             assert_eq!(serde_json::to_value(channel).unwrap(), wire);
             assert_eq!(

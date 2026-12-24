@@ -12,6 +12,11 @@ fn status(value: &str) -> Status {
     }
 }
 
+/// The status of a health row, counting a stopped module as stopped.
+fn row_status(module: &Value) -> Status {
+    status(&super::health_cli::status_word(module))
+}
+
 fn role(text: &str, fg: Fg) -> String {
     let theme = theme_for(
         env::var("NO_COLOR").ok().as_deref(),
@@ -48,7 +53,13 @@ pub(super) fn status_cell(module: &Value, word: &str, inline: bool) -> String {
     if inline {
         let health = serde_json::from_value(module["health"].clone())
             .unwrap_or(subc_control::SupervisorHealthStatus::Unknown);
-        let status = ck_ui::live::map::module_status(&display_field(module, "state"), health);
+        let status = if super::module_status::stopped_reason(module)
+            .is_some_and(|reason| reason.is_refusal())
+        {
+            Status::Stopped
+        } else {
+            ck_ui::live::map::module_status(&display_field(module, "state"), health)
+        };
         format!("{} {word}", glyph(status))
     } else {
         word
@@ -71,10 +82,7 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
     let summary = groups
         .into_iter()
         .filter_map(|(group, word)| {
-            let count = modules
-                .iter()
-                .filter(|m| status(&display_field(m, "status")) == group)
-                .count();
+            let count = modules.iter().filter(|m| row_status(m) == group).count();
             (count > 0).then(|| format!("{} {count} {word}", glyph(group)))
         })
         .collect::<Vec<_>>()
@@ -85,7 +93,7 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
     // still lists every module, so no additional flag is needed.
     let rows = modules
         .iter()
-        .filter(|m| verbose || status(&display_field(m, "status")) != Status::Ok)
+        .filter(|m| verbose || row_status(m) != Status::Ok)
         .collect::<Vec<_>>();
     let id_width = rows
         .iter()
@@ -110,7 +118,7 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
         let padding = " ".repeat(id_width.saturating_sub(display_width(&id)));
         println!(
             "   {} {id}{padding}{}",
-            glyph(status(&display_field(module, "status"))),
+            glyph(row_status(module)),
             trunc(&detail, columns.saturating_sub(id_width + 5))
         );
         if let Some(observed) = super::health_cli::cached_observed_detail(module) {
@@ -144,6 +152,9 @@ pub(super) fn health_readable_line(entry: &Value) -> String {
             "stopped for update (until {})",
             super::local_clock_time(until_ms)
         );
+    }
+    if let Some(why) = super::module_status::stopped_text(entry) {
+        return why;
     }
     if let Some(summary) = entry
         .get("summary")

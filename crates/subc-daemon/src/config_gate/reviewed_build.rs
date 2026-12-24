@@ -61,7 +61,12 @@ pub(super) fn active(body: &StoreBody, module: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let snapshot = GateSnapshot::from_store(&entry.configuration)?;
+    // A release starts without new settings, so the module can run a newer
+    // program than its active settings were approved with.
+    let programs = body
+        .admitted_after(module, entry.generation.id)
+        .unwrap_or(&entry.configuration);
+    let snapshot = GateSnapshot::from_store(programs)?;
     Ok(Some(identity(&snapshot, module)))
 }
 

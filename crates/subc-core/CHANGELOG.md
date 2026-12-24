@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.23
+
+- `ck setup join` and `ck hub join` wait up to three minutes while this computer connects to the hub, also when the hub was chosen by itself after the pairing. They gave up after a few seconds and said that the join wasn't finished, although it was a minute later.
+- `ck setup join` tells computers with the same name apart by their fingerprint, in its questions and in the command for the other computer.
+- `ck doctor` no longer leaves `ck-account` running when it hangs.
+- `ck auth`, `ck account` and every other command of a module start at once. `ck` looked through every folder of the search path first, and waited for a disk or network drive that didn't answer.
+- macOS: the public install command (`curl … | bash`) no longer freezes at Setup's first question. The script handed Setup `/dev/tty`, which macOS can't watch for key presses. Both the script and `ck` now use the terminal under its own name.
+- macOS: `ck upgrade`, `ck setup` and `ck app` work in a terminal window that may not manage apps. macOS refused every change to the CortexKit service there ("Terminal was prevented from modifying apps on your Mac"), and the update stopped before it began.
+- `ck health`, `ck module list` and `ck module status` say that a module is stopped and why. A stopped module showed "ok Running normally" until now.
+- `ck config status` says in words whether settings approval is on, and what waits for an approval. `ck config status --json` prints everything, as before.
+- `ck upgrade` can take its backup with settings approval on, and `ck upgrade --undo` works there, one version back. An undo that the service wouldn't start afterwards refuses before it stops anything, and says why.
+- `ck doctor` has a finding for a module that the service refuses to start, in the same words as the other commands.
+
 ## 0.25.22
 
 - `ck setup share-keys` also lets Model Runner read a deployment key that this computer already has, for example because the vaults exchanged it by themselves. Before, a Fonso from the other computer couldn't be read here until you gave the permission by hand.

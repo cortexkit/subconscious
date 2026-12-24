@@ -26,6 +26,7 @@
 
 #[cfg(feature = "dev-placement")]
 pub(crate) mod dev_placement;
+pub(crate) mod kept_lists;
 pub(crate) mod recheck;
 pub(crate) mod unstamped;
 
@@ -108,8 +109,10 @@ pub(crate) struct DevelopmentApproval {
     pub(crate) requested_entries: ProviderDeclarations,
 }
 
-/// A kept release index is not evidence that a stamped launch matches its
-/// approved configuration. The stamped path has no release proof.
+/// With settings approval on, a genuine release may start (see
+/// `config_gate/release_rule.rs`), but its spawns carry no origin or mark yet:
+/// no rule says what happens to a running spawn when its release is withdrawn,
+/// or how a module that hosts third-party code is recognised.
 pub(crate) fn release_origin() -> CallerOrigin {
     CallerOrigin::Other
 }

@@ -128,7 +128,7 @@ fn health_table(modules: &[Value], verbose: bool) -> (Vec<&'static str>, Rows) {
         .map(|module| {
             let mut row = vec![
                 field(module, "module_id"),
-                cell(&super::human_health_status(&field(module, "status"))),
+                cell(&super::health_cli::status_word(module)),
                 cell(&super::inline_views::health_readable_line(module)),
             ];
             if verbose {
@@ -193,7 +193,10 @@ fn module_table(
             let mut row = vec![
                 cell(id),
                 cell(&super::module_status_text(module)),
-                cell(&super::human_health_status(&field(module, "health"))),
+                cell(
+                    &super::module_status::stopped_text(module)
+                        .unwrap_or_else(|| super::human_health_status(&field(module, "health"))),
+                ),
                 field(spawn, "pid"),
                 spawn
                     .get("spawned_at_ms")

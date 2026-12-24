@@ -4,6 +4,9 @@ use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 #[path = "audit_registration_tests.rs"]
 mod audit_registration;
+#[cfg(feature = "test-support")]
+#[path = "release_rule_tests.rs"]
+mod release_rule;
 #[cfg(target_os = "linux")]
 mod catalog_manifest_probe {
     use super::*;
@@ -1623,24 +1626,39 @@ fn unix_channel_gated_admission_withholds_legacy_nonce() {
     );
 }
 
+/// Put `bytes` at the approved program path as a new file, as an update does.
+fn replace_program(rig: &Rig, bytes: &[u8]) {
+    let staged = rig.path.join("replacement");
+    std::fs::copy(rig.path.join("program"), &staged).unwrap();
+    std::fs::write(&staged, bytes).unwrap();
+    std::fs::rename(staged, rig.path.join("program")).unwrap();
+}
+
+/// The rig's program with other bytes that still run.
+fn changed_program(rig: &Rig) -> Vec<u8> {
+    let mut bytes = std::fs::read(rig.path.join("program")).unwrap();
+    bytes.extend_from_slice(b"different program bytes");
+    bytes
+}
+
 #[test]
-fn config_admission_changed_binary_is_held_and_refused_once_per_identity() {
+fn config_admission_a_changed_program_is_held_and_recorded_once() {
     let rig = rig();
     let owner = rig.owner("binary");
     rig.stamp(&owner);
     let spec = spec(&rig);
     assert!(owner.prepare_spawn(&spec).is_ok());
-    std::fs::copy(&spec.program, rig.path.join("replacement")).unwrap();
-    std::fs::rename(rig.path.join("replacement"), &spec.program).unwrap();
-    assert_eq!(
-        owner.prepare_spawn(&spec).err().unwrap().code,
-        "program_refused"
-    );
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
     for _ in 0..3 {
-        assert_eq!(
-            owner.prepare_spawn(&spec).err().unwrap().code,
-            "config_gated"
-        );
+        let refused = owner.prepare_spawn(&spec).err().unwrap();
+        assert_eq!(refused.code, "program_refused");
+        assert!(refused
+            .detail
+            .contains("no current list of CortexKit releases"));
+        let held = owner.check_module_hold("a").unwrap_err();
+        assert_eq!(held.code, "config_gated");
+        assert_eq!(held.detail, refused.detail);
     }
     assert_eq!(
         owner
@@ -1652,9 +1670,11 @@ fn config_admission_changed_binary_is_held_and_refused_once_per_identity() {
     );
     drop(owner);
     let owner = rig.owner("binary-restarted");
+    // A new daemon reads the file again and says why it refuses it.
+    assert!(owner.check_module_hold("a").is_ok());
     assert_eq!(
         owner.prepare_spawn(&spec).err().unwrap().code,
-        "config_gated"
+        "program_refused"
     );
     assert_eq!(
         owner
@@ -1664,8 +1684,16 @@ fn config_admission_changed_binary_is_held_and_refused_once_per_identity() {
             .count(),
         0
     );
-    assert_eq!(owner.status().unwrap().pending_proposals, 1);
-    assert_eq!(owner.status().unwrap().gated_modules, ["a"]);
+    for status in [owner.status().unwrap(), owner.polled_status().unwrap()] {
+        assert_eq!(status.pending_proposals, 1);
+        assert_eq!(status.gated_modules, ["a"]);
+        assert_eq!(status.waiting_programs.len(), 1);
+        assert_eq!(status.waiting_programs[0].module_id, "a");
+        assert_eq!(
+            status.waiting_programs[0].reason.code,
+            "release_list_missing"
+        );
+    }
     approve(&rig, &owner, PlanKind::Change);
     assert!(owner
         .lock()
@@ -1676,7 +1704,100 @@ fn config_admission_changed_binary_is_held_and_refused_once_per_identity() {
         .program_refusals
         .is_empty());
     assert!(owner.prepare_spawn(&spec).is_ok());
-    assert!(owner.status().unwrap().gated_modules.is_empty());
+    let status = owner.polled_status().unwrap();
+    assert!(status.gated_modules.is_empty());
+    assert!(status.waiting_programs.is_empty());
+    assert_eq!(status.pending_proposals, 0);
+}
+
+/// A copy has another file number, but it is the same program.
+#[test]
+fn config_admission_a_copy_with_the_approved_bytes_is_the_approved_program() {
+    let rig = rig();
+    let owner = rig.owner("same-bytes");
+    rig.stamp(&owner);
+    let original = std::fs::read(rig.path.join("program")).unwrap();
+    replace_program(&rig, &original);
+    let base = owner.lock().unwrap().store.status().base_revision;
+    assert!(owner.prepare_spawn(&spec(&rig)).is_ok());
+    for status in [owner.status().unwrap(), owner.polled_status().unwrap()] {
+        assert_eq!(status.pending_proposals, 0, "a copy waits for nothing");
+        assert!(status.waiting_programs.is_empty());
+    }
+    assert_eq!(owner.lock().unwrap().store.status().base_revision, base);
+}
+
+#[test]
+fn config_admission_a_refusal_ends_when_the_approved_file_is_back() {
+    let rig = rig();
+    let owner = rig.owner("file-is-back");
+    rig.stamp(&owner);
+    let original = std::fs::read(rig.path.join("program")).unwrap();
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
+    assert!(owner.prepare_spawn(&spec(&rig)).is_err());
+    // An operator's start asks first, and says why it can't work.
+    let refused = owner.checked_admission_hold(Some("a")).unwrap_err();
+    assert!(refused
+        .detail
+        .contains("no current list of CortexKit releases"));
+
+    replace_program(&rig, &original);
+    owner.checked_admission_hold(Some("a")).unwrap();
+    assert!(
+        owner.check_module_hold("a").is_err(),
+        "asking changes nothing"
+    );
+    assert!(owner.prepare_spawn(&spec(&rig)).is_ok());
+    owner.check_module_hold("a").unwrap();
+    assert!(owner
+        .lock()
+        .unwrap()
+        .store
+        .body()
+        .unwrap()
+        .program_refusals
+        .is_empty());
+    assert_eq!(
+        owner.take_admission_transitions().unwrap().1,
+        ["a"],
+        "the supervisor is told to start it"
+    );
+}
+
+/// Without a start or a restart of the service: the service sees that the file
+/// changed again.
+#[test]
+fn config_admission_the_service_notices_that_a_refused_file_was_put_right() {
+    let rig = rig();
+    let owner = rig.owner("notices-file");
+    rig.stamp(&owner);
+    let original = std::fs::read(rig.path.join("program")).unwrap();
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
+    assert!(owner.prepare_spawn(&spec(&rig)).is_err());
+    for _ in 0..2 {
+        owner.follow_program_files().unwrap();
+        assert!(owner.check_module_hold("a").is_err());
+    }
+    replace_program(&rig, &original);
+    owner.follow_program_files().unwrap();
+    owner.check_module_hold("a").unwrap();
+}
+
+/// A program that is replaced while the module runs shows up before anything
+/// refuses it.
+#[test]
+fn config_admission_status_names_a_replaced_program_before_the_next_start() {
+    let rig = rig();
+    let owner = rig.owner("replaced-while-running");
+    rig.stamp(&owner);
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
+    let status = owner.polled_status().unwrap();
+    assert!(status.gated_modules.is_empty(), "nothing is refused yet");
+    assert_eq!(status.pending_proposals, 1);
+    assert_eq!(status.waiting_programs[0].module_id, "a");
 }
 
 #[test]
@@ -1697,7 +1818,7 @@ fn config_admission_refusal_does_not_return_after_a_to_b_to_a_approval() {
     std::fs::write(&path, &changed).unwrap();
     approve(&rig, &owner, PlanKind::Change);
     assert!(
-        owner.lock().unwrap().refused_generations.is_empty(),
+        owner.lock().unwrap().refused_programs.is_empty(),
         "approving B must retire A's volatile refusal"
     );
     std::fs::write(&path, &original).unwrap();
@@ -1707,7 +1828,7 @@ fn config_admission_refusal_does_not_return_after_a_to_b_to_a_approval() {
         "approving the original A must not resurrect its old refusal"
     );
     approve(&rig, &owner, PlanKind::Unstamp);
-    assert!(owner.lock().unwrap().refused_generations.is_empty());
+    assert!(owner.lock().unwrap().refused_programs.is_empty());
 }
 
 #[test]
@@ -2930,13 +3051,17 @@ fn config_admission_program_refusal_limit_never_releases_a_held_module() {
     );
     drop(owner);
     let restarted = rig.owner("refusal-cap-restarted");
-    assert_eq!(
-        restarted
-            .check_module_hold("a")
-            .expect_err("restart lost the first durable hold")
-            .code,
-        "config_gated"
-    );
+    // The record survives; whether the program is still refused is decided when
+    // the restarted daemon reads the file.
+    assert!(restarted
+        .lock()
+        .unwrap()
+        .store
+        .body()
+        .unwrap()
+        .program_refusals
+        .iter()
+        .any(|refusal| refusal.module == "a"));
 }
 
 #[tokio::test]
@@ -2944,8 +3069,8 @@ async fn config_admission_approving_a_refused_program_starts_its_enabled_held_ac
     let rig = rig();
     let owner = Arc::new(rig.owner("release"));
     rig.stamp(&owner);
-    std::fs::copy(rig.path.join("program"), rig.path.join("replacement")).unwrap();
-    std::fs::rename(rig.path.join("replacement"), rig.path.join("program")).unwrap();
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
     let handle = channel_handle();
     let registry = Arc::new(crate::Registry::default());
     let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
@@ -4469,6 +4594,9 @@ async fn config_admission_hold_after_final_hello_check_preserves_admission_but_r
         .unwrap();
     let generation = module.status().unwrap().spawn_generation;
     let pid = module.status().unwrap().pid;
+    // The next start reads the file again, so it is refused for the file.
+    let changed = changed_program(&rig);
+    replace_program(&rig, &changed);
     let next = module.restart(None).await;
     let status = module.status().unwrap();
     module.stop().await.unwrap();

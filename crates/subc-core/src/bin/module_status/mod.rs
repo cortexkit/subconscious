@@ -23,6 +23,34 @@ pub(super) fn update_hold_until_ms(module: &Value) -> Option<u64> {
     module.get("update_hold_until_ms").and_then(Value::as_u64)
 }
 
+/// Why the service says the module isn't running. Absent for a running module,
+/// for one stopped by an update (its status text says until when) and on
+/// services before 0.70.0.
+pub(super) fn stopped_reason(module: &Value) -> Option<subc_control::StoppedReason> {
+    if update_hold_until_ms(module).is_some() {
+        return None;
+    }
+    serde_json::from_value(module.get("stopped")?.clone()).ok()
+}
+
+/// [`stopped_reason`] as a sentence for the terminal.
+pub(super) fn stopped_text(module: &Value) -> Option<String> {
+    stopped_reason(module).map(|reason| terminal_safe_string(&reason.message))
+}
+
+/// What `ck module status` says first: the state and the health, or for a
+/// module that isn't running the state and why.
+pub(super) fn headline(module: &Value, health: &str) -> String {
+    let state = terminal_safe_string(&super::module_status_text(module));
+    match stopped_text(module) {
+        Some(why) => format!("{state}\n  {why}"),
+        None => format!(
+            "{state}, {}",
+            terminal_safe_string(&super::health_sentence_status(health))
+        ),
+    }
+}
+
 pub(super) fn runtime_status_text(module: &Value) -> String {
     if let Some(detail) = module
         .get("waiting_for_previous_detail")
@@ -40,6 +68,9 @@ pub(super) fn runtime_status_text(module: &Value) -> String {
         return format!("stopped for update (until {})", local_clock_time(until_ms));
     }
     if module.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return "stopped".to_string();
+    }
+    if stopped_reason(module).is_some_and(|reason| reason.is_refusal()) {
         return "stopped".to_string();
     }
     let state = module

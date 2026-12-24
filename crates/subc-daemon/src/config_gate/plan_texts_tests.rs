@@ -43,7 +43,10 @@ fn plan_texts_of_a_card_match_the_changes_by_position() {
     let view = view(3, "50");
     let request = consent_request(&view).unwrap();
     assert_eq!(request.field_texts, view.field_texts);
-    assert_eq!(request.field_directions, view.field_directions);
+    assert_eq!(
+        serde_json::to_value(&request.field_directions).unwrap(),
+        serde_json::to_value(&view.field_directions).unwrap()
+    );
     // Neither list changes what the person approves.
     assert_eq!(request.plan_digest, view.digest);
     assert!(request.is_consistent());

@@ -283,10 +283,23 @@ pub struct ConfigFieldDirection {
 
 impl ConfigFieldDirection {
     pub fn new(field: &FieldChange, direction: FieldDirection) -> Self {
+        Self::of(
+            field.module_id.clone(),
+            field.project_id.clone(),
+            field.path.clone(),
+            direction,
+        )
+    }
+    pub fn of(
+        module_id: String,
+        project_id: Option<String>,
+        path: String,
+        direction: FieldDirection,
+    ) -> Self {
         Self {
-            module_id: field.module_id.clone(),
-            project_id: field.project_id.clone(),
-            path: field.path.clone(),
+            module_id,
+            project_id,
+            path,
             direction,
         }
     }

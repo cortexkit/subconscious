@@ -365,3 +365,25 @@ fn safety_control_wire_catalog_mirrors_routine_operations_and_omits_absence() {
         );
     }
 }
+
+#[test]
+fn an_approval_card_gets_the_same_direction_rows() {
+    use subc_control::config::ConfigFieldDirection;
+
+    for direction in ["tightens", "loosens", "a_later_one"] {
+        for project in [None, Some("project-a")] {
+            let mut wire = serde_json::json!({
+                "module_id": "vault", "path": "/share", "direction": direction,
+            });
+            if let Some(project) = project {
+                wire["project_id"] = project.into();
+            }
+            let row: ConfigFieldDirection = serde_json::from_value(wire).unwrap();
+            let card = subc_config::ConfigFieldDirection::from(&row);
+            assert_eq!(
+                serde_json::to_value(&card).unwrap(),
+                serde_json::to_value(&row).unwrap()
+            );
+        }
+    }
+}

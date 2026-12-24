@@ -3,10 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub use subc_config::{
-    ApprovalChannel, ConfigFieldDirection, ConfigFieldText, Digest, FieldDirection, Generation,
-    Plan,
-};
+pub use subc_config::{ApprovalChannel, ConfigFieldText, Digest, Generation, Plan};
 pub use subc_protocol::config::ConfigDeclarationPending;
 
 mod safety_levels;
@@ -438,6 +435,57 @@ pub struct ConfigPlanView {
     /// Inputs skipped while reading layer files do not block the plan or enter its digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<ConfigPlanRefusal>,
+}
+
+// These two stay declared here although `subc-config` has the same ones: they
+// are published under this path, and the check of published crates can't follow
+// a name that another crate exports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigFieldDirection {
+    pub module_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub path: String,
+    pub direction: FieldDirection,
+}
+
+impl ConfigFieldDirection {
+    pub fn new(field: &subc_config::FieldChange, direction: FieldDirection) -> Self {
+        Self {
+            module_id: field.module_id.clone(),
+            project_id: field.project_id.clone(),
+            path: field.path.clone(),
+            direction,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FieldDirection {
+    Tightens,
+    Loosens,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A module's approval card carries the same rows in `subc-config`'s types.
+impl From<&ConfigFieldDirection> for subc_config::ConfigFieldDirection {
+    fn from(row: &ConfigFieldDirection) -> Self {
+        let direction = match row.direction {
+            FieldDirection::Tightens => subc_config::FieldDirection::Tightens,
+            FieldDirection::Loosens => subc_config::FieldDirection::Loosens,
+            FieldDirection::Unknown => subc_config::FieldDirection::Unknown,
+        };
+        Self::of(
+            row.module_id.clone(),
+            row.project_id.clone(),
+            row.path.clone(),
+            direction,
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

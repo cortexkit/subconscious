@@ -112,8 +112,9 @@ impl<'a> Declared<'a> {
 pub(super) fn consent_request(view: &ConfigPlanView) -> Result<ConsentRequest, GateError> {
     let request = ConsentRequest::new(view.plan.clone()).map_err(GateError::invalid)?;
     let count = view.plan.changeset.fields.len();
+    let directions: Vec<_> = view.field_directions.iter().map(Into::into).collect();
     Ok(request
-        .with_field_directions(card_rows("field_directions", &view.field_directions, count))
+        .with_field_directions(card_rows("field_directions", &directions, count))
         .with_field_texts(card_rows("field_texts", &view.field_texts, count)))
 }
 

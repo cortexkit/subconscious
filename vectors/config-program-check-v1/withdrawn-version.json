@@ -6,7 +6,7 @@
         "module_id": "a",
         "stopped": {
           "code": "withdrawn_version",
-          "message": "Settings approval is on, and CortexKit withdrew version 1.1.0. To get a newer one, run ck upgrade."
+          "message": "Settings protection is on, and CortexKit withdrew version 1.1.0. To get a newer one, run ck upgrade."
         }
       }
     ],

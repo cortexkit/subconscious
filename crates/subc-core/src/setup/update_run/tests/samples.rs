@@ -303,7 +303,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.ok(APP, KEEP_APP_STAGE);
     rig.recorder.left_out = waiting("magic-context", Component::Mc, "ck-mc", When::Done);
     rig.succeed("waiting", false, true);
-    samples.insert("updated-one-needs-approval", rig.stream());
+    samples.insert("updated-one-protected", rig.stream());
 
     let mut rig = Rig::new();
     let only = UpgradePreview {
@@ -329,7 +329,14 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.recorder.left_out = waiting("magic-context", Component::Mc, "ck-mc", When::Done);
     let result = rig.recorder.unchanged();
     rig.end(result, None, false);
-    samples.insert("needs-approval", rig.stream());
+    samples.insert("protected-module", rig.stream());
+
+    // A standard installation that nobody has protected yet.
+    let mut rig = Rig::approved();
+    rig.all_parts();
+    rig.run.turned_protection_on();
+    rig.succeed("waiting", false, true);
+    samples.insert("updated-protection-on", rig.stream());
 
     // On a computer that asks before a part stops, the approval ends with the
     // old service.
@@ -546,7 +553,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
             Ok(preview().plan(checked_at_ms, &fits, &off, ServiceStep::default())),
         ),
         (
-            "review-needs-approval",
+            "review-protected-module",
             fits.bytes,
             &none,
             Ok(preview()
@@ -718,6 +725,14 @@ fn last_runs() -> BTreeMap<&'static str, String> {
     samples
 }
 
+/// Written by a `ck` that called settings protection "settings approval". Its
+/// words have changed since, and a released sample never does.
+const AS_RELEASED: [&str; 3] = [
+    "needs-approval.jsonl",
+    "updated-one-needs-approval.jsonl",
+    "review-needs-approval.json",
+];
+
 #[test]
 fn update_run_samples_match_what_ck_writes() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-upgrade-run-v1");
@@ -739,6 +754,10 @@ fn update_run_samples_match_what_ck_writes() {
             assert_eq!(line["seq"], at as u64 + first, "{name}");
         }
     }
+    for name in AS_RELEASED {
+        let body = fs::read_to_string(directory.join(name)).unwrap();
+        samples.insert(name.into(), body);
+    }
     let sums = samples
         .iter()
         .map(|(name, body)| format!("{:x}  {name}\n", Sha256::digest(body)))
@@ -747,7 +766,10 @@ fn update_run_samples_match_what_ck_writes() {
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::create_dir_all(&directory).unwrap();
         for (name, body) in &samples {
-            fs::write(directory.join(name), body).unwrap();
+            let path = directory.join(name);
+            if fs::read_to_string(&path).ok().as_ref() != Some(body) {
+                fs::write(path, body).unwrap();
+            }
         }
     }
     let mut files = fs::read_dir(&directory)

@@ -461,3 +461,75 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
         );
     }
 }
+
+const LOWERING_ASKS: &str =
+    "You can change the level later in Settings. Lowering it asks you to verify it's you.";
+const ANY_PROGRAM: &str = "You can change the level later in Settings. Without settings protection, any program of yours can change it, too.";
+
+/// The texts of the levels, and the lines about changing settings.
+async fn level_texts(handler: &ControlHandler) -> (Value, Vec<String>) {
+    let (ctx, _rx) = context();
+    let question = json!({"op":"config.safety_question"});
+    let question = call(handler, &ctx, question, FrameType::Response).await;
+    let levels = json!({"op":"config.safety_levels"});
+    let levels = call(handler, &ctx, levels, FrameType::Response).await;
+    let entries = levels["entries"].as_array().unwrap();
+    let changes = entries
+        .iter()
+        .find(|entry| entry["path"] == "/settings_changes")
+        .unwrap();
+    let lines = ["open", "balanced", "careful", "locked"].map(|level| {
+        changes["levels"][level]["line"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    (question["texts"].clone(), lines.into())
+}
+
+#[tokio::test]
+async fn level_texts_promise_a_question_with_settings_protection() {
+    let (rig, handler) = fixture(false);
+    rig.stamp();
+    let (texts, lines) = level_texts(&handler).await;
+    for level in ["balanced", "careful", "locked"] {
+        assert_eq!(texts[level]["nutshell"][4], LOWERING_ASKS, "{level}");
+    }
+    assert_eq!(
+        texts["careful"]["nutshell"][2],
+        "Every settings change and every new project folder asks you."
+    );
+    assert_eq!(
+        lines,
+        [
+            "Settings changes apply without asking",
+            "A settings change that loosens a rule asks you",
+            "Every settings change asks you",
+            "Every settings change asks you",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn level_texts_promise_no_question_without_settings_protection() {
+    let (_rig, handler) = fixture(false);
+    let (texts, lines) = level_texts(&handler).await;
+    for level in ["balanced", "careful", "locked"] {
+        assert_eq!(texts[level]["nutshell"][4], ANY_PROGRAM, "{level}");
+    }
+    let all = texts.to_string();
+    for promise in ["ettings change", "Anything that widens", "every change"] {
+        let allowed = usize::from(promise == "ettings change");
+        // Open's own line says that settings changes apply at once.
+        assert_eq!(all.matches(promise).count(), allowed, "{promise}: {all}");
+    }
+    assert_eq!(
+        lines,
+        [
+            "Settings changes apply without asking",
+            "With settings protection on, a settings change that loosens a rule asks you",
+            "With settings protection on, every settings change asks you",
+            "With settings protection on, every settings change asks you",
+        ]
+    );
+}

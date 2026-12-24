@@ -7,15 +7,15 @@
 //! The appended text is `\n#updates-module {json}\n` with these members:
 //! `name` and `version` (what `--version` and the manifest report) and
 //! `settings` (`none`, `old` or `new`). The new settings have one more, and
-//! another built-in value for `pace`.
+//! another built-in value for `pace`. With `broken` instead, the module ends as
+//! soon as the service starts it.
 
+#[cfg(not(target_os = "macos"))]
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
-    path::PathBuf,
-    sync::Mutex,
-    time::Duration,
 };
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 
 use serde_json::{json, Value};
 use subc_client_rs::{
@@ -25,11 +25,33 @@ use subc_client_rs::{
 };
 use subc_protocol::manifest::{Concurrency, ModuleManifest, ProviderRole};
 
+#[cfg(not(target_os = "macos"))]
 const MARK: &str = "\n#updates-module ";
+#[cfg(not(target_os = "macos"))]
 const TAIL: u64 = 4096;
+
+/// On macOS bytes after the end of a program would break its signature, so the
+/// release is part of the signature's identifier, in hexadecimal digits.
+#[cfg(target_os = "macos")]
+fn release() -> Value {
+    let image = std::fs::read(std::env::current_exe().expect("the running program"))
+        .expect("read the running program");
+    // The signature is at the end.
+    let end = String::from_utf8_lossy(&image[image.len().saturating_sub(4 << 20)..]);
+    let (_, release) = end
+        .rsplit_once("updates-module.")
+        .expect("the test signs this program with a release");
+    let digits: Vec<_> = release.bytes().take_while(u8::is_ascii_hexdigit).collect();
+    let release: Vec<u8> = digits
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    serde_json::from_slice(&release).expect("release JSON")
+}
 
 /// Reads the running image, not the path it was started from: the path may
 /// already name a newer release.
+#[cfg(not(target_os = "macos"))]
 fn release() -> Value {
     let mut image = fs::File::open("/proc/self/exe").expect("open the running program");
     let length = image.metadata().expect("program length").len();
@@ -134,6 +156,9 @@ fn main() {
 }
 
 async fn serve(release: Value) {
+    if release["settings"] == "broken" {
+        std::process::exit(1);
+    }
     let id = std::env::var("SUBC_MODULE_ID").unwrap();
     let manifest = ModuleManifest::builder(&id, release["version"].as_str().unwrap())
         .hosts_third_party_code(false)

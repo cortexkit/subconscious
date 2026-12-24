@@ -10,8 +10,8 @@ name invented versions. The temporary folder reads `/home/example`.
 
 | File | What it shows |
 | --- | --- |
-| `approval-off.json` | Settings approval is off (`stamped` is false). Everything is admitted, and no file is read. |
-| `approval-on.json` | A request without modules, which only asks whether settings approval is on. |
+| `approval-off.json` | Settings protection is off (`stamped` is false). Everything is admitted, and no file is read. |
+| `approval-on.json` | A request without modules, which only asks whether Settings protection is on. |
 | `admitted.json` | The new file is a release that the newest list names. |
 | `needs-approval.json` | No release list names the new file. `stopped` is what `supervisor.list` would say after a refused start. |
 | `withdrawn-version.json` | The same release as in `admitted.json`, after a newer list withdrew it. |

@@ -1,0 +1,308 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "view": {
+      "base_revision": 1,
+      "digest": "sha256:ba5d67c505393077eaea099a18391365227332c21cb41976ca2aac94e1fbc1ec",
+      "module_set": {
+        "added": [
+          "insula"
+        ]
+      },
+      "plan": {
+        "active_generations": {},
+        "base_generation": 1,
+        "base_revision": 1,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {
+              "insula": {
+                "deferred_live_fields": [],
+                "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+                "transition": "module_restart",
+                "waits_for_daemon_restart": false,
+                "waits_for_next_start": false,
+                "whole_generation": true
+              }
+            },
+            "operation": "change",
+            "previous": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "basal": {
+                          "program": "/home/example/cortexkit-data/bin/ck-basal",
+                          "registration_channel": true,
+                          "reserved": true
+                        }
+                      },
+                      "storage": {
+                        "backend": "sqlite"
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"basal\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"basal\",\"path\":\"/home/example/cortexkit-data/bin/ck-basal\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/cortexkit-data/bin/ck-basal",
+                      "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                    }
+                  }
+                }
+              }
+            },
+            "review": {
+              "supervisor_reconcile": true
+            },
+            "reviewed_programs": {},
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "basal": {
+                          "program": "/home/example/cortexkit-data/bin/ck-basal",
+                          "registration_channel": true,
+                          "reserved": true
+                        },
+                        "insula": {
+                          "program": "/home/example/cortexkit-data/bin/ck-insula",
+                          "registration_channel": true,
+                          "reserved": true
+                        }
+                      },
+                      "storage": {
+                        "backend": "sqlite"
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"basal\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"insula\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/cortexkit-data/bin/ck-insula",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"basal\",\"path\":\"/home/example/cortexkit-data/bin/ck-basal\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/cortexkit-data/bin/ck-basal",
+                      "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"insula\",\"path\":\"/home/example/cortexkit-data/bin/ck-insula\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/cortexkit-data/bin/ck-insula",
+                      "raw": "sha256:693da175a3a13d1c25633bd3eec1e640caa18521421b7e4118bb9d13789f8611"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [],
+          "launch_manifests": {
+            "insula": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "program": "/home/example/cortexkit-data/bin/ck-insula",
+                    "registration_channel": true,
+                    "reserved": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/cortexkit-data/bin/ck-insula": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 15,
+                    "path": "/home/example/cortexkit-data/bin/ck-insula",
+                    "raw": "sha256:693da175a3a13d1c25633bd3eec1e640caa18521421b7e4118bb9d13789f8611"
+                  }
+                },
+                "old": null
+              }
+            }
+          },
+          "policy_changes": [
+            {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "basal": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    },
+                    "insula": {
+                      "program": "/home/example/cortexkit-data/bin/ck-insula",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  },
+                  "storage": {
+                    "backend": "sqlite"
+                  },
+                  "version": 1
+                }
+              },
+              "old": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "basal": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  },
+                  "storage": {
+                    "backend": "sqlite"
+                  },
+                  "version": 1
+                }
+              },
+              "path": "subc.jsonc"
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"insula\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "unstamped": false
+    }
+  },
+  "request": {
+    "op": "config.plan"
+  }
+}

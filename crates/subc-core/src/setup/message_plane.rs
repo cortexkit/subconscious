@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use serde_json::json;
+use subc_daemon::config_gate::standard;
 
 use super::{apply::vault::Auth, config, runtime::CommandRunner};
 
@@ -234,14 +235,9 @@ fn plan_hub_with_roaming(
         }
         subc_jsonc::set_element(&mut after, ARGS, flag + 1, &json!(config_file))?;
     } else {
-        let entry = json!({
-            "program": binary_home.join(if cfg!(windows) { "ck-nats-server.exe" } else { "ck-nats-server" }),
-            "args": ["-c", config_file, "--subc", connection],
-            "protocol": "subc",
-            "registration_channel": true,
-            "reserved": true,
-            "enabled": true,
-        });
+        let hub = standard::module(standard::BUS_HUB).expect("the hub is a standard module");
+        let program = binary_home.join(standard::System::current().program(hub.program));
+        let entry = standard::bus_server_entry(&program, &config_file, connection);
         subc_jsonc::insert_member(&mut after, ENTRY, &entry)?;
     }
     Ok(Some(config::ConfigChange {

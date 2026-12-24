@@ -12,7 +12,7 @@ type Answer = Result<bool, ProgramCheckError>;
 type Asked = Arc<Mutex<Vec<Vec<ConfigProgramCheck>>>>;
 
 /// A service that refuses the modules in `refused` and answers `approval` to
-/// whether settings approval is on. Returns what it was asked.
+/// whether settings protection is on. Returns what it was asked.
 fn service(fixture: &mut Fixture, refused: &'static [&str], approval: fn() -> Answer) -> Asked {
     let asked = Asked::default();
     let log = asked.clone();
@@ -83,7 +83,7 @@ fn a_refused_module_keeps_running_and_the_others_are_updated() {
     );
 }
 
-/// A service from before this question, and one without settings approval.
+/// A service from before this question, and one without settings protection.
 #[test]
 fn an_older_service_or_approval_that_is_off_changes_nothing() {
     for approval in [

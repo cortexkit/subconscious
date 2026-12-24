@@ -93,6 +93,13 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
         None
     }
+    /// Whether settings protection is on, or why not. It turns nothing on.
+    fn settings_protection(
+        &self,
+        _connection: Option<&Path>,
+    ) -> setup::settings_protection::Standing {
+        setup::settings_protection::Standing::Unknown
+    }
     /// What stands between CortexKit and the internet here, if anything.
     fn network(&self) -> Option<Obstacle> {
         None
@@ -325,6 +332,13 @@ impl DoctorHost for SystemHost {
 
     fn pending_account_deletion(&self, deadline: Instant) -> Option<u64> {
         super::account_checks::pending_deletion(deadline)
+    }
+
+    fn settings_protection(
+        &self,
+        connection: Option<&Path>,
+    ) -> setup::settings_protection::Standing {
+        setup::settings_protection::standing(connection)
     }
 
     fn network(&self) -> Option<Obstacle> {

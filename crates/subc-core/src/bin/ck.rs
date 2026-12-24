@@ -1127,7 +1127,7 @@ enum Command {
         undo: Option<ck_upgrade_cli::Undo>,
     },
     Module(ModuleCommand),
-    Config(subc_control::config::ConfigControlRequest),
+    Config(config_cli::Action),
     App(app_cli::Action),
     PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),

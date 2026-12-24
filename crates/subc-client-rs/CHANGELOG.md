@@ -20,6 +20,7 @@
 - Add `SubcConsumer::config_plan_program`: a plan that approves the changed program files of one module and nothing else. They are in `program_changes` of its view.
 - Add `SubcConsumer::config_program_check`: whether modules could start with program files that aren't installed yet. With no modules in the request it only tells whether settings approval is on.
 - `ConfigStatus` has `approval`: whether settings approval is on, since when, and how a person confirmed that.
+- Export `ConfigDifference` and `ConfigModuleSet`, the rows and names in the new members `not_standard` and `module_set` of `ConfigPlanView`.
 
 ## 0.52.23
 

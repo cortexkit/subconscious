@@ -1023,7 +1023,7 @@ older `ck` without the stream.
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
-| `summary` | `settings_path` and `log_path`. |
+| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
@@ -1290,7 +1290,7 @@ codes and phases can come later; ignore what you don't know.
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
@@ -1563,7 +1563,7 @@ updated modules that were left off. It is empty when there are none or when
 you run `--check`. A temporary stop does not survive a daemon restart.
 
 `needs_approval` names modules whose new version the service won't start.
-Settings approval is on then, and the new file isn't a CortexKit release that
+Settings protection is on then, and the new file isn't a CortexKit release that
 this computer can check, or it is an older or withdrawn one. Such a module keeps
 running its old version, the others are updated, and the exit status stays 0.
 `sentence` is for the person. `code` is that of `stopped` in `supervisor.list`,

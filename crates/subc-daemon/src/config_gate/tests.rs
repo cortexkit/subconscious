@@ -732,31 +732,17 @@ fn approval_non_small_kinds_and_missing_os_prompt_never_fall_back_to_log() {
     assert!(missing_surfaces(&caller, true)
         .iter()
         .any(|text| text.contains("recovery")));
-    for kind in [PlanKind::Unstamp, PlanKind::Rollback(1)] {
-        let view = if let PlanKind::Rollback(id) = kind {
-            rig.gate.rollback(
-                &mut rig.store,
-                id,
-                &rig.current,
-                &rig.current,
-                scalar_review,
-            )
-        } else {
-            rig.gate.plan(
-                &mut rig.store,
-                kind,
-                rig.current.clone(),
-                &rig.current,
-                scalar_review,
-            )
-        }
+    // Turning Settings protection off isn't in this list: "Verify it's you" may
+    // approve it, so that a computer without a working app has a way out.
+    let view = rig
+        .gate
+        .rollback(&mut rig.store, 1, &rig.current, &rig.current, scalar_review)
         .unwrap();
-        caller.os_prompt_available = true;
-        assert_eq!(
-            rig.approve(&view, &caller).unwrap_err().code,
-            "approval_surface_unavailable"
-        );
-    }
+    caller.os_prompt_available = true;
+    assert_eq!(
+        rig.approve(&view, &caller).unwrap_err().code,
+        "approval_surface_unavailable"
+    );
 }
 
 fn bound_review(_: &GateSnapshot, candidate: &GateSnapshot) -> Result<Changeset> {
@@ -981,7 +967,7 @@ fn approval_recovery_unstamp_uses_fixed_os_sentence_without_a_phone() {
     assert!(challenge
         .prompt()
         .unwrap()
-        .starts_with("Make the config files authoritative again"));
+        .starts_with("Turn off Settings protection, so that any program"));
     assert_eq!(
         rig.gate
             .finish_approval(
@@ -1034,5 +1020,5 @@ fn config_recovery_desktop_unstamp_still_uses_the_fixed_os_sentence() {
     assert!(challenge
         .prompt()
         .unwrap()
-        .starts_with("Make the config files authoritative again"));
+        .starts_with("Turn off Settings protection, so that any program"));
 }

@@ -15,18 +15,20 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     let mut text = String::new();
     let on = match status.state.as_str() {
         "stamped" => {
-            text.push_str("Settings approval is on.\n");
+            let _ = writeln!(text, "Settings protection is on{}.", since(&status));
             true
         }
         "unstamped" => {
-            text.push_str(
-                "Settings approval is off. CortexKit uses its settings files as they are.\n",
+            let _ = writeln!(
+                text,
+                "Settings protection is off{}. CortexKit uses its settings files as they are.",
+                since(&status)
             );
             false
         }
         _ => {
             text.push_str(
-                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings approval off with ck config unstamp.\n",
+                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.\n",
             );
             false
         }
@@ -49,6 +51,22 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     Some(text)
 }
 
+/// " since 24 December 2026, 21:40" in this computer's time, or nothing when the
+/// service doesn't know.
+fn since(status: &ConfigStatus) -> String {
+    status
+        .approval
+        .as_ref()
+        .and_then(|approval| i64::try_from(approval.since_ms?).ok())
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format(" since %-d %B %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 fn waiting(status: &ConfigStatus, text: &mut String) {
     let programs = status.waiting_programs.len() as u64;
     let settings = status.pending_proposals > programs;
@@ -68,7 +86,7 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
     if settings {
         line(
             text,
-            "Changed settings files. Review them in Alfonso, or with ck config plan.",
+            "Changed settings files. Look at them in Alfonso: Settings, Settings protection.",
         );
     }
     let held: Vec<_> = status
@@ -183,12 +201,12 @@ mod tests {
             status["pending_proposals"] = json!(2);
             status["gated_modules"] = json!(["aft"]);
             status["waiting_programs"] = json!([{"module_id":"aft", "code":"needs_approval",
-                "message":"Settings approval is on, and the program file isn't the approved one."}]);
+                "message":"Settings protection is on, and the program file isn't the approved one."}]);
         }))
         .unwrap();
         assert_eq!(
             shown,
-            "Settings approval is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings approval is on, and the program file isn't the approved one.\n  Changed settings files. Review them in Alfonso, or with ck config plan.\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings protection is on, and the program file isn't the approved one.\n  Changed settings files. Look at them in Alfonso: Settings, Settings protection.\n\nEvery detail: ck config status --json\n"
         );
     }
 
@@ -222,8 +240,24 @@ mod tests {
         .unwrap();
         assert_eq!(
             shown,
-            "Settings approval is on.\nNothing waits for an approval.\n\nSettings to look at after an update:\n  Agent Foundational Toolkit (aft), /limit: Version 1.4 suggests 30 instead of 60.\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\nNothing waits for an approval.\n\nSettings to look at after an update:\n  Agent Foundational Toolkit (aft), /limit: Version 1.4 suggests 30 instead of 60.\n\nEvery detail: ck config status --json\n"
         );
+    }
+
+    #[test]
+    fn config_status_says_since_when_protection_is_on() {
+        let shown = text(&reply(|status| {
+            status["approval"] = json!({"on": true, "since_ms": 1_798_148_400_000_u64});
+        }))
+        .unwrap();
+        // The hour depends on where the test runs.
+        let first = shown.lines().next().unwrap();
+        assert!(
+            first.starts_with("Settings protection is on since 2")
+                && first.contains("December 2026, "),
+            "{first}"
+        );
+        assert!(!shown.contains("stamp"), "{shown}");
     }
 
     /// Also with settings approval off. A limit that doesn't count comes first.
@@ -250,14 +284,14 @@ mod tests {
     fn config_status_says_when_nothing_waits_and_when_approval_is_off_or_unreadable() {
         assert_eq!(
             text(&reply(|_| ())).unwrap(),
-            "Settings approval is on.\nNothing waits for an approval.\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\nNothing waits for an approval.\n\nEvery detail: ck config status --json\n"
         );
         let off = text(&reply(|status| {
             status["state"] = json!("unstamped");
             status["pending_proposals"] = json!(1);
         }))
         .unwrap();
-        assert!(off.starts_with("Settings approval is off."), "{off}");
+        assert!(off.starts_with("Settings protection is off."), "{off}");
         assert!(!off.contains("wait"), "{off}");
         let unreadable =
             text(&reply(|status| status["state"] = json!("store_unverified"))).unwrap();

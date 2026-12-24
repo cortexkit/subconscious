@@ -1,0 +1,197 @@
+//! Setup's last step: settings protection. A small service of the test's own
+//! answers what the real one would, and notes every request.
+
+use super::*;
+use std::{
+    os::unix::net::UnixListener,
+    sync::{Arc, Mutex},
+};
+use subc_protocol::{Flags, Frame, FrameType, Priority};
+use subc_transport::{
+    authenticate_server,
+    connection_file::{
+        write_atomic_with_local_endpoint, ConnectionInfo, Endpoint, LocalEndpoint, SCHEMA_VERSION,
+    },
+    read_frame, write_frame,
+};
+
+const DIGEST: &str = "sha256:0a139b1c92dc2f20e91d7bc0dcc2db023c72729474779ca63472774518e6e3a1";
+
+struct Service {
+    connection: PathBuf,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+/// `standard` is the service's judgement, with the reasons against it.
+fn service(standard: Result<(), &'static str>) -> Service {
+    // A socket's path must be short, and a fixture's folder isn't.
+    let folder = tempfile::Builder::new()
+        .prefix("ckp")
+        .tempdir_in("/tmp")
+        .unwrap()
+        .keep();
+    let (socket, connection) = (folder.join("s"), folder.join("c.json"));
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let info = ConnectionInfo {
+        schema: SCHEMA_VERSION,
+        wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+        endpoints: vec![Endpoint {
+            host: "127.0.0.1".into(),
+            port: 43219,
+        }],
+        key: subc_transport::generate_key().unwrap(),
+        daemon_id: subc_transport::generate_daemon_id().unwrap(),
+        pid: std::process::id(),
+        daemon_ver: "fixture".into(),
+    };
+    write_atomic_with_local_endpoint(
+        &connection,
+        &info,
+        Some(&LocalEndpoint::Unix { path: socket }),
+    )
+    .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (seen, info) = (seen.clone(), info.clone());
+                    tokio::spawn(async move {
+                        let limit = Duration::from_secs(5);
+                        if authenticate_server(
+                            &mut stream,
+                            &info.key,
+                            &info.daemon_id,
+                            &info.daemon_ver,
+                            limit,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                        while let Ok(Some(request)) = read_frame(&mut stream).await {
+                            let body: Value = serde_json::from_slice(&request.body).unwrap();
+                            let op = body["op"].as_str().unwrap_or_default().to_owned();
+                            let reply = answer(&op, standard);
+                            seen.lock().unwrap().push(op);
+                            let kind = if reply.get("code").is_some() {
+                                FrameType::Error
+                            } else {
+                                FrameType::Response
+                            };
+                            let frame = Frame::build(
+                                kind,
+                                Flags::new(false, Priority::Interactive, false),
+                                0,
+                                0,
+                                request.header.corr,
+                                serde_json::to_vec(&reply).unwrap(),
+                            )
+                            .unwrap();
+                            if write_frame(&mut stream, &frame).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+    });
+    Service {
+        connection,
+        requests,
+    }
+}
+
+fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
+    match op {
+        "config.status" => json!({"op": op, "status": {"state": "unstamped",
+            "approval": {"on": false, "since_ms": null, "channel": null}}}),
+        "config.stamp" => json!({"op": op, "view": {"digest": DIGEST, "standard": standard.is_ok(),
+            "not_standard": standard.err().map(|message| json!({
+                "module_id": "aft", "file": "subc.jsonc", "code": "entry_differs",
+                "message": message})).into_iter().collect::<Vec<_>>()}}),
+        "config.apply" => json!({"op": op, "generation": 1}),
+        "config.plan_discard" => json!({"op": op}),
+        "config.safety_question" => json!({"op": op, "asked": true, "texts": {}}),
+        _ => json!({"code": "unknown_control_op", "message": "not in this test"}),
+    }
+}
+
+/// A full setup of an installation that has everything already. Returns its
+/// summary and what it asked the service.
+fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, Vec<String>) {
+    let fixture = installed(&format!("setup-stream-{name}"));
+    let service = service(standard);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut command = stream_command(&fixture, &index, &["setup", "--stream"]);
+    command
+        .env("SUBC_CONNECTION_FILE", &service.connection)
+        .env("CK_TEST_OPERATOR_PROMPT", prompt);
+    let mut run = SetupRun::new(&mut command);
+    loop {
+        let event = run.next();
+        match (event["type"].as_str().unwrap(), event["kind"].as_str()) {
+            ("question", Some("confirm_plan")) => run.answer(&event, Some(0)),
+            ("question", _) => run.answer(&event, None),
+            ("secret_needed", _) => {
+                run.send(json!({"type":"secret", "id":event["id"], "words":null}));
+            }
+            ("summary", _) => break,
+            ("end", _) => panic!("ended early: {:?}", run.captured),
+            _ => {}
+        }
+    }
+    let compare = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let lines = run.finish_recording(0, Some(name), compare);
+    let summary = lines
+        .iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap()
+        .clone();
+    let requests = service.requests.lock().unwrap().clone();
+    (summary, requests)
+}
+
+#[test]
+fn setup_stream_says_at_its_end_that_settings_protection_is_on() {
+    let (summary, requests) = run("protection-on", "ready", Ok(()));
+    assert_eq!(summary["settings_protection"], json!({"state": "on"}));
+    // The service judges, and setup only applies what it calls standard.
+    let config: Vec<_> = requests
+        .iter()
+        .filter(|op| matches!(op.as_str(), "config.stamp" | "config.apply"))
+        .collect();
+    assert_eq!(config, ["config.stamp", "config.apply"], "{requests:?}");
+}
+
+#[test]
+fn setup_stream_says_why_settings_protection_stays_off() {
+    let (summary, requests) = run(
+        "protection-not-standard",
+        "ready",
+        Err("Agent Foundational Toolkit starts with settings that somebody added by hand."),
+    );
+    let member = &summary["settings_protection"];
+    assert_eq!(member["state"], "off");
+    assert!(member["reason"].as_str().unwrap().contains("added by hand"));
+    assert!(
+        !requests.iter().any(|op| op == "config.apply"),
+        "{requests:?}"
+    );
+
+    let (summary, requests) = run("protection-nobody-to-ask", "polkit", Ok(()));
+    let member = &summary["settings_protection"];
+    assert_eq!(member["state"], "off");
+    assert_eq!(app_text_problem(member["reason"].as_str().unwrap()), None);
+    assert!(
+        !requests.iter().any(|op| op == "config.stamp"),
+        "{requests:?}"
+    );
+}

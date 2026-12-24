@@ -754,6 +754,43 @@ projects or Fonsos, the registry stays off and the output names
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 
+### Settings protection
+
+Settings protection (on the wire: a stamped configuration store) makes the
+daemon use only approved settings and programs. `supervisor.rescan` then answers
+`config_gated`, so whatever setup writes to a settings file counts only after
+`config.plan` and `config.apply`.
+
+While it is on, setup works in this order:
+
+1. Fetch and check all programs. Set up what isn't in a settings file, such as
+   vault grants, if the vault runs already.
+2. In one journaled transaction, place the programs and write every entry.
+3. Plan the files and apply the plan. That is the one question of the run. If
+   the answer isn't a yes, undo the transaction. No module has been stopped or
+   started by then.
+4. Start one module after the other, each in a transaction of its own. A module
+   that doesn't become healthy keeps its entry and program and is switched off.
+   The others go on. The run ends with exit 1 and "Not finished", and the next
+   one needs no question for that module.
+
+If a process of one of the daemon's modules started setup, the daemon asks
+nobody and answers that the change waits. The person gets a card in Alfonso that
+shows what differs between the files and the approved settings. So setup leaves
+the files as it wrote them; putting them back would empty that card.
+
+Removing modules goes through the same single plan. The programs are deleted only
+after it was applied.
+
+At its end, a complete run turns protection on when it has never been on. It asks
+for `config.stamp` and applies the plan only if the daemon marks it `standard`:
+nothing differs from what setup installs and writes (see
+[control-plane.md](control-plane.md#turning-settings-protection-on-without-a-question)).
+Setup doesn't judge that itself. It leaves protection off when a person has
+turned it off, when the plan isn't standard, and when "Verify it's you" doesn't
+work on this computer. None of these makes the run a failure. A successful
+`ck upgrade` does the same.
+
 ## AFT conversion
 
 Automatic AFT standalone detection is disabled for alpha. Alpha must not infer
@@ -971,7 +1008,7 @@ version once more, and commits the transaction whether or not that works.
 
 The command prints evidence for each completed stage.
 
-With settings approval on, the daemon starts only programs that it accepts. So
+With settings protection on, the daemon starts only programs that it accepts. So
 after the downloads, and before anything is backed up, stopped or replaced, `ck`
 keeps the new release list beside the current one and asks the daemon about
 every new program

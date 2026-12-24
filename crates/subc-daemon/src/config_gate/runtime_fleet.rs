@@ -33,7 +33,7 @@ use crate::config_store::{
 /// How many times a recheck is tried when the store keeps moving.
 const RECHECK_ATTEMPTS: u32 = 4;
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {

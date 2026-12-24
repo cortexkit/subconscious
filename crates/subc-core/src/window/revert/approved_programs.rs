@@ -1,4 +1,4 @@
-//! With settings approval on, the service refuses some earlier versions. An
+//! With settings protection on, the service refuses some earlier versions. An
 //! undo asks before it touches anything, so that it never ends with a module
 //! that the service won't start.
 
@@ -82,7 +82,7 @@ pub(super) fn check(
         .is_some_and(|releases| releases.admitted.is_some() && releases.previous.is_none());
     let why = match reason.code.as_str() {
         code if code == codes::OLDER_VERSION || (code == codes::NEEDS_APPROVAL && went_back) => {
-            "Settings approval is on, so CortexKit can go back only to the version that the last update replaced.".into()
+            "Settings protection is on, so CortexKit can go back only to the version that the last update replaced.".into()
         }
         code => why(code, "that version").unwrap_or_else(|| reason.message.clone()),
     };

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -8,12 +8,6 @@ pub const MODULE: &str = "callosum";
 pub const DEVICES_READ: &str = "callosum.devices_read";
 pub(super) const LEGACY_PROFILE_RECEIPT: &str = "settings-receipt";
 const PROFILE_PATH: &str = "callosum/fed-profile.json";
-
-pub(super) fn profile_path(binary_home: &Path) -> PathBuf {
-    binary_home
-        .with_file_name("callosum")
-        .join("fed-profile.json")
-}
 
 pub(super) fn owned_profiles(inventory: &Inventory) -> impl Iterator<Item = PathBuf> {
     inventory

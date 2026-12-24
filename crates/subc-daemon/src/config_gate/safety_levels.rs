@@ -4,7 +4,9 @@ use super::edits::LevelPlan;
 use super::*;
 use crate::config_gate::capture::CapturedFile;
 use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
-use crate::config_gate::safety_texts::{texts, DEFAULT_LEVEL, NEVER_CHANGES};
+use crate::config_gate::safety_texts::{
+    qualify_settings_changes, texts, DEFAULT_LEVEL, NEVER_CHANGES,
+};
 use crate::config_gate::tightening::value_direction;
 use serde_json::Value;
 use subc_control::config::{
@@ -28,7 +30,10 @@ enum LevelPurpose {
 
 impl RuntimeOwner {
     pub fn safety_levels(&self, system: &str) -> Result<ConfigControlResponse> {
-        let snapshot = self.level_snapshot(system, LevelPurpose::Preview)?;
+        let mut snapshot = self.level_snapshot(system, LevelPurpose::Preview)?;
+        if !snapshot.stamped {
+            qualify_settings_changes(&mut snapshot.entries);
+        }
         let (matches, nearest, differs) = summarize(&snapshot.entries);
         Ok(ConfigControlResponse::SafetyLevels {
             entries: snapshot.entries,
@@ -47,7 +52,7 @@ impl RuntimeOwner {
         let snapshot = self.level_snapshot(system, LevelPurpose::Question)?;
         Ok(ConfigControlResponse::safety_question_with_defaults(
             asked,
-            texts(&snapshot.entries),
+            texts(&snapshot.entries, snapshot.stamped),
             DEFAULT_LEVEL,
             NEVER_CHANGES.map(String::from).into(),
         ))
@@ -420,13 +425,18 @@ impl RuntimeOwner {
     }
 }
 
-struct Mark {
-    path: String,
-    levels: ConfigSafetyLevelValues,
-    set: bool,
+pub(super) struct Mark {
+    pub(super) path: String,
+    pub(super) levels: ConfigSafetyLevelValues,
+    pub(super) set: bool,
 }
 
-fn collect_marks(node: &Value, path: &str, system: &str, marks: &mut Vec<Mark>) -> Result<()> {
+pub(super) fn collect_marks(
+    node: &Value,
+    path: &str,
+    system: &str,
+    marks: &mut Vec<Mark>,
+) -> Result<()> {
     if node["x-ck-platforms"]
         .as_array()
         .is_some_and(|platforms| !platforms.iter().any(|platform| platform == system))
@@ -453,7 +463,7 @@ fn collect_marks(node: &Value, path: &str, system: &str, marks: &mut Vec<Mark>) 
     Ok(())
 }
 
-fn equal(left: &Value, right: &Value, set: bool) -> bool {
+pub(super) fn equal(left: &Value, right: &Value, set: bool) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) => {
             // JSON distinguishes integral and floating encodings. Don't round an
@@ -482,7 +492,7 @@ fn equal(left: &Value, right: &Value, set: bool) -> bool {
     }
 }
 
-fn summarize(
+pub(super) fn summarize(
     entries: &[ConfigSafetyLevelEntry],
 ) -> (
     Option<SafetyLevel>,

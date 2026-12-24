@@ -33,7 +33,8 @@ fn keep_list(programs: &[(&str, &str, &str)]) {
         .iter()
         .map(|(name, version, content)| {
             let entry = component(json!(version), name, &sha256(content));
-            ((*name).to_owned(), entry)
+            let component = name.trim_start_matches("ck-");
+            (component.to_owned(), entry)
         })
         .collect();
     let list = json!({
@@ -190,8 +191,8 @@ async fn program_and_approval_samples_match_real_handler_bytes() {
     );
     stamp_samples.insert("status.approval-unknown-since.json".into(), unknown);
 
-    // Only when the service can't read its approved settings can a terminal
-    // turn approval off with nothing but "Verify it's you".
+    // Turned off from a terminal, while the service couldn't read its approved
+    // settings.
     let terminal = VectorRig::with_desktop(false);
     terminal.capture.rig.stamp(&terminal.capture.owner);
     let store = terminal.root().join("store/approved.json");
@@ -338,4 +339,100 @@ async fn a_module_and_another_user_cant_ask_for_a_program_plan() {
     let (kind, reply) = rig.call_on(&module, plan_aft()).await;
     assert_eq!(kind, FrameType::Error, "{reply}");
     assert_eq!(reply["code"], "unsupported_control_frame", "{reply}");
+}
+
+/// What a page or `ck` sees before Settings protection goes on, on a new
+/// computer and on a changed one, and when Setup adds a module later.
+#[tokio::test]
+async fn standard_installation_samples_match_real_handler_bytes() {
+    sandbox!(standard_installation_samples_match_real_handler_bytes);
+    use crate::config_gate::standard::{self, Installation, System};
+    keep_list(&[
+        ("ck-basal", "0.1.12", "ck-basal 0.1.12"),
+        ("ck-insula", "0.3.2", "ck-insula 0.3.2"),
+    ]);
+    let rig = VectorRig::with_modules(false, |_| json!({}));
+    let installation = Installation {
+        system: System::current(),
+        data_dir: rig.root().join("cortexkit-data"),
+        connections: vec![rig.root().join("run/subc-connection.json")],
+    };
+    for name in ["ck-basal 0.1.12", "ck-insula 0.3.2"] {
+        let program = name.split(' ').next().unwrap();
+        write_program(&installation.data_dir.join("bin").join(program), name);
+    }
+    let owner = &rig.capture.owner;
+    owner.remember_installation(installation.clone());
+    // The rig's own modules aren't CortexKit's.
+    for connection in [10, 20, 21, 22] {
+        owner.disconnected(ConnectionId::new(connection));
+    }
+    let write = |modules: &[&str], change: &dyn Fn(&mut Value)| {
+        let entries: serde_json::Map<_, _> = modules
+            .iter()
+            .map(|id| {
+                let module = standard::module(id).unwrap();
+                (
+                    (*id).to_owned(),
+                    standard::tests::example(module, &installation),
+                )
+            })
+            .collect();
+        let mut document =
+            json!({"version": 1, "storage": {"backend": "sqlite"}, "modules": entries});
+        change(&mut document);
+        std::fs::write(rig.root().join("subc.jsonc"), document.to_string()).unwrap();
+    };
+    let stamp = json!({"op":"config.stamp"});
+    let mut samples = BTreeMap::new();
+
+    write(&["basal"], &|document| {
+        document["modules"]["basal"]["args"] = json!(["--more"]);
+        document["port"] = json!(7000);
+    });
+    std::fs::write(
+        rig.root().join("cortexkit/daemon.jsonc"),
+        r#"{"settings_changes":"no_prompt"}"#,
+    )
+    .unwrap();
+    let changed = rig.response(stamp.clone()).await;
+    assert_eq!(changed["view"]["standard"], false);
+    let codes: Vec<_> = changed["view"]["not_standard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        ["service_setting", "arguments", "looser_than_balanced"]
+    );
+    insert_plan(
+        &mut samples,
+        "stamp-plan.not-standard.json",
+        &rig,
+        stamp.clone(),
+        &changed,
+    );
+
+    std::fs::remove_file(rig.root().join("cortexkit/daemon.jsonc")).unwrap();
+    write(&["basal"], &|_| {});
+    let standard = rig.response(stamp.clone()).await;
+    assert_eq!(standard["view"]["standard"], true, "{standard}");
+    assert_eq!(standard["view"]["safety_level"], "balanced");
+    insert_plan(
+        &mut samples,
+        "stamp-plan.standard.json",
+        &rig,
+        stamp,
+        &standard,
+    );
+
+    rig.capture.rig.stamp(owner);
+    write(&["basal", "insula"], &|_| {});
+    let request = json!({"op":"config.plan"});
+    let added = rig.response(request.clone()).await;
+    assert_eq!(added["view"]["module_set"], json!({"added": ["insula"]}));
+    insert_plan(&mut samples, "plan.module-set.json", &rig, request, &added);
+    write_samples_in("config-stamp-v1", samples);
 }

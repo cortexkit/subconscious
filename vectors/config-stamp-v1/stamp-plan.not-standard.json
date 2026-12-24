@@ -1,0 +1,262 @@
+{
+  "reply": {
+    "op": "config.stamp",
+    "view": {
+      "base_revision": 0,
+      "digest": "sha256:601d4fc461db6bb5f86edf982c48448a68815945752c2961a28bd698d04b48f6",
+      "field_directions": [
+        {
+          "direction": "loosens",
+          "module_id": "daemon",
+          "path": "/settings_changes"
+        }
+      ],
+      "not_standard": [
+        {
+          "code": "service_setting",
+          "file": "/home/example/subc.jsonc",
+          "message": "CortexKit's settings file has another value for port than Setup writes.",
+          "setting": "/port"
+        },
+        {
+          "code": "arguments",
+          "file": "/home/example/subc.jsonc",
+          "message": "Automations starts with other options than Setup writes.",
+          "module_id": "basal",
+          "name": "Automations",
+          "setting": "/modules/basal/args"
+        },
+        {
+          "code": "looser_than_balanced",
+          "file": "/home/example/cortexkit/daemon.jsonc",
+          "message": "CortexKit has the value of the safety level Open for /settings_changes, which protects less than Balanced.",
+          "module_id": "daemon",
+          "name": "CortexKit",
+          "setting": "/settings_changes"
+        }
+      ],
+      "plan": {
+        "active_generations": {},
+        "base_generation": 0,
+        "base_revision": 0,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {},
+            "operation": "stamp",
+            "previous": {},
+            "review": {
+              "supervisor_reconcile": true
+            },
+            "reviewed_programs": {},
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "basal": {
+                          "args": [
+                            "--more"
+                          ],
+                          "program": "/home/example/cortexkit-data/bin/ck-basal",
+                          "registration_channel": true,
+                          "reserved": true
+                        }
+                      },
+                      "port": 7000,
+                      "storage": {
+                        "backend": "sqlite"
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"basal\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "args": [
+                        "--more"
+                      ],
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"daemon\",\"path\":\"/home/example/cortexkit/daemon.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "settings_changes": "no_prompt"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"basal\",\"path\":\"/home/example/cortexkit-data/bin/ck-basal\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/cortexkit-data/bin/ck-basal",
+                      "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [
+            {
+              "apply": "live",
+              "module_id": "daemon",
+              "new": {
+                "kind": "value",
+                "value": "no_prompt"
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": "prompt_loosening"
+              },
+              "old_source": "default",
+              "path": "/settings_changes",
+              "project_id": null,
+              "reasons": []
+            }
+          ],
+          "launch_manifests": {
+            "basal": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "args": [
+                      "--more"
+                    ],
+                    "program": "/home/example/cortexkit-data/bin/ck-basal",
+                    "registration_channel": true,
+                    "reserved": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/cortexkit-data/bin/ck-basal": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 15,
+                    "path": "/home/example/cortexkit-data/bin/ck-basal",
+                    "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                  }
+                },
+                "old": null
+              }
+            }
+          },
+          "policy_changes": [
+            {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "basal": {
+                      "args": [
+                        "--more"
+                      ],
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  },
+                  "port": 7000,
+                  "storage": {
+                    "backend": "sqlite"
+                  },
+                  "version": 1
+                }
+              },
+              "old": null,
+              "path": "subc.jsonc"
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"basal\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"daemon\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "programs": [
+        {
+          "bytes": 15,
+          "module_id": "basal",
+          "name": "Automations",
+          "origin": "release",
+          "path": "/home/example/cortexkit-data/bin/ck-basal",
+          "sha256": "56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527",
+          "signer": {
+            "state": "not_checked"
+          },
+          "version": "0.1.12"
+        }
+      ],
+      "standard": false,
+      "unstamped": true
+    }
+  },
+  "request": {
+    "op": "config.stamp"
+  }
+}

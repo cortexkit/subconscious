@@ -1,0 +1,185 @@
+{
+  "reply": {
+    "op": "config.stamp",
+    "view": {
+      "base_revision": 0,
+      "digest": "sha256:b29f124d0393490c9b6b023cdc96d6d8be49a84318faeba85d9dfb68ddd42820",
+      "plan": {
+        "active_generations": {},
+        "base_generation": 0,
+        "base_revision": 0,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {},
+            "operation": "stamp",
+            "previous": {},
+            "review": {
+              "supervisor_reconcile": true
+            },
+            "reviewed_programs": {},
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "basal": {
+                          "program": "/home/example/cortexkit-data/bin/ck-basal",
+                          "registration_channel": true,
+                          "reserved": true
+                        }
+                      },
+                      "storage": {
+                        "backend": "sqlite"
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"basal\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"basal\",\"path\":\"/home/example/cortexkit-data/bin/ck-basal\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/cortexkit-data/bin/ck-basal",
+                      "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [],
+          "launch_manifests": {
+            "basal": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "program": "/home/example/cortexkit-data/bin/ck-basal",
+                    "registration_channel": true,
+                    "reserved": true
+                  }
+                },
+                "old": null
+              },
+              "origin": "other",
+              "program:/home/example/cortexkit-data/bin/ck-basal": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "file": {
+                      "device": "1",
+                      "inode": "1",
+                      "platform": "unix"
+                    },
+                    "length": 15,
+                    "path": "/home/example/cortexkit-data/bin/ck-basal",
+                    "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                  }
+                },
+                "old": null
+              }
+            }
+          },
+          "policy_changes": [
+            {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "basal": {
+                      "program": "/home/example/cortexkit-data/bin/ck-basal",
+                      "registration_channel": true,
+                      "reserved": true
+                    }
+                  },
+                  "storage": {
+                    "backend": "sqlite"
+                  },
+                  "version": 1
+                }
+              },
+              "old": null,
+              "path": "subc.jsonc"
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "built-in-settings-file": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"basal\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "programs": [
+        {
+          "bytes": 15,
+          "module_id": "basal",
+          "name": "Automations",
+          "origin": "release",
+          "path": "/home/example/cortexkit-data/bin/ck-basal",
+          "sha256": "56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527",
+          "signer": {
+            "state": "not_checked"
+          },
+          "version": "0.1.12"
+        }
+      ],
+      "safety_level": "balanced",
+      "standard": true,
+      "unstamped": true
+    }
+  },
+  "request": {
+    "op": "config.stamp"
+  }
+}

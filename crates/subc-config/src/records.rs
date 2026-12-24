@@ -311,8 +311,12 @@ impl ConfigFieldDirection {
 pub enum FieldDirection {
     Tightens,
     Loosens,
+    /// The approved declaration says that changing this setting can't let
+    /// anything do more (`x-ck-guards: false`). Its discriminant keeps
+    /// `Unknown` at the number it had before.
+    Ordinary = 3,
     #[serde(other)]
-    Unknown,
+    Unknown = 2,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -423,6 +427,10 @@ pub enum ApprovalChannel {
     /// The program is a CortexKit release from the signed list, so the daemon
     /// recorded it without asking anybody. No setting changed.
     Release = 8,
+    /// Settings protection was turned on for a standard installation. Nothing
+    /// on the computer differed from what `ck setup` installs, so there was
+    /// nothing for a person to look at.
+    StandardInstallation = 9,
     /// A channel from a newer writer. This is not a valid channel for new approvals.
     #[serde(other)]
     Unrecognized = 6,
@@ -440,6 +448,7 @@ impl ApprovalChannel {
             Self::Unrecognized => "unrecognized",
             Self::FleetRecord => "fleet setting record",
             Self::Release => "CortexKit release",
+            Self::StandardInstallation => "standard installation",
         }
     }
 }

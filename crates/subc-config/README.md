@@ -281,6 +281,17 @@ has 1–80 Unicode scalar values and cannot contain control characters or the in
 format characters forbidden in privileged prompts. In the order `open`, `balanced`, `careful`,
 `locked`, each preset present must be at least as tight as the earlier ones under `x-ck-bound`.
 
+`x-ck-guards: false` on a setting says that changing it can't let anything do more, reach more,
+spend more or send data somewhere else, for example a color or a page size. The daemon then
+applies a change of it from the trusted desktop app without a check. `true` means the same as
+leaving the word out: the change is confirmed. The word is allowed on a single setting only,
+not on a group, a map, a variant or a list's elements. `false` is refused next to `x-ck-bound` or
+`x-ck-safety`, on a credential reference, on the kinds `path` and `json`, on a text whose `format`
+is an address (`uri`, `hostname`, `ipv4` and so on), and on a list that holds any of these. A
+setting that another one names in `x-ck-inherits` can only be `false` if that one is, too.
+`Schema::settings_without_classification` lists the settings with none of `x-ck-guards`,
+`x-ck-bound` and `x-ck-safety`, so that a module's own test can demand that there are none.
+
 Static enum pickers and closed `x-ck-options` sets reject out-of-set values with `value_invalid`.
 Closed dynamic sets are caller-supplied pinned local evidence in `ValidationContext::closed_options`;
 missing evidence refuses validation. The daemon remains responsible for dispatching options/actions only through operations declared

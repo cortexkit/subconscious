@@ -21,6 +21,7 @@ mod app_offer;
 pub(super) mod interaction;
 mod invocation;
 mod operator_prompt;
+mod protection;
 mod recovery;
 mod synapse;
 mod update_first;
@@ -68,7 +69,7 @@ usage:
   setup makes this computer its own hub if it has no hub and has never linked
   to one. Pass --add-computer to join your other computers instead.
   --safety-level picks a safety level; --yes picks Balanced if the safety
-  question is still open. Neither skips any required settings approval.
+  question is still open. Neither skips a question about CortexKit's settings.
   --convert requires --confirm before applying a conversion. --verbose shows the
   full operation list, settings diffs, diagnostics and child-process output.";
 
@@ -524,6 +525,10 @@ async fn run_setup(
                 presentation::working(part.component, "checking program files");
                 presentation::done(part.component, "matches the installed release");
             }
+            if !request.dry_run {
+                drop(backend);
+                protection::finish(connection, true);
+            }
             app_offer::say_what_is_missing(session, connection, request, &app, false).await;
             presentation::emit(SetupEvent::Summary { settings_path });
             return session
@@ -562,6 +567,7 @@ async fn run_setup(
         }
         let synapse = has_synapse.then(|| backend.synapse_backend_check());
         drop(backend);
+        let mut well = true;
         if !request.dry_run {
             let joining = request.computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
@@ -574,13 +580,15 @@ async fn run_setup(
                     }
                     join_summary(session, program, may_join).await;
                 } else if request.computer.is_none() && !may_ask {
-                    ck_hub_setup::run_automatic(
-                        connection,
-                        plan.configures_message_bus(),
-                        true,
-                        false,
-                    )
-                    .await;
+                    well = !ck_hub_setup::failed(
+                        ck_hub_setup::run_automatic(
+                            connection,
+                            plan.configures_message_bus(),
+                            true,
+                            false,
+                        )
+                        .await,
+                    );
                 }
                 if !recovery_done {
                     recovery.after_join()?;
@@ -596,10 +604,14 @@ async fn run_setup(
         if let Some(check) = synapse {
             synapse::offer(session, may_offer_model, check).await?;
         }
-        let safety_was_told =
+        let safety =
             safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+        well &= safety.well;
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-        app_offer::say_what_is_missing(session, connection, request, &app, safety_was_told).await;
+        if !request.dry_run {
+            protection::finish(connection, well);
+        }
+        app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -689,6 +701,8 @@ async fn run_setup(
         });
     }
     if checks_program_files {
+        drop(backend);
+        protection::finish(connection, true);
         app_offer::say_what_is_missing(session, connection, request, &app, false).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -701,6 +715,7 @@ async fn run_setup(
     }
     app.note_answer(&mut backend);
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
+    let mut well = backend.finished_everything();
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
     let bus_installed = plan.configures_message_bus();
@@ -720,10 +735,12 @@ async fn run_setup(
                 join_summary(session, program, may_join).await;
             }
             None if !may_ask => {
-                ck_hub_setup::run_automatic(connection, bus_installed, true, false).await;
+                well &= !ck_hub_setup::failed(
+                    ck_hub_setup::run_automatic(connection, bus_installed, true, false).await,
+                );
             }
             _ if bus_installed => {
-                ck_hub_setup::run_first_computer(
+                well &= ck_hub_setup::run_first_computer(
                     connection,
                     computer == Some(setup::SetupComputer::First),
                 )
@@ -741,10 +758,14 @@ async fn run_setup(
     if let Some(check) = synapse {
         synapse::offer(session, may_offer_model, check).await?;
     }
-    let safety_was_told =
+    let safety =
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+    well &= safety.well;
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-    app_offer::say_what_is_missing(session, connection, request, &app, safety_was_told).await;
+    if !request.uninstall {
+        protection::finish(connection, well);
+    }
+    app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()
@@ -975,6 +996,7 @@ async fn run_choice_setup(
         .optional_components
         .contains(&setup::Component::Synapse)
         .then(|| backend.synapse_backend_check());
+    let well = backend.finished_everything();
     // Install changes are committed. A model question must not hold the lock.
     drop(backend);
     if stopping() {
@@ -995,6 +1017,7 @@ async fn run_choice_setup(
     if stopping() {
         return Err(stopped());
     }
+    protection::finish(connection, well);
     app_offer::say_what_is_missing(session, connection, &request, &app, false).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
@@ -1230,11 +1253,17 @@ pub(super) async fn run(
         Extra::Join { yes } => {
             join_command(&running_executable()?, subc.as_deref(), ckni, json, yes).await
         }
-        Extra::OperatorPrompt { uninstall } => operator_prompt::command(
-            uninstall,
-            !ckni && io::stdin().is_terminal() && io::stdout().is_terminal(),
-        )
-        .map_err(|error| CkError::rejected(format!("Verify it's you setup: {error}"))),
+        Extra::OperatorPrompt { uninstall } => {
+            operator_prompt::command(
+                uninstall,
+                !ckni && io::stdin().is_terminal() && io::stdout().is_terminal(),
+            )
+            .map_err(|error| CkError::rejected(format!("Verify it's you setup: {error}")))?;
+            if !uninstall {
+                protection::after_operator_prompt(subc.as_deref());
+            }
+            Ok(())
+        }
         Extra::ShareKeys(with) => {
             if subc.is_some() {
                 // The vault CLI independently discovers the default daemon.

@@ -53,6 +53,9 @@ as the small downloader.
 | `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
 | `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
 | `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |
+| `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
+| `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
+| `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
 | `choose-add.jsonl` | Tick Magic Context and install it. |
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
@@ -69,12 +72,13 @@ as the small downloader.
 | `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
 | `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
 
-On x86-64 Linux, compare the `choose-*` and `operator-prompt-*` recordings byte for byte
+On x86-64 Linux, compare the `choose-*`, `operator-prompt-*` and `protection-*` recordings byte for byte
 from the repository root:
 
 ```sh
 cargo test -p subc-core --test ck_cli setup_stream::choose::
 cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
+cargo test -p subc-core --test ck_cli setup_stream::protection::
 ```
 
 To record those samples again, run the same filter with
@@ -94,4 +98,4 @@ CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 
-In recordings outside `choose-*` and `operator-prompt-*`, asset byte counts can vary with the build of the fixture executables.
+In recordings outside `choose-*`, `operator-prompt-*` and `protection-*`, asset byte counts can vary with the build of the fixture executables.

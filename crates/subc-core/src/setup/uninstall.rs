@@ -92,7 +92,9 @@ pub(super) fn component_retention_notes(
 ) -> Vec<String> {
     let paths = match component {
         Component::Callosum => callosum::owned_profiles(inventory)
-            .chain(std::iter::once(callosum::profile_path(binary_home)))
+            .chain(std::iter::once(
+                subc_daemon::config_gate::standard::device_profile(binary_home),
+            ))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|path| ("Connected Devices profile", path))

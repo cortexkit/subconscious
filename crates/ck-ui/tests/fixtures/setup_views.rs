@@ -5,7 +5,7 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, S
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 24] = [
+pub const FRAMES: [&str; 27] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -13,6 +13,9 @@ pub const FRAMES: [&str; 24] = [
     "setup-limited-120x36",
     "setup-failed-120x36",
     "setup-summary-120x36",
+    "setup-protection-on-120x36",
+    "setup-protection-not-standard-120x36",
+    "setup-protection-nobody-to-ask-120x36",
     "setup-model-question-80x24",
     "setup-model-progress-80x24",
     "setup-join-sign-in-120x36",
@@ -42,6 +45,9 @@ const NAMES: [&str; 6] = [
 ];
 
 const CHROME: &str = "installed; the agent browser stays off until Google Chrome is installed.";
+const PROTECTION_ON: &str = "Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.";
+const PROTECTION_NOT_STANDARD: &str = "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Model Runner starts with a line that somebody added by hand.";
+const PROTECTION_NOBODY: &str = "Settings protection is off, because nobody can be asked on this computer yet. CortexKit can't ask whether it's you yet. Set it up with `ck setup operator-prompt`. It needs your administrator password once.";
 const NETWORK: &str = "The download failed. Check the network connection, then run ck setup again.";
 
 fn rows(states: [(Mark, &str); 6]) -> Vec<Row> {
@@ -156,6 +162,26 @@ pub fn view(name: &str) -> SetupView {
                     Tone::Warn,
                 ),
                 ("Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.", Tone::Plain),
+                (SETTINGS, Tone::Quiet),
+                (DETAILS, Tone::Quiet),
+            ]);
+        }
+        // How the closing page speaks about settings protection. The words are
+        // those of `settings_protection` in subc-core.
+        "setup-protection-on-120x36"
+        | "setup-protection-not-standard-120x36"
+        | "setup-protection-nobody-to-ask-120x36" => {
+            view.rows = rows([running, done, done, done, done, done]);
+            view.summary = summary(&[
+                ("Done. 6 of 6 parts are installed and healthy.", Tone::Good),
+                (
+                    match name {
+                        "setup-protection-on-120x36" => PROTECTION_ON,
+                        "setup-protection-not-standard-120x36" => PROTECTION_NOT_STANDARD,
+                        _ => PROTECTION_NOBODY,
+                    },
+                    Tone::Plain,
+                ),
                 (SETTINGS, Tone::Quiet),
                 (DETAILS, Tone::Quiet),
             ]);

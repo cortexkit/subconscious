@@ -951,3 +951,60 @@ fn entry_write_error_closes_and_undoes_the_bus_transaction() {
     assert!(fixture.daemon.restarts().is_empty());
     assert!(fixture.files.pending());
 }
+
+/// The service judges the bus's entries by the table that setup writes from.
+#[test]
+fn the_entries_of_the_bus_are_the_standard_ones_on_every_port_that_setup_chooses() {
+    let root = ScratchDir::new("setup-bus-standard");
+    let installation = standard::Installation {
+        system: standard::System::current(),
+        data_dir: root.join("cortexkit"),
+        connections: vec![root.join("run/subc-connection.json")],
+    };
+    let nats_dir = installation.data_dir.join("nats");
+    let config_path = root.join("subc.jsonc");
+    let program = |id: &str| standard::module(id).unwrap().program_path(&installation);
+    let (ck_bus, ck_auth) = (program(BUS), root.join("unused"));
+    let paths = BusPaths {
+        nats_dir: &nats_dir,
+        config_path: &config_path,
+        ck_bus: &ck_bus,
+        ck_auth: &ck_auth,
+    };
+    for step in [0, 1, PORT_PAIRS - 1] {
+        let ports = Ports::USUAL.step(step);
+        let prepared = BusPrepared {
+            changed: true,
+            prior: false,
+            trust_changed: false,
+            env: BTreeMap::from([
+                (
+                    "CKBUS_NATS_URL".into(),
+                    format!("nats://127.0.0.1:{}", ports.client),
+                ),
+                (
+                    "CKBUS_OPERATOR_JWT".into(),
+                    nats_dir.join("operator.jwt").display().to_string(),
+                ),
+                (
+                    "CKBUS_SYSTEM_ACCOUNT".into(),
+                    format!("A{}", "B2C7".repeat(14)[..55].to_owned()),
+                ),
+            ]),
+            record: BusTrust::pending(),
+            ports,
+        };
+        let (change, _) = activation::plan_entries(
+            &paths,
+            &program(NATS),
+            &installation.connections[0],
+            &prepared,
+        )
+        .unwrap();
+        let written: Value = serde_json::from_str(&change.unwrap().after).unwrap();
+        for id in [BUS, NATS] {
+            let entry = &written["modules"][id];
+            assert_eq!(standard::compare(id, entry, &installation), [], "{entry}");
+        }
+    }
+}

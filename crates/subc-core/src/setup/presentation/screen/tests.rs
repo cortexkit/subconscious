@@ -1,5 +1,5 @@
 use super::*;
-use crate::setup::presentation::{PartState, SetupPart};
+use crate::setup::presentation::{PartState, SetupPart, TerminalRenderer};
 use cortexkit_test_support::ScratchDir;
 
 fn part(component: Component, name: &str, bytes: u64) -> SetupPart {
@@ -460,5 +460,53 @@ fn the_app_question_fits_80_columns_and_starts_on_yes() {
             .join(format!("tests/golden/setup/app-question-{name}.txt"));
         let expected = std::fs::read_to_string(&path).unwrap_or_default();
         assert_eq!(actual, expected, "{name}:\n{actual}");
+    }
+}
+
+/// The plain page and the full-screen one close with the same line.
+#[test]
+fn both_closing_pages_say_whether_settings_protection_is_on() {
+    use crate::setup::settings_protection::TurnOn;
+
+    for (outcome, words) in [
+        (
+            TurnOn::TurnedOn,
+            "Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.",
+        ),
+        (
+            TurnOn::NotStandard(vec!["Model Runner starts with a line that somebody added by hand.".into()]),
+            "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Model Runner starts with a line that somebody added by hand.",
+        ),
+        (
+            TurnOn::NobodyToAsk("Set it up with `ck setup operator-prompt`.".into()),
+            "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck setup operator-prompt`.",
+        ),
+    ] {
+        let scratch = ScratchDir::new("setup-closing-protection");
+        let events = || {
+            let (on, reason) = outcome.state().unwrap();
+            [
+                SetupEvent::SettingsProtection {
+                    on,
+                    reason,
+                    line: outcome.line(),
+                },
+                SetupEvent::Summary {
+                    settings_path: PathBuf::from("/settings/subc.jsonc"),
+                },
+            ]
+        };
+        let mut screen = renderer(&scratch, false);
+        started(&mut screen, false);
+        events().into_iter().for_each(|event| screen.handle(event));
+        let page = view(&screen).summary.unwrap();
+        assert!(page.contains(&(words.to_owned(), Tone::Plain)), "{page:?}");
+        assert!(screen.closing_lines(true).contains(&words.to_owned()));
+
+        let log = SetupLog::at(scratch.path().join("plain.log")).unwrap();
+        let mut plain = TerminalRenderer::new(Vec::new(), log, false, true, false);
+        events().into_iter().for_each(|event| plain.handle(event));
+        let shown = String::from_utf8(plain.output().clone()).unwrap();
+        assert!(shown.lines().any(|line| line == words), "{shown}");
     }
 }

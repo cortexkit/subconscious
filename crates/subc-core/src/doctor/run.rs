@@ -23,6 +23,7 @@ use super::{
     placement_checks::{self, ProgramFacts},
     program_checks::{self, CheckedProgram, CompletedCheck, ProgramChecks, ProgramConfig},
     program_fixes::Programs,
+    protection_checks,
     report::{DoctorReport, DoctorRun, Finding, Layer, LogTailRecord, Offer, Severity},
     stack_checks::{self, SignatureProbes},
     window_checks::{self, WindowFindings, WindowScan},
@@ -643,6 +644,11 @@ fn pass(
         let program_deadline = account_deadline - account_checks::ENDING;
         move || host.pending_account_deletion(program_deadline)
     });
+    let protection = launch(start + limits.network, {
+        let host = host.clone();
+        let connection = connection_override.clone();
+        move || host.settings_protection(connection.as_deref())
+    });
     let network = launch(start + limits.network, {
         let host = host.clone();
         move || stack_checks::network(host.as_ref())
@@ -762,6 +768,10 @@ fn pass(
     // into a check_failed or timed_out finding.
     if let Check::Finished(Some(execute_after_ms)) = account_deletion.receive() {
         findings.extend(account_checks::finding(execute_after_ms));
+    }
+    // A service that doesn't answer has findings of its own.
+    if let Check::Finished(standing) = protection.receive() {
+        findings.extend(protection_checks::finding(standing));
     }
     // A missing or slow network doesn't mean that connections are inspected, so
     // an unfinished probe adds no finding.

@@ -550,12 +550,26 @@ impl SetupUpgradeService {
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
             let refused = report.app_needs_newer_system().map(str::to_owned);
+            let settings = backend.approve_settings_lines();
             let left_out = report.needs_approval().iter();
+            let protection =
+                (error.is_none() && !decision.person_stopped() && report.app_failure().is_none())
+                    .then(|| {
+                        super::settings_protection::turn_on_after_update(
+                            self.daemon.connection_path().as_deref(),
+                        )
+                    })
+                    .flatten();
+            if let Some(run) = run.filter(|_| protection.is_some()) {
+                run.turned_protection_on();
+            }
             for line in left_out
                 .map(|left| left.sentence.clone())
                 .chain(app)
                 .chain(refused)
                 .chain(super::waiting_app::place_after_upgrade())
+                .chain(settings)
+                .chain(protection)
             {
                 super::messages::notice(line);
             }

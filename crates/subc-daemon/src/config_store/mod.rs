@@ -390,6 +390,21 @@ impl ConfigStore {
         self.publication_sequence
     }
 
+    /// Whether settings were approved on this computer before and aren't now:
+    /// a person turned that off. Several traces say so, because an older daemon
+    /// drops the record of the switch when it writes the store, and old
+    /// generations are pruned.
+    pub(crate) fn was_turned_off(&self) -> bool {
+        let (state, body) = self.loaded_admission_state();
+        state == StoreState::Unstamped
+            && (body.approval_switch.is_some()
+                || body.last_generation > 0
+                || !body.pruned.is_empty()
+                // The system's key store remembers a sealed store whose file
+                // is gone.
+                || self.envelope.integrity == IntegrityMode::Sealed)
+    }
+
     pub(crate) fn key_status_revision(&self) -> u64 {
         self.key_status_revision
     }

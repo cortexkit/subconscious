@@ -634,7 +634,7 @@ fn upgrade_undo_restores_a_symlink_removed_before_a_binary_placement() {
     assert_eq!(fs::read_link(target).unwrap(), prior);
 }
 
-/// The service starts only approved programs while settings approval is on.
+/// The service starts only approved programs while settings protection is on.
 /// An undo that ends with another one must not stop anything first.
 #[test]
 fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
@@ -699,7 +699,7 @@ fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
         // No release list here names either version.
         assert_eq!(
             result.report.message.as_deref(),
-            Some("Nothing was changed. Agent Foundational Toolkit wouldn't start with the earlier version. Settings approval is on, and this computer has no current list of CortexKit releases to check that version with.")
+            Some("Nothing was changed. Agent Foundational Toolkit wouldn't start with the earlier version. Settings protection is on, and this computer has no current list of CortexKit releases to check that version with.")
         );
         assert_eq!(fs::read(&program).unwrap(), new);
         assert!(!rig.env.happened("prompt"));

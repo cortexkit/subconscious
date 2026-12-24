@@ -646,6 +646,37 @@ impl SpawnAuthorityRecord {
         .flatten()
     }
 
+    /// The program that this process was proven to run, as it was hashed at
+    /// the launch. `None` for a program that is neither a release nor a placed
+    /// build, or one that isn't proven yet.
+    pub(crate) fn proven_program(&self) -> Option<CapturedProgram> {
+        let state = self.lock();
+        (state.alive && state.launch_origin() != CallerOrigin::Other)
+            .then(|| state.launch.program.clone())
+            .flatten()
+    }
+
+    /// Whether this process was launched from a release in our signed lists.
+    /// The check that the running image is really that file may still be under
+    /// way, because a module can be faster than it.
+    pub(crate) fn launched_from_release(&self) -> bool {
+        let state = self.lock();
+        let launch = &state.launch;
+        state.alive
+            && state.stage != MarkStage::Lowered
+            && !matches!(
+                state.hello,
+                Some(FrozenHello::LegacyPendingPublication | FrozenHello::LegacyPublished { .. })
+            )
+            && launch.admitted
+            && launch.release.is_some()
+            && matches!(
+                launch.image_proof,
+                ImageProof::Pending(CallerOrigin::Release)
+                    | ImageProof::Verified(CallerOrigin::Release)
+            )
+    }
+
     /// The first kept release list was compared with this spawn's program.
     /// Whatever came out, the spawn waits no longer. Returns whether it now has
     /// the origin of a release, which is then rechecked like any other.

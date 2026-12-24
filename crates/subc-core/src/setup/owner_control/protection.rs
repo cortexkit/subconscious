@@ -1,0 +1,637 @@
+//! Settings protection, as setup and updates meet it. With it on, the service
+//! uses only settings and programs that were approved, so what setup writes into
+//! a settings file counts only after `config.plan` and `config.apply`, and
+//! `supervisor.rescan` is refused.
+//!
+//! Replies are read as plain JSON: every member that only a newer service sends
+//! is optional here, and an older one simply leaves it out.
+
+use super::*;
+use subc_control::config::ConfigControlRequest;
+
+/// Planning reads every program file completely.
+const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
+/// A module that has just started may not have described its settings yet, and
+/// the service then can't plan. This is how long to try again.
+const SETTLE: Duration = Duration::from_secs(20);
+const PAUSE: Duration = Duration::from_millis(500);
+/// How often a plan is made again because a file changed before its approval.
+const PLANS: usize = 5;
+
+/// What a person is told after a program under one of CortexKit's modules, such
+/// as a Fonso's command, asked for a change.
+pub(in crate::setup) const WAITS: &str =
+    "The person has to approve this. They get a card; run the same command again afterwards.";
+const ELSEWHERE: &str = "Other changes to CortexKit's settings are waiting, too. Look at them in Alfonso: Settings, Settings protection. Then run the same command again.";
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protection {
+    On,
+    /// It has never been on.
+    Off,
+    /// Somebody turned it off. A store that was set up anew after damage looks
+    /// the same, so it counts as turned off, too: nothing may turn protection
+    /// on behind the back of a person who may not want it.
+    TurnedOff,
+}
+
+/// What became of the settings files as they are now.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::setup) enum Approval {
+    /// The files hold only what is approved already.
+    Nothing,
+    Approved {
+        restart_required: bool,
+    },
+    /// The person gets a card. The files have to stay as they are until then,
+    /// because the card is about their lines.
+    Waits,
+    Refused(String),
+}
+
+/// How an attempt to turn settings protection on ended.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurnOn {
+    TurnedOn,
+    AlreadyOn,
+    TurnedOff,
+    /// Something here isn't as CortexKit sets it up, so a person has to look at
+    /// it first. One sentence for each reason, the first one first.
+    NotStandard(Vec<String>),
+    /// "Verify it's you" doesn't work here yet, with what helps.
+    NobodyToAsk(String),
+    Failed(String),
+    /// The service is older and has no way to turn it on by itself.
+    Unknown,
+}
+
+/// Look, and turn nothing on.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    On {
+        /// How many changes wait for an approval.
+        waiting: u64,
+    },
+    TurnedOff,
+    /// The next setup or update turns it on.
+    Ready,
+    NotStandard(Vec<String>),
+    NobodyToAsk(String),
+    Unknown,
+}
+
+fn protection(status: &Value) -> Option<Protection> {
+    let approval = &status["status"]["approval"];
+    match (approval["on"].as_bool()?, approval["since_ms"].is_u64()) {
+        (true, _) => Some(Protection::On),
+        (false, true) => Some(Protection::TurnedOff),
+        (false, false) => Some(Protection::Off),
+    }
+}
+
+/// Whether the plan would change anything that is in force.
+fn changes_something(view: &Value) -> bool {
+    let holds = |value: &Value| match value {
+        Value::Array(rows) => !rows.is_empty(),
+        Value::Object(rows) => !rows.is_empty(),
+        _ => false,
+    };
+    let changes = &view["plan"]["changeset"];
+    [
+        "fields",
+        "affected_projects",
+        "policy_changes",
+        "launch_manifests",
+    ]
+    .iter()
+    .any(|member| holds(&changes[member]))
+}
+
+/// A sentence for each thing that keeps an installation from being a standard one.
+fn not_standard(rows: &Value) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for row in rows.as_array().into_iter().flatten() {
+        if let Some(message) = row["message"].as_str().map(str::trim) {
+            if !message.is_empty() && !reasons.iter().any(|reason| reason == message) {
+                reasons.push(message.to_owned());
+            }
+        }
+    }
+    reasons
+}
+
+fn has_code(rows: &Value, code: &str) -> bool {
+    rows.as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["code"] == code))
+}
+
+/// Right after a start the service hasn't confirmed yet that every process runs
+/// its module's program. That passes within seconds, so as long as nothing else
+/// speaks against the installation, it's worth asking again.
+fn only_not_checked_yet(rows: &Value) -> bool {
+    rows.as_array().is_some_and(|rows| {
+        !rows.is_empty() && rows.iter().all(|row| row["code"] == "process_not_checked")
+    })
+}
+
+/// The service's judgement of an installation that isn't protected.
+enum Judgement {
+    /// The digest of a plan that needs no check.
+    Standard(Value),
+    AlreadyOn,
+    /// Only a person turns it on again.
+    TurnedOff,
+    NotStandard(Vec<String>),
+    /// The service is older and doesn't judge.
+    Unknown,
+}
+
+fn judgement(rows: &Value) -> Judgement {
+    if has_code(rows, "already_on") {
+        Judgement::AlreadyOn
+    } else if has_code(rows, "turned_off_before") {
+        Judgement::TurnedOff
+    } else {
+        Judgement::NotStandard(not_standard(rows))
+    }
+}
+
+/// The one place that recognises a change that waits for the person's card.
+#[doc(hidden)]
+pub fn waits_for_approval(code: Option<&str>, reply: &Value) -> bool {
+    matches!(
+        code,
+        Some("waiting_for_approval" | "config_approval_pending")
+    ) || reply["waiting"] == true
+        || reply["status"] == "waiting_for_approval"
+}
+
+fn code(error: &RpcError) -> Option<&str> {
+    match error {
+        RpcError::Refusal(Some(error), _) => Some(&error.code),
+        _ => None,
+    }
+}
+
+/// The files changed since the plan was made, so a new one may succeed.
+fn stale(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("plan_stale" | "config_changed_since_review" | "plan_unknown" | "plan_expired")
+    )
+}
+
+/// The service can't answer yet, for example because a module is starting.
+fn not_yet(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("config_busy" | "config_gated" | "config_review_timeout")
+    )
+}
+
+fn unknown_operation(error: &RpcError) -> bool {
+    matches!(
+        code(error),
+        Some("unknown_control_op" | "config_gate_inactive" | "unsupported")
+    )
+}
+
+impl Client {
+    async fn protection(&mut self) -> Option<(Protection, Value)> {
+        let status = self
+            .request(ConfigControlRequest::Status {}, CONTROL_RESPONSE_TIMEOUT)
+            .await
+            .ok()?;
+        Some((protection(&status)?, status))
+    }
+
+    async fn stamp_plan(&mut self) -> Result<Judgement, RpcError> {
+        let started = Instant::now();
+        loop {
+            let reply = match self
+                .request(ConfigControlRequest::Stamp {}, PLAN_TIMEOUT)
+                .await
+            {
+                Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
+                    time::sleep(PAUSE).await;
+                    continue;
+                }
+                Err(error) if unknown_operation(&error) => return Ok(Judgement::Unknown),
+                Err(RpcError::Refusal(Some(error), _)) if error.code == "stamp_needs_review" => {
+                    let rows = error.detail.map(|detail| detail["not_standard"].clone());
+                    return Ok(judgement(&rows.unwrap_or_default()));
+                }
+                reply => reply?,
+            };
+            let view = &reply["view"];
+            let refused = view["refusals"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty());
+            match view["standard"].as_bool() {
+                None => return Ok(Judgement::Unknown),
+                Some(true) if !refused => return Ok(Judgement::Standard(view["digest"].clone())),
+                Some(_) => self.discard(&view["digest"]).await,
+            }
+            let rows = &view["not_standard"];
+            if !refused && only_not_checked_yet(rows) && started.elapsed() < SETTLE {
+                time::sleep(PAUSE).await;
+                continue;
+            }
+            let mut judged = judgement(rows);
+            if let Judgement::NotStandard(reasons) = &mut judged {
+                reasons.extend(not_standard(&view["refusals"]));
+            }
+            return Ok(judged);
+        }
+    }
+
+    /// Nobody will answer this plan, so it needn't stay with the service.
+    async fn discard(&mut self, digest: &Value) {
+        if let Ok(digest) = serde_json::from_value(digest.clone()) {
+            let _ = self
+                .request(
+                    ConfigControlRequest::PlanDiscard { digest },
+                    CONTROL_RESPONSE_TIMEOUT,
+                )
+                .await;
+        }
+    }
+
+    async fn apply(&mut self, digest: &Value) -> Result<Value, RpcError> {
+        let digest = serde_json::from_value(digest.clone())
+            .map_err(|error| RpcError::Other(format!("invalid plan: {error}")))?;
+        self.request(
+            ConfigControlRequest::Apply { digest },
+            CONTROL_RESPONSE_TIMEOUT + operator_budget(),
+        )
+        .await
+    }
+
+    /// Plan what the settings files hold now. `None` when that is approved
+    /// already.
+    async fn plan_files(&mut self, modules: &[&str]) -> Result<Option<Value>, String> {
+        let started = Instant::now();
+        loop {
+            let request = ConfigControlRequest::Plan {
+                base_generations: None,
+                edits: None,
+            };
+            match self.request(request, PLAN_TIMEOUT).await {
+                Ok(reply) => {
+                    let view = &reply["view"];
+                    let entries = &view["plan"]["changeset"]["launch_manifests"];
+                    if !modules.is_empty()
+                        && !modules.iter().any(|module| entries.get(module).is_some())
+                    {
+                        self.discard(&view["digest"].clone()).await;
+                        return Ok(None);
+                    }
+                    if let Some(message) = view["refusals"][0]["message"].as_str() {
+                        return Err(message.to_owned());
+                    }
+                    return Ok(changes_something(view).then(|| view["digest"].clone()));
+                }
+                Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
+                    time::sleep(PAUSE).await;
+                }
+                Err(error) => return Err(error.text()),
+            }
+        }
+    }
+
+    async fn apply_files(&mut self, modules: &[&str], asking: &mut impl FnMut()) -> Approval {
+        let mut plans = 0;
+        loop {
+            let digest = match self.plan_files(modules).await {
+                Ok(Some(digest)) => digest,
+                Ok(None) => return Approval::Nothing,
+                Err(error) => return Approval::Refused(error),
+            };
+            if plans == 0 {
+                asking();
+            }
+            plans += 1;
+            match self.apply(&digest).await {
+                Ok(reply) if waits_for_approval(None, &reply) => return Approval::Waits,
+                Ok(reply) => {
+                    return Approval::Approved {
+                        restart_required: reply["restart_required"] == true,
+                    }
+                }
+                Err(error) if waits_for_approval(code(&error), &Value::Null) => {
+                    return Approval::Waits
+                }
+                Err(error) if stale(code(&error)) && plans < PLANS => {}
+                Err(error) => return Approval::Refused(refusal(error)),
+            }
+        }
+    }
+}
+
+/// Why the approval didn't come, for the person.
+fn refusal(error: RpcError) -> String {
+    let (code, detail) = match &error {
+        RpcError::Refusal(Some(error), _) => (error.code.as_str(), error.detail.as_ref()),
+        RpcError::Timeout(_) => return "Nobody answered the question in time.".into(),
+        _ => ("", None),
+    };
+    match code {
+        "approval_declined" | error_codes::OPERATOR_DECLINED => {
+            "It wasn't confirmed that it's you.".into()
+        }
+        error_codes::OPERATOR_PRESENCE_UNAVAILABLE => {
+            match subc_control::operator_prompt::refusal_sentence_in(detail) {
+                Some(why) => format!("Nobody could be asked: {why}."),
+                None => "Nobody answered the question in time.".into(),
+            }
+        }
+        "approval_surface_unavailable" => ELSEWHERE.into(),
+        _ => error.text(),
+    }
+}
+
+impl Session {
+    /// The current connection, without asking for the right to stop and start
+    /// modules: reading and changing settings doesn't need it.
+    async fn settings_client(&mut self) -> Result<&mut Client, String> {
+        if let Some(error) = &self.stopped {
+            return Err(error.clone());
+        }
+        if let (Some(client), Some(path)) = (&mut self.client, &self.path) {
+            if !client.current(path).await {
+                self.client = None;
+            }
+        }
+        if self.client.is_none() {
+            self.connect(Some(CONTROL_RESPONSE_TIMEOUT)).await?;
+        }
+        Ok(self.client.as_mut().expect("connected"))
+    }
+}
+
+impl ModuleControl {
+    /// Whether settings protection is on. `None` when the service doesn't
+    /// answer or is too old to say.
+    pub(in crate::setup) fn protection(&self) -> Option<Protection> {
+        let mut session = self.session.lock().expect("module control state");
+        let session: &mut Session = &mut session;
+        self.block(async {
+            let client = session.settings_client().await.ok()?;
+            Some(client.protection().await?.0)
+        })
+    }
+
+    /// Whether the settings files hold something that isn't approved yet.
+    pub(in crate::setup) fn files_wait(&self) -> bool {
+        let mut session = self.session.lock().expect("module control state");
+        let session: &mut Session = &mut session;
+        self.block(async {
+            let Ok(client) = session.settings_client().await else {
+                return false;
+            };
+            match client.plan_files(&[]).await {
+                Ok(Some(digest)) => {
+                    client.discard(&digest).await;
+                    true
+                }
+                Ok(None) => false,
+                // Something in the files can't even be planned.
+                Err(_) => true,
+            }
+        })
+    }
+
+    pub(super) fn approve_instead(
+        &self,
+        refused: StepError,
+        modules: &[&str],
+    ) -> Result<Value, StepError> {
+        if refused.code.as_deref() != Some("config_gated")
+            || self.protection() != Some(Protection::On)
+        {
+            return Err(refused);
+        }
+        let text = match self.approve_entries(None, modules) {
+            Approval::Nothing | Approval::Approved { .. } => {
+                return Ok(serde_json::json!({
+                    "added": [], "removed": [], "changed_pending_reload": [],
+                    "enabled_changes": [], "unchanged": 0,
+                }))
+            }
+            Approval::Waits => WAITS.into(),
+            Approval::Refused(reason) => reason,
+        };
+        Err(StepError {
+            exit: 1,
+            text,
+            code: refused.code,
+        })
+    }
+
+    /// Bring what the settings files hold now into force. `question` tells the
+    /// person what "Verify it's you" is about. It is announced only if there is
+    /// something to approve.
+    pub(in crate::setup) fn approve_files(&self, question: Option<&str>) -> Approval {
+        self.approve_entries(question, &[])
+    }
+
+    /// The same if one of `modules` has a new entry in the files, or whatever
+    /// they hold if it's empty.
+    fn approve_entries(&self, question: Option<&str>, modules: &[&str]) -> Approval {
+        use super::super::presentation;
+
+        let mut session = self.session.lock().expect("module control state");
+        let session: &mut Session = &mut session;
+        let mut announced = false;
+        let mut terminal = None;
+        let approval = self.block(async {
+            let client = match session.settings_client().await {
+                Ok(client) => client,
+                Err(error) => return Approval::Refused(error),
+            };
+            client
+                .apply_files(modules, &mut || {
+                    if let Some(question) = question {
+                        presentation::prompt(question);
+                        announced = true;
+                    }
+                    terminal = presentation::terminal_for_question();
+                })
+                .await
+        });
+        drop(terminal);
+        if announced {
+            presentation::prompt_ended();
+        }
+        approval
+    }
+}
+
+fn with_client<T: Send>(
+    connection: Option<&Path>,
+    run: impl for<'a> FnOnce(
+            &'a mut Client,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>
+        + Send,
+) -> Result<T, String> {
+    let owner = ModuleControl::new(connection, "ck setup")?;
+    owner.block(async {
+        let path = connection_file::discover(connection)
+            .map_err(|error| error.to_string())?
+            .path;
+        let mut client = Client::connect(&path).await?;
+        Ok(run(&mut client).await)
+    })
+}
+
+/// Turn settings protection on if this is a standard installation and nobody
+/// has ever turned it off. Nobody is asked: the service itself judges what is
+/// standard, and judges again when it applies the plan.
+#[doc(hidden)]
+pub fn turn_on(connection: Option<&Path>) -> TurnOn {
+    let missing = super::super::operator_prompt::missing().map(|missing| missing.prompt.message);
+    with_client(connection, |client| Box::pin(client.turn_on(missing))).unwrap_or_else(|error| {
+        // Without an answer nobody knows whether it's on, so nothing is said.
+        super::super::presentation::log(format!("settings protection: {error}"));
+        TurnOn::Unknown
+    })
+}
+
+/// The end of an update that went well. Returns the line that says that
+/// protection was turned on. Whatever keeps it off is left to `ck doctor`, or
+/// every update would repeat it.
+#[doc(hidden)]
+pub fn turn_on_after_update(connection: Option<&Path>) -> Option<String> {
+    match turn_on(connection) {
+        TurnOn::TurnedOn => TurnOn::TurnedOn.line(),
+        TurnOn::Failed(error) => {
+            super::super::presentation::log(format!(
+                "could not turn settings protection on: {error}"
+            ));
+            None
+        }
+        _ => None,
+    }
+}
+
+/// What [`turn_on`] would find, for `ck doctor`.
+#[doc(hidden)]
+pub fn standing(connection: Option<&Path>) -> Standing {
+    let missing = super::super::operator_prompt::missing().map(|missing| missing.prompt.message);
+    with_client(connection, |client| Box::pin(client.standing(missing)))
+        .unwrap_or(Standing::Unknown)
+}
+
+impl Client {
+    async fn turn_on(&mut self, nobody_to_ask: Option<String>) -> TurnOn {
+        match self.protection().await {
+            None => return TurnOn::Unknown,
+            Some((Protection::On, _)) => return TurnOn::AlreadyOn,
+            Some((Protection::TurnedOff, _)) => return TurnOn::TurnedOff,
+            Some((Protection::Off, _)) => {}
+        }
+        if let Some(message) = nobody_to_ask {
+            return TurnOn::NobodyToAsk(message);
+        }
+        for _ in 0..PLANS {
+            let digest = match self.stamp_plan().await {
+                Ok(Judgement::Standard(digest)) => digest,
+                Ok(Judgement::AlreadyOn) => return TurnOn::AlreadyOn,
+                Ok(Judgement::TurnedOff) => return TurnOn::TurnedOff,
+                Ok(Judgement::NotStandard(reasons)) => return TurnOn::NotStandard(reasons),
+                Ok(Judgement::Unknown) => return TurnOn::Unknown,
+                Err(error) => return TurnOn::Failed(error.text()),
+            };
+            match self.apply(&digest).await {
+                Ok(_) => return TurnOn::TurnedOn,
+                Err(error) if stale(code(&error)) => time::sleep(PAUSE).await,
+                Err(error) => return TurnOn::Failed(error.text()),
+            }
+        }
+        TurnOn::Failed("the installation kept changing while it was checked".into())
+    }
+
+    async fn standing(&mut self, nobody_to_ask: Option<String>) -> Standing {
+        match self.protection().await {
+            None => return Standing::Unknown,
+            Some((Protection::On, status)) => {
+                return Standing::On {
+                    waiting: status["status"]["pending_proposals"].as_u64().unwrap_or(0),
+                }
+            }
+            Some((Protection::TurnedOff, _)) => return Standing::TurnedOff,
+            Some((Protection::Off, _)) => {}
+        }
+        if let Some(message) = nobody_to_ask {
+            return Standing::NobodyToAsk(message);
+        }
+        match self.stamp_plan().await {
+            Ok(Judgement::Standard(digest)) => {
+                self.discard(&digest).await;
+                Standing::Ready
+            }
+            Ok(Judgement::TurnedOff) => Standing::TurnedOff,
+            Ok(Judgement::NotStandard(reasons)) => Standing::NotStandard(reasons),
+            Ok(Judgement::AlreadyOn | Judgement::Unknown) | Err(_) => Standing::Unknown,
+        }
+    }
+}
+
+/// Where a person turns settings protection on.
+#[doc(hidden)]
+pub const WHERE: &str = "Turn it on in Alfonso: Settings, Settings protection.";
+
+impl TurnOn {
+    /// The line for the end of a setup, or `None` when there is nothing to say.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Self::TurnedOn => Some("Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.".into()),
+            Self::NotStandard(reasons) => {
+                let mut line = format!("Settings protection is off. {WHERE}");
+                for reason in reasons.iter().take(2) {
+                    line.push(' ');
+                    line.push_str(reason);
+                }
+                Some(line)
+            }
+            Self::NobodyToAsk(what_helps) => Some(format!(
+                "Settings protection is off, because nobody can be asked on this computer yet. {what_helps}"
+            )),
+            Self::Failed(_) => Some(format!("Settings protection is off. {WHERE}")),
+            Self::AlreadyOn | Self::TurnedOff | Self::Unknown => None,
+        }
+    }
+
+    /// Whether protection is on now, with the reason if it isn't. `None` when
+    /// the service is too old to say.
+    pub fn state(&self) -> Option<(bool, Option<String>)> {
+        match self {
+            Self::TurnedOn | Self::AlreadyOn => Some((true, None)),
+            Self::TurnedOff => Some((
+                false,
+                Some("Somebody turned it off on this computer.".into()),
+            )),
+            Self::NotStandard(reasons) => Some((
+                false,
+                Some(match reasons.as_slice() {
+                    [] => "Something here isn't as CortexKit sets it up.".into(),
+                    reasons => reasons[..reasons.len().min(2)].join(" "),
+                }),
+            )),
+            // What helps names commands, and the parts of the run say it already.
+            Self::NobodyToAsk(_) => Some((
+                false,
+                Some("Nobody can be asked on this computer yet.".into()),
+            )),
+            Self::Failed(_) => Some((false, Some("The service couldn't turn it on.".into()))),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -676,8 +676,8 @@ wait until the next daemon start.
 In `store_missing` or `store_unverified`, supervised modules do not start.
 Recovery uses default listener and authorization settings. The phone surface
 is unavailable because its supervised relay cannot start; recover by an
-approved re-stamp through the desktop app, or an OS-approved unstamp described
-as “Make the config files authoritative again”. Restore denied key access before
+approved re-stamp through the desktop app, or an OS-approved unstamp, which asks
+to turn off Settings protection. Restore denied key access before
 either exit can write a sealed store.
 
 The keys and their limits are in [`daemon-config.md`](daemon-config.md).

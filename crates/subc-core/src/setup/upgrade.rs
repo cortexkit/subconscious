@@ -46,6 +46,7 @@ pub use in_place::replaces_service_in_place;
 mod journal;
 #[cfg(all(test, unix))]
 mod module_app_tests;
+mod settings_lines;
 pub(super) use journal::stop_module_and_wait;
 #[cfg(all(test, unix))]
 #[path = "upgrade/approval_tests.rs"]
@@ -2312,6 +2313,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             super::message_plane::plan_hub(&self.config_path, &home, data_dir, &connection)?
         {
             let repaired = change.had_module("nats-hub")?;
+            self.before_settings_line();
             let independent = self.inventory.transaction().is_none()
                 && super::install_lock::InstallHold::is_held(self.inventory.manifest());
             if independent {
@@ -2352,6 +2354,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 format!("{module_id}: no declaration is missing in a matching entry"),
             ));
         };
+        self.before_settings_line();
         let independent = self.inventory.transaction().is_none();
         if independent {
             self.inventory.start_transaction()?;

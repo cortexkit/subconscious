@@ -19,8 +19,10 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
 | `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
 | `updated-app-needs-newer-system.jsonl` | Everything but the app is updated. Its new version can't run on this computer, because its Linux is too old, and the installed one stays. |
-| `updated-one-needs-approval.jsonl` | Everything but one module is updated. Settings approval is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |
-| `needs-approval.jsonl` | The same module is the only thing to update. The plan names it already, and nothing changes. |
+| `updated-protection-on.jsonl` | Everything is updated. This was a standard installation whose settings protection had never been on, so the run turned it on: `end.upgrade.settings_protection` is `{"state": "on"}`. Every other run leaves that member out. |
+| `updated-one-protected.jsonl` | Everything but one module is updated. Settings protection is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |
+| `protected-module.jsonl` | The same module is the only thing to update. The plan names it already, and nothing changes. |
+| `updated-one-needs-approval.jsonl`, `needs-approval.jsonl` | The same two from a `ck` that called it "settings approval". They are kept as released and aren't written again. |
 | `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |
 | `locked-second-no.jsonl` | The same, and the person says no the second time. |
 | `part-put-back.jsonl` | A new version didn't work, so the old one runs again. |
@@ -47,7 +49,8 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | File | Command | What it shows |
 | --- | --- | --- |
 | `review.json` | `ck --json upgrade --dry-run` | A plan. One part stays off, and one starts again with the service. |
-| `review-needs-approval.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
+| `review-protected-module.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
+| `review-needs-approval.json` | same | The same in the words of an earlier `ck`, kept as released. |
 | `review-asks.json` | same | The person will be asked "Verify it's you" before anything changes (`asks`). |
 | `review-asks-again.json` | same | The person will be asked twice. |
 | `review-in-place.json` | same | The running service hands over to its new version, so chats go on (`in_place`). |

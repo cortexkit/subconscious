@@ -46,7 +46,7 @@ fn a_person_reads_which_module_stays_why_and_what_to_do() {
     };
     assert_eq!(
         sentence(group, "magic-context", codes::NEEDS_APPROVAL, When::Done),
-        "Context and Memory Manager wasn't updated. Settings approval is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again."
+        "Context and Memory Manager wasn't updated. Settings protection is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again."
     );
     assert_eq!(
         sentence(group, "magic-context", codes::WITHDRAWN_VERSION, When::Review),

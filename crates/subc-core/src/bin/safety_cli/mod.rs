@@ -405,7 +405,21 @@ fn was_asked(question: Option<&QuestionCopy>, data_directory: &Result<PathBuf, S
     }
 }
 
-/// Returns whether this run said what became of the safety level.
+/// What a setup run did about the safety level.
+pub(super) struct AfterSetup {
+    /// The person read what became of it.
+    pub(super) told: bool,
+    /// Nothing went wrong. A "no" is an answer, not a failure.
+    pub(super) well: bool,
+}
+
+impl AfterSetup {
+    const NOTHING_SAID: Self = Self {
+        told: false,
+        well: true,
+    };
+}
+
 pub(super) async fn after_setup(
     connection: Option<&Path>,
     request: &setup::SetupRequest,
@@ -414,7 +428,7 @@ pub(super) async fn after_setup(
     session: &SetupSession,
 ) -> bool {
     if request.dry_run || request.uninstall {
-        return false;
+        return AfterSetup::NOTHING_SAID;
     }
     use setup::presentation::{emit, log, SetupEvent};
     // The app shows every notice in a box of its own, so the stream gets one closing
@@ -453,7 +467,7 @@ pub(super) async fn after_setup(
     )
     .await;
     let Some(outcome) = outcome else {
-        return false;
+        return AfterSetup::NOTHING_SAID;
     };
     if stream.is_some() {
         outcome.finish(&|line| log(line));
@@ -464,7 +478,10 @@ pub(super) async fn after_setup(
             emit(SetupEvent::Unfinished);
         }
     }
-    true
+    AfterSetup {
+        told: true,
+        well: !matches!(outcome.reason, Some(Reason::Failed)),
+    }
 }
 
 pub(super) async fn before_app(connection: Option<&Path>) {

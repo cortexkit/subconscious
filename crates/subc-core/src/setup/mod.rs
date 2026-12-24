@@ -62,6 +62,8 @@ mod model;
 mod nats_migration;
 pub mod needs_approval;
 pub(crate) mod owner_control;
+#[doc(hidden)]
+pub use owner_control::protection as settings_protection;
 mod planner;
 mod plexus_catalog;
 pub mod presentation;
@@ -321,8 +323,24 @@ impl bus::BusControl for SystemBusControl {
     }
 
     fn rescan(&mut self) -> Result<bus::BusRescan, String> {
-        if let Some(control) = &self.module_control {
-            return parse_rescan(control.rescan().map_err(|error| error.text)?);
+        if let Some(control) = self.module_control.clone() {
+            let modules = [
+                bus_monitoring::NATS_SERVER_MODULE,
+                bus_monitoring::CKBUS_MODULE,
+            ];
+            let report = control.rescan_for(&modules).map_err(|error| error.text)?;
+            let mut report = parse_rescan(report)?;
+            if control.protection() == Some(settings_protection::Protection::On) {
+                // An ordinary rescan also starts what is switched off. Approving
+                // the files doesn't when they hold nothing new.
+                for id in modules {
+                    if self.status(id)?.is_some_and(|status| !status.enabled) {
+                        control.set_enabled(id, true).map_err(|error| error.text)?;
+                        report.enabled_changes.push(id.into());
+                    }
+                }
+            }
+            return Ok(report);
         }
         parse_rescan(Self::json(self.run(&["--json", "module", "rescan"])?)?)
     }

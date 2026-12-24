@@ -180,6 +180,21 @@ impl KeptLists {
         (!current.is_empty()).then_some(CurrentLists(current))
     }
 
+    /// Whether a list gives a checksum for the program with the name of
+    /// `path` on this kind of computer, whatever the file holds now.
+    pub(crate) fn can_check(&self, path: &Path) -> bool {
+        let binary = super::unstamped::binary_name(path);
+        let Some((target, binary)) = current_target().zip(binary) else {
+            return false;
+        };
+        self.lists.iter().any(|list| {
+            !matches!(
+                listed_component(list, target, binary, |_| true),
+                Listed::None
+            )
+        })
+    }
+
     /// What our lists say about the file at `path` with this SHA-256 (in
     /// hexadecimal). `None` when no list names it, or when a list names it in
     /// a way that doesn't identify one release.

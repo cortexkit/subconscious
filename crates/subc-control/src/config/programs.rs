@@ -131,7 +131,61 @@ impl ConfigProgramChange {
     }
 }
 
-/// Whether settings approval is on, and who switched it when.
+/// One thing on this computer that differs from what `ck setup` installs, so
+/// that Settings protection can't go on without a person's look at it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigDifference {
+    /// A word that a page can switch on. More may follow. See `not_standard` in
+    /// `docs/control-plane.md`.
+    pub code: String,
+    /// One sentence for a person.
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
+    /// The module's name for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The settings file, if it's about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The setting's place in that file, as a JSON pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<String>,
+    /// The program file, if it's about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+impl ConfigDifference {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            module_id: None,
+            name: None,
+            file: None,
+            setting: None,
+            program: None,
+        }
+    }
+}
+
+/// The modules that a plan adds, repairs or removes when it does nothing else.
+/// The ids are sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigModuleSet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    /// Modules whose entry becomes the standard one again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repaired: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+/// Whether Settings protection is on, and who switched it when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigApproval {

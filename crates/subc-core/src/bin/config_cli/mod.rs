@@ -2,13 +2,14 @@ use super::*;
 use subc_control::config::ConfigControlRequest as Request;
 
 mod fleet;
+mod protect;
 mod show;
 mod status;
 
 // The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
 const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config show <module>\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nStatus says whether settings approval is on and what waits for an approval.\nShow lists a module's settings, where each value comes from, and what its last\nupdate means for them. With --json both print every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the service's dev-placement feature.\n";
+pub(super) const HELP: &str = "ck config — CortexKit's settings and who may change them\n\nusage:\n  ck config protect on|off\n  ck config status|plan|stamp|unstamp|history\n  ck config show <module>\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nWith settings protection on, a changed settings file or program counts only\nafter you have approved it. Protect turns that on or off, and asks whether\nit's you when it turns it off.\nStatus says whether settings protection is on and what waits for your approval.\nShow lists a module's settings, where each value comes from, and what its last\nupdate means for them. With --json both print every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlan, stamp (settings protection on), unstamp (off) and rollback only prepare a\nplan. Apply its digest to ask for the approval; terminal output is not approval.\nRevert restores the approved settings files covered by a pending plan.\nplace-program is available only with the service's dev-placement feature.\n";
 
 impl CkClient {
     pub(super) async fn connect_config_local(
@@ -70,11 +71,23 @@ async fn connect_local(
     }
 }
 
+#[derive(Debug)]
+pub(super) enum Action {
+    /// One request to the service, with its reply shown.
+    Ask(Request),
+    Protect {
+        on: bool,
+    },
+}
+
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let strings: Vec<_> = tail.iter().map(|arg| arg.to_string_lossy()).collect();
     let words: Vec<_> = strings.iter().map(|arg| arg.as_ref()).collect();
     let request = match words.as_slice() {
         [] | ["help" | "-h" | "--help"] => return Ok(Command::Help(HELP.into())),
+        ["protect", state @ ("on" | "off")] => {
+            return Ok(Command::Config(Action::Protect { on: *state == "on" }))
+        }
         ["fleet"] => Request::FleetStatus { module_id: None },
         ["fleet", module] if !module.starts_with('-') => Request::FleetStatus {
             module_id: Some((*module).to_owned()),
@@ -130,14 +143,18 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         }
         _ => return Err(CkError::Usage(HELP.into())),
     };
-    Ok(Command::Config(request))
+    Ok(Command::Config(Action::Ask(request)))
 }
 
 pub(super) async fn run(
     client: &mut CkClient,
-    request: Request,
+    action: Action,
     json_output: JsonOutput,
 ) -> Result<(), CkError> {
+    let request = match action {
+        Action::Ask(request) => request,
+        Action::Protect { on } => return protect::run(client, on, json_output).await,
+    };
     if let Request::FleetStatus { module_id } = request {
         return fleet::run(client, module_id, json_output).await;
     }
@@ -252,10 +269,10 @@ mod tests {
             .unwrap();
             write_frame(&mut server, &reply).await.unwrap();
         };
-        let Command::Config(request) = parse(&["plan".into()]).unwrap() else {
+        let Command::Config(action) = parse(&["plan".into()]).unwrap() else {
             panic!("expected a config.plan request");
         };
-        let (result, ()) = tokio::join!(run(&mut client, request, true.into()), daemon);
+        let (result, ()) = tokio::join!(run(&mut client, action, true.into()), daemon);
         assert!(
             matches!(result, Err(CkError::Rejected { code: Some(ref code), .. }) if code == "config_review_timeout"),
             "{result:?}"
@@ -267,7 +284,7 @@ mod tests {
         let digest = format!("sha256:{}", "a".repeat(64));
         let parsed = parse(&["revert".into(), digest.clone().into()]).unwrap();
         assert!(
-            matches!(parsed, Command::Config(Request::Revert { digest: got })
+            matches!(parsed, Command::Config(Action::Ask(Request::Revert { digest: got }))
             if got.to_string() == digest)
         );
         assert!(parse(&["revert".into()]).is_err());
@@ -288,14 +305,27 @@ mod tests {
             manifest.to_string(),
         ];
         let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
-        let Command::Config(Request::PlaceProgram {
+        let Command::Config(Action::Ask(Request::PlaceProgram {
             manifest: Some(carried),
             ..
-        }) = parse(&args).unwrap()
+        })) = parse(&args).unwrap()
         else {
             panic!("missing placement manifest")
         };
         assert_eq!(carried, manifest);
+    }
+
+    #[test]
+    fn config_cli_parses_protect_on_and_off() {
+        let on = |word: &str| match parse(&["protect".into(), word.into()]) {
+            Ok(Command::Config(Action::Protect { on })) => Some(on),
+            _ => None,
+        };
+        assert_eq!(
+            (on("on"), on("off"), on("maybe")),
+            (Some(true), Some(false), None)
+        );
+        assert!(parse(&["protect".into()]).is_err());
     }
 
     #[test]
@@ -313,7 +343,7 @@ mod tests {
             vec!["place-program", "demo", "/a path/program", &digest],
         ] {
             let args: Vec<_> = args.into_iter().map(OsString::from).collect();
-            let Command::Config(request) = parse(&args).unwrap() else {
+            let Command::Config(Action::Ask(request)) = parse(&args).unwrap() else {
                 panic!("not config")
             };
             assert!(request.op().starts_with("config."));

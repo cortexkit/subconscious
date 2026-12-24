@@ -239,6 +239,32 @@ pub(super) fn origin(
     (ConfigProgramOrigin::Other, None)
 }
 
+/// Whether the file at `path` is a release of `module` that our lists haven't
+/// withdrawn, or the build that this development computer placed for it.
+pub(super) fn genuine(
+    lists: &KeptLists,
+    module: &crate::config_gate::standard::StandardModule,
+    path: &Path,
+    sha256: &str,
+) -> Option<ConfigProgramOrigin> {
+    let listed = lists
+        .find(path, sha256)
+        .filter(|listed| listed.component == module.component);
+    if let Some(listed) = listed {
+        let current = lists.current(0)?;
+        let counts = match &listed.version {
+            Some(version) => current.admit(&listed.component, version),
+            None => current.name(&listed),
+        };
+        return counts.then_some(ConfigProgramOrigin::Release);
+    }
+    #[cfg(feature = "dev-placement")]
+    if placement_record(module.id, sha256).is_some() {
+        return Some(ConfigProgramOrigin::Development);
+    }
+    None
+}
+
 struct ChangedFile<'a> {
     /// The input key as the store spells it.
     key: String,
@@ -673,7 +699,7 @@ pub(super) fn unchanged(approved: &Programs, actual: &Programs) -> bool {
 pub(super) fn needs_approval() -> StoppedReason {
     StoppedReason::new(
         codes::NEEDS_APPROVAL,
-        "Settings approval is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page.",
+        "Settings protection is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page.",
     )
 }
 
@@ -684,20 +710,20 @@ fn older_version(floor: Option<&Version>) -> StoppedReason {
     );
     StoppedReason::new(
         codes::OLDER_VERSION,
-        format!("Settings approval is on, and this is an older version. This computer already had {newer}. Run ck upgrade, or approve the older version in Alfonso on the module's Settings page."),
+        format!("Settings protection is on, and this is an older version. This computer already had {newer}. Run ck upgrade, or approve the older version in Alfonso on the module's Settings page."),
     )
 }
 
 fn withdrawn(version: &Version) -> StoppedReason {
     StoppedReason::new(
         codes::WITHDRAWN_VERSION,
-        format!("Settings approval is on, and CortexKit withdrew version {version}. To get a newer one, run ck upgrade."),
+        format!("Settings protection is on, and CortexKit withdrew version {version}. To get a newer one, run ck upgrade."),
     )
 }
 
 fn no_current_list() -> StoppedReason {
     StoppedReason::new(
         codes::RELEASE_LIST_MISSING,
-        "Settings approval is on, and this computer has no current list of CortexKit releases to check the changed program file with. Run ck upgrade to get the list, or approve the file in Alfonso on the module's Settings page.",
+        "Settings protection is on, and this computer has no current list of CortexKit releases to check the changed program file with. Run ck upgrade to get the list, or approve the file in Alfonso on the module's Settings page.",
     )
 }

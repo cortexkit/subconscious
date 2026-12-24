@@ -31,6 +31,7 @@ use super::{
 type RescanPreview = fn() -> Result<Vec<String>, String>;
 
 pub(super) mod app_offer;
+mod approved;
 mod bootstrap_expectation;
 mod broca;
 pub(in crate::setup) mod extension;
@@ -87,6 +88,10 @@ pub struct SetupBackend {
     created_vault_key: bool,
     /// The person chose or entered the vault's password in the vault's step.
     vault_has_password: bool,
+    /// Something of this run didn't work, even if setup itself succeeds.
+    unfinished: bool,
+    /// The person has read already why this run stopped.
+    told: bool,
 }
 
 #[derive(Debug)]
@@ -575,6 +580,8 @@ impl SetupBackend {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         })
     }
 
@@ -1407,7 +1414,7 @@ impl SetupBackend {
             self.active_part = None;
             return Err(SetupApplyError::Interrupted);
         }
-        if let Err(error) = &applied {
+        if let Some(error) = applied.as_ref().err().filter(|_| !self.told) {
             let active = self.active_part.take();
             let component = active.unwrap_or(Component::Core);
             if active.is_none() {
@@ -1662,7 +1669,12 @@ impl SetupBackend {
             &mut *self.bus_control,
             std::thread::sleep,
         )?;
-        match changed {
+        self.note_bus_outcome(changed);
+        Ok(())
+    }
+
+    fn note_bus_outcome(&mut self, outcome: bus::BusOutcome) {
+        match outcome {
             bus::BusOutcome::Configured(changed) => {
                 self.component_steps
                     .entry(Component::Core)
@@ -1673,7 +1685,6 @@ impl SetupBackend {
                 println!("  {message}");
             }
         }
-        Ok(())
     }
 
     fn observed_core_version(&self) -> Option<String> {
@@ -3614,6 +3625,8 @@ mod tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         }
     }
 
@@ -3740,6 +3753,8 @@ mod adoption_tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -3823,6 +3838,8 @@ mod adoption_tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

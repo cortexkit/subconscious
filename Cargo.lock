@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4206,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.17"
+version = "0.2.18"
 dependencies = [
  "regex",
  "ryu",

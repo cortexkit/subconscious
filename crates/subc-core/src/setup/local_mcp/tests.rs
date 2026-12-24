@@ -7,6 +7,7 @@ use crate::setup::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
+use serde_json::json;
 use std::{fs, io::Write};
 
 const TARGET: AlphaTarget = AlphaTarget::LinuxX64;

@@ -1,6 +1,6 @@
 ---
 title: Settings and how they are approved
-description: Where CortexKit settings live and how changes take effect.
+description: Where CortexKit settings live, how changes take effect, and what settings protection does.
 ---
 
 CortexKit keeps its settings in JSONC files: JSON that may contain comments. The service's startup configuration and its live approval settings use separate files. Each module that has settings has its own file, and a workspace or project folder can add its own files on top.
@@ -53,44 +53,65 @@ To check `subc.jsonc` and the installed modules without contacting the service:
 ck daemon lint
 ```
 
-## Changes that need approval
+## Settings protection
 
-A new installation reads settings straight from the files. When you save a file, the change takes effect as described under [When a change applies](#when-a-change-applies). Changes to `subc.jsonc` take effect when you apply them:
+Settings protection makes CortexKit use only settings and programs that you approved. Without it, any program on your computer could change CortexKit's settings files, and the change would count. A Fonso, one of your long-lived AI partners, is such a program, too: it works in your name and can write any file you can.
+
+Setup turns settings protection on at its end, and its last page says so. On a computer that already had CortexKit, the next update does.
+
+### What happens when something changes
+
+| Who changes a setting | What happens |
+| --- | --- |
+| You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. |
+| A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
+| You, in a settings file | The same. CortexKit can't tell who saved a file. |
+| `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
+| `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
+
+The card shows the old and the new values. Approve it, and the change counts. Decline it, and CortexKit puts the approved settings back into the files. As long as you don't answer, the change waits and the old settings stay in use.
+
+To see whether settings protection is on and what waits:
+
+```sh
+ck config status
+```
+
+### Turn it off or on
+
+You can turn it off in Alfonso, under Settings, Settings protection, or with:
+
+```sh
+ck config protect off
+```
+
+CortexKit asks whether it's you. After that it uses its settings files as they are, so every program and every Fonso can change CortexKit's settings without asking you. That includes the settings that decide when CortexKit asks at all. Setup and updates don't turn it on again.
+
+To turn it on again, use the same page in Alfonso, or:
+
+```sh
+ck config protect on
+```
+
+If something on this computer isn't as CortexKit sets it up, such as a module of your own, a program can't turn settings protection on alone. Then Alfonso shows you what it found, and you decide. `ck doctor` tells you why settings protection is off.
+
+### While settings protection is off
+
+A saved file takes effect as described under [When a change applies](#when-a-change-applies). Changes to `subc.jsonc` take effect when you apply them:
 
 ```sh
 ck module rescan --dry-run   # show what would change
 ck module rescan             # apply it
 ```
 
-You can make approved settings authoritative instead of the files. This is called stamping:
+### Earlier settings
 
-```sh
-ck config stamp
-ck config apply <digest>
-```
-
-`ck config stamp` prepares a snapshot of the current settings and prints its digest. `ck config apply <digest>` asks for approval of exactly that snapshot. The first stamp can be approved only in the desktop app. If no app that can approve it is available, `ck config apply` reports `approval_surface_unavailable` and nothing changes.
-
-After a stamp is approved, CortexKit uses the approved settings, not the files. Editing a file then only proposes a change. To make it take effect:
-
-```sh
-ck config plan               # prepare a plan of the changes and print its digest
-ck config apply <digest>     # request approval for that plan
-```
-
-A small change can be approved with Verify it's you on the computer. Larger ones need the desktop app or your phone. See [Approvals and prompts](./approvals.md). If a file changes after you made a plan, the approval fails with `plan_stale`; make a new plan.
-
-Other commands:
-
-- `ck config history` lists earlier approved versions.
-- `ck config rollback <generation>` prepares a plan to go back to one of them.
-- `ck config unstamp` prepares a plan to switch approval off, so the files are used again.
-
-Rollback and unstamp each need `ck config apply <digest>` and an approval too. The history command only reads.
+- `ck config history` lists earlier approved versions. It only reads.
+- `ck config rollback <generation>` prepares a way back to one of them and prints a digest. `ck config apply <digest>` then asks for your approval.
 
 ## Safety levels
 
-Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. On an unstamped install, a preset does not protect the files from later edits. On a stamped install, the settings in force before the change decide whether applying the preset needs approval. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
+Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
 
 ### Declaring a setting for a preset
 
@@ -128,7 +149,7 @@ Each module setting declares when a change takes effect. A setting may apply:
 - at once;
 - to new sessions only: sessions that are already running keep the old value. Apps show this as "Applies to new sessions";
 - when connections to the module are next reopened, or the next time the service starts the module;
-- after the module restarts. While settings are read straight from the files, the service then lets the module finish its work in progress and restarts it for you;
+- after the module restarts. The service lets the module finish its work in progress and restarts it for you;
 - after the service restarts.
 
 The CortexKit service never restarts itself because a settings file changed. For settings in `subc.jsonc`, `ck module rescan` adds new modules, stops modules you removed, and applies health settings at once. A changed launch setting, such as a module's arguments, applies the next time the module starts. A few service settings, such as `port` and `privileged_operator_prompt`, wait for the next service start; rescan lists them as `restart_required`.

@@ -589,19 +589,26 @@ pub(super) fn ask_on_terminal() -> Option<SetupComputer> {
 }
 
 /// Provisions the first computer's hub only when requested.
-pub(super) async fn run_first_computer(subc: Option<&Path>, first: bool) {
+/// Returns whether nothing went wrong.
+pub(super) async fn run_first_computer(subc: Option<&Path>, first: bool) -> bool {
     if first {
-        report(
+        !failed(Some(report(
             match connect(subc).await {
                 Ok(mut calls) => first_computer(&mut calls).await,
                 Err(_) => Err(unavailable(Step::Hub)),
             },
             false,
             false,
-        );
+        )))
     } else {
         presentation::notice(HUB_SKIPPED);
+        true
     }
+}
+
+/// A computer without a hub step has nothing that could have failed.
+pub(super) fn failed(step: Option<HubStep>) -> bool {
+    matches!(step, Some(HubStep::Failed { .. }))
 }
 
 pub(super) async fn run_automatic(

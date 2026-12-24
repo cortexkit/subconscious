@@ -10,13 +10,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 pub use subc_control::config::{
-    ConfigApproval, ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer,
-    ConfigFleetPlan, ConfigFleetSubject, ConfigModule, ConfigNewProgram, ConfigPlanRefusal,
-    ConfigPlanView, ConfigProgram, ConfigProgramChange, ConfigProgramCheck, ConfigProgramOrigin,
-    ConfigProgramSigner, ConfigProgramVerdict, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
-    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote,
-    ConfigSettingsLayer, ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest,
-    FleetRecordState, SafetyLevel,
+    ConfigApproval, ConfigDifference, ConfigEdit, ConfigEditAction, ConfigFileError,
+    ConfigFileErrorLayer, ConfigFleetPlan, ConfigFleetSubject, ConfigModule, ConfigModuleSet,
+    ConfigNewProgram, ConfigPlanRefusal, ConfigPlanView, ConfigProgram, ConfigProgramChange,
+    ConfigProgramCheck, ConfigProgramOrigin, ConfigProgramSigner, ConfigProgramVerdict,
+    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
+    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote, ConfigSettingsLayer,
+    ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState,
+    SafetyLevel,
 };
 use subc_control::config::{
     ConfigControlRequest, ConfigControlResponse, ConfigShowReply, ConfigWatchResponse,

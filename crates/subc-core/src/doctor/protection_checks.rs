@@ -1,0 +1,111 @@
+//! Settings protection: why it's off, and what waits for the person when it's on.
+
+use serde_json::json;
+
+use crate::setup::settings_protection::{Standing, WHERE};
+
+use super::report::{Finding, Layer, Severity};
+
+pub(super) const OFF: &str = "service.settings_protection_off";
+pub(super) const WAITING: &str = "service.settings_waiting";
+
+/// `None` when there is nothing to say: protection works, the person turned it
+/// off, or the service is too old to tell.
+pub(super) fn finding(standing: Standing) -> Option<Finding> {
+    let (id, severity, summary, remedy, reasons) = match standing {
+        Standing::On { waiting: 0 } | Standing::TurnedOff | Standing::Unknown => return None,
+        Standing::On { waiting } => (
+            WAITING,
+            Severity::Warning,
+            format!(
+                "{} for your approval. Approve or undo {} in Alfonso: Settings, Settings protection.",
+                if waiting == 1 {
+                    "1 change to CortexKit's settings waits".to_owned()
+                } else {
+                    format!("{waiting} changes to CortexKit's settings wait")
+                },
+                if waiting == 1 { "it" } else { "them" },
+            ),
+            None,
+            Vec::new(),
+        ),
+        Standing::Ready => (
+            OFF,
+            Severity::Info,
+            "Settings protection is off. ck setup turns it on.".into(),
+            Some("ck setup".to_owned()),
+            Vec::new(),
+        ),
+        Standing::NotStandard(reasons) => {
+            let why = reasons
+                .iter()
+                .take(2)
+                .map(|reason| format!(" {reason}"))
+                .collect::<String>();
+            (
+                OFF,
+                Severity::Info,
+                format!("Settings protection is off.{why} {WHERE}"),
+                None,
+                reasons,
+            )
+        }
+        Standing::NobodyToAsk(what_helps) => (
+            OFF,
+            Severity::Info,
+            format!("Settings protection is off, because nobody can be asked on this computer yet. {what_helps}"),
+            None,
+            vec![what_helps],
+        ),
+    };
+    Some(Finding::new(
+        id,
+        Layer::Service,
+        severity,
+        summary,
+        json!({"remedy": remedy, "reasons": reasons}),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(standing: Standing) -> String {
+        finding(standing).unwrap().summary
+    }
+
+    #[test]
+    fn doctor_says_why_settings_protection_is_off_and_what_turns_it_on() {
+        assert_eq!(
+            summary(Standing::NotStandard(vec![
+                "First.".into(),
+                "Second.".into(),
+                "Third.".into()
+            ])),
+            "Settings protection is off. First. Second. Turn it on in Alfonso: Settings, Settings protection."
+        );
+        assert!(summary(Standing::Ready).contains("ck setup turns it on"));
+        assert!(summary(Standing::NobodyToAsk("Do this.".into())).ends_with("Do this."));
+    }
+
+    #[test]
+    fn doctor_counts_the_changes_that_wait() {
+        assert_eq!(
+            summary(Standing::On { waiting: 1 }),
+            "1 change to CortexKit's settings waits for your approval. Approve or undo it in Alfonso: Settings, Settings protection."
+        );
+        assert!(summary(Standing::On { waiting: 3 }).starts_with("3 changes"));
+    }
+
+    #[test]
+    fn doctor_leaves_a_person_alone_who_turned_it_off() {
+        for quiet in [
+            Standing::TurnedOff,
+            Standing::On { waiting: 0 },
+            Standing::Unknown,
+        ] {
+            assert!(finding(quiet).is_none());
+        }
+    }
+}

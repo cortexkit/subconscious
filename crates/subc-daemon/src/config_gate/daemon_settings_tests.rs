@@ -327,7 +327,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
             "Dangerous actions work only from the Alfonso app",
             "Routine actions like renaming a Fonso ask you, even in the app",
             "Every screen-reader action in the Alfonso app on this computer asks you",
-            "Every settings change asks you",
+            "With settings protection on, every settings change asks you",
         ]
     );
 }

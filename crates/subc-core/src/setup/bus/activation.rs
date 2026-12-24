@@ -1,6 +1,7 @@
 use std::{path::Path, time::Duration};
 
 use serde_json::json;
+use subc_daemon::config_gate::standard;
 use subc_jsonc::{remove_member, set_member};
 
 use crate::setup::{
@@ -23,12 +24,16 @@ pub(super) fn activate(
     inventory: &mut Inventory,
     control: &mut dyn BusControl,
     mut prepared: BusPrepared,
+    written: [bool; 2],
 ) -> Result<bool, String> {
     let status = [
         status(control, NATS_SERVER_MODULE)?,
         status(control, CKBUS_MODULE)?,
     ];
-    let (change, entry_changed) = plan_entries(paths, ck_nats_server, connection, &prepared)?;
+    let (change, mut entry_changed) = plan_entries(paths, ck_nats_server, connection, &prepared)?;
+    for (changed, written) in entry_changed.iter_mut().zip(written) {
+        *changed |= written;
+    }
     let rescan = prepared.prior
         || prepared.trust_changed
         || change.is_some()
@@ -80,6 +85,22 @@ pub(super) fn activate(
     Ok(prepared.changed || rescan || restart.into_iter().any(|due| due))
 }
 
+/// Write both entries in the transaction that the caller has open, so that they
+/// are approved together with everything else in it. Returns which one changed.
+pub(super) fn stage_entries(
+    paths: &BusPaths<'_>,
+    ck_nats_server: &Path,
+    connection: &Path,
+    inventory: &mut Inventory,
+    prepared: &BusPrepared,
+) -> Result<[bool; 2], String> {
+    let (change, changed) = plan_entries(paths, ck_nats_server, connection, prepared)?;
+    if let Some(change) = change {
+        config::apply_recorded(&change, inventory)?;
+    }
+    Ok(changed)
+}
+
 fn set_pending(
     paths: &BusPaths<'_>,
     inventory: &mut Inventory,
@@ -93,7 +114,7 @@ fn set_pending(
     Ok(())
 }
 
-fn plan_entries(
+pub(super) fn plan_entries(
     paths: &BusPaths<'_>,
     ck_nats_server: &Path,
     connection: &Path,
@@ -108,29 +129,16 @@ fn plan_entries(
     };
     let nats_dir = std::path::absolute(paths.nats_dir)
         .map_err(|error| format!("could not resolve {}: {error}", paths.nats_dir.display()))?;
-    let nats = json!({
-        "program": ck_nats_server,
-        "args": ["-c", nats_dir.join("server.conf"), "--subc", connection],
-        "protocol": "subc",
-        "registration_channel": true,
-        "reserved": true,
-        "enabled": true,
-    });
-    let ckbus = json!({
-        "program": paths.ck_bus,
-        "args": [],
-        "env": prepared.env,
-        "registration_channel": true,
-        "reserved": true,
-        "enabled": true,
-    });
+    let nats =
+        standard::bus_server_entry(ck_nats_server, &nats_dir.join("server.conf"), connection);
+    let ckbus = standard::bus_entry(paths.ck_bus, &json!(prepared.env));
     let edit_error = |reason| format!("could not update {}: {reason}", paths.config_path.display());
     let mut entry_changed = [false; 2];
     for (i, (id, mut desired)) in MODULES.into_iter().zip([nats, ckbus]).enumerate() {
         let existing = &document["modules"][id];
         let Some(existing) = existing.as_object() else {
             if id == NATS_SERVER_MODULE {
-                desired["health"] = json!({"cadence_ms": 30000, "deadline_ms": 5000});
+                desired["health"] = standard::bus_server_health();
             }
             set_member(&mut after, &["modules", id], &desired).map_err(edit_error)?;
             entry_changed[i] = true;

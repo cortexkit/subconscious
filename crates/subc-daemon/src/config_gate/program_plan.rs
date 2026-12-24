@@ -36,7 +36,7 @@ impl RuntimeOwner {
         if state.store.loaded_admission_state().0 != StoreState::Stamped {
             return Err(GateError::new(
                 "not_stamped",
-                "Settings approval is off on this computer, so there is nothing to approve.",
+                "Settings protection is off on this computer, so there is nothing to approve.",
             ));
         }
         state.store.ensure_history_writable()?;
@@ -83,6 +83,8 @@ impl RuntimeOwner {
                 ..Default::default()
             },
             module_names: BTreeMap::new(),
+            standard: None,
+            evidence: None,
             bases: BTreeMap::new(),
             base_schemas: BTreeMap::new(),
             kind: PlanKind::Change,

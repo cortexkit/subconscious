@@ -296,6 +296,13 @@ impl ScreenRenderer {
                 self.unfinished = true;
                 Ok(())
             }
+            SetupEvent::SettingsProtection { line, .. } => {
+                if let Some(line) = line {
+                    self.log.line(&line)?;
+                    self.summary_notes.push(line);
+                }
+                Ok(())
+            }
             SetupEvent::Log { line } => {
                 for line in line.lines() {
                     self.log.line(line)?;

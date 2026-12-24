@@ -396,6 +396,9 @@ impl SystemUpgradeBackend {
             )?;
         }
         if target.is_daemon() {
+            if self.core_cut.nats.is_some() {
+                self.before_settings_line();
+            }
             if let Some(nats) = self.core_cut.nats.as_mut() {
                 nats.apply_recorded(&mut self.inventory)?;
             }

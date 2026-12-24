@@ -10,6 +10,7 @@ mod module_log;
 mod placement_checks;
 mod program_checks;
 mod program_fixes;
+mod protection_checks;
 mod report;
 pub mod rescue;
 mod run;

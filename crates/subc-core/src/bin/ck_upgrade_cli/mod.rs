@@ -884,6 +884,9 @@ async fn apply_command(
         out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
+        if !person_stopped {
+            protect(subc, summary, run, out);
+        }
         if let Some(run) = run {
             run.up_to_date(observed.app_needs_newer_system.as_deref());
         }
@@ -1120,6 +1123,9 @@ async fn apply_command(
             {
                 out.line(app);
             }
+            if let Some(waits) = backend.approve_settings_lines() {
+                out.line(waits);
+            }
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);
@@ -1131,6 +1137,9 @@ async fn apply_command(
                     }
                 })
                 .await;
+            if !person_stopped && app_failure.is_none() {
+                protect(subc, summary, run, out);
+            }
             let refusal = undo_refusal();
             let undo_refused = refusal.is_some();
             if let Some(finished) = finished {
@@ -1167,6 +1176,20 @@ async fn apply_command(
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);
             Err(error)
+        }
+    }
+}
+
+/// The last step of an update that went well: turn settings protection on, if
+/// this is a standard installation and nobody has ever turned it off.
+fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: Out) {
+    if matches!(summary.hub_step, Some(ck_hub_setup::HubStep::Failed { .. })) {
+        return;
+    }
+    if let Some(line) = setup::settings_protection::turn_on_after_update(subc) {
+        out.line(line);
+        if let Some(run) = run {
+            run.turned_protection_on();
         }
     }
 }

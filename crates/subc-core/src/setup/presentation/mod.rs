@@ -141,6 +141,13 @@ pub enum SetupEvent {
         /// Further sentences under the note. The terminal and the log don't show them.
         lines: Vec<String>,
     },
+    /// Whether settings protection is on at the end, and why if it isn't. The
+    /// terminal shows `line` in its closing summary.
+    SettingsProtection {
+        on: bool,
+        reason: Option<String>,
+        line: Option<String>,
+    },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
     Log { line: String },
     /// The person declined an existing setup question.

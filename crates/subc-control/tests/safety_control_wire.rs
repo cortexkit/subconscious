@@ -370,7 +370,7 @@ fn safety_control_wire_catalog_mirrors_routine_operations_and_omits_absence() {
 fn an_approval_card_gets_the_same_direction_rows() {
     use subc_control::config::ConfigFieldDirection;
 
-    for direction in ["tightens", "loosens", "a_later_one"] {
+    for direction in ["tightens", "loosens", "ordinary", "a_later_one"] {
         for project in [None, Some("project-a")] {
             let mut wire = serde_json::json!({
                 "module_id": "vault", "path": "/share", "direction": direction,

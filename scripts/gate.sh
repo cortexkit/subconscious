@@ -70,7 +70,8 @@ CI adapters (optional [check], for the existing job boundaries and conditions):
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
-        alpha-cli, alpha-inode
+        alpha-cli, alpha-inode, alpha-protection (whole updates and setups with settings
+        protection; Linux and macOS, not part of a run without a check name)
   swift: test, ios, macos
   ts: subc-client, store, log, private-files, typecheck <pkg>, unit <pkg>, live
   metadata-online is CI's original --locked metadata (may fetch crates).
@@ -338,6 +339,16 @@ test_check() {
     alpha-cli) step 'Alpha CLI update-check contract' cargo test -p subc-core --test ck_cli --locked -v ;;
     alpha-inode)
       step 'Unix journaled self-update contract (exactly one test)' alpha_logged 'test result: ok\. 1 passed;' cargo test -p subc-core --lib --locked setup::install_journal::tests::crash::replacing_and_restoring_a_running_unix_ck_keeps_both_processes_alive -- --exact ;;
+    alpha-protection)
+      step 'Local MCP adapter for the scenarios' cargo build --locked -p mcp-stdio-adapter --bins
+      # A service that has no desktop app to approve anything.
+      step 'Service without a desktop app' cargo build --locked -p subc-core --bin ck-subc-under-test --features test-support
+      cp target/debug/ck-subc-under-test target/debug/service-without-desktop
+      UPDATES_WITHOUT_DESKTOP=$PWD/target/debug/service-without-desktop \
+        UPDATES_MCP_ADAPTER=$PWD/target/debug/ck-mcp-stdio-adapter \
+        step 'Updates and setups with settings protection' alpha_logged 'test result: ok\. [1-9][0-9]* passed;' \
+        cargo test --locked -p subc-core --features test-support,subc-daemon/dev-desktop-approval \
+        --test updates_with_settings_approval -- --ignored --test-threads 2 ;;
     *) invalid_check ;;
   esac
 }

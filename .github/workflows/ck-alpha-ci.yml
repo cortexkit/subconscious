@@ -166,6 +166,30 @@ jobs:
       - name: Prove CLI update-check contract
         run: bash scripts/gate.sh test alpha-cli
 
+  alpha-protection:
+    name: Updates with settings protection (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: macos-latest
+          - platform: linux
+            runner: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      # Each scenario starts the real service and runs the real `ck` on it.
+      - name: Update, undo and set up with settings protection on
+        run: bash scripts/gate.sh test alpha-protection
+
   self-update-unix:
     name: Unix self-update and rollback preserve running processes
     runs-on: ubuntu-latest

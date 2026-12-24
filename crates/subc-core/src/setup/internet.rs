@@ -230,6 +230,50 @@ mod tests {
         }
     }
 
+    /// Sends the first request to one server and every later one to another.
+    #[derive(Debug)]
+    struct FirstThen(std::sync::atomic::AtomicBool, SocketAddr, SocketAddr);
+
+    impl Resolver for FirstThen {
+        fn resolve(
+            &self,
+            _: &Uri,
+            _: &Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let later = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let mut addresses = self.empty();
+            addresses.push(if later { self.2 } else { self.1 });
+            Ok(addresses)
+        }
+    }
+
+    #[test]
+    fn both_requests_together_keep_the_limit_of_one() {
+        let server = Server::start(VALID, OK);
+        let url: Uri = server.url.parse().unwrap();
+        let first = url.authority().unwrap().as_str().parse().unwrap();
+        // It takes connections and never says a word.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let resolver = FirstThen(Default::default(), first, silent.local_addr().unwrap());
+        let config = Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .tls_config(tls_config(RootCerts::WebPki))
+            .build();
+        let agent = Agent::with_parts(config, DefaultConnector::new(), resolver);
+        let (answer, answered) = std::sync::mpsc::channel();
+        let address = server.url.clone();
+        thread::spawn(move || {
+            let result = ask(&agent, &address, with_the_authority);
+            let _ = answer.send(result.map(|_| ()));
+        });
+        let result = answered
+            .recv_timeout(LIMIT)
+            .expect("the second request had no limit");
+        assert!(matches!(result, Err(ureq::Error::Timeout(_))), "{result:?}");
+    }
+
     #[test]
     fn a_certificate_for_another_name_stays_refused() {
         let server = Server::start(VALID, OK);

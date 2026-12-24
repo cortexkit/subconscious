@@ -105,7 +105,7 @@ required-features = ["bench-harness"]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
 ck-ui = { path = "../ck-ui", version = "0.9.53" }
-subc-daemon = { path = "../subc-daemon", version = "0.72.0" }
+subc-daemon = { path = "../subc-daemon", version = "0.72.1" }
 cortexkit-doctor = { version = "0.7.0", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
@@ -171,7 +171,7 @@ portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.72.0", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.72.1", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
 subc-core = { path = ".", version = "0.25.36", features = ["test-support"] }
 vt100 = "0.15"

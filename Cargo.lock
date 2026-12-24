@@ -4275,7 +4275,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",

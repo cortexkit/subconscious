@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.72.1
+
+- Windows: the service's questions open in the middle of the screen and stay in front of other windows (`subc-presence` 0.2.13).
+
 ## 0.72.0
 
 - Windows: Browser and Computer Use can open the programs that come with Windows, such as Notepad and Paint. The service refused every program file with more than one name, and those normally have two. Now it reads all names and refuses the program only if one of them lies in a refused folder, or if it can't read them all.

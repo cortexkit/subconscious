@@ -40,4 +40,4 @@ cortexkit-doctor-conformance = "=0.7.0"
 cortexkit-test-support = "0.1.3"
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-async-rw"] }
 subc-config = { path = "../subc-config", version = "0.2.17" }
-subc-daemon = { path = "../subc-daemon", version = "0.72.0", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.72.1", features = ["test-support"] }

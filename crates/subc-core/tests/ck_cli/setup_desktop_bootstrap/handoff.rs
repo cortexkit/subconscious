@@ -127,9 +127,13 @@ fn set_ck_release(
     });
 }
 
+/// Only ends a test that hangs. A busy Windows machine can take more than ten
+/// seconds to check and start a program that was just written.
+const PROCESS_LIMIT: Duration = Duration::from_secs(120);
+
 // The probe emits only a few lines, so its pipes cannot fill before it exits.
 fn wait_output(mut child: std::process::Child) -> Output {
-    let deadline = Instant::now() + SETUP_TIMEOUT;
+    let deadline = Instant::now() + PROCESS_LIMIT;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -270,7 +274,7 @@ fn queued_stop_and_eof_are_delivered_to_the_child() {
 
 #[cfg(windows)]
 fn wait_for_probe_file(path: &Path) -> Vec<u8> {
-    let deadline = Instant::now() + SETUP_TIMEOUT;
+    let deadline = Instant::now() + PROCESS_LIMIT;
     loop {
         if let Ok(bytes) = fs::read(path) {
             if !bytes.is_empty() {

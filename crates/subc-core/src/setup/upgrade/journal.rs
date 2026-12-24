@@ -533,8 +533,15 @@ impl SystemUpgradeBackend {
         if self.platform != AlphaTarget::DarwinArm64 {
             return Ok(());
         }
-        // The daemon is still installed, now as an app bundle.
-        self.retire_owned_bin_file("ck-subc", None)
+        // The daemon is still installed, now as an app bundle. Its target names
+        // the program inside that bundle, so the old place is spelled out here.
+        let flat = self.binary_folder()?.join("ck-subc");
+        self.retire_owned_file("ck-subc", &flat, None)
+    }
+
+    fn binary_folder(&self) -> Result<std::path::PathBuf, String> {
+        let root = self.inventory.manifest().parent();
+        Ok(root.ok_or("installer manifest has no parent")?.join("bin"))
     }
 
     pub(super) fn retire_unlisted_optional_companions(
@@ -562,19 +569,25 @@ impl SystemUpgradeBackend {
         binary: &str,
         component: Option<Component>,
     ) -> Result<(), String> {
-        let root = self
-            .inventory
-            .manifest()
-            .parent()
-            .ok_or("installer manifest has no parent")?;
-        let path = self.targets.get(binary).map_or_else(
-            || root.join("bin").join(components::platform_binary(binary)),
-            |target| target.destination.clone(),
-        );
+        let path = match self.targets.get(binary) {
+            Some(target) => target.destination.clone(),
+            None => self
+                .binary_folder()?
+                .join(components::platform_binary(binary)),
+        };
+        self.retire_owned_file(binary, &path, component)
+    }
+
+    fn retire_owned_file(
+        &mut self,
+        binary: &str,
+        path: &Path,
+        component: Option<Component>,
+    ) -> Result<(), String> {
         for kind in components::OWNED_BINARY_KINDS {
-            if let Some(row) = self.inventory.entry_for_path(kind, &path) {
+            if let Some(row) = self.inventory.entry_for_path(kind, path) {
                 let expected = row.get("sha256").and_then(Value::as_str);
-                if let Some(digest) = files::digest(&path)? {
+                if let Some(digest) = files::digest(path)? {
                     if expected != Some(&digest) {
                         return Err(format!(
                             "refusal: legacy binary {} differs from the inventory",
@@ -584,12 +597,12 @@ impl SystemUpgradeBackend {
                     self.inventory
                         .transaction()
                         .ok_or("legacy retirement has no install transaction")?
-                        .remove(&path)?;
+                        .remove(path)?;
                 }
                 if let Some(component) = component {
                     super::super::release_notices::remove(&mut self.inventory, component, binary)?;
                 }
-                self.inventory.remove_owned_path(kind, &path);
+                self.inventory.remove_owned_path(kind, path);
             }
         }
         Ok(())
@@ -654,6 +667,43 @@ mod retirement_tests {
         backend.inventory.start_transaction().unwrap();
         backend.finish_verified(target).unwrap();
         assert_eq!(fs::read(&managed).unwrap(), b"operator's program");
+    }
+
+    /// The service was a single file in `bin` once and is an app bundle now.
+    /// Only the old file goes, never the program that was just placed.
+    #[cfg(unix)]
+    #[test]
+    fn the_mac_service_loses_its_old_flat_file_and_keeps_its_bundle() {
+        for flat_is_left in [true, false] {
+            let root = ScratchDir::new("flat-daemon-retirement");
+            let flat = root.join("bin/ck-subc");
+            let bundled = root.join("apps/Subconscious.app/Contents/MacOS/ck-subc");
+            let target = super::super::tests::upgrade_target("ck-subc");
+            for path in [&flat, &bundled] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+            }
+            let mut backend = super::super::tests::managed_backend(&root, target, &bundled);
+            backend.platform = AlphaTarget::DarwinArm64;
+            let mut programs = vec![(&bundled, &b"the new service"[..])];
+            if flat_is_left {
+                programs.push((&flat, b"the old service"));
+            }
+            for (path, bytes) in programs {
+                fs::write(path, bytes).unwrap();
+                let digest = files::digest(path).unwrap().unwrap();
+                let row = serde_json::Map::from_iter([("sha256".into(), digest.into())]);
+                backend.inventory.record("managed-binary", path, row);
+            }
+            backend.inventory.save().unwrap();
+
+            backend.inventory.start_transaction().unwrap();
+            backend.retire_flat_daemon().unwrap();
+
+            assert!(!flat.exists());
+            assert!(!backend.inventory.owns_path("managed-binary", &flat));
+            assert_eq!(fs::read(&bundled).unwrap(), b"the new service");
+            assert!(backend.inventory.owns_path("managed-binary", &bundled));
+        }
     }
 
     /// On macOS every release has the host, so it can't be added there.

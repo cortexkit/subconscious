@@ -482,6 +482,14 @@ mod supervision {
             .await;
         }
 
+        fn started_pids(&self) -> Vec<u32> {
+            std::fs::read_to_string(self.rig.path.join("a.launches"))
+                .unwrap()
+                .lines()
+                .map(|pid| pid.parse().unwrap())
+                .collect()
+        }
+
         async fn worker_idle(&mut self, connection: ConnectionId) -> oneshot::Sender<()> {
             let (observed, resume) = timeout(Duration::from_secs(5), self.idle.recv())
                 .await
@@ -623,11 +631,25 @@ mod supervision {
         serve_settings(&rig.owner, INCUMBENT);
         let _worker = WorkerGuard(rig.handler.spawn_config_delivery_worker().unwrap());
         let resume = rig.worker_idle(INCUMBENT).await;
+        wait_for_supervised_stage(&rig.module, "incumbent running", || {
+            rig.module.status().unwrap().pid.is_some()
+        })
+        .await;
+        let incumbent = rig.module.status().unwrap().pid.unwrap();
         let swap = tokio::spawn({
             let module = rig.module.clone();
             async move { module.swap(Some(Duration::from_secs(10))).await }
         });
         rig.wait_for_starts(2).await;
+        // The incumbent can write its line after the candidate.
+        let started = rig.started_pids();
+        let [candidate] = started
+            .iter()
+            .filter(|pid| **pid != incumbent)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("one candidate beside {incumbent}: {started:?}");
+        };
         write_settings(&rig.rig, r#"{"model":"swapped"}"#);
         rig.poll_again(resume);
         let _paused_incumbent = tokio::select! {
@@ -684,7 +706,10 @@ mod supervision {
             rig.registry.get_module("a").unwrap().unwrap().connection_id,
             CANDIDATE
         );
-        assert_eq!(rig.module.status().unwrap().spawn_generation, 2);
+        // A launch that had to wait for the settings store uses up a generation
+        // without starting anything, so only the process tells about a restart.
+        assert_eq!(rig.module.status().unwrap().pid, Some(*candidate));
+        assert_eq!(rig.started_pids(), started);
         while let Ok(OutboundFrame { frame, .. }) = candidate_frames.try_recv() {
             assert_eq!(
                 body(&frame)["op"],

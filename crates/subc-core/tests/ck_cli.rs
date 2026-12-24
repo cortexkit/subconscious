@@ -7048,6 +7048,32 @@ fn upgrade_refuses_an_unowned_running_cli_even_when_other_binaries_are_managed()
     assert!(index.requests.lock().unwrap().is_empty());
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn upgrade_from_a_copy_of_ck_names_the_installed_one() {
+    let fixture = UpgradeFixture::new("upgrade-from-a-copy");
+    let data = fixture.home.join(".local/share/cortexkit");
+    let inventory = data.join("installer-manifest.json");
+    let installed = data.join("cmd/ck");
+    let mut document: Value = serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
+    let row = &mut document["mutations"].as_array_mut().unwrap()[0];
+    let copy = row["path"].as_str().unwrap().to_string();
+    row["path"] = json!(installed);
+    fs::write(&inventory, serde_json::to_vec(&document).unwrap()).unwrap();
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(&installed, b"the installed ck").unwrap();
+    let before = fs::read(&inventory).unwrap();
+    let index = serve_signed_index(|base| core_release_index(base, "0.17.9"));
+    let output = fixture
+        .command(&index, &["upgrade", "--check"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert_eq!(text(&output.stdout), format!("You started a copy of ck: {copy}. Update with the installed one:\n  ~/.local/share/cortexkit/cmd/ck upgrade\nNothing was changed.\n"));
+    assert_eq!(fs::read(&inventory).unwrap(), before);
+    assert!(index.requests.lock().unwrap().is_empty());
+}
+
 fn core_release_index(base: &str, version: &str) -> (Value, BTreeMap<String, Vec<u8>>) {
     let (mut index, archives) = upgrade_index(
         base,

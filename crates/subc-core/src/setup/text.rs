@@ -65,6 +65,18 @@ pub fn upgrade_unowned_binaries_refusal(paths: &[std::path::PathBuf]) -> String 
     )
 }
 
+/// `ck upgrade` was started from a copy, and the installed `ck` is there.
+pub(super) fn upgrade_from_a_copy_refusal(
+    copy: &std::path::Path,
+    installed: &std::path::Path,
+) -> String {
+    let installed = super::components::display_home_path(installed);
+    format!(
+        "You started a copy of ck: {}. Update with the installed one:\n  {installed} upgrade\nNothing was changed.",
+        super::components::display_home_path(copy)
+    )
+}
+
 pub fn upgrade_nothing_managed_refusal() -> String {
     "No CortexKit programs installed by ck setup were found. ck upgrade manages only what ck setup installed. Run ck setup to install them or take over the ones already here. Nothing was changed.".to_string()
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.34
+
+- `ck upgrade` started from a copy of `ck`, such as the one that was downloaded first, names the installed one that can do the update. It asked to move the copy aside and to run setup again.
+
 ## 0.25.33
 
 - CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.

@@ -109,6 +109,15 @@ fn an_update_that_would_not_let_setup_go_on_is_not_offered() {
         ),
         None
     );
+    // Without a named part, setup can still install the others. An older service
+    // than the newest one doesn't change that the update helps nobody.
+    let mut observed = installed();
+    observed.installed_core_version = Some("0.24.99".into());
+    observed
+        .requires_core
+        .insert(Component::Occipital, "0.26.0".into());
+    assert_eq!(sentence(&observed, &bare()), None);
+
     let mut observed = installed();
     observed.owned_auth_version = Some("0.4.2".parse());
     observed.claustrum_release = Some(("claustrum-v0.4.9".into(), "0.4.9".parse().ok()));

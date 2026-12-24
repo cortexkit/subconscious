@@ -69,6 +69,20 @@ impl Updated {
     }
 }
 
+/// The update that has to come before this run. A run that comes after one never
+/// gets another: if the first didn't help, a second wouldn't either, and setup
+/// would update for ever.
+pub(super) fn needed(
+    observed: &setup::SetupObserved,
+    request: &setup::SetupRequest,
+    updated: Option<&Updated>,
+) -> Option<UpdateFirst> {
+    if updated.is_some() {
+        return None;
+    }
+    UpdateFirst::needed(observed, request)
+}
+
 /// Ask on the terminal, or say it when nobody can be asked. The caller runs the
 /// update after setup has let go of the lock and of the terminal.
 pub(super) fn offer(
@@ -323,5 +337,73 @@ impl Relay<'_> {
             presentation::working(component, result.clone());
         }
         self.settled.insert(component, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subc_core::setup::{ComponentState, SetupObserved, SetupRequest};
+
+    fn part(component: Component, action: &'static str, version: Option<&str>) -> SetupPart {
+        SetupPart {
+            component,
+            name: String::new(),
+            planned: String::new(),
+            download_bytes: 0,
+            limit: None,
+            action,
+            version: version.map(str::to_owned),
+            from_version: None,
+        }
+    }
+
+    #[test]
+    fn a_run_after_an_update_offers_no_second_one() {
+        // A part needs a newer service, and the release list has it.
+        let mut observed = SetupObserved::unconfigured_current_host();
+        observed
+            .components
+            .insert(Component::Core, ComponentState::Correct);
+        observed.core_binary_present = true;
+        observed.installed_core_version = Some("0.24.99".into());
+        observed.available_core_version = Some("0.25.33".into());
+        observed
+            .requires_core
+            .insert(Component::Occipital, "0.25.0".into());
+        let request = SetupRequest::install(vec![Component::Occipital]);
+        assert!(needed(&observed, &request, None).is_some());
+        assert!(needed(&observed, &request, Some(&Updated::default())).is_none());
+    }
+
+    #[test]
+    fn the_plan_after_an_update_may_do_only_what_the_person_confirmed() {
+        use Component::{Aft, Occipital};
+        let updated = Updated {
+            confirmed: Some(vec![
+                part(Occipital, "install", Some("0.1.0")),
+                part(Aft, "keep", None),
+            ]),
+            ..Updated::default()
+        };
+        let covers = |plan: &[SetupPart]| updated.covers(plan);
+        assert!(covers(&[part(Occipital, "install", Some("0.1.0"))]));
+        // The update did a part of it already, or it is only looked at.
+        assert!(covers(&[]));
+        assert!(covers(&[
+            part(Occipital, "keep", None),
+            part(Aft, "repair", None)
+        ]));
+        for other in [
+            part(Occipital, "install", Some("0.2.0")),
+            part(Occipital, "remove", Some("0.1.0")),
+            part(Aft, "install", Some("0.1.0")),
+            part(Component::Engram, "install", Some("0.1.0")),
+        ] {
+            let plan = [part(Occipital, "install", Some("0.1.0")), other];
+            assert!(!covers(&plan), "{plan:?}");
+        }
+        // In a terminal the person confirms the plan after the update.
+        assert!(Updated::default().covers(&[part(Aft, "install", Some("0.1.0"))]));
     }
 }

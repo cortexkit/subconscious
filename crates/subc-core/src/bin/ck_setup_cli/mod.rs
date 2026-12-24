@@ -354,8 +354,9 @@ async fn run_setup(
         stream.start(observed.available_core_version.as_deref());
     }
     // A first install that has just placed this `ck` has nothing older.
-    let mut update = (updated.is_none() && expected_archive.is_none())
-        .then(|| setup::UpdateFirst::needed(&observed, request))
+    let mut update = expected_archive
+        .is_none()
+        .then(|| update_first::needed(&observed, request, updated))
         .flatten();
     let mut update_rows = Vec::new();
     if let Some(needed) = &update {
@@ -867,10 +868,7 @@ async fn run_choice_setup(
     let mut observed = backend
         .resume_checklist(&request)
         .map_err(|error| setup_preflight_error(stream, error))?;
-    let mut update = updated
-        .is_none()
-        .then(|| setup::UpdateFirst::needed(&observed, &request))
-        .flatten();
+    let mut update = update_first::needed(&observed, &request, updated);
     let mut digest = String::new();
     let mut update_rows = Vec::new();
     if let Some(needed) = &update {

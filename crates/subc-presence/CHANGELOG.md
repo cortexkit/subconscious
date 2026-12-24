@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Linux: `readiness()` waits a second at most for each answer of the system bus. On a computer whose bus hangs, it never came back.
+
 ## 0.2.10
 
 - Red Hat and Fedora: `readiness()` notices an account without a password. `passwd -S` tells an ordinary account nothing there, so the desktop's accounts service is asked instead. Where that is missing, too, the new `password_is_unknown()` says that nobody could tell.

@@ -92,7 +92,7 @@ subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 # Platform bindings stay out of the module SDKs. The CLI shares the Linux
 # policy renderer, but authorization decisions belong only to the daemon.
-subc-presence = { path = "../subc-presence", version = "0.2.10" }
+subc-presence = { path = "../subc-presence", version = "0.2.11" }
 
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
 # The daemon reads whole programs to know what it starts, over two gigabytes at the start of a full installation. On Arm,

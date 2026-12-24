@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ CortexKit (subconscious)               installed, running                                                           
+  ⠸ Credential Vault (claustrum)           protecting credentials                                                       
+  ○ Model Runner (broca)                   waiting                                                                      
+  ○ Browser and Computer Use (cerebellum)  waiting                                                                      
+  ○ Agent Coordination (prefrontal)        waiting                                                                      
+  ○ Service Connections (plexus)           waiting                                                                      
+                                                                                                                        
+  ╭─ Your vault is still here ───────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  The vault from your earlier installation is still on this computer. Its password opens it, and your sign-ins    │  
+  │  and keys are back.                                                                                              │  
+  │                                                                                                                  │  
+  │  If you leave the field empty, Setup ends here and your vault stays locked.                                      │  
+  │                                                                                                                  │  
+  │  ❯ Password: •••••••••••••                                                                                       │  
+  │                                                                                                                  │  
+  │                                                                                                                  │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏎  continue    ctrl-c  stop                                                                                  Working… 

@@ -1,4 +1,5 @@
-//! Re-read the evidence for each unstamped spawn, never its executable.
+//! Re-read the evidence for each spawn whose origin was proven at its launch,
+//! never its executable.
 //!
 //! A recheck only withdraws an origin. The one exception is a spawn that
 //! started before this computer had any kept release list: it gets its origin
@@ -16,7 +17,10 @@ use tokio::{sync::Notify, time::Instant};
 
 #[cfg(feature = "dev-placement")]
 use super::dev_placement::{read_development_record, DevelopmentEvidence};
-use super::unstamped::{self, GenerationMatch, ReleaseMatch, ReleaseMatcher};
+use super::{
+    kept_lists::{self, KeptLists, ReleaseRule},
+    unstamped::{self, ReleaseLookup, ReleaseMatch, ReleaseMatcher},
+};
 use crate::{
     config_gate::runtime::{DeliverySpawn, RuntimeOwner},
     spawn_authority::{CapturedProgram, SpawnAuthorityRecord},
@@ -43,6 +47,10 @@ pub(crate) enum Outcome<'a> {
     Release {
         generation: &'a Path,
         pair_digest: [u8; 32],
+        qualifies: bool,
+    },
+    /// What all kept lists together say, with settings approval on.
+    Lists {
         qualifies: bool,
     },
     Failure(&'a ReadError),
@@ -93,8 +101,12 @@ impl ReadState {
                     ?generation,
                     ?pair_digest,
                     qualifies,
-                    "rechecked unstamped release origin"
+                    "rechecked release origin"
                 );
+                !qualifies
+            }
+            Outcome::Lists { qualifies } => {
+                self.transient = None;
                 !qualifies
             }
             Outcome::Failure(ReadError::Settled(_)) => {
@@ -150,6 +162,9 @@ struct Enrollment {
     /// When the pointer was seen changing to a list that turned out damaged. It
     /// isn't read again until the pointer changes.
     damaged_since: Option<u64>,
+    /// Whether settings approval was on at the last pass. When that changes,
+    /// another rule decides, so every spawn is checked again.
+    stamped: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +222,13 @@ impl OriginRechecks {
         true
     }
 
+    /// Whether settings approval may have been turned on or off since the last
+    /// pass. The first pass can't know, and says yes.
+    fn rule_changed(&self, rule: ReleaseRule) -> bool {
+        let stamped = matches!(rule, ReleaseRule::Lists { .. });
+        self.enrollment.lock().unwrap().stamped.replace(stamped) != Some(stamped)
+    }
+
     fn snapshot(&self) -> (Vec<Arc<SpawnAuthorityRecord>>, u64) {
         let mut enrolled = self.enrollment.lock().unwrap();
         let mut spawns = Vec::new();
@@ -245,7 +267,7 @@ impl OriginRechecks {
             })
             .await
             {
-                tracing::warn!(%error, "unstamped origin recheck stopped");
+                tracing::warn!(%error, "origin recheck stopped");
                 break;
             }
         }
@@ -271,11 +293,17 @@ impl OriginRechecks {
             }
         }
 
+        let Some(rule) = owner.upgrade().map(|owner| owner.release_rule()) else {
+            return;
+        };
         if let Some(root) = root {
-            self.compare_first_list(owner, root);
+            self.compare_first_list(owner, root, rule);
         }
 
-        let (spawns, changed_at) = self.snapshot();
+        let (spawns, mut changed_at) = self.snapshot();
+        if self.rule_changed(rule) {
+            changed_at = u64::MAX;
+        }
         let mut release = Vec::new();
         for spawn in spawns {
             match spawn.origin_recheck_input(changed_at, poll, timer) {
@@ -293,6 +321,20 @@ impl OriginRechecks {
             }
         }
         if release.is_empty() {
+            return;
+        }
+
+        if let ReleaseRule::Lists { seen_ms } = rule {
+            let Some(owner) = owner.upgrade() else { return };
+            let sequence = unstamped::next_origin_read_sequence();
+            let lists = root.map(KeptLists::read).unwrap_or_default();
+            for (spawn, program, matched) in release {
+                let outcome = match lists.still_qualifies(seen_ms, &program, &matched) {
+                    Ok(qualifies) => Outcome::Lists { qualifies },
+                    Err(error) => Outcome::Failure(error),
+                };
+                owner.apply_origin_recheck(&spawn, RecheckResult { sequence, outcome }, timer);
+            }
             return;
         }
 
@@ -320,7 +362,8 @@ impl OriginRechecks {
                 Ok(pair) => Outcome::Release {
                     generation: &pair.generation,
                     pair_digest: pair_digest.expect("digest of verified pair"),
-                    qualifies: release_still_qualifies(&pair.index, &program, &matched),
+                    qualifies: ReleaseMatcher::for_program(&program)
+                        .is_some_and(|matcher| matcher.still_qualifies(&pair.index, &matched)),
                 },
                 Err(error) => Outcome::Failure(error),
             };
@@ -332,7 +375,7 @@ impl OriginRechecks {
 impl OriginRechecks {
     /// Give the spawns that started without any kept list their origin, once
     /// there is a list. It is compared with the hash taken at each launch.
-    fn compare_first_list(&self, owner: &Weak<RuntimeOwner>, root: &Path) {
+    fn compare_first_list(&self, owner: &Weak<RuntimeOwner>, root: &Path, rule: ReleaseRule) {
         let (waiting, changed_at) = {
             let mut enrolled = self.enrollment.lock().unwrap();
             let changed_at = match &enrolled.current {
@@ -369,25 +412,18 @@ impl OriginRechecks {
         };
         let Some(owner) = owner.upgrade() else { return };
         for (spawn, program) in programs {
-            let release = unstamped::match_release(root, &program, sequence, &current);
+            let release = match rule {
+                ReleaseRule::Pointer => {
+                    unstamped::match_release(root, &program, sequence, &current)
+                }
+                ReleaseRule::Lists { .. } => match kept_lists::look_up(rule, root, &program) {
+                    ReleaseLookup::Match(release) => Some(release),
+                    ReleaseLookup::NoList | ReleaseLookup::NoMatch => None,
+                },
+            };
             owner.publish_first_list(&spawn, release);
         }
     }
-}
-
-fn release_still_qualifies(
-    index: &cortexkit_release_index::ReleaseIndex,
-    program: &CapturedProgram,
-    matched: &ReleaseMatch,
-) -> bool {
-    unstamped::current_admits(index, matched)
-        && ReleaseMatcher::for_program(program).is_some_and(|matcher| {
-            match matcher.in_index(index) {
-                GenerationMatch::None => true,
-                GenerationMatch::One(found) => &found == matched,
-                GenerationMatch::Rejected => false,
-            }
-        })
 }
 
 #[cfg(feature = "dev-placement")]

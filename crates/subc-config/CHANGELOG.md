@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.16
+
+- Add `Schema::carrying` and `CarriedSettings`: a new schema that keeps built-in values from before an update and leaves out lines of settings files that it refuses. `Schema::changes_since` says which settings are new and which have another built-in value, `Schema::setting_places` and `setting_path` map settings to their place in the schema, and `Schema::without_ignored` returns a file without the lines left out.
+- `plan_member` knows `setting_notes` (`Bookkeeping`), which only generations of a release have.
+
 ## 0.2.15
 
 - Add `ApprovalChannel::Release` (`release`) for a generation that the service recorded itself because a module's program is a CortexKit release from the signed list. No setting changes in such a generation.

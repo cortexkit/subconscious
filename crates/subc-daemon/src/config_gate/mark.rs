@@ -13,21 +13,29 @@
 //!
 //! # Activation
 //!
-//! A stamped spawn is activated once, at the first moment all of these hold:
-//! - it was admitted while the stamped store gated its module, and both still
-//!   hold (a stamp never marks a child already running);
+//! A spawn is activated once, at the first moment all of these hold:
 //! - its program's origin qualifies on this daemon: `release`, or
 //!   `development` on a development daemon;
-//! - it runs the active generation: a module the active generation delivers
-//!   configuration to acknowledged that generation, and any other module was
-//!   admitted under the active program record;
+//! - the program runs no code of others. A release says so in its own HELLO, a
+//!   development build on a stamped store in the stored evidence;
+//! - on a stamped store, the store gates its module, and a module the active
+//!   generation delivers configuration to acknowledged that generation;
 //! - it reported ready: it answered a health probe with `ok` or `degraded`.
 //!
-//! A spawn admitted on an unstamped store instead needs verified spawn-time
-//! origin, its own non-hosting HELLO, and readiness. It needs no configuration
-//! acknowledgement. The store must still be unstamped. If there was no kept
-//! release list at its start, its origin is decided when the first one appears;
-//! the image proof is still the one from its start.
+//! A release is proven at the launch, against our signed lists: that needs no
+//! approval, so it doesn't matter whether the store was stamped then, or which
+//! program the store approves by now. The same is true of a development build
+//! on an unstamped store. If there was no kept release list at the start, the
+//! origin is decided when the first one appears; the image proof is still the
+//! one from the start.
+//!
+//! The origin of a development build on a stamped store comes from the store.
+//! Such a spawn must have been admitted while the stamped store gated its
+//! module, and the program record it was admitted under must still be the
+//! active one. A stamp never marks one that was already running.
+//!
+//! The provider declarations in a release's HELLO are approved with its mark.
+//! A stamped store records them; see `release_declarations.rs`.
 //!
 //! Activation publishes the mark without bumping the epoch and closes no
 //! route. A spawn promoted early, because the incumbent it was replacing
@@ -36,22 +44,30 @@
 //!
 //! # Lowering
 //!
-//! A stamped spawn is lowered for good when the store is unstamped, when its module is
-//! no longer gated, when its own delivery fails (a refused or timed-out
-//! acknowledgement of a pending generation), when its module's active
-//! generation moves to one the spawn never acknowledged (a rollback or a
-//! restore), or when a placement or approval changes the program record or
-//! the development origin evidence its module is admitted under. An unstamped
-//! spawn is lowered when the store stops being unstamped or its origin proof
-//! no longer qualifies on recheck. Lowering
-//! bumps the spawn's epoch and closes its routes, each with the close reason
-//! its opener can decode. Lowering a spawn not yet marked closes nothing; it
-//! only rules the spawn out of a later activation.
+//! On a stamped store, a spawn is lowered for good when its module is no longer
+//! gated, when its own delivery fails (a refused or timed-out acknowledgement
+//! of a pending generation), or when its module's active generation moves to
+//! one the spawn never acknowledged (a rollback or a restore).
+//!
+//! An origin proven at the launch is lost when a recheck finds that it no
+//! longer qualifies, for example because the release was withdrawn. A release
+//! keeps its mark when the store is stamped or unstamped. After a stamp it
+//! hasn't acknowledged any generation yet, so it is lowered only if it then
+//! refuses the one it gets.
+//!
+//! A development build is lowered in both of these cases. On a stamped store
+//! it is also lowered when a placement or approval changes the program record
+//! or the origin evidence its module is admitted under.
+//!
+//! Lowering bumps the spawn's epoch and closes its routes, each with the close
+//! reason its opener can decode. Lowering a spawn not yet marked closes
+//! nothing; it only rules the spawn out of a later activation.
 
 use std::sync::Arc;
 
 use super::admission::MarkView;
 use super::*;
+use crate::program_origin::kept_lists::ReleaseRule;
 use crate::spawn_authority::{MarkStatus, SpawnAuthorityRecord};
 
 /// Publishes mark changes beyond the record: the forwarding table's mark, the
@@ -99,7 +115,7 @@ impl RuntimeOwner {
             })
     }
 
-    pub(super) fn lower_unstamped_origin(&self, record: &Arc<SpawnAuthorityRecord>) {
+    pub(super) fn lower_origin(&self, record: &Arc<SpawnAuthorityRecord>) {
         self.mark_publisher().lower(record);
     }
 
@@ -111,7 +127,7 @@ impl RuntimeOwner {
     ) {
         let Ok(_state) = self.lock() else { return };
         if record.note_origin_recheck(result, timer) {
-            self.lower_unstamped_origin(record);
+            self.lower_origin(record);
         }
     }
 
@@ -125,7 +141,19 @@ impl RuntimeOwner {
         state.delivery.track_mark(spawn);
         record.note_ready();
         evaluate(self, &state, spawn);
+        if let Err(error) = release_declarations::record(&mut state, record) {
+            // The next probe tries again.
+            tracing::warn!(module_id = record.module_id(), %error, "could not record the declarations of a release");
+        }
         Ok(())
+    }
+
+    /// Which rule decides now whether a running program is a release.
+    pub(crate) fn release_rule(&self) -> ReleaseRule {
+        self.published
+            .read()
+            .map(|published| published.admission.release_rule())
+            .unwrap_or(ReleaseRule::Lists { seen_ms: u64::MAX })
     }
 
     /// The supervisor saw `spawn` answer a probe without reporting ready.
@@ -144,19 +172,18 @@ impl RuntimeOwner {
 
     /// Retry the mark after image proof completes, even if READY was already
     /// reported. The owner lock orders this with admission and withdrawals.
-    pub(crate) fn publish_unstamped_image_proof(&self, spawn: &DeliverySpawn, verified: bool) {
+    pub(crate) fn publish_image_proof(&self, spawn: &DeliverySpawn, verified: bool) {
         let Some(record) = spawn.authority() else {
             return;
         };
         let Ok(state) = self.lock() else {
             return;
         };
-        let unstamped = state.store.loaded_admission_state().0 == StoreState::Unstamped;
-        if record.complete_unstamped_image_proof(verified && unstamped) {
+        if record.complete_image_proof(verified && decided(&state)) {
             if record.program_awaiting_first_list().is_some() {
                 self.origin_rechecks.await_first_list(spawn);
             }
-            self.publish_unstamped_origin(&state, spawn, record);
+            self.publish_launch_origin(&state, spawn, record);
         }
     }
 
@@ -174,23 +201,31 @@ impl RuntimeOwner {
         let Ok(state) = self.lock() else {
             return;
         };
-        let unstamped = state.store.loaded_admission_state().0 == StoreState::Unstamped;
-        if record.complete_first_list(&self.origin_rechecks, release.filter(|_| unstamped)) {
-            self.publish_unstamped_origin(&state, spawn, record);
+        let release = release.filter(|_| decided(&state));
+        if record.complete_first_list(&self.origin_rechecks, release) {
+            self.publish_launch_origin(&state, spawn, record);
         }
     }
 
-    fn publish_unstamped_origin(
+    fn publish_launch_origin(
         &self,
         state: &OwnerState,
         spawn: &DeliverySpawn,
         record: &Arc<SpawnAuthorityRecord>,
     ) {
         record.warn_if_legacy_hello_blocks_origin();
-        if !evaluate(self, state, spawn) && record.unstamped_origin_is_visible() {
+        if !evaluate(self, state, spawn) && record.launch_origin_is_visible() {
             self.mark_publisher().origin_changed(record);
         }
     }
+}
+
+/// The store says whether settings approval is on. In recovery it doesn't.
+fn decided(state: &OwnerState) -> bool {
+    matches!(
+        state.store.loaded_admission_state().0,
+        StoreState::Unstamped | StoreState::Stamped
+    )
 }
 
 /// `spawn` acknowledged `generation`, which is now its module's active
@@ -253,27 +288,25 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> 
     if !facts.unmarked {
         return false;
     }
-    let view = if spawn.admitted_unstamped() {
-        MarkView::Undecided
-    } else {
-        let (view, program) = owner
-            .published
-            .read()
-            .map(|published| {
-                (
-                    published.admission.mark_view(spawn.module()),
-                    published.admission.admitted_program(spawn.module()),
-                )
-            })
-            .unwrap_or((MarkView::Undecided, None));
-        if superseded(spawn.admitted_program(), program.as_ref()) {
-            // Admitted under evidence a later placement or approval replaced.
-            // Restoring that evidence does not make this spawn eligible again.
-            owner.mark_publisher().lower(record);
-            return false;
-        }
-        view
-    };
+    let (view, program) = owner
+        .published
+        .read()
+        .map(|published| {
+            (
+                published.admission.mark_view(spawn.module()),
+                published.admission.admitted_program(spawn.module()),
+            )
+        })
+        .unwrap_or((MarkView::Undecided, None));
+    if !spawn.admitted_unstamped()
+        && !facts.may_be_release
+        && superseded(spawn.admitted_program(), program.as_ref())
+    {
+        // Admitted under evidence a later placement or approval replaced.
+        // Restoring that evidence does not make this spawn eligible again.
+        owner.mark_publisher().lower(record);
+        return false;
+    }
     let status = blocker(state, spawn, record, view);
     match status {
         None => {
@@ -309,8 +342,8 @@ fn blocker(
 ) -> Option<MarkStatus> {
     let facts = record.mark_facts();
     let (store, body) = state.store.loaded_admission_state();
-    if store == StoreState::Unstamped && spawn.admitted_unstamped() {
-        return if !facts.unstamped_origin_qualifies {
+    if store == StoreState::Unstamped {
+        return if !facts.launch_origin_qualifies {
             Some(MarkStatus::NotEligible)
         } else if !facts.ready {
             Some(MarkStatus::AwaitingReadiness)
@@ -318,7 +351,8 @@ fn blocker(
             None
         };
     }
-    if !spawn.stamped() || store != StoreState::Stamped || !facts.origin_qualifies {
+    let qualifies = facts.release_qualifies || spawn.stamped() && facts.origin_qualifies;
+    if store != StoreState::Stamped || !qualifies {
         return Some(MarkStatus::NotEligible);
     }
     let MarkView::Gated {
@@ -336,7 +370,7 @@ fn blocker(
                 _ => MarkStatus::AwaitingAcknowledgement,
             });
         }
-    } else if spawn.generation() != generation {
+    } else if !facts.release_qualifies && spawn.generation() != generation {
         // Admitted under a program record that is no longer the active one.
         return Some(MarkStatus::NotEligible);
     }
@@ -359,6 +393,29 @@ fn superseded(
         .is_some_and(|(admitted, now)| admitted != now)
 }
 
+/// Whether a stamped store no longer lets this release carry the mark.
+fn rules_out_release(
+    body: &crate::config_store::StoreBody,
+    view: &super::admission::AdmissionCache,
+    record: &SpawnAuthorityRecord,
+) -> bool {
+    let facts = record.mark_facts();
+    match view.mark_view(record.module_id()) {
+        MarkView::Undecided => false,
+        MarkView::NotGated => true,
+        MarkView::Gated {
+            delivers_config, ..
+        } => {
+            facts.marked
+                && delivers_config
+                // Nothing acknowledged yet: the store was stamped while this
+                // spawn ran, and its first delivery is still to come.
+                && facts.acknowledged_active.is_some()
+                && facts.acknowledged_active != active_generation(body, record.module_id())
+        }
+    }
+}
+
 fn active_generation(body: &crate::config_store::StoreBody, module: &str) -> Option<u64> {
     body.versions
         .iter()
@@ -378,6 +435,14 @@ pub(super) fn sweep(
     for (record, admitted) in &records {
         let facts = record.mark_facts();
         if !facts.marked && !facts.unmarked {
+            continue;
+        }
+        if facts.may_be_release {
+            if store == StoreState::Unstamped {
+                record.forget_acknowledgements();
+            } else if store == StoreState::Stamped && rules_out_release(body, view, record) {
+                owner.mark_publisher().lower(record);
+            }
             continue;
         }
         let super::delivery::MarkAdmission::Stamped(admitted) = admitted else {

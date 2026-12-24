@@ -4,7 +4,10 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::Write as _,
-    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+    os::unix::{
+        fs::{symlink, MetadataExt, PermissionsExt},
+        net::UnixListener,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::OnceLock,
@@ -32,6 +35,7 @@ use tokio::{
 };
 
 const BUDGET: Duration = Duration::from_secs(12);
+const SCREEN: &str = "wayland-test";
 const POISON: &[&str] = &[
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
@@ -130,25 +134,27 @@ int main(int argc, char **argv, char **envp) {
 
 fn probe() -> &'static [u8] {
     static PROBE_IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    PROBE_IMAGE.get_or_init(|| {
-        let dir = ScratchDir::new("linux-app-probe");
-        let out = dir.join("probe");
-        let mut compiler = Command::new("cc")
-            .args(["-Wall", "-Wextra", "-Werror", "-x", "c", "-o"])
-            .arg(&out)
-            .arg("-")
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        compiler
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(PROBE.as_bytes())
-            .unwrap();
-        assert!(compiler.wait().unwrap().success());
-        fs::read(out).unwrap()
-    })
+    PROBE_IMAGE.get_or_init(|| compile(PROBE))
+}
+
+fn compile(source: &str) -> Vec<u8> {
+    let dir = ScratchDir::new("linux-app-probe");
+    let out = dir.join("probe");
+    let mut compiler = Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-x", "c", "-o"])
+        .arg(&out)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    compiler
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    assert!(compiler.wait().unwrap().success());
+    fs::read(out).unwrap()
 }
 
 fn signing_key() -> SigningKey {
@@ -217,7 +223,8 @@ fn placements() -> Vec<Placement> {
     styles
 }
 
-struct Rig(ScratchDir);
+/// The folder of one test, and the display server that its app may use.
+struct Rig(ScratchDir, #[allow(dead_code)] UnixListener);
 
 fn desktop_component(version: Option<&str>, digest: Option<&str>, asset: bool) -> Value {
     let mut entry = json!({"url":"https://invalid.example/app.zip", "sha256":"archive"});
@@ -234,7 +241,10 @@ fn desktop_component(version: Option<&str>, digest: Option<&str>, asset: bool) -
 
 impl Rig {
     fn new() -> Self {
-        let rig = Self(ScratchDir::new("linux-app"));
+        let folder = ScratchDir::new("linux-app");
+        fs::create_dir(folder.join("run")).unwrap();
+        let screen = UnixListener::bind(folder.join("run").join(SCREEN)).unwrap();
+        let rig = Self(folder, screen);
         for dir in [
             "home",
             "xdg-data/cortexkit/apps/alfonso-desktop",
@@ -330,6 +340,7 @@ impl Rig {
             ("LC_ALL", "C".into()),
             ("XMODIFIERS", "@im=launch-test".into()),
             ("RUNE_LINUX_FRAME", "fixture".into()),
+            ("WAYLAND_DISPLAY", SCREEN.into()),
         ];
         let mut command = Command::new(self.path("probe"));
         command
@@ -561,6 +572,47 @@ async fn paused_child(rig: &Rig) -> u32 {
 
 fn release(rig: &Rig) {
     fs::write(rig.pause().with_extension("release"), b"").unwrap();
+}
+
+/// The person's desktop is gone, or hasn't started yet.
+#[tokio::test]
+async fn without_a_screen_nothing_starts_and_the_reply_says_so() {
+    let rig = Rig::new();
+    rig.install(probe());
+    let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
+    let mut client = rig.connect().await;
+    let screen = rig.path("run").join(SCREEN);
+    let gone = rig.path("run").join("gone");
+    fs::rename(&screen, &gone).unwrap();
+    let (kind, body) = open(&mut client).await;
+    assert_eq!(kind, FrameType::Error, "{body}");
+    assert_eq!(body["code"], "app_no_desktop", "{body}");
+    assert!(!rig.report().exists());
+    // The same service opens the app once the desktop is there.
+    fs::rename(&gone, &screen).unwrap();
+    let app = ProcessGuard::new(launched(open(&mut client).await));
+    app.kill();
+}
+
+#[tokio::test]
+async fn an_app_that_ends_right_after_its_start_isnt_reported_as_open() {
+    let rig = Rig::new();
+    let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
+    let mut client = rig.connect().await;
+    let ending = |code| {
+        compile(&format!(
+            "#include <unistd.h>\nint main(void) {{ usleep(200000); return {code}; }}\n"
+        ))
+    };
+    rig.install(&ending(3));
+    let (kind, body) = open(&mut client).await;
+    assert_eq!(kind, FrameType::Error, "{body}");
+    assert_eq!(body["code"], "app_ended_at_start", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("(exit code 3)"), "{message}");
+    // One that found another copy of itself ends without an error.
+    rig.install(&ending(0));
+    launched(open(&mut client).await);
 }
 
 #[tokio::test]

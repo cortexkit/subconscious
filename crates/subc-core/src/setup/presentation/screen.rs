@@ -27,7 +27,9 @@ use super::{
     summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
     TerminalSession, MODEL_DOWNLOAD_CONTINUES,
 };
-use crate::setup::{model::Component, SetupChecklist, SetupChoiceError};
+use crate::setup::{
+    model::Component, vault_password::PasswordPrompt, SetupChecklist, SetupChoiceError,
+};
 
 /// Whether `ck setup` shows the full screen: only when a person can both
 /// see it and answer it (stdin and stdout are terminals), nobody asked for
@@ -644,13 +646,24 @@ fn interrupted(renderer: Option<&Mutex<ScreenRenderer>>) {
         renderer.note_interrupted();
         print_lines(&renderer.interrupted_lines(unicode_supported()));
     }
+    end_interrupted(false);
+}
+
+/// Ends setup the way Ctrl-C does when nothing reads single keys. A run that
+/// changes the chosen modules (`choosing`) watches for the interrupt itself and
+/// first undoes what it began, so only then this returns.
+pub(super) fn end_interrupted(choosing: bool) {
     #[cfg(unix)]
     {
         signal_setup_group();
+        if choosing {
+            return;
+        }
         std::process::exit(130);
     }
     #[cfg(windows)]
     {
+        let _ = choosing;
         // STATUS_CONTROL_C_EXIT, the code a console program has after Ctrl-C.
         std::process::exit(0xC000_013A_u32 as i32);
     }
@@ -787,6 +800,20 @@ impl SetupSession {
         match self {
             Self::Plain(plain) => plain.ask_model_download(question),
             _ => Err(io::Error::other("setup run has no plain terminal renderer")),
+        }
+    }
+
+    /// Asks for a password on this run's screen or terminal, also after the
+    /// session's borrow has ended. `None` for the stream, which has no terminal.
+    #[doc(hidden)]
+    pub fn password_prompt(&self) -> Option<PasswordPrompt> {
+        match self {
+            Self::Plain(plain) => Some(plain.password_prompt()),
+            Self::Screen(screen) => {
+                let shared = Arc::clone(&screen.shared);
+                Some(Arc::new(move |form| shared.screen.ask_password(form)))
+            }
+            Self::Stream(_) => None,
         }
     }
 

@@ -217,6 +217,7 @@ impl RuntimeOwner {
                             file_error: None,
                             pending_plan: None,
                             declaration_pending: None,
+                            notes: Vec::new(),
                         })
                     }
                 })
@@ -273,6 +274,13 @@ impl RuntimeOwner {
                         &tuple,
                         Some(declaration),
                         current.get(module),
+                    ),
+                    notes: super::release_settings::approved_notes(
+                        body,
+                        module,
+                        declaration,
+                        view,
+                        Some(project),
                     ),
                 };
                 let current = current.get(module).unwrap_or(declaration).clone();
@@ -339,6 +347,7 @@ fn project_declarations(view: &polled::Projection) -> BTreeMap<String, ConfigDec
 
 struct CachedUsers {
     declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
+    carried: crate::config_gate::fleet::layers::Carried,
     versions: BTreeMap<PathBuf, Option<ReadVersion>>,
     capture: Arc<SettingsCapture>,
     project: Arc<BTreeMap<String, ProjectUser>>,
@@ -473,6 +482,7 @@ impl RuntimeOwner {
         let users = &mut caches[slot];
         if let Some(users) = users.as_ref().filter(|users| {
             users.declarations == declarations
+                && users.carried == self.capturer.fleet.carried()
                 && !users.capture.configuration.daemon_uses_script()
                 && users.versions.iter().all(|(path, version)| {
                     version
@@ -483,6 +493,7 @@ impl RuntimeOwner {
             return Ok((users.capture.clone(), users.project.clone()));
         }
         let mut versions = BTreeMap::new();
+        let carried = self.capturer.fleet.carried();
         let mut capture = self
             .capturer
             .capture_settings_files(&declarations, |path| {
@@ -501,8 +512,9 @@ impl RuntimeOwner {
         for (module, declaration) in declarations.iter() {
             let user = capture.configuration.modules.get(module);
             let schema = user.map(|user| {
+                let kept = carried.get(module).map(|(_, kept)| kept);
                 let digest = subc_config::raw_digest(
-                    &serde_json::to_vec(&declaration.schema).expect("schema is JSON"),
+                    &serde_json::to_vec(&(&declaration.schema, kept)).expect("schema is JSON"),
                 );
                 if schemas.len() == 128 && !schemas.contains_key(&digest) {
                     schemas.pop_first();
@@ -518,6 +530,7 @@ impl RuntimeOwner {
         let project = Arc::new(project);
         *users = Some(CachedUsers {
             declarations,
+            carried,
             versions,
             capture: capture.clone(),
             project: project.clone(),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use subc_config::{ApprovalChannel, Changeset, PlanMember};
 use subc_control::config::{ConfigEdit, ConfigPlanRefusal, SafetyLevel};
 
-const EXPECTED: [(&str, PlanMember); 21] = [
+const EXPECTED: [(&str, PlanMember); 22] = [
     ("previous", PlanMember::Bookkeeping),
     ("snapshot", PlanMember::Bookkeeping),
     ("reviewed_programs", PlanMember::Bookkeeping),
@@ -23,6 +23,7 @@ const EXPECTED: [(&str, PlanMember); 21] = [
     ("operation", PlanMember::Shown),
     ("rollback_to", PlanMember::Shown),
     ("policy_root_ledger", PlanMember::Bookkeeping),
+    ("setting_notes", PlanMember::Bookkeeping),
     ("module_transitions", PlanMember::Shown),
     ("review", PlanMember::Shown),
     ("rollback_programs", PlanMember::Shown),

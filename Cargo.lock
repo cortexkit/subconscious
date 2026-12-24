@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.88"
+version = "0.13.90"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.31"
+version = "0.5.32"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.48"
+version = "0.9.49"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -752,6 +752,7 @@ dependencies = [
  "subc-transport",
  "tokio",
  "unicode-width 0.2.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -908,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1549,7 +1550,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1974,7 +1975,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2606,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -3675,7 +3676,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4149,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.22"
+version = "0.52.23"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4174,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "regex",
  "ryu",
@@ -4186,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.15"
+version = "0.52.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -4196,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.23"
+version = "0.25.24"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4255,7 +4256,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.70.0"
+version = "0.71.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4328,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4356,7 +4357,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.85"
+version = "0.1.86"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4405,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.11"
+version = "0.40.12"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4428,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.20.1"
+version = "0.20.2"
 dependencies = [
  "cortexkit-test-support",
  "getrandom 0.2.17",
@@ -4519,7 +4520,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -1,0 +1,45 @@
+{
+  "base_generation": 3,
+  "effective": {
+    "interval": 60,
+    "language": "en",
+    "proxy": "",
+    "threads": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "interval": 30,
+        "language": "en",
+        "proxy": "",
+        "threads": 4
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "threads": 32
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "a",
+  "notes": [
+    {
+      "code": "kept",
+      "message": "Version 1.4.0 suggests 30 instead of 60.",
+      "path": "/interval",
+      "source": "earlier_version",
+      "suggested": 30,
+      "version": "1.4.0"
+    }
+  ],
+  "op": "config.show",
+  "sources": {
+    "/interval": "default",
+    "/language": "default",
+    "/proxy": "default",
+    "/threads": "default"
+  },
+  "stamped": true
+}

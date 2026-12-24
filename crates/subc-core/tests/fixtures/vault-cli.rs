@@ -23,6 +23,11 @@ fn main() {
         eprintln!("vault lease is held\ninternal detail not needed by the operator");
         std::process::exit(3);
     }
+    if let Some(folder) = std::env::var_os("CK_TEST_VAULT_PASSWORD") {
+        if let Some(code) = password_vault(Path::new(&folder), &args) {
+            std::process::exit(code);
+        }
+    }
     let flag = |name: &str| {
         args.windows(2)
             .find(|pair| pair[0] == name)
@@ -109,4 +114,73 @@ fn main() {
         }
         _ => std::process::exit(2),
     }
+}
+
+/// A vault that has only a password for its key. It writes down in `folder` how
+/// it was called and what it read. `None` leaves the call to the usual fixture.
+fn password_vault(folder: &Path, args: &[String]) -> Option<i32> {
+    let read = || {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        // A careless program that repeats its input.
+        println!("{line}");
+        eprintln!("{line}");
+        line
+    };
+    let add = |name: &str, line: &str| {
+        let path = folder.join(name);
+        let before = fs::read_to_string(&path).unwrap_or_default();
+        fs::write(path, format!("{before}{line}")).unwrap();
+    };
+    let call = args.join(" ");
+    let code = match call.as_str() {
+        // A vault that has its key is provisioned, also while it is locked.
+        "bootstrap" if folder.join("chosen").exists() => 0,
+        "bootstrap" => 50,
+        "bootstrap --check --json" => {
+            let existing = folder.join("chosen").exists();
+            println!(
+                "{}",
+                json!({"key_source": "password", "existing": existing, "why": "No keyring is open."})
+            );
+            0
+        }
+        "bootstrap --password-stdin" => {
+            let password = read();
+            if folder.join("chosen").exists() {
+                0
+            } else if password.trim_end_matches('\n').chars().count() < 12 {
+                51
+            } else {
+                add("chosen", &password);
+                add("open", "");
+                0
+            }
+        }
+        "unlock --password-stdin" => {
+            let entered = read();
+            add("entered", &entered);
+            let right = fs::read_to_string(folder.join("chosen")).unwrap();
+            if entered == right {
+                add("open", "");
+                0
+            } else {
+                52
+            }
+        }
+        "key status --json" => {
+            println!(
+                "{}",
+                json!({"key_source": "password", "open": folder.join("open").exists()})
+            );
+            0
+        }
+        _ => return None,
+    };
+    add("calls", &format!("{call}\n"));
+    let environment = std::env::vars()
+        .map(|(name, value)| format!("{name}={value}\n"))
+        .collect::<String>();
+    add("environment", &environment);
+    Some(code)
 }

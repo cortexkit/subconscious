@@ -10,6 +10,10 @@ mod safety_levels;
 pub use safety_levels::*;
 mod fleet;
 pub use fleet::*;
+mod program_check;
+pub use program_check::*;
+mod setting_notes;
+pub use setting_notes::*;
 
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
@@ -155,6 +159,10 @@ pub enum ConfigControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         manifest: Option<serde_json::Value>,
     },
+    /// Whether each module could start with new program files. This changes
+    /// nothing. With an empty list it only tells whether settings approval is on.
+    #[serde(rename = "config.program_check")]
+    ProgramCheck { modules: Vec<ConfigProgramCheck> },
     /// What this computer did with the fleet setting records it holds, for
     /// one module or all modules.
     #[serde(rename = "config.fleet_status")]
@@ -186,6 +194,7 @@ impl ConfigControlRequest {
             Self::History {} => "config.history",
             Self::Rollback { .. } => "config.rollback",
             Self::PlaceProgram { .. } => "config.place_program",
+            Self::ProgramCheck { .. } => "config.program_check",
             Self::FleetStatus { .. } => "config.fleet_status",
         }
     }
@@ -507,6 +516,10 @@ pub struct ConfigStatus {
     /// Modules whose program file the daemon won't start as it is now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_programs: Vec<ConfigWaitingProgram>,
+    /// By module: values that a new version would set differently or no
+    /// longer accepts, and lines of settings files that wait for an approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setting_notes: BTreeMap<String, Vec<ConfigSettingNote>>,
     /// Present only while the daemon is asking for approval of changed settings files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_settings_card: Option<Digest>,
@@ -805,6 +818,13 @@ pub enum ConfigControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
     },
+    /// One verdict for each module of the request, in its order. Without
+    /// settings approval (`stamped` is false) everything is admitted.
+    #[serde(rename = "config.program_check")]
+    ProgramCheck {
+        stamped: bool,
+        modules: Vec<ConfigProgramVerdict>,
+    },
     /// The reply to a fleet edit in `config.plan`. It shares the `config.plan`
     /// op with [`Self::Plan`], so this enum only encodes it; decode the body
     /// with [`ConfigFleetPlan::from_reply`].
@@ -812,6 +832,10 @@ pub enum ConfigControlResponse {
     FleetPlan(ConfigFleetPlan),
     #[serde(rename = "config.fleet_status")]
     FleetStatus { subjects: Vec<ConfigFleetSubject> },
+    /// A [`Self::Show`] with notes. It shares that op, so this enum only
+    /// encodes it; decode the body as [`ConfigShowReply`].
+    #[serde(untagged, skip_deserializing)]
+    ShowWithNotes(ConfigShowReply),
 }
 
 impl ConfigControlResponse {
@@ -908,6 +932,8 @@ mod tests {
             r#"{"op":"config.unstamp"}"#,
             r#"{"op":"config.history"}"#,
             r#"{"op":"config.rollback","generation":3}"#,
+            r#"{"op":"config.program_check","modules":[]}"#,
+            r#"{"op":"config.program_check","modules":[{"module_id":"demo","programs":[{"path":"/bin/demo","file":"/tmp/new/demo"}]}]}"#,
         ] {
             assert_wire_bytes::<ConfigControlRequest>(wire);
         }
@@ -935,6 +961,7 @@ mod tests {
             r#"{"op":"config.apply","generation":3,"restart_required":false}"#.to_owned(),
             r#"{"op":"config.history","generations":[],"pruned":[]}"#.to_owned(),
             r#"{"op":"config.place_program","generation":3}"#.to_owned(),
+            r#"{"op":"config.program_check","stamped":true,"modules":[{"module_id":"demo","admitted":true},{"module_id":"other","admitted":false,"stopped":{"code":"needs_approval","message":"Approve it."}}]}"#.to_owned(),
         ] {
             assert_wire_bytes::<ConfigControlResponse>(&wire);
         }

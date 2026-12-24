@@ -163,6 +163,8 @@ mod tests {
             // Test-only: regenerating the fleet settings vectors.
             ("config_gate/fleet/test_support.rs", 2),
             ("config_gate/program.rs", 1),
+            // HOME tells which folders macOS guards; a file there isn't opened.
+            ("config_gate/program_check.rs", 1),
             // Tests without release lists of their own must not read this
             // computer's; test-only.
             ("config_gate/release_rule.rs", 1),

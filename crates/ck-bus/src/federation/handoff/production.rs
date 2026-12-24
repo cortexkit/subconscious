@@ -173,6 +173,8 @@ struct Connection {
     drain_inbox: Option<(HubName, String)>,
     inbox_floor: u64,
     _renewal: RenewalTask,
+    /// See [`crate::bootstrap::plane::OpenClient::owner`].
+    _owner: Arc<()>,
     credentials: Arc<Credentials>,
     user: String,
 }
@@ -247,14 +249,14 @@ async fn connect(
             },
         )
         .await?;
-        // The mover's connection lives as long as the mover and rides out local server
-        // restarts; the renewal task below keeps its JWT current.
+        // The mover's connection rides out restarts of the local server for as long as the
+        // mover keeps it; the renewal task below keeps its JWT current.
         let open = broker
             .connect(
                 &signed.jwt,
                 &user,
                 USER_NAME,
-                Reconnect::Unlimited,
+                Reconnect::WhileOwned,
                 broadcast::channel(1).0,
             )
             .await
@@ -285,6 +287,7 @@ async fn connect(
             drain_inbox,
             inbox_floor,
             _renewal: renewal,
+            _owner: open.owner,
             credentials: credentials.clone(),
             user: user.clone(),
         })

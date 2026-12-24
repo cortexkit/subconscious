@@ -3,7 +3,11 @@
 #[cfg(unix)]
 use super::program_binding::child_start_time;
 use super::{config_delivery::ConfigDelivery, ProcessIdentity};
-use crate::{config_gate::runtime::DeliverySpawn, spawn_authority::CapturedProgram};
+use crate::{
+    config_gate::runtime::DeliverySpawn,
+    program_origin::kept_lists::{self, ReleaseRule},
+    spawn_authority::CapturedProgram,
+};
 use subc_protocol::peer::CallerOrigin;
 
 pub(super) struct OriginDerivation {
@@ -32,6 +36,7 @@ pub(super) fn derive(
     program: Option<CapturedProgram>,
     script: bool,
     loaders: std::collections::BTreeSet<std::ffi::OsString>,
+    rule: ReleaseRule,
 ) -> OriginDerivation {
     use crate::program_origin::unstamped::{self, ReleaseLookup};
     let eligible =
@@ -39,7 +44,7 @@ pub(super) fn derive(
     let (release, no_list) = match eligible
         .then(|| unstamped::release_index_root().zip(program.as_ref()))
         .flatten()
-        .map(|(root, program)| unstamped::look_up_release(&root, program))
+        .map(|(root, program)| kept_lists::look_up(rule, &root, program))
     {
         Some(ReleaseLookup::Match(release)) => (Some(release), false),
         Some(ReleaseLookup::NoList) => (None, true),
@@ -49,7 +54,8 @@ pub(super) fn derive(
     #[cfg(feature = "dev-placement")]
     let development = program
         .as_ref()
-        .filter(|_| eligible && release.is_none())
+        // With settings approval on, the approved store has the evidence.
+        .filter(|_| eligible && release.is_none() && rule == ReleaseRule::Pointer)
         .and_then(|program| {
             crate::program_origin::dev_placement::derive_development(
                 &spec.module_id,
@@ -82,19 +88,14 @@ impl ProofPublication {
         spawn: Option<&DeliverySpawn>,
     ) -> Option<Self> {
         let (owner, spawn) = owner.zip(spawn)?;
-        spawn
-            .authority()?
-            .has_unstamped_image_candidate()
-            .then(|| Self {
-                owner: owner.clone(),
-                spawn: spawn.clone(),
-            })
+        spawn.authority()?.has_image_candidate().then(|| Self {
+            owner: owner.clone(),
+            spawn: spawn.clone(),
+        })
     }
 
     pub(super) fn finish(self, verified: bool) {
-        self.owner
-            .0
-            .publish_unstamped_image_proof(&self.spawn, verified);
+        self.owner.0.publish_image_proof(&self.spawn, verified);
     }
 }
 
@@ -107,19 +108,18 @@ pub(super) fn publish_resumed_origin(
         return;
     };
     let module_id = resumed.spawn.module();
-    let Some(derived) = resumed
-        .evidence
-        .and_then(|evidence| derive_resumed(module_id, resumed.birth, evidence))
-    else {
+    let Some(derived) = resumed.evidence.and_then(|evidence| {
+        derive_resumed(module_id, resumed.birth, evidence, owner.release_rule())
+    }) else {
         tracing::info!(
             module_id,
-            "carried module has no qualifying unstamped launch evidence"
+            "carried module has no qualifying launch evidence"
         );
         return;
     };
-    record.record_unstamped_admission();
+    record.record_admission(resumed.spawn.admitted_unstamped());
     record.record_spawn_birth(Some(resumed.birth));
-    record.record_unstamped_origin(
+    record.record_launch_origin(
         &owner.origin_rechecks,
         derived.program,
         derived.eligible,
@@ -140,8 +140,9 @@ pub(super) fn derive_resumed(
     module: &str,
     birth: ProcessIdentity,
     evidence: super::handover::UnstampedOriginWitness,
+    rule: ReleaseRule,
 ) -> Option<OriginDerivation> {
-    use crate::program_origin::unstamped;
+    use crate::program_origin::unstamped::{self, ReleaseLookup};
     use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
 
     if evidence.pid != birth.pid
@@ -179,13 +180,17 @@ pub(super) fn derive_resumed(
     if !unstamped::eligible_for_origin(module, false, Some(&program), Default::default()) {
         return None;
     }
-    let release =
-        unstamped::release_index_root().and_then(|root| unstamped::derive_release(&root, &program));
+    let release = unstamped::release_index_root().and_then(|root| {
+        match kept_lists::look_up(rule, &root, &program) {
+            ReleaseLookup::Match(release) => Some(release),
+            ReleaseLookup::NoList | ReleaseLookup::NoMatch => None,
+        }
+    });
     let candidate = release.as_ref().map(|_| CallerOrigin::Release);
     #[cfg(feature = "dev-placement")]
     let development = evidence
         .placement
-        .filter(|_| release.is_none())
+        .filter(|_| release.is_none() && rule == ReleaseRule::Pointer)
         .and_then(|prior| {
             let current =
                 crate::program_origin::dev_placement::derive_development(module, program.sha256)?;

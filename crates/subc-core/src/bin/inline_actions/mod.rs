@@ -245,7 +245,12 @@ impl ActionSource for CliAction<'_> {
                     format!("ck module {} {module}", kind.verb()),
                     format!("ck module status {module}"),
                 )
-                .await?;
+                .await;
+            let ack = if kind == ActionKind::Restart {
+                ck_module_restart::explained(&mut client, &module, ack).await?
+            } else {
+                ack?
+            };
             let applied = ack
                 .get("applied")
                 .and_then(Value::as_bool)

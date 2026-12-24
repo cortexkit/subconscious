@@ -1,0 +1,554 @@
+//! The vault's password in `ck setup` and `ck upgrade`, with a vault that is
+//! only a fixture: choosing one, and entering it when the vault is locked.
+
+use super::*;
+
+const LOCKED: &str =
+    "Your vault is locked since this computer started. Run `ck auth unlock`, then run this again.";
+const PASSWORD: &str = "correct horse battery";
+
+/// One answer of the vault to the question how it is.
+fn vault_health(locked: bool) -> Vec<ScriptedControlStep> {
+    let mut report = json!({
+        "op": "supervisor.health_probe", "module_id": "claustrum",
+        "status": if locked { "degraded" } else { "ok" },
+    });
+    if locked {
+        report["detail"] = json!("Locked. Enter the vault's password with `ck auth unlock`.");
+        report["metrics"] = json!({"locked": "password_needed"});
+    }
+    vec![ScriptedControlStep {
+        expected: ClientControlRequest::SupervisorHealthProbe {
+            module_id: "claustrum".into(),
+        },
+        action: ScriptedControlAction::Reply(Box::new(serde_json::from_value(report).unwrap())),
+    }]
+}
+
+/// Runs `command` in a real terminal and types each answer once its text is
+/// there. Returns the exit code and everything the terminal showed.
+fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, String) {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::{
+        io::{Read, Write},
+        sync::mpsc,
+        time::Instant,
+    };
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 200,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut builder = CommandBuilder::new(command.get_program());
+    builder.args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => builder.env(name, value),
+            None => builder.env_remove(name),
+        }
+    }
+    // Without the full screen, so that the text can be read as it comes.
+    builder.env("TERM", "dumb");
+    let mut child = pair.slave.spawn_command(builder).unwrap();
+    drop(pair.slave);
+    let mut input = pair.master.take_writer().unwrap();
+    let mut output = pair.master.try_clone_reader().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = [0; 4096];
+        while let Ok(count @ 1..) = output.read(&mut bytes) {
+            if send.send(bytes[..count].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut shown = Vec::new();
+    let mut read = 0;
+    let mut answers = answers.iter();
+    let mut next = answers.next();
+    let code = loop {
+        if let Ok(bytes) = receive.recv_timeout(Duration::from_millis(20)) {
+            shown.extend(bytes);
+        } else if let Some(status) = child.try_wait().unwrap() {
+            break status.exit_code();
+        }
+        let text = String::from_utf8_lossy(&shown[read..]).into_owned();
+        if let Some((wanted, answer)) = next {
+            if text.contains(wanted) {
+                read = shown.len();
+                input.write_all(answer.as_bytes()).unwrap();
+                input.flush().unwrap();
+                next = answers.next();
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("still running: {}", String::from_utf8_lossy(&shown));
+        }
+    };
+    let shown = String::from_utf8_lossy(&shown).into_owned();
+    assert!(next.is_none(), "never asked for {next:?}: {shown}");
+    (code, shown)
+}
+
+struct Vault(TempDir);
+
+impl Vault {
+    fn new(name: &str) -> Self {
+        Self(TempDir::new(name))
+    }
+
+    /// A vault that already has [`PASSWORD`].
+    fn with_password(name: &str) -> Self {
+        let vault = Self::new(name);
+        fs::write(vault.0.join("chosen"), format!("{PASSWORD}\n")).unwrap();
+        vault
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.0.join(name)).unwrap_or_default()
+    }
+
+    /// The password went through the pipe and nowhere else.
+    fn assert_kept(&self, shown: &str) {
+        for text in [shown, &self.read("calls"), &self.read("environment")] {
+            assert!(!text.contains("horse"), "{text}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn setup_logs(state: &Path) -> String {
+    let logs = fs::read_dir(state.join("cortexkit/setup")).unwrap();
+    logs.map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
+        .collect()
+}
+
+/// Every file of an installation and its settings, to see that nothing changed.
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && !path.is_symlink() {
+                folders.push(path);
+            } else {
+                found.insert(path.clone(), fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_asks_for_a_password_and_creates_the_vault_with_it() {
+    let fixture = SetupFixture::fresh("setup-vault-password");
+    let vault = Vault::new("setup-vault-password-folder");
+    let state = fixture._root.path().join("state");
+    fixture.stub_loginctl(false);
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let mut command = fixture.command(&index, &["setup"]);
+    command
+        .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+        .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+        .env("XDG_STATE_HOME", &state);
+    let (code, shown) = in_terminal(
+        &command,
+        &[
+            ("Continue? [y/N]", "y\n"),
+            ("Password: ", "too short\r"),
+            (
+                "Use at least 12 characters.",
+                "\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7fcorrect horse battery\r",
+            ),
+            ("Again: ", "correct horse battery\r"),
+        ],
+    );
+    assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("Choose a password for your vault"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(
+            "After a restart of this computer, run `ck auth unlock` and enter your vault's password."
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("your vault asks for its password again. To keep it running, type this once: loginctl enable-linger"),
+        "{shown}"
+    );
+    assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
+    assert_eq!(
+        vault.read("calls"),
+        "bootstrap --check --json\nbootstrap --password-stdin\nkey status --json\n"
+    );
+    vault.assert_kept(&shown);
+    let log = setup_logs(&state);
+    assert!(log.contains("bootstrap --password-stdin"), "{log}");
+    assert!(
+        !log.contains("horse") && !log.contains("too short"),
+        "{log}"
+    );
+    let downloads = index.requests.lock().unwrap().clone();
+    // Setup reads the release list again once the plan is confirmed. The password
+    // comes after the programs, so a run that began anew would show up here.
+    let first = downloads
+        .iter()
+        .position(|request| !request.starts_with("/index.json"))
+        .expect("programs were downloaded");
+    let programs = &downloads[first..];
+    for request in programs {
+        assert!(!request.starts_with("/index.json"), "{downloads:?}");
+        let count = programs.iter().filter(|other| *other == request).count();
+        assert_eq!(count, 1, "{request} was downloaded again");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_without_a_person_says_where_to_choose_the_password() {
+    for stream in [false, true] {
+        let fixture = SetupFixture::fresh("setup-vault-password-nobody");
+        let vault = Vault::new("setup-vault-password-nobody-folder");
+        let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+        let args: &[&str] = if stream {
+            &["setup", "--stream", "--first-computer"]
+        } else {
+            &["setup", "--yes"]
+        };
+        let mut command = fixture.command(&index, args);
+        command
+            .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+            .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+            .env("XDG_STATE_HOME", fixture._root.path().join("state"));
+        let shown = if stream {
+            let mut run = setup_stream::SetupRun::new(&mut command);
+            let question = run.question("confirm_plan");
+            run.answer(&question, Some(0));
+            let events = run.finish(1, None);
+            events
+                .iter()
+                .find(|event| event["type"] == "part" && event["state"] == "failed")
+                .unwrap_or_else(|| panic!("{events:?}"))
+                .to_string()
+        } else {
+            let output = command.output().unwrap();
+            assert_exit(&output, 1);
+            text(&output.stdout)
+        };
+        let sentence = if stream {
+            "Your vault needs a password. Run ck setup in a terminal to choose one, then try again."
+        } else {
+            "Your vault needs a password. Run `ck setup` in a terminal to choose one."
+        };
+        assert!(shown.contains(sentence), "{shown}");
+        assert_eq!(vault.read("calls"), "bootstrap --check --json\n");
+        assert!(!fixture.data_home.join("cortexkit/claustrum").exists());
+        assert!(!fixture.data_home.join("cortexkit/bin/ck-auth").exists());
+    }
+}
+
+/// Setup after an uninstall that kept the vault: the old password opens it, and
+/// no new one is ever set.
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_opens_a_kept_vault_with_its_own_password() {
+    for entered in [Some(PASSWORD), None] {
+        let fixture = SetupFixture::fresh("setup-kept-vault");
+        let vault = Vault::with_password("setup-kept-vault-folder");
+        let kept = fixture.data_home.join("cortexkit/claustrum/store.db");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "kept").unwrap();
+        let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+        let mut command = fixture.command(&index, &["setup"]);
+        command
+            .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+            .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+            .env("XDG_STATE_HOME", fixture._root.path().join("state"));
+        let last = format!("{}\r", entered.unwrap_or_default());
+        let (code, shown) = in_terminal(
+            &command,
+            &[
+                ("Continue? [y/N]", "y\n"),
+                ("Password: ", "wrong horse\r"),
+                ("That's not the password.", &last),
+            ],
+        );
+        assert!(shown.contains("Your vault is still here"), "{shown}");
+        assert!(!shown.contains("Choose a password"), "{shown}");
+        assert_eq!(code == 0, entered.is_some(), "{shown}");
+        assert_eq!(
+            shown.contains("Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password."),
+            entered.is_none(),
+            "{shown}"
+        );
+        assert_eq!(vault.0.join("open").exists(), entered.is_some());
+        assert!(!vault.read("calls").contains("bootstrap --password-stdin"));
+        assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+        vault.assert_kept(&shown);
+        // The sentence names `ck setup`, because `ck auth` is gone in this case.
+        let program = fixture.data_home.join("cortexkit/bin/ck-auth");
+        assert_eq!(program.exists(), entered.is_some());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_vault_stays_locked_without_a_person() {
+    let fixture = SetupFixture::fresh("setup-kept-vault-nobody");
+    let vault = Vault::with_password("setup-kept-vault-nobody-folder");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let output = fixture
+        .command(&index, &["setup", "--yes"])
+        .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+        .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+        .env("XDG_STATE_HOME", fixture._root.path().join("state"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let shown = text(&output.stdout);
+    assert!(
+        shown.contains("Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password."),
+        "{shown}"
+    );
+    assert_eq!(
+        vault.read("calls"),
+        "bootstrap --check --json\nkey status --json\n"
+    );
+}
+
+/// `ck setup` and `ck upgrade` on an installation with a locked vault.
+struct Locked {
+    setup: SetupFixture,
+    upgrade: UpgradeFixture,
+    index: SignedIndex,
+}
+
+impl Locked {
+    fn new() -> Self {
+        let setup = SetupFixture::installed("vault-locked-setup");
+        set_setup_managed_modes(&setup);
+        Self {
+            setup,
+            upgrade: UpgradeFixture::new("vault-locked-upgrade"),
+            index: serve_signed_index(|base| setup_index(base, None)),
+        }
+    }
+
+    /// The command and the folder that it must leave as it is.
+    fn command(&self, upgrade: bool, daemon: &ScriptedDaemon, vault: &Vault) -> (Command, PathBuf) {
+        let (mut command, home) = if upgrade {
+            let fixture = &self.upgrade;
+            let mut command = fixture.command(&self.index, &["upgrade", "--no-backup"]);
+            command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+            // The fixture names its own connection file with --subc.
+            fs::copy(&daemon.connection_file_path, &fixture.connection_file).unwrap();
+            (command, fixture.home.clone())
+        } else {
+            let mut command = self.setup.command(&self.index, &["setup", "claustrum"]);
+            command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+            (command, self.setup.home.clone())
+        };
+        command
+            .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+            .env("XDG_STATE_HOME", vault.0.join("state"));
+        (command, home)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_vault_stops_setup_and_upgrade_without_a_person() {
+    let fixtures = Locked::new();
+    for upgrade in [false, true] {
+        let mut daemon =
+            ScriptedDaemon::start_sessions("vault-locked-nobody", vec![vault_health(true)]).await;
+        let vault = Vault::with_password("vault-locked-nobody-folder");
+        let (mut command, home) = fixtures.command(upgrade, &daemon, &vault);
+        let before = files(&home);
+        let output = command.output().unwrap();
+        assert_exit(&output, 1);
+        assert_eq!(text(&output.stderr), format!("{LOCKED}\n"));
+        assert_eq!(files(&home), before, "nothing may change");
+        assert_eq!(vault.read("calls"), "");
+        daemon.assert_complete().await;
+    }
+    assert!(fixtures.index.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_vault_stops_the_setup_stream_with_a_code() {
+    let fixtures = Locked::new();
+    let mut daemon =
+        ScriptedDaemon::start_sessions("vault-locked-stream", vec![vault_health(true)]).await;
+    let mut command = fixtures
+        .setup
+        .command(&fixtures.index, &["setup", "claustrum", "--stream"]);
+    command
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env("XDG_STATE_HOME", fixtures.setup._root.path().join("state"));
+    let events = setup_stream::SetupRun::new(&mut command).finish(1, None);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[1]["type"], "error");
+    assert_eq!(events[1]["code"], "vault_locked");
+    // The app shows no backticks.
+    assert_eq!(events[1]["sentence"], LOCKED.replace('`', ""));
+    assert_eq!(events[1]["retry"], true);
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_vault_stops_an_update_from_the_app() {
+    let install = upgrade_run::Install::new();
+    let index = serve_signed_index(|base| upgrade_undo::release(base, true, true));
+    let digest = install.digest(&index);
+    let mut daemon = ScriptedDaemon::start_sessions_before_update_checks(
+        "vault-locked-update",
+        vec![vault_health(true)],
+    )
+    .await;
+    fs::copy(
+        &daemon.connection_file_path,
+        &install.fixture.connection_file,
+    )
+    .unwrap();
+    let before = files(&install.root.join("bin"));
+    let output = install
+        .stream(&index, &digest, "--no-backup")
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    let events = upgrade_run::lines(&output.stdout);
+    assert_eq!(upgrade_run::error_codes(&events), ["vault_locked"]);
+    let error = events
+        .iter()
+        .find(|event| event["type"] == "error")
+        .unwrap();
+    // The app shows no backticks.
+    assert_eq!(error["sentence"], LOCKED.replace('`', ""));
+    assert_eq!(files(&install.root.join("bin")), before);
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
+    let fixtures = Locked::new();
+    for upgrade in [false, true] {
+        // Still locked at the first look after the password.
+        let mut daemon = ScriptedDaemon::start_sessions(
+            "vault-locked-open",
+            vec![vault_health(true), vault_health(true), vault_health(false)],
+        )
+        .await;
+        let vault = Vault::with_password("vault-locked-open-folder");
+        let (command, _) = fixtures.command(upgrade, &daemon, &vault);
+        let mut answers = vec![
+            ("Password: ", "wrong horse\r"),
+            ("That's not the password.", "correct horse battery\r"),
+        ];
+        if upgrade {
+            // Later questions don't belong to this test.
+        } else {
+            answers.push(("Continue? [y/N]", "n\n"));
+        }
+        let (code, shown) = in_terminal(&command, &answers);
+        if !upgrade {
+            assert_eq!(code, 0, "{shown}");
+            assert!(shown.contains("Nothing was changed."), "{shown}");
+        }
+        assert!(
+            shown.contains("Your vault is locked since this computer started. Enter its password."),
+            "{shown}"
+        );
+        assert!(!shown.contains(LOCKED), "{shown}");
+        assert_eq!(vault.read("entered"), format!("wrong horse\n{PASSWORD}\n"));
+        vault.assert_kept(&shown);
+        daemon.assert_complete().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
+    let fixtures = Locked::new();
+    for upgrade in [false, true] {
+        let mut daemon =
+            ScriptedDaemon::start_sessions("vault-locked-wrong", vec![vault_health(true)]).await;
+        let vault = Vault::with_password("vault-locked-wrong-folder");
+        let (command, home) = fixtures.command(upgrade, &daemon, &vault);
+        let before = files(&home);
+        let (code, shown) = in_terminal(
+            &command,
+            &[
+                ("Password: ", "first horse\r"),
+                ("That's not the password.", "second horse\r"),
+                ("That's not the password.", "third horse\r"),
+            ],
+        );
+        assert_eq!(code, 1, "{shown}");
+        assert!(
+            shown.contains("That's not the password. Run `ck auth unlock`, then run this again."),
+            "{shown}"
+        );
+        assert_eq!(files(&home), before, "nothing may change");
+        assert_eq!(vault.read("entered").lines().count(), 3);
+        vault.assert_kept(&shown);
+        daemon.assert_complete().await;
+    }
+    assert!(fixtures.index.requests.lock().unwrap().is_empty());
+}
+
+/// Somebody who forgot the password must still be able to take CortexKit off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uninstall_works_without_the_password_of_a_locked_vault() {
+    let fixtures = Locked::new();
+    let daemon =
+        ScriptedDaemon::start_sessions("vault-locked-uninstall", vec![vault_health(true)]).await;
+    let program = fixtures.setup.data_home.join("cortexkit/bin/ck-auth");
+    assert!(program.exists());
+    let output = fixtures
+        .setup
+        .command(&fixtures.index, &["setup", "--uninstall", "--yes"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!program.exists());
+}
+
+/// Uninstalling keeps what modules stored. The vault's data can't be read without
+/// the key beside it, so the two stay together.
+#[test]
+fn uninstall_keeps_the_vaults_data_and_its_key_together() {
+    let fixture = SetupFixture::installed("vault-uninstall");
+    set_setup_managed_modes(&fixture);
+    let data = fixture.data_home.join("cortexkit");
+    let kept = [
+        data.join("claustrum/store.db"),
+        data.join("claustrum-key/password"),
+    ];
+    for path in &kept {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "kept").unwrap();
+    }
+    let program = data.join("bin/ck-auth");
+    assert!(program.exists());
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let output = fixture
+        .command(&index, &["setup", "--uninstall", "--yes"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!program.exists());
+    for path in &kept {
+        assert_eq!(fs::read_to_string(path).unwrap(), "kept");
+    }
+}

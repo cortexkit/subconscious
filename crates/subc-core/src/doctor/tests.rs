@@ -2920,6 +2920,74 @@ fn doctor_account_deletion_pending_is_warning_first_in_json_without_failing_pass
     assert!(!result.document.ok);
 }
 
+/// A daemon whose vault reports `locked`, with a module that reads the vault.
+fn daemon_with_vault(locked: serde_json::Value) -> FakeDaemon {
+    let running = |id: &str| {
+        let mut row = module(id, "running");
+        row.health = Health::Degraded;
+        row.last_probe_ms = Some(42);
+        row
+    };
+    let report = |id: &str, metrics: serde_json::Value| {
+        serde_json::from_value(json!({
+            "module_id": id, "status": "degraded", "consecutive_failures": 0,
+            "summary": "Waiting", "metrics": metrics, "last_probe_ms": 42,
+        }))
+        .unwrap()
+    };
+    FakeDaemon {
+        modules: vec![running("broca"), running("claustrum")],
+        health_data: vec![
+            report("broca", json!({})),
+            report("claustrum", json!({"locked": locked})),
+        ],
+        ..FakeDaemon::default()
+    }
+}
+
+#[test]
+fn doctor_locked_vault_comes_right_after_a_pending_account_deletion() {
+    let mut host = Fixture::new("doctor-vault-locked");
+    host.binaries = Ok([false, false]);
+    host.account_deletion_ms = Some(1_800_172_800_000);
+    host.set_daemon(daemon_with_vault(json!("password_needed")));
+    let result = execute(host);
+    assert_eq!(
+        ids(&result)[..2],
+        ["account.deletion_pending", "vault.locked"]
+    );
+    let row = finding(&result, "vault.locked");
+    assert_eq!((row.severity, row.layer), (Severity::Error, Layer::Service));
+    assert_eq!(row.owner, "ck");
+    assert_eq!(
+        row.summary,
+        "Your vault is locked since this computer started. Enter its password: `ck auth unlock`"
+    );
+    assert_eq!(row.evidence["command"], "ck auth unlock");
+    assert!(row.fix.is_none() && row.stream_fix().is_none());
+    // The report keeps the findings of the modules that wait for the vault.
+    let degraded = result
+        .document
+        .findings
+        .iter()
+        .filter(|row| row.id == "module.degraded")
+        .map(|row| row.owner.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(degraded, ["broca", "claustrum"]);
+    assert_eq!(result.exit_code, 1);
+}
+
+#[test]
+fn doctor_reports_a_locked_vault_only_from_its_own_metric() {
+    for (locked, enabled) in [(json!(null), true), (json!("password_needed"), false)] {
+        let mut host = Fixture::new("doctor-vault-open");
+        let mut daemon = daemon_with_vault(locked);
+        daemon.modules[1].enabled = enabled;
+        host.set_daemon(daemon);
+        assert!(!ids(&execute(host)).contains(&"vault.locked"));
+    }
+}
+
 #[test]
 fn doctor_account_deletion_hung_host_is_quiet_and_keeps_local_budget() {
     let mut host = Fixture::new("doctor-account-deletion-hung-host");

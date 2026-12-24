@@ -967,6 +967,8 @@ mod tests;
 pub(crate) use tests::capture_plan::show_map_keys_sample;
 #[cfg(all(test, unix, feature = "test-support"))]
 pub(crate) use tests::capture_plan::RouteSettingsRig;
+#[cfg(all(test, unix, feature = "test-support"))]
+pub(crate) use tests::SupervisedRelease;
 
 #[cfg(test)]
 #[path = "commit_pause.rs"]
@@ -1013,9 +1015,17 @@ mod widening;
 pub(crate) use published::Published;
 #[path = "refused_programs.rs"]
 mod refused_programs;
+#[path = "release_declarations.rs"]
+mod release_declarations;
 #[path = "release_rule.rs"]
 mod release_rule;
 pub use release_rule::refused_after_restore;
+#[path = "program_check.rs"]
+mod program_check;
+pub use program_check::refused_by_list;
+#[path = "release_settings.rs"]
+mod release_settings;
+pub(crate) use release_settings::carried_settings;
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_observation.rs"]
@@ -1485,6 +1495,7 @@ impl RuntimeOwner {
         if active {
             state.active_declarations.insert(module.into(), connection);
         }
+        self.adopt_release_settings(&mut state, connection, module);
         drop(state);
         if active {
             // A fleet setting that waited for this module may apply now.
@@ -1566,6 +1577,8 @@ impl RuntimeOwner {
         request: subc_protocol::config::ConfigGetRequest,
     ) -> Result<subc_protocol::config::ConfigGetReply> {
         let mut state = self.lock()?;
+        // The store may have been busy when the module declared its settings.
+        self.adopt_release_settings(&mut state, connection, module);
         self.module_get_locked(&mut state, connection, module, request, true)
     }
 
@@ -3149,6 +3162,7 @@ impl RuntimeOwner {
         let mut state = self.lock()?;
         let mut current_snapshot = None;
         let mut observation = None;
+        let mut new_settings = BTreeMap::new();
         state.retry_anchor(true);
         let verified = state.store.check().is_ok();
         if verified
@@ -3264,6 +3278,8 @@ impl RuntimeOwner {
                 .approval_channels
                 .sort_by_key(|record| record.generation);
             status.pending_proposals = u64::from(body.settings_wait_for_approval());
+            status.setting_notes = release_settings::status_notes(body);
+            new_settings = release_settings::NewSettings::of_all_modules(body);
             for (tuple, versions) in &body.versions {
                 if let Some(generation) = versions.pending {
                     let entry = body.generations.get(&generation);
@@ -3292,6 +3308,7 @@ impl RuntimeOwner {
         if let Some(captured) = observation {
             if status.state == "stamped" {
                 self.log_user_file_observations(&captured);
+                release_settings::add_waiting(&new_settings, &captured, &mut status);
             }
             captured.report_errors(&mut status);
         }

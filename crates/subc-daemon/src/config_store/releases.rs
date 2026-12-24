@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use subc_config::ApprovalChannel;
 
 use super::{
-    fleet::version_below, CommitKind, ConfigStore, Snapshot, StoreBody, StoreError, StoreState,
+    fleet::version_below, CommitKind, ConfigStore, DueSettings, ReleaseSettings, Snapshot,
+    StoreBody, StoreError, StoreState,
 };
 use crate::config_gate::InputKey;
 
@@ -16,6 +17,7 @@ use crate::config_gate::InputKey;
 pub(super) const FIRST_RELEASE_READING_RELEASES: &str = "0.70.0";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReleaseRecords {
     /// `generated_at_ms` of the newest signed release list this daemon read.
     pub newest_list_ms: u64,
@@ -30,6 +32,7 @@ impl ReleaseRecords {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ModuleReleases {
     /// The highest version approved for this module, by component. One module
     /// can start programs of two components, for example its own bundle in a
@@ -44,9 +47,24 @@ pub struct ModuleReleases {
     /// generation on, whichever settings the module has activated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted: Option<AdmittedPrograms>,
+    /// What the approved settings keep from before the release they came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ReleaseSettings>,
+    /// The same for the declaration before that release, for its undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_before: Option<ReleaseSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_due: Option<DueSettings>,
+    /// The digest of each provider declaration that counted as approved with
+    /// the last release that ran, by provider. A program that isn't a release
+    /// gets nothing from them; those that a person approved are kept apart, in
+    /// [`StoreBody::approved_declarations`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub declarations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReplacedPrograms {
     pub programs: Snapshot,
     /// What our signed lists said about each file while one of them still
@@ -56,6 +74,7 @@ pub struct ReplacedPrograms {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RecordedRelease {
     pub component: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +82,7 @@ pub struct RecordedRelease {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AdmittedPrograms {
     pub generation: u64,
     pub programs: Snapshot,
@@ -127,6 +147,7 @@ impl StoreBody {
             for releases in self.releases.modules.values_mut() {
                 releases.previous = None;
                 releases.admitted = None;
+                releases.settings_due = None;
             }
             return;
         }
@@ -136,11 +157,12 @@ impl StoreBody {
                 .get(&module)
                 .is_some_and(|new| !same_stored_programs(&old, new))
             {
-                self.releases.modules.entry(module).or_default().previous =
-                    Some(ReplacedPrograms {
-                        programs: old,
-                        releases: BTreeMap::new(),
-                    });
+                let releases = self.releases.modules.entry(module).or_default();
+                releases.previous = Some(ReplacedPrograms {
+                    programs: old,
+                    releases: BTreeMap::new(),
+                });
+                releases.settings_due = None;
             }
         }
     }
@@ -169,9 +191,9 @@ impl ConfigStore {
     }
 
     /// Commit a generation that the daemon admitted without a person: a
-    /// genuine release, or on a development daemon a placed build. `records`
-    /// are the release records after it. The commit fills in the number of a
-    /// release generation of `module`.
+    /// genuine release, its settings or its declarations, or on a development
+    /// daemon a placed build. `records` are the release records after it. The
+    /// commit fills in the number of a release generation of `module`.
     pub(crate) fn commit_admitted_programs(
         &mut self,
         entry: super::HistoryEntry,

@@ -32,8 +32,10 @@ pub(super) struct PrivacyExec {
 }
 
 #[cfg(target_os = "macos")]
-type ContentCheck = Result<Option<super::SetupMainImage>, crate::config_gate::GateError>;
+type ContentCheck = Result<OriginCheck, crate::config_gate::GateError>;
 
+/// Whether the child runs the file whose hash names its origin, and the image
+/// for the setup surface.
 #[cfg(target_os = "macos")]
 type OriginCheck = (bool, Option<super::SetupMainImage>);
 
@@ -501,11 +503,16 @@ impl SupervisedChild {
             None
         };
         let pending = self.privacy_exec.as_ref().expect("pending exec");
-        if pending.checks_origin() && matches!(&result, Ok(Ok(record)) if record.is_empty()) {
+        // With settings approval on, the content check below proves the origin
+        // too, because it alone decides whether the module may go on.
+        if pending.checks_origin()
+            && !pending.gated
+            && matches!(&result, Ok(Ok(record)) if record.is_empty())
+        {
             if matches!(waited, Some(Ok(None))) {
                 self.check_suspended_origin().await;
             } else {
-                self.finish_privacy_exec(None, None);
+                self.finish_privacy_exec(None, None, false);
             }
             return;
         }
@@ -624,6 +631,15 @@ impl SupervisedChild {
             let pid = self.pid;
             let gated = pending.gated;
             let setup_capture = pending.setup_capture.clone();
+            let origin = pending
+                .origin
+                .as_ref()
+                .filter(|origin| origin.path_agreed_at_launch);
+            #[cfg(test)]
+            let origin = origin.filter(|origin| !origin.force_failure);
+            let origin = origin
+                .map(|origin| (origin.stamp, origin.file.clone(), origin.path.clone()))
+                .zip(self.process_identity);
             self.privacy_exec
                 .as_mut()
                 .expect("pending exec")
@@ -632,7 +648,7 @@ impl SupervisedChild {
                     crate::config_gate::GateError::new("program_refused", error)
                 })?;
                 if !gated {
-                    return Ok(None);
+                    return Ok((false, None));
                 }
                 match (publication, live) {
                     (Some(publication), _) => publication.verify(),
@@ -642,13 +658,21 @@ impl SupervisedChild {
                         "live program witness is unavailable",
                     )),
                 }?;
-                Ok(setup_capture
+                let proven = origin.is_some_and(|((stamp, file, path), birth)| {
+                    super::running_image::observe_birth(birth, subc_os::start_time, || {
+                        signature.verify(pid).is_ok()
+                            && stamp.unchanged(&file)
+                            && stamp.path_agrees(&path)
+                    })
+                });
+                let setup = setup_capture
                     .filter(|capture| capture.unchanged())
-                    .map(|capture| capture.image))
+                    .map(|capture| capture.image);
+                Ok((proven, setup))
             }));
             self.finish_privacy_content_check().await;
         } else {
-            self.finish_privacy_exec(cause, None);
+            self.finish_privacy_exec(cause, None, false);
         }
     }
 
@@ -751,7 +775,11 @@ impl SupervisedChild {
         if let Some(publication) = publication {
             publication.finish(birth.is_some() && resumed && live);
         }
-        self.finish_privacy_exec(None, setup.filter(|_| birth.is_some() && resumed && live));
+        self.finish_privacy_exec(
+            None,
+            setup.filter(|_| birth.is_some() && resumed && live),
+            false,
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -764,17 +792,20 @@ impl SupervisedChild {
             .as_mut()
             .expect("pending content check")
             .await;
-        let (cause, setup) = match result {
-            Ok(Ok(setup)) => (None, setup),
-            Ok(Err(error)) => (Some(format!("{}: {}", error.code, error.detail)), None),
+        let (cause, (proven, setup)) = match result {
+            Ok(Ok(checked)) => (None, checked),
+            Ok(Err(error)) => (
+                Some(format!("{}: {}", error.code, error.detail)),
+                (false, None),
+            ),
             Err(error) => (
                 Some(format!(
                     "config_delivery_deferred: content check stopped: {error}"
                 )),
-                None,
+                (false, None),
             ),
         };
-        self.finish_privacy_exec(cause, setup);
+        self.finish_privacy_exec(cause, setup, proven);
     }
 
     #[cfg(target_os = "macos")]
@@ -782,11 +813,9 @@ impl SupervisedChild {
         &mut self,
         mut cause: Option<String>,
         setup: Option<super::SetupMainImage>,
+        origin_proven: bool,
     ) {
         let mut pending = self.privacy_exec.take().expect("pending exec");
-        if let Some(publication) = pending.origin_publication.take() {
-            publication.finish(false);
-        }
         if cause.is_none() && pending.gated {
             let admission = (|| -> io::Result<()> {
                 let image = observe_spawned_image(self.pid)
@@ -808,6 +837,9 @@ impl SupervisedChild {
             if let Err(error) = admission {
                 cause = Some(format!("program_refused: {error}"));
             }
+        }
+        if let Some(publication) = pending.origin_publication.take() {
+            publication.finish(origin_proven && cause.is_none());
         }
         if cause.is_some() {
             if let Some(spawn) = &self.registration_spawn {

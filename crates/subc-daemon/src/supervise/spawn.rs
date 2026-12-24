@@ -1856,7 +1856,7 @@ pub(super) async fn spawn_child_in_slot_async(
                 .config_delivery
                 .as_ref()
                 .and_then(|spawn| spawn.authority())
-                .is_some_and(|record| record.has_unstamped_image_candidate()))
+                .is_some_and(|record| record.has_image_candidate()))
         && !program_current()
     {
         return Err(spawn_plan_stale(spec));
@@ -2108,18 +2108,23 @@ pub(super) fn prepare_child_in_slot(
     if spec.script.is_some() {
         script::remove_runtime_env(&mut command, spec);
     }
-    let unstamped = config_delivery.filter(|_| {
+    let origin_evidence = config_delivery.filter(|_| {
         handle.is_some()
             && spec.protocol == ModuleProtocol::Subc
             && spawn_admission
                 .as_ref()
-                .is_some_and(|admission| admission.unstamped_at_prepare())
+                .is_some_and(|admission| admission.collects_origin())
     });
+    let admits = |program: &crate::spawn_authority::CapturedProgram| {
+        spawn_admission
+            .as_ref()
+            .is_some_and(|admission| admission.admits(program))
+    };
     #[cfg(unix)]
-    let stamp =
-        unstamped.and_then(|_| running_image::FileStamp::read(&program_binding.as_ref()?._file));
+    let stamp = origin_evidence
+        .and_then(|_| running_image::FileStamp::read(&program_binding.as_ref()?._file));
     #[cfg(unix)]
-    let derivation = unstamped.map(|_| {
+    let derivation = origin_evidence.map(|delivery| {
         let binding = program_binding.as_ref();
         let program = binding.and_then(|binding| {
             crate::spawn_authority::CapturedProgram::read(
@@ -2129,6 +2134,7 @@ pub(super) fn prepare_child_in_slot(
                 binding.identity,
             )
             .ok()
+            .filter(admits)
         });
         let script = spec.script.is_some()
             || binding.is_some_and(|binding| !running_image::native_image(&binding._file));
@@ -2137,6 +2143,7 @@ pub(super) fn prepare_child_in_slot(
             program,
             script,
             crate::program_origin::unstamped::loader_variables(&command),
+            delivery.runtime().0.release_rule(),
         )
     });
     #[cfg(unix)]
@@ -2246,10 +2253,10 @@ pub(super) fn prepare_child_in_slot(
     #[cfg(windows)]
     let windows_environment = spawn_admission
         .as_ref()
-        .filter(|admission| admission.unstamped_at_prepare())
+        .filter(|admission| admission.collects_origin())
         .map(|_| windows_child_environment(&command));
     #[cfg(windows)]
-    let derivation = unstamped.and_then(|_| {
+    let derivation = origin_evidence.and_then(|delivery| {
         let env = windows_environment.as_ref()?.as_ref().ok()?;
         let program = subc_os::retained_file_identity(image_capture.file())
             .and_then(|identity| {
@@ -2260,12 +2267,14 @@ pub(super) fn prepare_child_in_slot(
                     identity,
                 )
             })
-            .ok();
+            .ok()
+            .filter(admits);
         Some(running_image::derive(
             spec,
             program,
             spec.script.is_some(),
             crate::program_origin::unstamped::loader_variables(env),
+            delivery.runtime().0.release_rule(),
         ))
     });
     #[cfg(windows)]
@@ -2296,8 +2305,8 @@ pub(super) fn prepare_child_in_slot(
                 );
                 if let Some(admission) = &spawn_admission {
                     admission.initialize_origin(&spawn.authority, &origin_witness);
-                    if let Some((derived, delivery)) = derivation.zip(unstamped) {
-                        spawn.authority.record_unstamped_origin(
+                    if let Some((derived, delivery)) = derivation.zip(origin_evidence) {
+                        spawn.authority.record_launch_origin(
                             &delivery.runtime().0.origin_rechecks,
                             derived.program,
                             derived.eligible,

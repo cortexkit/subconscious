@@ -1,0 +1,61 @@
+{
+  "op": "config.status",
+  "status": {
+    "anchor_pending": false,
+    "approval_channels": [
+      {
+        "channel": "attested_desktop",
+        "generation": 1
+      },
+      {
+        "channel": "release",
+        "generation": 2
+      },
+      {
+        "channel": "release",
+        "generation": 3
+      }
+    ],
+    "approved_but_inactive": [],
+    "base_revision": 4,
+    "development_switches": [],
+    "gated_modules": [],
+    "integrity": "digest_only",
+    "interpreter_only_covered": [],
+    "missing_approval_surfaces": [],
+    "pending_proposals": 1,
+    "revision": 5,
+    "setting_notes": {
+      "a": [
+        {
+          "code": "kept",
+          "message": "Version 1.4.0 suggests 30 instead of 60.",
+          "path": "/interval",
+          "source": "earlier_version",
+          "suggested": 30,
+          "version": "1.4.0"
+        },
+        {
+          "code": "replaced",
+          "message": "Version 1.4.0 doesn't accept 32 any more, so 4 applies.",
+          "path": "/threads",
+          "previous": {
+            "kind": "value",
+            "value": 32
+          },
+          "version": "1.4.0"
+        },
+        {
+          "code": "waiting",
+          "message": "Your settings file sets this, and the setting is new in version 1.4.0. The line isn't used until you approve it in Alfonso.",
+          "path": "/proxy",
+          "version": "1.4.0"
+        }
+      ]
+    },
+    "state": "stamped",
+    "ungated_inputs": [],
+    "ungated_modules": [],
+    "warnings": []
+  }
+}

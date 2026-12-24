@@ -646,6 +646,23 @@ impl AppOpenRefusal {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    fn no_desktop() -> Self {
+        Self {
+            code: subc_control::APP_NO_DESKTOP,
+            message: "Alfonso needs a desktop, and your account has none open on this computer. Sign in to its desktop, then open Alfonso again.".into(),
+        }
+    }
+
+    /// `how` ends the app's first second, such as "exit code 1".
+    #[cfg(any(target_os = "linux", test))]
+    fn ended_at_start(how: &str) -> Self {
+        Self {
+            code: subc_control::APP_ENDED_AT_START,
+            message: format!("Alfonso closed again right after it started ({how}). Open it once more. If it doesn't stay open, run `ck doctor`."),
+        }
+    }
+
     /// Refusal when launch verification or the verified handoff fails.
     #[cfg(any(windows, target_os = "linux", test))]
     pub fn verification_failed(message: impl Into<String>) -> Self {
@@ -905,15 +922,32 @@ impl ControlHandler {
                 )?])
             }
         };
-        #[cfg(any(windows, target_os = "linux"))]
-        if let Some(presence) = started.presence {
-            if self.await_launch_presence(_ctx, &frame, presence).await == LaunchVerdict::Backoff {
-                return Ok(vec![crate::control::control_error_frame(
-                    &frame,
-                    subc_protocol::error_codes::OPERATOR_DECLINED,
-                    "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.",
-                )?]);
+        #[cfg(target_os = "linux")]
+        let first_second = linux::stays_open(started.watch);
+        #[cfg(not(target_os = "linux"))]
+        let first_second = std::future::ready(Ok::<_, AppOpenRefusal>(()));
+        let answered = async {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(presence) = started.presence {
+                let verdict = self.await_launch_presence(_ctx, &frame, presence).await;
+                if verdict == LaunchVerdict::Backoff {
+                    return Err(AppOpenRefusal {
+                        code: subc_protocol::error_codes::OPERATOR_DECLINED,
+                        message: "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.".into(),
+                    });
+                }
             }
+            Ok(())
+        };
+        // Both at once. The app already runs and asks this service who it is.
+        // For a test build that answer waits for the person's, so the person
+        // must be asked before the first second is over.
+        if let Err(refusal) = tokio::try_join!(first_second, answered) {
+            return Ok(vec![crate::control::control_error_frame(
+                &frame,
+                refusal.code,
+                refusal.message,
+            )?]);
         }
         Ok(vec![crate::control::control_response_body_frame(
             &frame,
@@ -996,6 +1030,9 @@ struct StartedApp {
     pid: u32,
     #[cfg(any(windows, target_os = "linux"))]
     presence: Option<LaunchPresence>,
+    /// Tells whether an app that was just started stays open.
+    #[cfg(target_os = "linux")]
+    watch: Option<subc_os::linux_app_child::EndWatch>,
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -1005,6 +1042,8 @@ impl StartedApp {
             pid,
             #[cfg(any(windows, target_os = "linux"))]
             presence: None,
+            #[cfg(target_os = "linux")]
+            watch: None,
         }
     }
 }
@@ -1186,6 +1225,9 @@ async fn select_verified_image_blocking<T: Send + 'static>(
 }
 
 #[cfg(target_os = "linux")]
+mod desktop_screen;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::{
         ffi::{CString, OsString},
@@ -1202,11 +1244,12 @@ mod linux {
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
     #[cfg(feature = "test-support")]
     use rustix::fs::{open, Mode, OFlags};
-    use subc_os::linux_app_child::PendingAppChild;
+    use subc_os::linux_app_child::{End, EndWatch, PendingAppChild};
 
     #[cfg(any(test, feature = "test-support"))]
     use super::OperatorAppPolicy;
     use super::{
+        desktop_screen::{self, Environment},
         image_digest, select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal,
         LaunchAdmission, LaunchTrust, Path, StartedApp, VerifiedImage,
     };
@@ -1215,6 +1258,11 @@ mod linux {
 
     const SCOPE_BUDGET: Duration = Duration::from_secs(2);
     const EXEC_STATUS_BUDGET: Duration = Duration::from_secs(3);
+    /// Local calls that take milliseconds. A service manager or display server
+    /// that hangs must not hold the request.
+    const SCREEN_BUDGET: Duration = Duration::from_secs(4);
+    /// An app that can't show itself ends within this time after its start.
+    const START_WATCH: Duration = Duration::from_secs(1);
 
     impl ControlHandler {
         pub(super) async fn linux_launch_app(
@@ -1243,7 +1291,15 @@ mod linux {
                 File::from(fd).write_all(b"!").map_err(handoff_error)?;
             }
             let argv = [CString::new(app).map_err(|error| handoff_error(error.into()))?];
-            let envp = app_environment(std::env::vars_os()).map_err(handoff_error)?;
+            let own = std::env::vars_os();
+            let environment = if policy.linux_force_direct {
+                own.collect()
+            } else {
+                // Before anybody is asked about a test build: without a screen
+                // there is nothing to start.
+                with_screen(own.collect()).await?
+            };
+            let envp = app_environment(environment).map_err(handoff_error)?;
             let presence = trust.begin_presence(arrived);
             let admission = match &trust {
                 LaunchTrust::Release => LaunchAdmission::Allowed,
@@ -1281,12 +1337,53 @@ mod linux {
             .map_err(|_| handoff_error(io::Error::other("app exec status timed out")))?
             .map_err(handoff_error)?;
 
+            let watch = child.end_watch().map_err(handoff_error)?;
+            if let Some(end) = watch.ended() {
+                return Err(ended_at_start(end));
+            }
             let live = child.into_live().map_err(handoff_error)?;
             Ok(StartedApp {
                 pid: reservation.publish(live, trust),
                 presence,
+                watch: Some(watch),
             })
         }
+    }
+
+    async fn with_screen(own: Environment) -> Result<Environment, AppOpenRefusal> {
+        let search = tokio::task::spawn_blocking(|| desktop_screen::with_screen(own));
+        match tokio::time::timeout(SCREEN_BUDGET, search).await {
+            Ok(Ok(Some(environment))) => Ok(environment),
+            other => {
+                tracing::info!(found = ?other.map(|found| found.is_ok()), "no screen for the app");
+                Err(AppOpenRefusal::no_desktop())
+            }
+        }
+    }
+
+    /// Wait until the app is over the time in which one that can't show itself
+    /// ends. An app that ends without an error had its reason, for example that
+    /// another one of it already runs.
+    pub(super) async fn stays_open(watch: Option<EndWatch>) -> Result<(), AppOpenRefusal> {
+        let Some(watch) = watch else { return Ok(()) };
+        let until = tokio::time::Instant::now() + START_WATCH;
+        loop {
+            match watch.ended() {
+                None if tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                None | Some(End::Code(0)) => return Ok(()),
+                Some(end) => return Err(ended_at_start(end)),
+            }
+        }
+    }
+
+    fn ended_at_start(end: End) -> AppOpenRefusal {
+        AppOpenRefusal::ended_at_start(&match end {
+            End::Code(code) => format!("exit code {code}"),
+            End::Signal(signal) => format!("signal {signal}"),
+            End::Unknown => "unknown reason".into(),
+        })
     }
 
     fn handoff_error(error: io::Error) -> AppOpenRefusal {

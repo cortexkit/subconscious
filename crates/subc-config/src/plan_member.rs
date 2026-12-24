@@ -36,6 +36,9 @@ pub fn plan_member(name: &str) -> Option<PlanMember> {
         "level_before" => PlanMember::Bookkeeping,
         // Policy-root ledger checkpoint `{digest, row_count}` added after commit to stored history saying the ledger row was written; a card never sees it, but a reader of stored history does.
         "policy_root_ledger" => PlanMember::Bookkeeping,
+        // What a module's update means for its settings, as `notes` of `config.show`. Only generations that the service
+        // recorded itself for a release have it; a card never sees it, but a reader of stored history does.
+        "setting_notes" => PlanMember::Bookkeeping,
 
         // Operation string: `"change"`, `"stamp"`, `"unstamp"` or `"rollback"`. The person who approves on another
         // device didn't send the request, so only the card can tell them that settings approval is being switched off.
@@ -92,6 +95,7 @@ mod tests {
             ("project_file_approvals", PlanMember::Shown),
             ("level_plan", PlanMember::Shown),
             ("replaces_invalid_layer", PlanMember::Shown),
+            ("setting_notes", PlanMember::Bookkeeping),
             ("edit_refusals", PlanMember::Refusal),
             ("project_refusals", PlanMember::Refusal),
             ("stamp_refusals", PlanMember::Refusal),

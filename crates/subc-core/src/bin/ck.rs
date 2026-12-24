@@ -29,6 +29,8 @@ mod ck_external;
 mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
+mod ck_module_restart;
+use ck_module_restart::{module_restart, module_swap};
 mod ck_rescan_text;
 mod ck_setup_cli;
 mod ck_startup;
@@ -53,14 +55,13 @@ mod inline_views;
 mod log_tail;
 mod module_list_cli;
 mod module_status;
-mod stop_for_update;
-use stop_for_update::local_clock_time;
 mod policy_root_cli;
 mod response_budget;
 mod routes_cli;
 mod safety_cli;
-use routes_cli::supervisor_routes;
 pub(crate) mod stack_cli;
+mod stop_for_update;
+mod vault_lock;
 use ck_dashboard_alerts::dashboard_alerts_line;
 use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
 #[cfg(test)]
@@ -509,7 +510,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
             module_set_enabled(&mut client, &module_id, true, json_output).await
         }
         Command::Routes { module_id } => {
-            supervisor_routes(&mut client, module_id.as_deref(), json_output).await
+            routes_cli::supervisor_routes(&mut client, module_id.as_deref(), json_output).await
         }
         Command::Catalog { module_id } => {
             catalog_report(&mut client, module_id.as_deref(), json_output).await
@@ -2317,70 +2318,6 @@ async fn module_terminals(
     }
     if verbose && dropped > 0 {
         println!("{dropped} exits evicted from the current ring; journal copies may be retained");
-    }
-    Ok(())
-}
-
-async fn module_restart(
-    client: &mut CkClient,
-    module_id: &str,
-    drain_timeout_ms: Option<u64>,
-    json_output: JsonOutput,
-) -> Result<(), CkError> {
-    let ack = client
-        .mutating_rpc_value(
-            ClientControlRequest::SupervisorRestart {
-                module_id: module_id.to_string(),
-                drain_timeout_ms,
-            },
-            CONTROL_RESPONSE_TIMEOUT,
-            format!("ck module restart {module_id}"),
-            format!("ck module status {module_id}"),
-        )
-        .await?;
-    print_ack_with_state(client, module_id, ack, "restart", json_output).await?;
-    if !json_output.enabled {
-        // The ack means INITIATED, not completed: the daemon drains and respawns
-        // asynchronously precisely so a caller whose own tool lane rides this
-        // module can settle instead of deadlocking the drain. The state column
-        // above is therefore usually "restarting"; completion is a status read.
-        println!("restart initiated; verify: ck module status {module_id}");
-    }
-    Ok(())
-}
-
-async fn module_swap(
-    client: &mut CkClient,
-    module_id: &str,
-    ready_timeout_ms: Option<u64>,
-    json_output: JsonOutput,
-) -> Result<(), CkError> {
-    // The daemon answers when the swap has cut over or failed, which can take
-    // as long as the replacement's readiness budget, so the wait is sized
-    // from that budget rather than from the ordinary control timeout.
-    let ready_budget = ready_timeout_ms
-        .map(Duration::from_millis)
-        .unwrap_or(subc_daemon::DEFAULT_SWAP_READY_TIMEOUT);
-    let response_timeout = ready_budget + CONTROL_RESPONSE_TIMEOUT;
-    let ack = client
-        .mutating_rpc_value(
-            ClientControlRequest::SupervisorSwap {
-                module_id: module_id.to_string(),
-                ready_timeout_ms,
-            },
-            response_timeout,
-            format!("ck module restart {module_id} --swap"),
-            format!("ck module status {module_id}"),
-        )
-        .await?;
-    print_ack_with_state(client, module_id, ack, "swap", json_output).await?;
-    if !json_output.enabled {
-        // The reply means CUT OVER: new routes land on the replacement. The old
-        // process drains after the reply, so its routes close over the next
-        // drain budget.
-        println!(
-            "swap cut over; the old process is draining. verify: ck module status {module_id}"
-        );
     }
     Ok(())
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.86
+
+- On Linux, add `user_scope::manager_environment_command()`, which asks the person's service manager for its present environment, `login_session::has_x11_display()`, `local_peer::socket_peer()`, and `linux_app_child::EndWatch`, which tells how a started app ended without reaping it.
+
 ## 0.1.85
 
 - On macOS, add `name_the_input_terminal()`: a program whose standard input is `/dev/tty` gets the terminal under its own name instead, because macOS can't wait for key presses on `/dev/tty`.

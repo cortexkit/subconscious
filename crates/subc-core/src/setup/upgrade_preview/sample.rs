@@ -49,5 +49,6 @@ pub(in crate::setup) fn preview() -> UpgradePreview {
         assets: Vec::new(),
         version: Some("0.26.0".into()),
         held: Vec::new(),
+        needs_approval: Vec::new(),
     }
 }

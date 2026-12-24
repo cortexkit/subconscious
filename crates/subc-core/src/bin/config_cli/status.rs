@@ -33,6 +33,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     };
     if on {
         waiting(&status, &mut text);
+        after_updates(&status, &mut text);
     }
     if !status.file_errors.is_empty() {
         text.push_str("\nSettings files with a problem:\n");
@@ -107,11 +108,28 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
     }
 }
 
+/// Values that a module's new version would set differently or no longer
+/// accepts, and lines of settings files that aren't used yet.
+fn after_updates(status: &ConfigStatus, text: &mut String) {
+    if status.setting_notes.is_empty() {
+        return;
+    }
+    text.push_str("\nSettings to look at after an update:\n");
+    for (module, notes) in &status.setting_notes {
+        for note in notes {
+            line(
+                text,
+                &format!("{}, {}: {}", name(module), note.path, note.message),
+            );
+        }
+    }
+}
+
 fn line(text: &mut String, content: &str) {
     let _ = writeln!(text, "  {}", terminal_safe_string(content));
 }
 
-fn name(module: &str) -> String {
+pub(super) fn name(module: &str) -> String {
     display_name(module).map_or_else(|| module.to_owned(), |name| format!("{name} ({module})"))
 }
 
@@ -139,6 +157,19 @@ mod tests {
         assert_eq!(
             shown,
             "Settings approval is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings approval is on, and the program file isn't the approved one.\n  Changed settings files. Review them in Alfonso, or with ck config plan.\n\nEvery detail: ck config status --json\n"
+        );
+    }
+
+    #[test]
+    fn config_status_names_what_an_update_suggests() {
+        let shown = text(&reply(|status| {
+            status["setting_notes"] = json!({"aft": [{"path":"/limit", "code":"kept",
+                "message":"Version 1.4 suggests 30 instead of 60."}]});
+        }))
+        .unwrap();
+        assert_eq!(
+            shown,
+            "Settings approval is on.\nNothing waits for an approval.\n\nSettings to look at after an update:\n  Agent Foundational Toolkit (aft), /limit: Version 1.4 suggests 30 instead of 60.\n\nEvery detail: ck config status --json\n"
         );
     }
 

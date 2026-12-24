@@ -20,6 +20,7 @@ Findings you are likely to see:
 
 | Finding | What to do |
 | --- | --- |
+| Your vault is locked since this computer started. | Run `ck auth unlock` and enter your vault's password. Modules that wait for the vault aren't listed until then; `ck doctor --verbose` shows them. See [The vault](../how-it-works/vault.md). |
 | The CortexKit service isn't running. | Run `ck stack start`. |
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |

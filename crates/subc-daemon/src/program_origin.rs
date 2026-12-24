@@ -4,11 +4,13 @@
 //! per-spawn registration descriptors, nonces and role. Environment values are
 //! hashed rather than retained: inherited credentials must not enter review cards.
 //!
-//! On an unstamped install, a first-party mark identifies a ready supervised
-//! spawn of verified CortexKit release code (or verified development placement
-//! on a development daemon). Its running image must match the verified program,
-//! and the spawn must declare at registration that it does not host third-party
-//! code. A lowered spawn shows `origin: other`.
+//! With and without settings approval, a first-party mark identifies a ready
+//! supervised spawn of verified CortexKit release code (or a verified
+//! development placement on a development daemon). Its running image must match
+//! the verified program, and the spawn must declare at registration that it
+//! does not host third-party code. A lowered spawn shows `origin: other`. On a
+//! stamped store the spawn must also run the module's active settings; see
+//! `config_gate/mark.rs`.
 //! This is not launch approval: arguments remain editable, and a launch without
 //! a retained program capture cannot be marked. The mark does not guard against
 //! Windows DLL placement or in-place program rewrites before exec, nor guarantee
@@ -18,9 +20,10 @@
 //! a new index. Deleting newer generations and restoring an older one as current
 //! can re-admit older releases. So can omitting or lowering the floor in a later
 //! signed index; that is a publisher error, not a change a same-user program can
-//! make to the signed floor. Components published only on a release train, with
-//! no SemVer version, never qualify as releases. A launch that predates the first
-//! index publication stays unmarked until restart. If setup rolls back the index
+//! make to the signed floor. With settings approval on, the approved store
+//! remembers how new the newest index was, so an older one alone admits nothing.
+//! A component with no SemVer version qualifies only while the newest index
+//! names exactly the program that runs. If setup rolls back the index
 //! update, a spawn lowered against the new index stays lowered until restart.
 //! Rolling back a development placement removes its placement proof.
 
@@ -109,10 +112,9 @@ pub(crate) struct DevelopmentApproval {
     pub(crate) requested_entries: ProviderDeclarations,
 }
 
-/// With settings approval on, a genuine release may start (see
-/// `config_gate/release_rule.rs`), but its spawns carry no origin or mark yet:
-/// no rule says what happens to a running spawn when its release is withdrawn,
-/// or how a module that hosts third-party code is recognised.
+/// A record in the store never proves a release, whatever origin it names. The
+/// signed lists do, at every launch and again while the program runs: see
+/// `kept_lists.rs` and `recheck.rs`.
 pub(crate) fn release_origin() -> CallerOrigin {
     CallerOrigin::Other
 }

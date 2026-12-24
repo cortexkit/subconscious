@@ -276,8 +276,14 @@ async fn staged_pipe_write_at_expiry_never_signals_and_full_output_exits_unknown
             time::timeout(BUDGET, task).await.unwrap()
         };
         assert_final(&final_line, "prepare", "unknown", None, EXPIRED);
+        if !drain_at_expiry {
+            // A paused clock jumps to the limit whenever nothing is ready, and
+            // the end of a real connection needs a moment to arrive.
+            time::resume();
+        }
         assert_no_commit(&mut peer).await;
         if !drain_at_expiry {
+            time::pause();
             let before = Instant::now();
             assert_eq!(
                 final_line

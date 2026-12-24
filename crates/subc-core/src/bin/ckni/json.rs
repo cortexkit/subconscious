@@ -243,6 +243,7 @@ mod tests {
             // Config replies retain the daemon's complete view instead of a
             // ckni schema envelope, while plain output keeps piped ck's form.
             ("config status", PlainOutput::PipedText, JsonForm::Exempt),
+            ("config show aft", PlainOutput::PipedText, JsonForm::Exempt),
             ("config plan", PlainOutput::PipedText, JsonForm::Exempt),
             (apply.as_str(), PlainOutput::PipedText, JsonForm::Exempt),
             (revert.as_str(), PlainOutput::PipedText, JsonForm::Exempt),
@@ -592,12 +593,12 @@ mod tests {
             variant_count(include_str!("../safety_cli/mod.rs"), "Action"),
             "unclassified safety action"
         );
-        // Settings pages and `ck safety` send these requests instead of
-        // `ck config`. Name them so a new request still needs an explicit entry.
+        // Settings pages, `ck safety` and `ck upgrade` send these requests
+        // instead of `ck config`. Name them so a new request still needs an
+        // explicit entry.
         let outside_ck_config = [
             "Modules",
             "Schema",
-            "Show",
             "Watch",
             "PlanGet",
             "PlanDiscard",
@@ -605,6 +606,7 @@ mod tests {
             "SafetyQuestion",
             "SafetyAsked",
             "PlanLevel",
+            "ProgramCheck",
             "FleetStatus",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");

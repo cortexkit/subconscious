@@ -273,8 +273,8 @@ failure or any inventory read failure defers pruning to a later run.
   `route.open` is refused with the retryable `scope_not_synced`.
 - Health reports, stderr tails and spawn events. They start empty in each
   daemon incarnation.
-- The catalog. Modules re-register with `HELLO` after a restart. On an
-  unstamped install the [first-party mark](operating-the-daemon.md#first-party-mark-on-an-unstamped-install)
+- The catalog. Modules re-register with `HELLO` after a restart. The
+  [first-party mark](operating-the-daemon.md#first-party-mark)
   identifies a ready supervised spawn of a verified release or (on a
   development daemon) a verified placement. The spawn's own HELLO must say it
   does not host third-party code. The mark belongs to that spawn, not to the

@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use ck_ui::app::RawMode;
-use ck_ui::setup::{Input, Question, SetupScreen, Tone};
+use ck_ui::setup::{Input, PasswordForm, Question, SetupScreen, Tone};
 use ck_ui::Theme;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
@@ -202,4 +202,62 @@ fn a_panic_while_setup_runs_restores_the_terminal() {
     assert!(result.is_err());
     assert_eq!(raw.calls(), ["enable", "disable"]);
     assert_eq!(out.text().matches("\x1b[?1049l").count(), 1);
+}
+
+/// Waits until the screen asks for a password, then types `text`; a line break
+/// is Enter.
+fn type_password(screen: &SetupScreen, keys: &Sender<Event>, text: &str) {
+    while screen.view().password.is_none() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    for letter in text.chars() {
+        keys.send(key(match letter {
+            '\n' => KeyCode::Enter,
+            letter => KeyCode::Char(letter),
+        }))
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_typed_and_pasted_password_never_reaches_the_view() {
+    let (screen, _, raw, keys) = start(no_interrupt());
+    let password = thread::scope(|s| {
+        s.spawn(|| {
+            type_password(&screen, &keys, "correct ");
+            keys.send(Event::Paste("horse\n".into())).unwrap();
+            keys.send(key(KeyCode::Enter)).unwrap();
+            while screen.view().password.unwrap().focus == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let view = screen.view();
+            assert_eq!(view.password.as_ref().unwrap().fields[0].1, 13);
+            assert!(!format!("{view:?}").contains("horse"));
+            type_password(&screen, &keys, "correct horse\n");
+        });
+        screen.ask_password(PasswordForm::choose_for_vault())
+    });
+    assert_eq!(password.unwrap().as_bytes(), b"correct horse");
+    assert_eq!(screen.view().password, None, "an answered question closes");
+    assert_eq!(raw.calls(), ["enable"], "the screen is still up");
+}
+
+#[test]
+fn ctrl_c_ends_the_question_for_a_password() {
+    let (done, interrupted) = mpsc::channel();
+    let (screen, _, raw, keys) = start(Box::new(move || done.send(()).unwrap()));
+    let answer = thread::scope(|s| {
+        s.spawn(|| {
+            type_password(&screen, &keys, "correct horse");
+            keys.send(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            )))
+            .unwrap();
+        });
+        screen.ask_password(PasswordForm::choose_for_vault())
+    });
+    assert_eq!(answer, None);
+    interrupted.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(raw.calls(), ["enable", "disable"]);
 }

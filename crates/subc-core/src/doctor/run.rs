@@ -914,6 +914,7 @@ fn online(
             Vec::new()
         }
     };
+    module_findings.extend(module_checks::locked_vault(&modules, &health));
     let mut module = reads.findings(&modules, &health, now_ms());
     // Findings and their stderr previews above never read log_file tails; only
     // the private report's log_tails list carries them.

@@ -572,6 +572,7 @@ async fn upgrade_with_hub_steps(steps: Vec<ScriptedControlStep>) -> (Output, Scr
     let daemon = ScriptedDaemon::start_sessions_before_update_checks(
         "upgrade-hub-step",
         vec![
+            vec![vault_is_open()],
             vec![ScriptedControlStep {
                 expected: ClientControlRequest::CatalogList { module_id: None },
                 action: ScriptedControlAction::Reply(Box::new(

@@ -79,6 +79,30 @@ pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<
     inventory.commit_transaction(&mut FileRecovery)
 }
 
+/// Put `index` beside the kept lists without making it the current one, so that
+/// the service can check new programs against it before anything changes.
+/// Publishing it later, or the next cleanup of old lists, takes care of the copy.
+pub(super) fn keep_for_check(manifest: &Path, index: &SignedIndex) -> Result<(), String> {
+    // In-memory planning fixtures carry no authenticated bytes.
+    #[cfg(test)]
+    if index.bytes.is_empty() && index.signature.is_empty() {
+        return Ok(());
+    }
+    require_lock(manifest)?;
+    let root = root(manifest);
+    let kept = kept::generation_names(&root)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| kept::read_generation(&root, name).ok())
+        .any(|pair| pair.bytes == index.bytes && pair.signature == index.signature);
+    if kept {
+        return Ok(());
+    }
+    kept::stage_generation(&root, &index.bytes, &index.signature)
+        .map(drop)
+        .map_err(|error| format!("could not stage the signed release index: {error}"))
+}
+
 /// Keep `index` for an install that has no kept list at all. An old `ck`, such
 /// as the public 0.24.99, keeps none, and it runs the whole update to a newer
 /// version. Afterwards the service can't recognise CortexKit's own programs.

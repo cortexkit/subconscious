@@ -16,8 +16,9 @@ use std::time::Duration;
 use crossterm::event::Event;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
+use zeroize::Zeroize;
 
-use super::{Checklist, KeyOutcome, Question, SetupView};
+use super::{Checklist, KeyOutcome, Password, PasswordForm, PasswordKey, Question, SetupView};
 use crate::app::{
     install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode, TerminalGuard,
 };
@@ -55,6 +56,7 @@ pub type Interrupt = Box<dyn FnOnce() + Send + 'static>;
 enum Command {
     Ask(Question, Reply),
     AskChecklist(Checklist, Reply),
+    AskPassword(PasswordForm, Reply),
     /// The summary shows; answer once the person closes it.
     Close(Sender<()>),
     /// Clear the terminal and draw every cell again, over anything a child
@@ -67,6 +69,7 @@ enum Command {
 enum Reply {
     Choice(Sender<Option<usize>>),
     Checklist(Sender<Option<Vec<usize>>>),
+    Password(Sender<Password>),
 }
 
 /// The setup screen while it is on the terminal.
@@ -156,6 +159,7 @@ impl SetupScreen {
                     commands: receiver,
                     interrupt: Some(interrupt),
                     asked: None,
+                    password: None,
                     closing: None,
                     unreadable: 0,
                 }
@@ -202,6 +206,16 @@ impl SetupScreen {
             .send(Command::AskChecklist(checklist, Reply::Checklist(answer)))
             .ok()?;
         answered.recv().ok().flatten()
+    }
+
+    /// Asks for a password with `form` and waits for it. `None` when the screen
+    /// is gone, for example after Ctrl-C.
+    pub fn ask_password(&self, form: PasswordForm) -> Option<Password> {
+        let (answer, answered) = mpsc::channel();
+        self.commands
+            .send(Command::AskPassword(form, Reply::Password(answer)))
+            .ok()?;
+        answered.recv().ok()
     }
 
     /// Draws every cell again on the next frame.
@@ -318,6 +332,8 @@ struct Loop<B: Backend, W: Write, R: RawMode, I: Input> {
     commands: Receiver<Command>,
     interrupt: Option<Interrupt>,
     asked: Option<Reply>,
+    /// The open question for a password. The view knows only its dots.
+    password: Option<PasswordForm>,
     closing: Option<Sender<()>>,
     /// How often in a row the keyboard couldn't be read.
     unreadable: u32,
@@ -333,7 +349,19 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             match self.input.next(TICK) {
                 Ok(Some(Event::Key(key))) => {
                     self.unreadable = 0;
-                    let outcome = lock(&self.view).key_in_viewport(key, columns, rows);
+                    let outcome = if self.password.is_some() {
+                        self.password_input(|form| form.key(key))
+                    } else {
+                        lock(&self.view).key_in_viewport(key, columns, rows)
+                    };
+                    if !self.act(outcome) {
+                        break;
+                    }
+                }
+                Ok(Some(Event::Paste(mut text))) => {
+                    self.unreadable = 0;
+                    let outcome = self.password_input(|form| form.paste(&text));
+                    text.zeroize();
                     if !self.act(outcome) {
                         break;
                     }
@@ -369,6 +397,12 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 Ok(Command::AskChecklist(checklist, answer)) => {
                     self.discard_pending_input();
                     lock(&self.view).checklist = Some(checklist);
+                    self.asked = Some(answer);
+                }
+                Ok(Command::AskPassword(form, answer)) => {
+                    self.discard_pending_input();
+                    lock(&self.view).password = Some(form.page());
+                    self.password = Some(form);
                     self.asked = Some(answer);
                 }
                 Ok(Command::Close(closed)) => {
@@ -425,6 +459,34 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         while let Ok(Some(_)) = self.input.next(Duration::ZERO) {}
     }
 
+    /// Gives a key press or pasted text to the open question for a password,
+    /// and answers the question when the password is complete.
+    fn password_input(
+        &mut self,
+        input: impl FnOnce(&mut PasswordForm) -> PasswordKey,
+    ) -> KeyOutcome {
+        let Some(form) = &mut self.password else {
+            return KeyOutcome::Ignored;
+        };
+        match input(form) {
+            PasswordKey::Ignored => KeyOutcome::Ignored,
+            PasswordKey::Interrupt => KeyOutcome::Interrupt,
+            PasswordKey::Changed => {
+                lock(&self.view).password = Some(form.page());
+                KeyOutcome::Moved
+            }
+            PasswordKey::Done => {
+                lock(&self.view).password = None;
+                if let (Some(form), Some(Reply::Password(answer))) =
+                    (self.password.take(), self.asked.take())
+                {
+                    let _ = answer.send(form.into_password());
+                }
+                KeyOutcome::Moved
+            }
+        }
+    }
+
     /// Carries out a key press. Returns false to stop.
     fn act(&mut self, outcome: KeyOutcome) -> bool {
         match outcome {
@@ -470,7 +532,8 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                     .map(|question| question.ticked());
                 let _ = answer.send(ticks);
             }
-            None => {}
+            // Only `password_input` answers a question for a password.
+            Some(Reply::Password(_)) | None => {}
         }
     }
 
@@ -547,6 +610,7 @@ mod tests {
             commands: receiver,
             interrupt: None,
             asked: None,
+            password: None,
             closing: None,
             unreadable: 0,
         }
@@ -556,6 +620,58 @@ mod tests {
             fresh.load(Ordering::Relaxed),
             "the queued Enter closed the summary before a new Enter arrived"
         );
+    }
+
+    /// Keys that were waiting before the question, then keys typed after it.
+    struct EarlyAndTyped {
+        early: Vec<KeyCode>,
+        typed: Vec<KeyCode>,
+    }
+
+    impl Input for EarlyAndTyped {
+        fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+            let next = match self.early.pop() {
+                None if timeout.is_zero() => None,
+                None => self.typed.pop(),
+                early => early,
+            };
+            Ok(next.map(|code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE))))
+        }
+    }
+
+    #[test]
+    fn a_key_queued_before_the_password_question_does_not_count() {
+        let (commands, receiver) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        commands
+            .send(Command::AskPassword(
+                PasswordForm::unlock_vault(),
+                Reply::Password(answer),
+            ))
+            .unwrap();
+        let stop = thread::spawn(move || {
+            let password = answered.recv().unwrap();
+            commands.send(Command::Stop).unwrap();
+            password
+        });
+        Loop {
+            terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+            guard: TerminalGuard::enter(io::sink(), Raw).unwrap(),
+            input: EarlyAndTyped {
+                early: vec![KeyCode::Enter, KeyCode::Char('x')],
+                typed: vec![KeyCode::Enter, KeyCode::Char('b'), KeyCode::Char('a')],
+            },
+            theme: Theme::test(),
+            view: Arc::new(Mutex::new(SetupView::default())),
+            commands: receiver,
+            interrupt: None,
+            asked: None,
+            password: None,
+            closing: None,
+            unreadable: 0,
+        }
+        .run();
+        assert_eq!(stop.join().unwrap().as_bytes(), b"ab");
     }
 
     struct NoKeyboard;
@@ -578,6 +694,7 @@ mod tests {
             commands: receiver,
             interrupt: Some(Box::new(move || stopped.store(true, Ordering::Relaxed))),
             asked: None,
+            password: None,
             closing: None,
             unreadable: 0,
         }

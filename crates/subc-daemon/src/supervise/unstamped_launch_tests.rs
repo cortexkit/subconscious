@@ -61,7 +61,14 @@ fn dev_placement_derivation_requires_module_hash_and_launch_eligibility() {
         let file = fs::File::open(path).unwrap();
         let identity = subc_os::retained_file_identity(&file).unwrap();
         let captured = CapturedProgram::read(path, path, &file, identity).unwrap();
-        running_image::derive(&spec, Some(captured), script, loaders).candidate
+        running_image::derive(
+            &spec,
+            Some(captured),
+            script,
+            loaders,
+            crate::program_origin::kept_lists::ReleaseRule::Pointer,
+        )
+        .candidate
     };
     write("other", &hash);
     assert_eq!(derive(&program, false, BTreeSet::new()), None);
@@ -222,7 +229,7 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
         let evidence = launch.release.expect("missing signed release evidence");
         assert_eq!(evidence.matched.component, "widget");
         assert_eq!(evidence.matched.binary, binary);
-        assert_eq!(evidence.matched.version.to_string(), version);
+        assert_eq!(evidence.matched.version.unwrap().to_string(), version);
         assert_eq!(evidence.current_generation, generation);
         assert_eq!(evidence.current_pair_sha256, digest);
         assert!(evidence.read_sequence > previous_sequence);
@@ -250,10 +257,10 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
 #[cfg(feature = "test-support")]
 async fn finished_image_proof(
     authority: &crate::spawn_authority::SpawnAuthorityRecord,
-) -> crate::spawn_authority::UnstampedLaunchEvidence {
+) -> crate::spawn_authority::LaunchEvidence {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let launch = authority.unstamped_launch_evidence();
+            let launch = authority.launch_evidence();
             if !launch.image_proof_pending() {
                 break launch;
             }
@@ -323,7 +330,7 @@ async fn unstamped_launch_carries_capture_birth_and_shared_authority() {
         let delivery = child.config_delivery.clone().unwrap();
         let registration = child.registration_spawn.clone().unwrap();
         let authority = delivery.authority().unwrap();
-        let launch = authority.unstamped_launch_evidence();
+        let launch = authority.launch_evidence();
         let public_origin = authority.capture().unwrap().origin;
         let pid = child.pid;
         #[cfg(unix)]

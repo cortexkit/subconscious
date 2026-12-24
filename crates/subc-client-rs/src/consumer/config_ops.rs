@@ -9,13 +9,15 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigWatchResponse};
+use subc_control::config::{
+    ConfigControlRequest, ConfigControlResponse, ConfigShowReply, ConfigWatchResponse,
+};
 pub use subc_control::config::{
     ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigFleetPlan,
     ConfigFleetSubject, ConfigModule, ConfigPlanRefusal, ConfigPlanView,
     ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer, ConfigStatus,
-    ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState, SafetyLevel,
+    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote, ConfigSettingsLayer,
+    ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -290,17 +292,28 @@ impl SubcConsumer {
         project_id: Option<String>,
         through: Option<ConfigThrough>,
     ) -> Result<ConfigShowResponse, CallError> {
-        match self
-            .config_request(
-                ConfigControlRequest::Show {
-                    module_id: module_id.into(),
-                    project_id,
-                    through,
-                },
-                true,
-            )
-            .await?
-        {
+        let shown = self.config_show_with_notes(module_id, project_id, through);
+        Ok(shown.await?.0)
+    }
+
+    /// Like [`Self::config_show`], with what the module's last update means for
+    /// its settings. Without settings approval there are no notes.
+    pub async fn config_show_with_notes(
+        &self,
+        module_id: impl Into<String>,
+        project_id: Option<String>,
+        through: Option<ConfigThrough>,
+    ) -> Result<(ConfigShowResponse, Vec<ConfigSettingNote>), CallError> {
+        let request = ConfigControlRequest::Show {
+            module_id: module_id.into(),
+            project_id,
+            through,
+        };
+        let body = self.config_request_body(request, true).await?;
+        let ConfigShowReply { show, notes, .. } = serde_json::from_slice(&body).map_err(|err| {
+            CallError::invalid_response(format!("failed to decode config.show response: {err}"))
+        })?;
+        match *show {
             ConfigControlResponse::Show {
                 module_id,
                 project_id,
@@ -314,20 +327,23 @@ impl SubcConsumer {
                 file_error,
                 declaration_pending,
                 dependencies,
-            } => Ok(ConfigShowResponse {
-                module_id,
-                project_id,
-                through,
-                stamped,
-                base_generation,
-                effective,
-                sources,
-                layers,
-                pending_plan,
-                file_error,
-                declaration_pending,
-                dependencies,
-            }),
+            } => Ok((
+                ConfigShowResponse {
+                    module_id,
+                    project_id,
+                    through,
+                    stamped,
+                    base_generation,
+                    effective,
+                    sources,
+                    layers,
+                    pending_plan,
+                    file_error,
+                    declaration_pending,
+                    dependencies,
+                },
+                notes,
+            )),
             _ => Err(unexpected("config.show")),
         }
     }
@@ -1299,6 +1315,27 @@ mod tests {
         let error = modules[0].file_error.as_ref().unwrap();
         assert_eq!(error.layer, Some(ConfigFileErrorLayer::Project));
         assert_eq!(error.path.as_deref(), Some(path));
+    }
+
+    #[tokio::test]
+    async fn config_show_gives_notes_only_to_a_caller_that_asks_for_them() {
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move {
+            let plain = consumer.config_show("demo", None, None).await.unwrap();
+            let noted = consumer.config_show_with_notes("demo", None, None).await;
+            (plain, noted.unwrap())
+        });
+        for _ in 0..2 {
+            let req = request(&mut rx, json!({"op":"config.show","module_id":"demo"})).await;
+            respond(&shared, &req, json!({"op":"config.show","module_id":"demo","stamped":true,"base_generation":7,"effective":{"limit":8},"sources":{},"layers":[],
+                "notes":[{"path":"/limit","code":"new","message":"New in version 2."}]})).await;
+        }
+        let (plain, (noted, notes)) = call.await.unwrap();
+        assert_eq!(plain, noted);
+        assert_eq!(plain.effective, json!({"limit": 8}));
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].message, "New in version 2.");
     }
 
     #[tokio::test]

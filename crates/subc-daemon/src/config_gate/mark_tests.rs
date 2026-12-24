@@ -15,8 +15,118 @@ const RESTARTED: ConnectionId = ConnectionId::new(30);
 #[cfg(unix)]
 pub(crate) type AcknowledgeActive = Box<dyn Fn(ConnectionId, &DeliverySpawn)>;
 
+/// A computer with settings approval on whose module `a` has an active
+/// generation and doesn't run yet. For tests that start a release for real.
+#[cfg(all(unix, feature = "test-support"))]
+pub(crate) struct SupervisedRelease {
+    rig: Rig,
+    pub(crate) owner: std::sync::Arc<RuntimeOwner>,
+    pub(crate) supervisor: crate::supervise::Supervisor,
+    pub(crate) spec: crate::supervise::ModuleSpec,
+}
+
+#[cfg(all(unix, feature = "test-support"))]
+fn configured(rig: &Rig, module: &str) -> crate::supervise::ModuleSpec {
+    let config = crate::daemon_config::load(rig.path.join("subc.jsonc"))
+        .unwrap()
+        .unwrap();
+    let entry = config
+        .modules
+        .into_iter()
+        .find(|entry| entry.module_id == module);
+    entry.unwrap().module_spec()
+}
+
+#[cfg(all(unix, feature = "test-support"))]
+impl SupervisedRelease {
+    /// How the service starts `module` by its settings now.
+    pub(crate) fn spec_of(&self, module: &str) -> crate::supervise::ModuleSpec {
+        configured(&self.rig, module)
+    }
+
+    /// Make `connection` the module's own and acknowledge the settings that
+    /// `spawn` is offered. Returns their generation.
+    pub(crate) fn acknowledge(&self, connection: ConnectionId, spawn: &DeliverySpawn) -> u64 {
+        let own = self.owner.lock().unwrap().active_declarations.get("a") == Some(&connection);
+        if !own {
+            self.rig.declare(&self.owner, connection.get());
+        }
+        self.owner.registered(connection, spawn).unwrap();
+        let view = pending(&self.owner, connection);
+        applied(&self.owner, connection, &view, true).unwrap();
+        view.generation
+    }
+
+    /// `connection` is the running module's own. Its settings now wait for an
+    /// acknowledgement.
+    pub(crate) fn turn_approval_on(&self, connection: ConnectionId) {
+        self.rig.declare(&self.owner, connection.get());
+        self.rig.stamp(&self.owner);
+    }
+
+    /// The person approves another value of the module's setting.
+    pub(crate) fn approve_setting(&self, value: u64) {
+        approve(&self.rig, &self.owner, value);
+    }
+
+    /// Settings approval is turned on with a configuration that no longer has
+    /// `module`, although its process still runs.
+    pub(crate) fn turn_approval_on_without(&self, module: &str) {
+        let path = self.rig.path.join("subc.jsonc");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let modules = config["modules"].as_object_mut().unwrap();
+        assert!(modules.remove(module).is_some());
+        std::fs::write(&path, config.to_string()).unwrap();
+        self.rig.stamp(&self.owner);
+    }
+
+    pub(crate) fn turn_approval_off(&self) {
+        unstamp(&self.owner);
+        let generation = self.store().last_generation;
+        self.owner
+            .complete_authority_exit_for_test(generation)
+            .unwrap();
+    }
+
+    /// Settings approval was turned on with the program file that is there now,
+    /// and the module has its settings.
+    pub(crate) fn approve_program(&self) {
+        self.turn_approval_off();
+        self.turn_approval_on(INCUMBENT);
+        applied(
+            &self.owner,
+            INCUMBENT,
+            &pending(&self.owner, INCUMBENT),
+            true,
+        )
+        .unwrap();
+        self.owner.disconnected(INCUMBENT);
+    }
+
+    pub(crate) fn store(&self) -> crate::config_store::StoreBody {
+        let mut state = self.owner.lock().unwrap();
+        state.store.body().unwrap().clone()
+    }
+}
+
 #[cfg(unix)]
 impl RuntimeOwner {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn supervised_release_for_test() -> SupervisedRelease {
+        let (rig, owner, supervisor, _handler) =
+            supervised_fixture_with_program(false, false, "sleep");
+        applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
+        owner.disconnected(INCUMBENT);
+        let spec = configured(&rig, "a");
+        SupervisedRelease {
+            rig,
+            owner,
+            supervisor,
+            spec,
+        }
+    }
+
     /// A supervised, stamped gate whose module `a` has an active generation
     /// and no pending change, with no running incumbent: the setting of a
     /// crash restart. For supervisor tests of the first-party mark.
@@ -169,7 +279,7 @@ fn first_party_mark_unstamped_store_transition_lowers_and_never_remarks() {
     let admission = owner.prepare_spawn(&spec).unwrap();
     let reserve = |number, active| {
         let record = SpawnAuthorityRecord::new("store-transition", number, &spec.module_id);
-        record.record_unstamped_origin(
+        record.record_launch_origin(
             &owner.origin_rechecks,
             None,
             true,
@@ -198,7 +308,7 @@ fn first_party_mark_unstamped_store_transition_lowers_and_never_remarks() {
     };
     let (active, marked) = reserve(1, true);
     let (pending, waiting) = reserve(2, false);
-    owner.publish_unstamped_image_proof(&active, true);
+    owner.publish_image_proof(&active, true);
     owner.mark_ready(&active).unwrap();
     assert!(
         marked.first_party(),
@@ -225,7 +335,7 @@ fn first_party_mark_unstamped_store_transition_lowers_and_never_remarks() {
         (&pending, &waiting),
         (&stamped_ungated, &stamped_record),
     ] {
-        owner.publish_unstamped_image_proof(spawn, true);
+        owner.publish_image_proof(spawn, true);
         owner.mark_ready(spawn).unwrap();
         let capture = record.capture().unwrap();
         assert_eq!(

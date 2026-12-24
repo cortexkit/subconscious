@@ -543,7 +543,7 @@ async fn assert_carried_release_origin(
     );
     let first_party = signed_at_launch && lists_module_at_resume && !format_3_recipient;
     if !first_party {
-        let message = "carried module has no qualifying unstamped launch evidence";
+        let message = "carried module has no qualifying launch evidence";
         let logs = timeout(WAIT, async {
             loop {
                 let logs = rig.logs();

@@ -25,6 +25,7 @@ use super::{
     runtime::{self, CommandRunner, RuntimePlatform, RuntimeStatus, SystemCommandRunner},
     text, uninstall,
     validation::{self, Validator},
+    vault_password::{self, BootstrapCheck, PasswordPrompt},
 };
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
@@ -77,6 +78,13 @@ pub struct SetupBackend {
     /// The small Alfonso started this setup on an existing installation, so
     /// the person continues in the regular app also if it was already placed.
     continues_first_install: bool,
+    /// Asks the person at the terminal for the vault's password. Without it,
+    /// a vault that needs one fails.
+    password_prompt: Option<PasswordPrompt>,
+    /// This run created the vault's key, so the last page says where it is.
+    created_vault_key: bool,
+    /// The person chose or entered the vault's password in the vault's step.
+    vault_has_password: bool,
 }
 
 #[derive(Debug)]
@@ -136,6 +144,8 @@ struct ComponentSteps {
 struct BootstrapDirectory {
     path: PathBuf,
     existed_before: bool,
+    /// The folder with the vault's own key, if this attempt can have created it.
+    new_key_path: Option<PathBuf>,
 }
 
 impl BootstrapDirectory {
@@ -146,9 +156,14 @@ impl BootstrapDirectory {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("could not inspect {}: {error}", path.display())),
         };
+        let key_path = config::claustrum_key_dir(data_dir);
+        let new_key_path = fs::symlink_metadata(&key_path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            .then_some(key_path);
         Ok(Self {
             path,
             existed_before,
+            new_key_path,
         })
     }
 
@@ -161,14 +176,14 @@ impl BootstrapDirectory {
                 self.path.display()
             ));
         }
-        match fs::remove_dir_all(&self.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not roll back {}: {error}",
-                    self.path.display()
-                ))
+        // The key of a vault that never came to be must not stay behind.
+        for path in std::iter::once(&self.path).chain(&self.new_key_path) {
+            match fs::remove_dir_all(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("could not roll back {}: {error}", path.display()))
+                }
             }
         }
         Ok(format!("rolled back: {}", self.path.display()))
@@ -542,7 +557,17 @@ impl SetupBackend {
             left_app: None,
             app_needs_newer_system: None,
             continues_first_install,
+            password_prompt: None,
+            created_vault_key: false,
+            vault_has_password: false,
         })
+    }
+
+    /// Lets this run ask for a password when the vault needs one. Only for a run
+    /// with a person at the terminal.
+    #[doc(hidden)]
+    pub fn set_password_prompt(&mut self, prompt: PasswordPrompt) {
+        self.password_prompt = Some(prompt);
     }
 
     /// The app this run placed, in a first install that the small Alfonso
@@ -1370,6 +1395,7 @@ impl SetupBackend {
         removal_notes
             .into_iter()
             .for_each(super::presentation::summary_note);
+        self.note_vault_key();
         if let Some(choice) = &choice {
             choice.note_remaining_gaps();
         }
@@ -1464,7 +1490,12 @@ impl SetupBackend {
         let graphical = subc_os::login_session::has_graphical_session(subc_os::effective_uid());
         #[cfg(not(target_os = "linux"))]
         let graphical = true;
-        if let Some(hint) = runtime::linger_hint(self.platform, graphical, &mut self.runner) {
+        if let Some(hint) = runtime::linger_hint(
+            self.platform,
+            graphical,
+            self.vault_has_password,
+            &mut self.runner,
+        ) {
             super::presentation::summary_note(hint.into());
         }
         Ok(())
@@ -1808,7 +1839,73 @@ impl SetupBackend {
             "ck-auth"
         });
         let directory = BootstrapDirectory::capture(&self.paths.data_dir)?;
-        let result = run_auth_bootstrap(&auth, key_path, &self.paths.data_dir, |mut command| {
+        // Only Linux has vaults with a password.
+        let check = (key_path.is_none() && self.platform == RuntimePlatform::Linux)
+            .then(|| self.ask_vault(&auth, &["bootstrap", "--check", "--json"]))
+            .flatten()
+            .and_then(|answer| BootstrapCheck::read(&answer));
+        // `None` stands for a vault that didn't say.
+        let existing = check.as_ref().map(|check| check.existing);
+        let with_password = check.is_some_and(|check| check.is_password());
+        let result = if with_password && existing == Some(false) {
+            self.bootstrap_with_password(&auth)
+        } else if with_password && self.vault_is_locked(&auth) {
+            self.unlock_kept_vault(&auth)
+        } else {
+            match self.bootstrap_without_password(&auth, key_path) {
+                Err((Some(vault_password::NEEDS_PASSWORD), _)) if existing == Some(false) => {
+                    self.bootstrap_with_password(&auth)
+                }
+                // A new password could lock the person out of a vault that is there.
+                Err((Some(vault_password::NEEDS_PASSWORD), _))
+                    if self.platform == RuntimePlatform::Linux =>
+                {
+                    Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
+                }
+                Err((_, error)) => Err(error),
+                Ok(()) => Ok(()),
+            }
+        };
+        if let Err(error) = result {
+            self.component_steps
+                .entry(Component::Claustrum)
+                .or_default()
+                .failed_bootstrap_directory = Some(directory);
+            return Err(error);
+        }
+        self.created_vault_key = !existing.unwrap_or(directory.existed_before);
+        println!("  initialized claustrum credentials");
+        Ok(())
+    }
+
+    /// The output of a question to `ck auth` that changes nothing.
+    fn ask_vault(&mut self, auth: &Path, args: &[&str]) -> Option<String> {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        self.runner
+            .run(&auth.to_string_lossy(), &args)
+            .ok()
+            .filter(|result| result.success)
+            .map(|result| result.stdout)
+    }
+
+    fn vault_key_status(&mut self, auth: &Path) -> Option<Value> {
+        let answer = self.ask_vault(auth, &["key", "status", "--json"])?;
+        serde_json::from_str(&answer).ok()
+    }
+
+    fn vault_is_locked(&mut self, auth: &Path) -> bool {
+        self.vault_key_status(auth)
+            .is_some_and(|status| status["open"] == false)
+    }
+
+    /// Runs the plain `ck auth bootstrap`. An error has its exit code, if it ran.
+    fn bootstrap_without_password(
+        &self,
+        auth: &Path,
+        key_path: Option<&Path>,
+    ) -> Result<(), (Option<i32>, String)> {
+        let mut code = None;
+        run_auth_bootstrap(auth, key_path, &self.paths.data_dir, |mut command| {
             // The vault creates its key in the system key store without asking
             // on the terminal, so the bootstrap's own lines go to the setup log
             // like every other child's output. A run without the setup screen
@@ -1828,21 +1925,97 @@ impl SetupBackend {
                     .status()
                     .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?
             };
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!("ck auth bootstrap failed with {status}"))
+            code = status.code();
+            bootstrap_result(status)
+        })
+        .map_err(|error| (code, error))
+    }
+
+    /// Lets the person choose the vault's password and creates the vault with it.
+    fn bootstrap_with_password(&mut self, auth: &Path) -> Result<(), String> {
+        use ck_ui::setup::{PasswordForm, PASSWORD_TOO_SHORT};
+
+        let mut form = PasswordForm::choose_for_vault();
+        loop {
+            let Some(password) = self.password_prompt.as_ref().and_then(|ask| ask(form)) else {
+                return Err(vault_password::NEW_VAULT_NEEDS_PASSWORD.to_owned());
+            };
+            let mut code = None;
+            let result = run_auth_bootstrap(auth, None, &self.paths.data_dir, |mut command| {
+                command.arg(vault_password::PASSWORD_ARG);
+                super::presentation::log(format!(
+                    "$ {} bootstrap {}",
+                    auth.display(),
+                    vault_password::PASSWORD_ARG
+                ));
+                let status = vault_password::run_with_password(&mut command, &password)
+                    .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?;
+                code = status.code();
+                bootstrap_result(status)
+            });
+            if code != Some(vault_password::TOO_SHORT) {
+                self.vault_has_password = result.is_ok();
+                return result;
             }
-        });
-        if let Err(error) = result {
-            self.component_steps
-                .entry(Component::Claustrum)
-                .or_default()
-                .failed_bootstrap_directory = Some(directory);
-            return Err(error);
+            // The question has the same rule, so this comes only from a vault
+            // that counts differently.
+            form = PasswordForm::choose_for_vault().with_status(PASSWORD_TOO_SHORT);
         }
-        println!("  initialized claustrum credentials");
-        Ok(())
+    }
+
+    /// Asks for the password of a vault that an earlier installation left, until
+    /// it opens or the person leaves the field empty. The vault needn't run yet:
+    /// it finds its key open when it starts.
+    fn unlock_kept_vault(&mut self, auth: &Path) -> Result<(), String> {
+        use ck_ui::setup::{PasswordForm, PASSWORD_WRONG};
+
+        let mut form = PasswordForm::unlock_kept_vault();
+        loop {
+            let password = self.password_prompt.as_ref().and_then(|ask| ask(form));
+            let Some(password) = password.filter(|password| !password.is_empty()) else {
+                return Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
+            };
+            let mut command = Command::new(auth);
+            command.args(["unlock", vault_password::PASSWORD_ARG]);
+            super::presentation::log(format!(
+                "$ {} unlock {}",
+                auth.display(),
+                vault_password::PASSWORD_ARG
+            ));
+            let status = vault_password::run_with_password(&mut command, &password)
+                .map_err(|error| format!("could not run ck auth unlock: {error}"))?;
+            match status.code() {
+                Some(0) => {
+                    self.vault_has_password = true;
+                    return Ok(());
+                }
+                Some(vault_password::WRONG_PASSWORD) => {
+                    form = PasswordForm::unlock_kept_vault().with_status(PASSWORD_WRONG);
+                }
+                _ => {
+                    super::presentation::log(format!("ck auth unlock failed with {status}"));
+                    return Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
+                }
+            }
+        }
+    }
+
+    /// Says on the last page where the key is that this run created. A vault that
+    /// can't answer, or keeps its key in a keyring, adds nothing.
+    fn note_vault_key(&mut self) {
+        if !std::mem::take(&mut self.created_vault_key) || self.platform != RuntimePlatform::Linux {
+            return;
+        }
+        let auth = self.auth_path();
+        let status = self.vault_key_status(&auth);
+        let line = match status.as_ref().and_then(|status| status["key_source"].as_str()) {
+            Some("system-credential") => "Your vault's key is encrypted for this computer.",
+            Some("password") => {
+                "After a restart of this computer, run `ck auth unlock` and enter your vault's password."
+            }
+            _ => return,
+        };
+        super::presentation::summary_note(line.into());
     }
 
     fn tighten_existing_permissions(&self) -> Result<(), String> {
@@ -1988,13 +2161,7 @@ fn run_auth_bootstrap(
     if let Some(key_path) = key_path {
         command.arg("--key-path").arg(key_path);
     }
-    run(command).map_err(|error| {
-        if key_path.is_some() {
-            error
-        } else {
-            format!("{error}\n{}", auth_key_path_hint(data_dir))
-        }
-    })?;
+    run(command)?;
     if let Some(key_path) = key_path {
         #[cfg(unix)]
         if !fs::symlink_metadata(key_path).is_ok_and(|metadata| metadata.file_type().is_file()) {
@@ -2008,24 +2175,11 @@ fn run_auth_bootstrap(
     Ok(())
 }
 
-fn auth_key_path_hint(data_dir: &Path) -> String {
-    let keys = data_dir.join("keys");
-    let key = keys.join("claustrum-master.key");
-    #[cfg(not(windows))]
-    {
-        let keys = components::display_home_path(&keys);
-        let key = components::display_home_path(&key);
-        format!(
-            "hint: for a key file instead of the OS key store, run: install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
-        )
-    }
-    #[cfg(windows)]
-    {
-        format!(
-            "hint: for a key file instead of the OS key store, run in PowerShell: New-Item -ItemType Directory -Force \"{}\" | Out-Null; ck setup claustrum --key-path \"{}\"",
-            keys.display(),
-            key.display()
-        )
+fn bootstrap_result(status: std::process::ExitStatus) -> Result<(), String> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("ck auth bootstrap failed with {status}"))
     }
 }
 
@@ -2647,6 +2801,7 @@ mod tests {
             let root = ScratchDir::new("setup-bootstrap-rollback");
             let mut backend = backend_without_user_manager(&root);
             let vault = backend.paths.data_dir.join("claustrum");
+            let key = backend.paths.data_dir.join("claustrum-key");
             if existed_before {
                 fs::create_dir_all(vault.join("nested")).unwrap();
                 fs::write(vault.join("store.db"), b"existing encrypted vault").unwrap();
@@ -2654,13 +2809,14 @@ mod tests {
             }
             fs::create_dir_all(&backend.paths.binary_home).unwrap();
             let quoted_vault = vault.to_string_lossy().replace('\'', "'\\''");
+            let quoted_key = key.to_string_lossy().replace('\'', "'\\''");
             write_executable(
                 &backend.paths.binary_home.join("ck-auth"),
-                format!("#!/bin/sh\nmkdir -p '{quoted_vault}'\ntouch '{quoted_vault}/store.db'\necho 'keyring refused; use --key-path' >&2\nexit 4\n").as_bytes(),
+                format!("#!/bin/sh\nmkdir -p '{quoted_vault}' '{quoted_key}'\ntouch '{quoted_vault}/store.db' '{quoted_key}/password'\necho 'keyring refused' >&2\nexit 4\n").as_bytes(),
             );
 
             let error = backend.bootstrap_claustrum(None).unwrap_err();
-            assert!(error.contains("hint:"), "{error}");
+            assert_eq!(error, "ck auth bootstrap failed with exit status: 4");
             assert!(vault.join("store.db").exists());
             let snapshot = backend.component_steps[&Component::Claustrum]
                 .failed_bootstrap_directory
@@ -2685,13 +2841,27 @@ mod tests {
                     fs::read(vault.join("nested/operator-file")).unwrap(),
                     b"keep me"
                 );
+                assert!(key.join("password").exists(), "the vault keeps its key");
             } else {
                 assert!(
-                    !vault.exists(),
+                    !vault.exists() && !key.exists(),
                     "failed bootstrap must not leave a partial vault"
                 );
             }
         }
+    }
+
+    /// A person can have moved only the vault's data away.
+    #[test]
+    fn bootstrap_rollback_leaves_a_key_that_was_there_before() {
+        let root = ScratchDir::new("setup-bootstrap-rollback-key");
+        let key = config::claustrum_key_dir(root.path());
+        fs::create_dir_all(&key).unwrap();
+        fs::write(key.join("password"), b"wrapped key").unwrap();
+        let directory = BootstrapDirectory::capture(root.path()).unwrap();
+        fs::create_dir(&directory.path).unwrap();
+        directory.rollback().unwrap();
+        assert_eq!(fs::read(key.join("password")).unwrap(), b"wrapped key");
     }
 
     #[test]
@@ -2717,7 +2887,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_bootstrap_default_passes_no_key_path_and_keeps_the_refusal_with_a_hint() {
+    fn auth_bootstrap_default_passes_no_key_path_and_keeps_the_refusal() {
         let root = ScratchDir::new("setup-auth-default");
         let error = run_auth_bootstrap(
             &root.join("ck-auth"),
@@ -2725,37 +2895,318 @@ mod tests {
             root.path(),
             |command| {
                 assert!(!command.get_args().any(|arg| arg == "--key-path"));
-                Err("Secret Service unavailable; use --key-path".to_string())
+                Err("Secret Service unavailable".to_string())
             },
         )
         .unwrap_err();
-        assert!(error.starts_with("Secret Service unavailable; use --key-path\n"));
-        #[cfg(not(windows))]
-        {
-            let keys = components::display_home_path(&root.path().join("keys"));
-            let key = components::display_home_path(&root.path().join("keys/claustrum-master.key"));
-            assert!(
-                error.contains(&format!(
-                    "install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
-                )),
-                "{error}"
-            );
-        }
-        #[cfg(windows)]
-        {
-            let keys = root.path().join("keys");
-            let key = keys.join("claustrum-master.key");
-            assert!(
-                error.contains(&format!(
-                    "New-Item -ItemType Directory -Force \"{}\" | Out-Null; ck setup claustrum --key-path \"{}\"",
-                    keys.display(),
-                    key.display()
-                )),
-                "{error}"
-            );
-        }
-        assert!(!error.contains(".config/cortexkit/secrets"), "{error}");
+        // A key in plain text on the disk is never suggested.
+        assert_eq!(error, "Secret Service unavailable");
         assert!(!root.join("claustrum/master.key").exists());
+    }
+
+    /// A vault that takes only a password. It writes its arguments, environment
+    /// and input down, and also prints the input as a careless program might.
+    #[cfg(unix)]
+    fn password_vault(backend: &SetupBackend, root: &ScratchDir, without_password: i32) {
+        fs::create_dir_all(&backend.paths.binary_home).unwrap();
+        super::super::test_exec::write_executable(
+            &backend.paths.binary_home.join("ck-auth"),
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$*\" >> '{root}/arguments'\n\
+                 env >> '{root}/environment'\n\
+                 case \"$*\" in\n\
+                 'bootstrap --check --json') cat '{root}/check' ;;\n\
+                 'unlock --password-stdin')\n\
+                   cat >> '{root}/entered'\n\
+                   [ \"$(tail -n 1 '{root}/entered')\" = 'the old password' ] || exit 52 ;;\n\
+                 bootstrap) echo 'This vault needs a password.' >&2; exit {without_password} ;;\n\
+                 'bootstrap --password-stdin')\n\
+                   cat > '{root}/input'\n\
+                   cat '{root}/input'; cat '{root}/input' >&2\n\
+                   [ \"$(wc -m < '{root}/input')\" -gt 12 ] || exit 51 ;;\n\
+                 'key status --json') cat '{root}/key-status' ;;\n\
+                 *) exit 2 ;;\n\
+                 esac\n",
+                root = root.path().display(),
+            )
+            .as_bytes(),
+        );
+    }
+
+    #[cfg(unix)]
+    const NO_VAULT_YET: &str =
+        r#"{"key_source":"password","existing":false,"why":"No keyring is open."}"#;
+    #[cfg(unix)]
+    const KEPT_VAULT: &str =
+        r#"{"key_source":"password","existing":true,"why":"No keyring is open."}"#;
+
+    /// Answers every question for a password with the next of `answers`.
+    #[cfg(unix)]
+    fn answering(
+        answers: &'static [&'static str],
+    ) -> (
+        PasswordPrompt,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&asked);
+        let prompt: PasswordPrompt = std::sync::Arc::new(move |mut form| {
+            let mut asked = seen.lock().unwrap();
+            let answer = answers.get(asked.len())?;
+            let page = form.page();
+            asked.push(format!("{}|{}", page.title, page.status));
+            form.paste(answer);
+            Some(form.into_password())
+        });
+        (prompt, asked)
+    }
+
+    #[cfg(unix)]
+    fn setup_log_of(root: &ScratchDir, run: impl FnOnce()) -> (String, Vec<String>) {
+        use super::super::presentation::{self, SetupEvent};
+        let log = root.join("setup.log");
+        let renderer =
+            std::sync::Arc::new(std::sync::Mutex::new(presentation::ScreenRenderer::new(
+                presentation::SetupLog::at(log.clone()).unwrap(),
+                true,
+            )));
+        let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, screen) = (notes.clone(), renderer.clone());
+        presentation::with_test_listener(
+            std::sync::Arc::new(move |event| {
+                if let SetupEvent::SummaryNote { line } = &event {
+                    seen.lock().unwrap().push(line.clone());
+                }
+                screen.lock().unwrap().handle(event);
+            }),
+            run,
+        );
+        renderer.lock().unwrap().ensure_finished();
+        let notes = notes.lock().unwrap().clone();
+        (fs::read_to_string(log).unwrap(), notes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_that_needs_a_password_gets_it_only_through_the_pipe() {
+        let root = ScratchDir::new("setup-vault-password");
+        let mut backend = backend_without_user_manager(&root);
+        backend.platform = RuntimePlatform::Linux;
+        backend.runner = Box::new(SystemCommandRunner);
+        password_vault(&backend, &root, 50);
+        fs::write(root.join("check"), NO_VAULT_YET).unwrap();
+        let (prompt, asked) = answering(&["too short", "correct horse battery"]);
+        backend.set_password_prompt(prompt);
+        let (log, _) = setup_log_of(&root, || backend.bootstrap_claustrum(None).unwrap());
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "Choose a password for your vault|",
+                "Choose a password for your vault|Use at least 12 characters."
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("input")).unwrap(),
+            "correct horse battery\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("arguments")).unwrap(),
+            "bootstrap --check --json\nbootstrap --password-stdin\nbootstrap --password-stdin\n"
+        );
+        assert!(log.contains("bootstrap --password-stdin"), "{log}");
+        let environment = fs::read_to_string(root.join("environment")).unwrap();
+        for text in [&log, &environment] {
+            assert!(!text.contains("correct horse"), "{text}");
+            assert!(!text.contains("too short"), "{text}");
+        }
+        assert!(backend.created_vault_key);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_vault_that_needs_a_password_is_asked_about_one() {
+        // An older vault without an open keyring, and a vault on another system.
+        for (code, platform) in [(4, RuntimePlatform::Linux), (50, RuntimePlatform::Macos)] {
+            let root = ScratchDir::new("setup-vault-no-password");
+            let mut backend = backend_without_user_manager(&root);
+            backend.platform = platform;
+            password_vault(&backend, &root, code);
+            let (prompt, asked) = answering(&["correct horse battery"]);
+            backend.set_password_prompt(prompt);
+            let error = backend.bootstrap_claustrum(None).unwrap_err();
+            assert_eq!(
+                error,
+                format!("ck auth bootstrap failed with exit status: {code}")
+            );
+            assert!(asked.lock().unwrap().is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_person_a_vault_that_needs_a_password_fails_and_leaves_nothing() {
+        let root = ScratchDir::new("setup-vault-password-nobody");
+        let mut backend = backend_without_user_manager(&root);
+        backend.platform = RuntimePlatform::Linux;
+        backend.runner = Box::new(SystemCommandRunner);
+        password_vault(&backend, &root, 50);
+        fs::write(root.join("check"), NO_VAULT_YET).unwrap();
+        let error = backend.bootstrap_claustrum(None).unwrap_err();
+        assert_eq!(error, vault_password::NEW_VAULT_NEEDS_PASSWORD);
+        assert_eq!(
+            fs::read_to_string(root.join("arguments")).unwrap(),
+            "bootstrap --check --json\n"
+        );
+        assert!(!backend.created_vault_key);
+    }
+
+    /// One run of the vault's step. `check` and `status` are the vault's answers,
+    /// and `bootstrap` is the exit code of the plain `ck auth bootstrap`. Returns
+    /// the result, the calls and the questions.
+    #[cfg(unix)]
+    fn vault_step(
+        check: &str,
+        status: &str,
+        bootstrap: i32,
+        answers: &'static [&'static str],
+    ) -> (Result<(), String>, Vec<String>, Vec<String>) {
+        let root = ScratchDir::new("setup-vault-step");
+        let mut backend = backend_without_user_manager(&root);
+        backend.platform = RuntimePlatform::Linux;
+        backend.runner = Box::new(SystemCommandRunner);
+        password_vault(&backend, &root, bootstrap);
+        fs::write(root.join("check"), check).unwrap();
+        fs::write(root.join("key-status"), status).unwrap();
+        let (prompt, asked) = answering(answers);
+        backend.set_password_prompt(prompt);
+        let mut result = Ok(());
+        let (log, _) = setup_log_of(&root, || result = backend.bootstrap_claustrum(None));
+        assert!(!log.contains("old password"), "{log}");
+        let calls = fs::read_to_string(root.join("arguments")).unwrap();
+        let asked = asked.lock().unwrap().clone();
+        (result, calls.lines().map(str::to_owned).collect(), asked)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_vault_is_asked_for_its_own_password_and_never_gets_a_new_one() {
+        const CHECK: &str = "bootstrap --check --json";
+        const STATUS: &str = "key status --json";
+        const UNLOCK: &str = "unlock --password-stdin";
+        let locked = r#"{"key_source":"password","open":false}"#;
+        let open = r#"{"key_source":"password","open":true}"#;
+        let title = "Your vault is still here|";
+        let refusal = Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
+
+        // As many tries as the person wants.
+        let (result, calls, asked) = vault_step(
+            KEPT_VAULT,
+            locked,
+            0,
+            &["one", "two", "three", "four", "the old password"],
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls[..2], [CHECK, STATUS]);
+        assert_eq!(calls[2..], [UNLOCK; 5]);
+        assert_eq!(asked[0], title);
+        assert_eq!(asked.len(), 5);
+        for question in &asked[1..] {
+            assert_eq!(*question, format!("{title}That's not the password."));
+        }
+
+        // An empty field leaves it locked.
+        let (result, calls, asked) = vault_step(KEPT_VAULT, locked, 0, &["wrong", ""]);
+        assert_eq!(result, refusal);
+        assert_eq!(calls, [CHECK, STATUS, UNLOCK]);
+        assert_eq!(asked.len(), 2);
+
+        // It is open already.
+        let (result, calls, asked) = vault_step(KEPT_VAULT, open, 0, &[]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, [CHECK, STATUS, "bootstrap"]);
+        assert!(asked.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_password_needs_a_clear_answer_that_there_is_no_vault() {
+        let refusal = Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
+        let new = &["correct horse battery"];
+        for (check, bootstrap, expected, questions) in [
+            // A way that turned out not to work.
+            (
+                r#"{"key_source":"secret-service","existing":false}"#,
+                50,
+                Ok(()),
+                1,
+            ),
+            (
+                r#"{"key_source":"something-new","existing":false}"#,
+                50,
+                Ok(()),
+                1,
+            ),
+            (
+                r#"{"key_source":"something-new","existing":true}"#,
+                50,
+                refusal.clone(),
+                0,
+            ),
+            ("an older vault", 50, refusal.clone(), 0),
+            (
+                r#"{"key_source":"something-new","existing":false}"#,
+                0,
+                Ok(()),
+                0,
+            ),
+            ("an older vault", 0, Ok(()), 0),
+        ] {
+            let (result, calls, asked) = vault_step(check, "", bootstrap, new);
+            assert_eq!(result, expected, "{check}");
+            assert_eq!(asked.len(), questions, "{check}");
+            assert_eq!(calls[1], "bootstrap");
+            assert_eq!(
+                calls
+                    .iter()
+                    .any(|call| call == "bootstrap --password-stdin"),
+                questions == 1,
+                "{check}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_page_says_where_a_new_vaults_key_is() {
+        for (status, existing, expected) in [
+            (r#"{"key_source":"system-credential","open":true}"#, false, Some("Your vault's key is encrypted for this computer.")),
+            (r#"{"key_source":"password","open":true}"#, false, Some("After a restart of this computer, run `ck auth unlock` and enter your vault's password.")),
+            (r#"{"key_source":"secret-service","open":true}"#, false, None),
+            (r#"{"key_source":"something-new","open":true}"#, false, None),
+            ("an older vault", false, None),
+            // Setup only repaired this one.
+            (r#"{"key_source":"system-credential","open":true}"#, true, None),
+        ] {
+            let root = ScratchDir::new("setup-vault-key-note");
+            let mut backend = backend_without_user_manager(&root);
+            backend.platform = RuntimePlatform::Linux;
+            backend.runner = Box::new(SystemCommandRunner);
+            password_vault(&backend, &root, 0);
+            fs::write(root.join("key-status"), status).unwrap();
+            fs::write(root.join("check"), r#"{"key_source":"secret-service"}"#).unwrap();
+            if existing {
+                fs::create_dir_all(backend.paths.data_dir.join("claustrum")).unwrap();
+            }
+            let (_, notes) = setup_log_of(&root, || {
+                backend.bootstrap_claustrum(None).unwrap();
+                backend.note_vault_key();
+                // Once is enough.
+                backend.note_vault_key();
+            });
+            assert_eq!(notes, expected.into_iter().collect::<Vec<_>>(), "{status}");
+        }
     }
 
     #[test]
@@ -3132,6 +3583,9 @@ mod tests {
             left_app: None,
             app_needs_newer_system: None,
             continues_first_install: false,
+            password_prompt: None,
+            created_vault_key: false,
+            vault_has_password: false,
         }
     }
 
@@ -3255,6 +3709,9 @@ mod adoption_tests {
             left_app: None,
             app_needs_newer_system: None,
             continues_first_install: false,
+            password_prompt: None,
+            created_vault_key: false,
+            vault_has_password: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -3335,6 +3792,9 @@ mod adoption_tests {
             left_app: None,
             app_needs_newer_system: None,
             continues_first_install: false,
+            password_prompt: None,
+            created_vault_key: false,
+            vault_has_password: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

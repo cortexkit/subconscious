@@ -16,7 +16,7 @@ use super::{
     SetupPart,
 };
 use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN};
-use ck_ui::setup::{Checklist, Question};
+use ck_ui::setup::{Checklist, PasswordAnswer, PasswordForm, Question};
 
 #[cfg(unix)]
 use std::fs::OpenOptions;
@@ -675,6 +675,20 @@ fn confirm_choice(
     ))
 }
 
+/// Asks for a password on this process's terminal, outside the full screen.
+#[doc(hidden)]
+pub fn ask_password(form: PasswordForm, output: &mut impl Write) -> io::Result<PasswordAnswer> {
+    let columns = terminal_size::terminal_size().map_or(80, |(width, _)| width.0);
+    ck_ui::setup::ask_password_on_terminal(
+        form,
+        columns,
+        if unicode_supported() { '•' } else { '*' },
+        &mut ck_ui::setup::TerminalInput,
+        &mut ck_ui::app::CrosstermRawMode,
+        output,
+    )
+}
+
 /// The last line of a dry run, and of a run the person declined.
 pub(super) const NOTHING_CHANGED: &str = "Nothing was changed.";
 
@@ -915,6 +929,30 @@ impl TerminalSession {
             |line| self.read_choice_line(line),
             &mut io::stdout().lock(),
         )
+    }
+
+    /// How this terminal asks for a password: under the rows, which stay as they
+    /// are from then on.
+    pub(super) fn password_prompt(&self) -> crate::setup::vault_password::PasswordPrompt {
+        let renderer = Arc::clone(&self.renderer);
+        let choosing = self.choice_input.is_some();
+        Arc::new(move |form| {
+            renderer
+                .lock()
+                .expect("setup renderer lock poisoned")
+                .freeze();
+            match ask_password(form, &mut io::stdout().lock()) {
+                Ok(PasswordAnswer::Entered(password)) => Some(password),
+                Ok(PasswordAnswer::Interrupted) => {
+                    super::screen::end_interrupted(choosing);
+                    None
+                }
+                Err(error) => {
+                    log(format!("could not ask for the password: {error}"));
+                    None
+                }
+            }
+        })
     }
 
     pub(super) fn ask_model_download(&self, question: &Question) -> io::Result<Option<usize>> {
@@ -1491,17 +1529,35 @@ mod tests {
     #[test]
     fn a_closed_keyring_says_how_to_open_it() {
         let hint = super::super::keyring_hint;
-        // The lines `run_auth_bootstrap` returns when `ck-auth` can't use the key store.
-        let detail = "ck auth bootstrap failed with exit status: 4\nhint: for a key file instead";
+        // The line `run_auth_bootstrap` returns when `ck-auth` can't use the key store.
+        let detail = "ck auth bootstrap failed with exit status: 4";
         let (terminal, app) = hint(detail).unwrap();
         assert!(terminal.contains("Log out, log in with your password, then run ck setup again."));
         assert!(app.contains("Log out, log in with your password, then try again."));
-        // Another failure, or a key file the person chose, isn't about the keyring.
-        assert!(hint("ck auth bootstrap failed with exit status: 40\nhint: x").is_none());
-        assert!(hint("ck auth bootstrap failed with exit status: 4").is_none());
+        // Another failure isn't about the keyring.
+        assert!(hint("ck auth bootstrap failed with exit status: 40").is_none());
         assert_eq!(
             super::super::plain_failure(detail).0 == terminal,
             cfg!(target_os = "linux")
+        );
+    }
+
+    #[test]
+    fn a_vault_that_needs_a_password_says_where_to_choose_one() {
+        use crate::setup::vault_password::{KEPT_VAULT_LOCKED, NEW_VAULT_NEEDS_PASSWORD};
+        assert_eq!(
+            super::super::plain_failure(KEPT_VAULT_LOCKED),
+            (
+                "Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password.".into(),
+                "Your vault from the earlier installation is locked. Enter its password, then try again.".into(),
+            )
+        );
+        assert_eq!(
+            super::super::plain_failure(NEW_VAULT_NEEDS_PASSWORD),
+            (
+                "Your vault needs a password. Run `ck setup` in a terminal to choose one.".into(),
+                "Your vault needs a password. Run `ck setup` in a terminal to choose one, then try again.".into(),
+            )
         );
     }
 

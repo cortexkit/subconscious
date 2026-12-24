@@ -105,6 +105,13 @@ the available settings with `record_status_available: false` and no record
 fields. With `record_status_available: true`, an omitted record field means
 there was no corresponding record reported for that setting.
 
+### Settings of one module
+
+`ck --json config show <module>` prints the whole `config.show` reply without a
+`schema` field. `notes` and the other members are described in
+[Module settings](control-plane.md#module-settings). Without `--json` it lists
+each setting with its value, where the value comes from, and the notes.
+
 ### In-place daemon upgrades
 
 `ck --json daemon upgrade --in-place` and `ckni --json daemon upgrade --in-place`
@@ -534,8 +541,8 @@ or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
 
-`account.deletion_pending` (when present) comes first in `findings`. The other
-findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
+`account.deletion_pending` (when present) comes first in `findings`, then
+`vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
 `module`, with worst severity first within a layer. The owner is `ck`, except
 for findings about an identified module, where it is that module's id. Evidence
 uses the following fields (`?` here denotes an optional key):
@@ -551,6 +558,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
+| `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `daemon.not_running`, `daemon.unreachable` | `manager:Manager`, `manager_error:string\|null`, `recorded_pid:number\|null`, `process_entry:{pid:number,start_time_ms:number\|null}\|null`, `connection_pid_hint:number\|null`, `override_path:string\|null`; the connection pid is a hint, not an identity |
 | `daemon.resources`, `daemon.cpu_high` | `cpu_ms:number\|null`, `elapsed_ms:number\|null`, `cores:number\|null`, `memory_bytes:number\|null`, `memory_kind:MemoryKind\|null`, `reason:string\|null`; `reason` is set when resources were not measured |
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
@@ -883,7 +891,9 @@ The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
 opt-in `every_setting` diagnostics, the stream's texts are written for a person
-in the app and name no command, flag, raw setting or terminal. Titles and choice
+in the app and name no command, flag, raw setting or terminal. Only a vault that
+needs a password sends the person to a terminal, because the stream never takes
+that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
 
@@ -934,7 +944,9 @@ sentence names the parts, `retry` is false, and setup asks again with a new `id`
 and the original starting ticks),
 `not_installed` (finish setup first; `retry` is false),
 `daemon_not_running` (start CortexKit and try again; `retry` is true),
-`needs_repair` (use Repair with setup; `retry` is false), and
+`needs_repair` (use Repair with setup; `retry` is false),
+`vault_locked` (the vault waits for its password since the computer started, and
+nothing was changed; `retry` is true once it is open), and
 `vault_restart_failed` (setup could not restart the Credential Vault after
 an interrupted recovery-word import). Show unknown codes using
 their `sentence` and `retry` fields. Setup keeps the same install lock behavior
@@ -1074,8 +1086,9 @@ codes and phases can come later; ignore what you don't know.
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
-| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. |
-| `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
+| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
+| `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup. `upgrade` is null when there was no run or when it was cut off. |
 
@@ -1101,6 +1114,7 @@ repaired release can replace it.
 | `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. |
 | `upgrade_running` | Another run goes on. This is the first line, with `seq` 0 and the `run_id`, `phase` and `component` of that run, which may be null. The lines of that run follow from its first one. |
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
+| `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
 | `download_failed` | Nothing was changed. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
@@ -1328,7 +1342,10 @@ prints one object to stdout once the command has been accepted:
                 reason:string|null},
         stays_off:[{module_id:string, name:string}],
         starts_again:[{module_id:string, name:string}],
-        held:[object], asks_again:boolean, note:string|null}|null,
+        held:[object], asks_again:boolean, note:string|null,
+        needs_approval?:[object]}|null,
+ needs_approval?:[{module_id:string, name:string, code:string,
+                   sentence:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -1343,6 +1360,17 @@ size with `backup:false`. Read the exit status for success or failure, not
 modules that are off now and would stay off; after an upgrade, it lists
 updated modules that were left off. It is empty when there are none or when
 you run `--check`. A temporary stop does not survive a daemon restart.
+
+`needs_approval` names modules whose new version the service won't start.
+Settings approval is on then, and the new file isn't a CortexKit release that
+this computer can check, or it is an older or withdrawn one. Such a module keeps
+running its old version, the others are updated, and the exit status stays 0.
+`sentence` is for the person. `code` is that of `stopped` in `supervisor.list`,
+or `needs_service_update` for a module that needs a new version of the service
+which stays out itself. With `--dry-run`, the list says what would happen, as far
+as the signed release list tells: nothing is downloaded yet, so a file can still
+turn out differently. After an upgrade it says what happened. The member is
+absent when there is no such module, and for `--check`.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is
@@ -1359,7 +1387,8 @@ If `backup.possible` is false, `reason` is a sentence for the person and only
 `--no-backup` works. `stays_off` names parts that are off and stay off, and
 `starts_again` those that start because the service restarts. `held` is the check
 report's. `asks_again` is true when the person will be asked "Verify it's you" a
-second time, after the service has restarted. `note` is a sentence to show, or
+second time, after the service has restarted. `needs_approval` has the rows
+described above; their modules are in `parts` as well. `note` is a sentence to show, or
 null: the last update stopped between two parts, and this one completes it first.
 
 When nothing can be planned, `plan` is null, `error` says why, and the exit

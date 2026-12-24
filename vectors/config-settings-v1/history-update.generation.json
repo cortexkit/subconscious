@@ -1,0 +1,103 @@
+{
+  "approval_channel": "release",
+  "changeset": {
+    "apply_plan": {
+      "module_transitions": {
+        "a": {
+          "deferred_live_fields": [],
+          "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+          "transition": "live",
+          "waits_for_daemon_restart": false,
+          "waits_for_next_start": false,
+          "whole_generation": true
+        }
+      },
+      "setting_notes": [
+        {
+          "code": "kept",
+          "message": "Version 1.4.0 suggests 30 instead of 60.",
+          "path": "/interval",
+          "source": "earlier_version",
+          "suggested": 30,
+          "version": "1.4.0"
+        },
+        {
+          "code": "new",
+          "message": "New in version 1.4.0.",
+          "path": "/language",
+          "version": "1.4.0"
+        },
+        {
+          "code": "new",
+          "message": "New in version 1.4.0.",
+          "path": "/proxy",
+          "version": "1.4.0"
+        },
+        {
+          "code": "replaced",
+          "message": "Version 1.4.0 doesn't accept 32 any more, so 4 applies.",
+          "path": "/threads",
+          "previous": {
+            "kind": "value",
+            "value": 32
+          },
+          "version": "1.4.0"
+        }
+      ]
+    },
+    "fields": [
+      {
+        "apply": "live",
+        "module_id": "a",
+        "new": {
+          "kind": "value",
+          "value": "en"
+        },
+        "new_source": "default",
+        "old": {
+          "kind": "value",
+          "value": null
+        },
+        "old_source": "default",
+        "path": "/language",
+        "project_id": null,
+        "reasons": []
+      },
+      {
+        "apply": "live",
+        "module_id": "a",
+        "new": {
+          "kind": "value",
+          "value": ""
+        },
+        "new_source": "default",
+        "old": {
+          "kind": "value",
+          "value": null
+        },
+        "old_source": "default",
+        "path": "/proxy",
+        "project_id": null,
+        "reasons": []
+      },
+      {
+        "apply": "live",
+        "module_id": "a",
+        "new": {
+          "kind": "value",
+          "value": 4
+        },
+        "new_source": "default",
+        "old": {
+          "kind": "value",
+          "value": 32
+        },
+        "old_source": "user",
+        "path": "/threads",
+        "project_id": null,
+        "reasons": []
+      }
+    ]
+  },
+  "id": 3
+}

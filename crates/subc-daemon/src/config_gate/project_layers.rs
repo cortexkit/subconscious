@@ -72,6 +72,8 @@ impl ProjectLayerSchema {
             // The guard's path can include arbitrary JSON keys from the file.
             GateError::new(&error.code, "configuration expansions are not supported")
         })?;
+        // A line that an update of the module left unused needs no check.
+        let value = self.schema.without_ignored(layer, &value).into_owned();
         let recorded = self
             .schema
             .record(&value)

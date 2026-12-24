@@ -826,6 +826,64 @@ mod tests {
     }
 
     #[test]
+    fn doctor_stream_shows_a_locked_vault_first_and_offers_no_fix() {
+        let row = |id: &str, layer, severity, owner: &str, evidence| {
+            Finding::sample_observation(id, layer, severity, owner, id, evidence)
+        };
+        let report = DoctorReport {
+            schema: "ck.doctor.report/v1",
+            ok: false,
+            daemon_answered: true,
+            connection_override: None,
+            findings: vec![
+                row(
+                    "vault.locked",
+                    Layer::Service,
+                    Severity::Error,
+                    "ck",
+                    json!({"command": "ck auth unlock"}),
+                ),
+                row(
+                    "module.degraded",
+                    Layer::Module,
+                    Severity::Warning,
+                    "broca",
+                    json!({"health": "degraded"}),
+                ),
+            ],
+            offer: None,
+            report: None,
+            fix: None,
+            modules: None,
+            module_names: Default::default(),
+        };
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        Check::new(&mut events, None, false, false)
+            .stack(&report, None)
+            .unwrap();
+        let findings: Vec<_> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|frame| frame["type"] == "finding")
+            .collect();
+        // The stream keeps the finding of the module that waits for the vault.
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0]["group"], "service");
+        let first = &findings[0]["finding"];
+        assert_eq!(
+            first["sentence"],
+            "Your vault is locked since this computer started."
+        );
+        assert_eq!(
+            first["next"],
+            json!([{"label": "Enter its password", "command": "ck auth unlock"}])
+        );
+        assert!(first["fix"].is_null());
+    }
+
+    #[test]
     fn doctor_stream_sentence_is_one_line_and_capped_by_characters() {
         assert_eq!(
             sentence("First\r\nSecond\u{2028}Third"),

@@ -50,6 +50,7 @@ pub(crate) mod menu_lifecycle;
 mod message_plane;
 mod model;
 mod nats_migration;
+pub mod needs_approval;
 pub(crate) mod owner_control;
 mod planner;
 mod plexus_catalog;
@@ -100,6 +101,8 @@ mod upgrade_executor;
 pub mod upgrade_preview;
 mod upgrade_verification;
 mod validation;
+#[doc(hidden)]
+pub mod vault_password;
 #[doc(hidden)]
 pub mod waiting_app;
 pub mod wizard;

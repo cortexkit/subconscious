@@ -17,6 +17,7 @@ pub(crate) use fleet::FLEET_STORE_BYTES_FOR_TEST;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
 mod records;
+mod release_settings;
 mod releases;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -24,6 +25,7 @@ pub mod testing;
 mod tests;
 
 pub use records::*;
+pub use release_settings::*;
 pub use releases::*;
 
 use hmac::{Hmac, Mac};
@@ -1272,7 +1274,7 @@ impl ConfigStore {
         }
         // Development generations describe program placement, not a new active
         // configuration vector. Their tuple pointers remain untouched.
-        if kind == CommitKind::DeclarationApproval {
+        if kind == CommitKind::DeclarationApproval && !entry.is_release() {
             let approval: crate::program_origin::DevelopmentApproval = serde_json::from_value(
                 entry.generation.changeset.apply_plan["review"]["development_widening"].clone(),
             )
@@ -1293,6 +1295,7 @@ impl ConfigStore {
         ) {
             if admitted.is_none() {
                 body.note_replaced_programs(kind, &approved);
+                body.note_approved_settings(&entry, &approved);
             }
             body.approved = approved;
             if kind == CommitKind::Unstamp {
@@ -1318,9 +1321,9 @@ impl ConfigStore {
             }
         }
         if let Some((module, mut records)) = admitted {
-            // A development generation keeps the record of an earlier release,
-            // with the number it has.
-            if kind != CommitKind::Development {
+            // Any other generation keeps the record of an earlier release, with
+            // the number it has.
+            if kind == CommitKind::Approved {
                 if let Some(admitted) = records
                     .modules
                     .get_mut(module)

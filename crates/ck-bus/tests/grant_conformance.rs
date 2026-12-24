@@ -270,7 +270,7 @@ async fn generated_grants_hold_on_a_live_server() {
         .connect_box(
             &bus_user.jwt,
             &bus_user.user,
-            bootstrap::plane::Reconnect::Unlimited,
+            bootstrap::plane::Reconnect::WhileOwned,
         )
         .await
         .expect("the bus-module user connects");

@@ -33,6 +33,10 @@ macro_rules! computer {
     };
 }
 
+// After the macro that it uses.
+#[path = "program_check_tests.rs"]
+mod program_check;
+
 impl Computer {
     fn new(sandbox: PathBuf) -> Self {
         let rig = rig();
@@ -881,3 +885,6 @@ fn a_placed_build_counts_only_on_a_development_daemon() {
         );
     }
 }
+
+#[path = "release_settings_tests.rs"]
+mod settings;

@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     os::unix::{
         fs::{symlink, MetadataExt, PermissionsExt},
-        net::UnixStream as StdUnixStream,
+        net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -52,19 +52,25 @@ impl Drop for Daemon {
     }
 }
 
-struct Rig(ScratchDir);
+/// The name of the display server's socket in the test's runtime folder.
+const SCREEN: &str = "wayland-test";
+
+/// The folder of one test, and the display server that its app may use.
+struct Rig(ScratchDir, #[expect(dead_code)] StdUnixListener);
 
 impl Rig {
     fn new() -> Self {
-        let rig = Self(ScratchDir::new("linux-stamp"));
+        let folder = ScratchDir::new("linux-stamp");
         for dir in [
             "home",
             "run",
             "config/cortexkit",
             "data/cortexkit/apps/alfonso-desktop",
         ] {
-            fs::create_dir_all(rig.path(dir)).unwrap();
+            fs::create_dir_all(folder.path().join(dir)).unwrap();
         }
+        let screen = StdUnixListener::bind(folder.path().join("run").join(SCREEN)).unwrap();
+        let rig = Self(folder, screen);
         fs::set_permissions(rig.path("run"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             rig.path("config/cortexkit/subc.jsonc"),
@@ -150,6 +156,7 @@ impl Rig {
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SUBC_STAMP_TEST_ROOT", self.0.path())
+            .env("WAYLAND_DISPLAY", SCREEN)
             .env("RUNE_LINUX_FRAME", probe)
             .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
             .env(

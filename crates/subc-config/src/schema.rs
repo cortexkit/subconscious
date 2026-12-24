@@ -8,12 +8,14 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod carried;
 mod fleet;
 mod opaque;
 mod safety;
 mod schedule;
 mod titled_values;
 
+pub use carried::{setting_path, BuiltInChange, CarriedSettings, IgnoredSetting, SchemaChanges};
 pub use safety::safety_line_forbidden;
 
 fn schema_regex(pattern: &str) -> Option<Arc<Regex>> {
@@ -44,6 +46,8 @@ pub const VOCABULARY_META_SCHEMA: &str = include_str!("../vocabulary.schema.json
 #[non_exhaustive]
 pub struct Schema {
     normalized: Value,
+    /// Lines of settings files that this schema leaves out; see [`Schema::carrying`].
+    ignored: Vec<IgnoredSetting>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,7 +131,10 @@ impl Schema {
         )?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         fleet::check_independent_marks(&normalized, "", false, false)?;
-        let result = Self { normalized };
+        let result = Self {
+            normalized,
+            ignored: Vec::new(),
+        };
         // A malformed or out-of-picker default is a declaration error, not a late
         // runtime surprise. Dynamic closed sets are checked when supplied to review.
         validate_defaults(&result.normalized, "")?;
@@ -242,6 +249,19 @@ impl Schema {
         layers: &[LayerValue],
         context: &ValidationContext,
     ) -> Result<ReviewedTuple, AttributedRefusal> {
+        let used: Vec<LayerValue>;
+        let layers = if self.ignored.is_empty() {
+            layers
+        } else {
+            used = layers
+                .iter()
+                .map(|layer| {
+                    let value = self.without_ignored(layer.layer, &layer.value);
+                    LayerValue::new(layer.layer, value.into_owned())
+                })
+                .collect();
+            &used
+        };
         // A marked setting takes the fleet value or this computer's own
         // values, never both; see the `fleet` module.
         let locals: Vec<&Value> = layers

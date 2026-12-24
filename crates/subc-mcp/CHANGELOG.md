@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.52
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.2.51
 
 - Built with subc-config 0.2.15. Nothing else changes.

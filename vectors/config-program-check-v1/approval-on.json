@@ -1,0 +1,11 @@
+{
+  "reply": {
+    "modules": [],
+    "op": "config.program_check",
+    "stamped": true
+  },
+  "request": {
+    "modules": [],
+    "op": "config.program_check"
+  }
+}

@@ -403,7 +403,8 @@ is true:
 
 - Only the content of program files changed. A module always starts with its
   approved arguments, environment, folder and settings, so an unapproved edit of
-  those stays unused and doesn't hold up the update.
+  those stays unused and doesn't hold up the update. What the new version brings
+  in settings is described below.
 - Every changed file is in one of our signed release lists that `ck` keeps in
   `release-index`, under the program's own name, for this kind of computer and
   with the same SHA-256.
@@ -418,6 +419,16 @@ is true:
   date doesn't count, so that one list signed with a wrong clock can't make every
   later list look old. The log names such a list.
 
+A release may bring values for settings that didn't exist before, and changes
+none that did. The daemon records its settings as a second generation with the
+channel `release`, before the module gets any values. New settings start with
+their built-in value. A changed built-in value is only a suggestion. A value the
+new version refuses gives way to the built-in one. Lines of settings files that
+only the new version understands wait for an approval. `ck config show <module>`
+and the history name each of them, and `ck config status` lists those to look
+at. [What a new version may change in the settings](module-surface.md#what-a-new-version-may-change-in-the-settings)
+has the whole rule.
+
 Two files are the same program when their path, length, SHA-256 and, on macOS,
 signature are the same. A copy with the same bytes needs nothing.
 
@@ -431,7 +442,8 @@ A daemon built with `dev-placement` also admits a build whose placement record
 names the module and the file's SHA-256. It records a development generation,
 which a released daemon ignores.
 
-The first-party mark isn't given to modules of a stamped release daemon.
+A release that starts this way gets the [first-party mark](#first-party-mark)
+as it would on an unstamped install.
 
 Listeners and other daemon-restart settings remain approved but inactive until
 the next deliberate daemon start. The `config.apply` reply always includes
@@ -459,24 +471,45 @@ ck module release old-module
 While stamped, release checks membership in the approved generation. A pending
 file edit that re-adds an approved-removed module does not block release.
 
-### First-party mark on an unstamped install
+### First-party mark
 
-`ck setup` and `ck upgrade` do not stamp the configuration store. On an
-unstamped install, `first_party: true` means the daemon verified the running
-image of a ready, supervised module against the
+`first_party: true` means the daemon verified the running image of a ready,
+supervised module against the
 [kept signed release index](data-model.md#kept-release-index), or against a
 [placement record](data-model.md#development-placement-records) on a
 development daemon. The spawn's own HELLO must say
-`hosts_third_party_code: false`. Scripts, script-runner registrations and
+`hosts_third_party_code: false`. This holds with and without a stamped store,
+which `ck setup` and `ck upgrade` don't make. Scripts, script-runner registrations and
 code-hosting binaries do not qualify; neither do `prefix` registrations.
 Loader variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT` or any `DYLD_*`)
 in the child's environment disqualify the launch even if their values are empty.
 
-For unstamped `release` and `development` spawns alike, activation approves
-exactly the declarations requested in that spawn's HELLO. The approved set
-and its digest are empty before activation and after lowering. Stamped stores
-keep their existing rule, including development declarations from placement
-evidence. The unstamped mark does not approve the configuration.
+For `release` spawns, and for `development` spawns on an unstamped store,
+activation approves exactly the declarations requested in that spawn's HELLO.
+The approved set and its digest are empty before activation and after lowering.
+The mark does not approve the configuration.
+
+**On a stamped store**, these rules differ:
+
+- The program that starts must be the approved one, or a release that the daemon
+  [admitted](#program-updates-while-stamped).
+- All kept lists together decide, as for that admission, and not only the one
+  that `current` names. A list older than the newest one this daemon ever read
+  proves nothing.
+- If the daemon delivers settings to the module, the spawn must also have
+  acknowledged the module's active generation. A release doesn't change that
+  generation, so a restart after an update waits for no new one.
+- The store records the declarations of a release as a generation with the
+  channel `release` when they differ from those of the release before it, so
+  the history names them. They approve nothing for a program that isn't a
+  release.
+- A `development` origin and its hosting flag come from the placement evidence
+  in the store, and a person approves its declarations.
+
+Turning settings approval on or off doesn't restart modules. A running release
+keeps its mark, or gets it, if the daemon proved it at its start and the rule
+that now applies still accepts it. Otherwise the module gets it at its next
+start. A development build loses the mark until its next start.
 
 The daemon publishes the mark, then drains and closes the spawn's earlier
 own-caller routes to providers in its approved declarations. It leaves other
@@ -494,11 +527,12 @@ holds for a module that is carried through an in-place upgrade of the daemon
 before the first index appears. An index that is damaged or can't be read isn't
 "no index": a module that starts beside one doesn't wait for a better one.
 
-The daemon rechecks the proof every ten minutes and when the kept index's
-`current` changes. It lowers an unstamped spawn if its proof no longer
-qualifies or the store stops being unstamped. A lowered spawn shows
+The daemon rechecks the proof every ten minutes, when the kept index's
+`current` changes, and when settings approval is turned on or off. It lowers a
+spawn whose proof no longer qualifies, for example because its release was
+withdrawn. A lowered spawn shows
 `origin: other` and `first_party: false`, and only that spawn's routes are
-closed. Failure to establish the mark does not stop an unstamped launch.
+closed. Failure to establish the mark does not stop a launch.
 
 `ck doctor` warns (`module.not_recognized`) about a running module of this
 computer that says `hosts_third_party_code: false`, has passed a health check
@@ -518,19 +552,20 @@ computer without that folder, about a module that setup doesn't install.
   boundary. It does not guard against placing a DLL beside a module program on
   Windows or rewriting the same program file in place between hashing and exec.
 - A launch without a retained capture of its program is never marked, even
-  if it would otherwise qualify. A train-only component without a SemVer
-  version never gets `origin: release`.
+  if it would otherwise qualify. A component without a SemVer version gets
+  `origin: release` only while the newest index names exactly the program that
+  runs.
 - A publisher's revocation reaches the machine only with `ck setup` or
-  `ck upgrade`. A program running as the same user can delete newer generations
-  and restore an older signed generation as `current`, re-admitting a genuine
-  older release. Separately, a later release manifest that lowers or omits
+  `ck upgrade`. On an unstamped install, a program running as the same user can
+  delete newer generations and restore an older signed generation as `current`,
+  re-admitting a genuine older release. A stamped store remembers how new the
+  newest index was. Separately, a later release manifest that lowers or omits
   `min_version` re-admits older releases. That is a publisher mistake in the
   signed pipeline, not a change a same-user program can make to the signed
   floor.
 - Setup and upgrade recover a consistent `current` after a process crash.
   Windows does not guarantee pointer consistency after power loss.
-- A module left running from before the first index publication stays unmarked
-  until restarted. If the install journal undoes a swap of `current`, a spawn
+- If the install journal undoes a swap of `current`, a spawn
   lowered against the undone generation stays lowered until restarted.
 - Rolling back a development placement removes its `development` proof.
   The restored program can still qualify independently as a signed release.

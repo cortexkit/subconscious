@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- The message server no longer opens its status page (`http` in `server.conf`). NATS serves that page without a password, so another person with an account on the same computer could read there how much runs and what the subjects and streams are called. No message was ever shown. `ck health` works as before.
+
 ## 0.1.4
 
 - The hub's port for other computers (7422) listens at `127.0.0.1` only. Before, it listened on every network the computer was in, although your computers have reached the hub through Connected Devices for a while. Computers with CortexKit 0.24.99 or newer aren't affected; an older one has to be updated before it reaches a hub again.

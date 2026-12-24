@@ -166,8 +166,7 @@ fn published_ck_auth_bootstrap_respects_key_store_selection() {
     let root = ScratchDir::new("setup-published-ck-auth");
     let auth = published_ck_auth(&root);
 
-    // No key path and no Secret Service: the vault refuses, and setup's hint
-    // names the key-file route.
+    // No key path and no Secret Service: the vault refuses, and says why.
     let case = CaseHome::new(&root, "default-home");
     let default_key = default_claustrum_key_path().unwrap();
     let refusal = run_auth_bootstrap(&auth, default_key.as_deref(), &case.data_dir(), |c| {
@@ -177,18 +176,6 @@ fn published_ck_auth_bootstrap_respects_key_store_selection() {
     assert!(!refusal.contains("forbidden co-location"), "{refusal}");
     assert!(
         refusal.contains("keyring") || refusal.contains("Secret Service"),
-        "{refusal}"
-    );
-    let vault_text = refusal.split("\nhint:").next().unwrap();
-    assert!(vault_text.contains("--key-path"), "{refusal}");
-    let keys = case.data_dir().join("keys");
-    let key = keys.join("claustrum-master.key");
-    let keys = components::display_home_path(&keys);
-    let key = components::display_home_path(&key);
-    assert!(
-        refusal.contains(&format!(
-            "install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
-        )),
         "{refusal}"
     );
 

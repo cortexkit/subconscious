@@ -89,6 +89,9 @@ mod upgrade_run_service;
 mod upgrade_undo;
 #[path = "ck_cli/ux.rs"]
 mod ux;
+#[cfg(unix)]
+#[path = "ck_cli/vault_password.rs"]
+mod vault_password;
 use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, VAULT_VERSION};
 
 // Only the Unix owner-socket handshake below still uses the short read.
@@ -3898,6 +3901,7 @@ async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-linked-hub",
         vec![
+            vec![vault_is_open()],
             vec![setup_recovery_devices_read(no_hub_roster())],
             vec![
                 read_no_hub(),
@@ -3935,7 +3939,7 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
     ));
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-no-connected-devices",
-        vec![vec![recovery_read], vec![hub_read]],
+        vec![vec![vault_is_open()], vec![recovery_read], vec![hub_read]],
     )
     .await;
     let output = fixture
@@ -4033,6 +4037,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-hub-declined",
         vec![
+            vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]}),
             )],
@@ -4069,6 +4074,21 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     assert!(!stdout.contains("approve this computer as the message hub"));
     assert!(stdout.contains("the message hub isn't ready yet: hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
     assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
+}
+
+/// Setup and upgrade ask an installed vault whether it is locked before they do
+/// anything else.
+fn vault_is_open() -> ScriptedControlStep {
+    let response = serde_json::from_value(json!({
+        "op": "supervisor.health_probe", "module_id": "claustrum", "status": "ok",
+    }))
+    .unwrap();
+    ScriptedControlStep {
+        expected: ClientControlRequest::SupervisorHealthProbe {
+            module_id: "claustrum".into(),
+        },
+        action: ScriptedControlAction::Reply(Box::new(response)),
+    }
 }
 
 fn setup_hub_call(
@@ -4184,6 +4204,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-registry-key-missing",
         vec![
+            vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]}),
             )],

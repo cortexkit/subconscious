@@ -729,6 +729,27 @@ grace before its initial resync. Persistent bad files do not close the watch:
 once the file parses again, the next event omits `file_error` and carries the
 current row. Other refusal classes retain their existing behavior.
 
+**Notes after an update.** With settings approval on, a successful
+`config.show` may carry `notes`: what the module's last update means for its
+settings. Each note has the `path` of the setting (empty for all of them), a
+`code`, a finished sentence in `message`, and optionally `version`, `suggested`,
+`previous`, `source` and `project_id`. A reader that doesn't know a code shows
+the sentence.
+
+| `code` | Meaning |
+| --- | --- |
+| `new` | The setting is new, and the built-in value applies. |
+| `kept` | The value comes from an earlier version: `source` is `earlier_version`, and `suggested` is the built-in value of `version`. `sources` says `default` for the path, because older readers accept no other word there. Setting the suggested value is an ordinary change of the setting and removes the note. |
+| `replaced` | `version` doesn't accept the value from before, which is in `previous`. Without `previous`, the setting had no value and now needs one. |
+| `removed` | The setting is gone, and a settings file still has a line for it. |
+| `waiting` | The user's settings file sets something new that isn't used before it's approved. With an empty `path`, all settings of the new version wait. |
+
+A reply with `through` has no notes, because it shows a preview and not the
+values in force. `config.status` has the notes `kept`, `replaced` and `waiting`
+of the user settings of all modules in `setting_notes`, by module. The
+generation that an update records has them in
+`changeset.apply_plan.setting_notes`.
+
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the
 same pair a watch reports in `file_error`. Watch rows contain metadata, not
@@ -771,6 +792,7 @@ not new variants of the legacy exhaustive client control enums:
 | Op | Result |
 | --- | --- |
 | `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. |
+| `config.program_check` | Whether modules could start with new program files, asked before anything stops for them. See [below](#checking-new-program-files). |
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
 | `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
@@ -779,6 +801,51 @@ not new variants of the legacy exhaustive client control enums:
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
+
+#### Checking new program files
+
+With settings approval on, the service refuses some program files at the start.
+`config.program_check` asks about files that aren't installed yet:
+
+```json
+{"op": "config.program_check", "modules": [
+  {"module_id": "aft", "programs": [
+    {"path": "/home/example/bin/ck-aft", "file": "/tmp/download/ck-aft"}]}]}
+```
+
+`path` is where the module's program is installed, and `file` where its
+replacement lies now. The reply has one row for each module, in the same order:
+
+```json
+{"op": "config.program_check", "stamped": true, "modules": [
+  {"module_id": "aft", "admitted": false, "stopped": {
+    "code": "needs_approval", "message": "Settings approval is on, and …"}}]}
+```
+
+- `stopped` is what `supervisor.list` would say about the module after a refused
+  start. It is absent when the module is admitted.
+- `stamped` is false when settings approval is off. Then everything is admitted
+  and no file is read. A request with an empty `modules` only asks for this.
+- Programs of the module that the request doesn't name are checked as they are
+  installed. A `path` that isn't one of its programs is ignored.
+- On macOS, a `file` on another disk or in a folder that macOS guards, such as
+  Downloads, is not read and not admitted: macOS would ask the person first.
+  On Windows, the same holds for a `file` on a network share: Windows would sign
+  in at that server as the person.
+- The service uses the release lists that are kept on this computer, also one
+  that isn't the current list yet.
+
+The operation changes nothing, and it needs the same connection as
+`config.status`. It is no promise: the start checks the files again. An older
+service answers `unknown_control_op`.
+
+Samples are in
+[`vectors/config-program-check-v1/`](../vectors/config-program-check-v1/README.md).
+
+`supervisor.restart`, `supervisor.reload` and `supervisor.swap` make the same
+check for the installed file before anything stops. If the start would be
+refused, they answer `config_gated` with the reason, and the module keeps
+running.
 
 Every returned plan view includes `unstamped`, a boolean that is true exactly
 when the store was unstamped at plan creation. `config.plan_get` returns the
@@ -1093,6 +1160,7 @@ treat its top-level members according to this table:
 | `fleet_records` | `Bookkeeping` | Daemon binding of held fleet records that apply rechecks. A card need not show it. |
 | `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
 | `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
+| `setting_notes` | `Bookkeeping` | What a module's update means for its settings, as in `notes` of `config.show`. Only generations that the daemon recorded itself for a release have it; a card never sees it on a pending plan. |
 | `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches settings approval on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
 | `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
 | `module_transitions` | `Shown` | Show how each module activates (restart, next start or live), or offer only declining. |
@@ -1410,7 +1478,16 @@ The refusal checks are, in order: `app_open_not_used` (macOS),
 `app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
 `app_updating` (a new version is being put in place; the same call works a moment later), and
 `app_verification_failed`. The already-running success check precedes the
-installation check. The Rust client's `SubcConsumer::app_open` returns the open
+installation check.
+
+On Linux two refusals follow. `app_no_desktop`: this account has no desktop open on
+the computer, and nothing was started. At each start the service asks the person's
+systemd manager for the variables that lead to the screen, because its own can be
+older than the desktop. They count only when the display server behind them runs
+under this account, or as root for a session of this account. `app_ended_at_start`:
+the app ended with an error within a second after its start.
+
+The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
 daemon error frame; other failures are `AppOpenError::Call`. Future status
 strings and refusal codes are preserved. Handler-produced examples and the
@@ -1478,13 +1555,14 @@ does not fall back to history. `app.open` also applies its own platform
 policy and version floor; sharing the index does not grant an `operator_app`
 stamp.
 
-On an unstamped store, the module mark `first_party: true` means that the
+The module mark `first_party: true` means that the
 daemon verified the running image of a ready, supervised spawn as an admitted
 release or, on a development daemon, as a verified development placement. The
-[first-party launch eligibility rules](operating-the-daemon.md#first-party-mark-on-an-unstamped-install)
+[first-party launch eligibility rules](operating-the-daemon.md#first-party-mark)
 apply, and the spawn's own HELLO must say `hosts_third_party_code: false`. On activation the
-spawn's own HELLO-requested declarations become its approved set for either
-origin. Stamped stores keep their existing approval rule. A lowered unstamped
+spawn's own HELLO-requested declarations become its approved set. On a stamped
+store that is so for a release only; there, a person approves the declarations
+of a development build. A lowered
 spawn shows `origin: other` and `first_party: false`, with no approved
 declarations.
 

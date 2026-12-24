@@ -47,7 +47,7 @@ fn enroll(
 ) -> Arc<SpawnAuthorityRecord> {
     let spawn = SpawnAuthorityRecord::new("incarnation", number, "widget");
     let candidate = evidence.as_ref().map(|_| CallerOrigin::Release);
-    spawn.record_unstamped_origin(
+    spawn.record_launch_origin(
         &owner.origin_rechecks,
         Some(program),
         true,
@@ -95,7 +95,7 @@ fn admit(owner: &RuntimeOwner, spawn: &Arc<SpawnAuthorityRecord>) -> DeliverySpa
 
 fn accept_proof(owner: &RuntimeOwner, delivery: &DeliverySpawn) {
     owner.mark_ready(delivery).unwrap();
-    owner.publish_unstamped_image_proof(delivery, true);
+    owner.publish_image_proof(delivery, true);
 }
 
 fn pass(owner: &Arc<RuntimeOwner>, root: &Path, trigger: Trigger) {
@@ -192,7 +192,7 @@ fn first_list_is_compared_once_with_the_launch_hash_of_each_spawn() {
     unproven.await_first_release_list();
     let unproven = admit(&owner, &unproven);
     owner.mark_ready(&unproven).unwrap();
-    owner.publish_unstamped_image_proof(&unproven, false);
+    owner.publish_image_proof(&unproven, false);
     pass(&owner, &root, Trigger::Poll);
     assert!(![&old, &newer, &unproven].into_iter().any(marked));
 
@@ -426,11 +426,9 @@ fn origin_recheck_release_predicate_checks_only_recorded_program_and_current() {
     ] {
         publish(&root, rejected);
         let pair = kept::read_kept_pair(&root).unwrap();
-        assert!(!release_still_qualifies(
-            &pair.index,
-            &old,
-            &evidence.matched
-        ));
+        assert!(!ReleaseMatcher::for_program(&old)
+            .unwrap()
+            .still_qualifies(&pair.index, &evidence.matched));
     }
 }
 
@@ -563,7 +561,7 @@ fn origin_recheck_development_requires_the_entire_start_record() {
     .enumerate()
     {
         let spawn = SpawnAuthorityRecord::new("incarnation", number as u64 + 1, "widget");
-        spawn.record_unstamped_origin(
+        spawn.record_launch_origin(
             &owner.origin_rechecks,
             None,
             true,

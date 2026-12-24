@@ -1338,3 +1338,6 @@ async fn capture_plan_rollout_off_preserves_user_plan_and_get_bytes() {
         .get("tuple_targets")
         .is_none());
 }
+
+#[path = "release_project_tests.rs"]
+mod release_project;

@@ -9,7 +9,7 @@ mod screen;
 mod stream;
 
 #[doc(hidden)]
-pub use render::{ask_model_download, ask_paragraph_question};
+pub use render::{ask_model_download, ask_paragraph_question, ask_password};
 pub(crate) use render::{command_output, diagnostic};
 #[doc(hidden)]
 pub use render::{model_download_progress_text, rough_size};
@@ -243,6 +243,12 @@ fn with_test_sink<T>(sink: PresentationSink, run: impl FnOnce() -> T) -> T {
     run()
 }
 
+/// Hands the events of `run` to `listener`, on this thread only.
+#[cfg(all(test, unix))]
+pub(super) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce() -> T) -> T {
+    with_test_sink(Arc::new(move |event, _| listener(event)), run)
+}
+
 /// Installs an event consumer for one setup invocation. The guard restores the
 /// previous consumer, which keeps nested engine uses and tests independent.
 pub struct EventScope {
@@ -412,6 +418,9 @@ fn plain_failure(detail: &str) -> (String, String) {
     if let Some(hint) = super::runtime::macos_bootstrap_hint(detail) {
         return hint;
     }
+    if let Some(hint) = password_hint(detail) {
+        return hint;
+    }
     if cfg!(target_os = "linux") {
         if let Some(hint) = keyring_hint(detail) {
             return hint;
@@ -446,9 +455,36 @@ fn keyring_hint(detail: &str) -> Option<(String, String)> {
              Log out, log in with your password, then {next}."
         )
     };
-    detail
-        .starts_with("ck auth bootstrap failed with exit status: 4\n")
-        .then(|| (hint("run ck setup again"), hint("try again")))
+    bootstrap_ended_with(detail, 4).then(|| (hint("run ck setup again"), hint("try again")))
+}
+
+/// The vault needs a password that nobody was there to choose or enter.
+fn password_hint(detail: &str) -> Option<(String, String)> {
+    use super::vault_password::{KEPT_VAULT_LOCKED, NEW_VAULT_NEEDS_PASSWORD};
+
+    let (terminal, app) = match detail {
+        NEW_VAULT_NEEDS_PASSWORD => (
+            "Your vault needs a password. Run `ck setup` in a terminal to choose one.",
+            "Your vault needs a password. Run `ck setup` in a terminal to choose one, then try again.",
+        ),
+        // Setup takes the vault's program away again after this failure, so
+        // `ck auth unlock` doesn't exist now. Another setup asks once more.
+        KEPT_VAULT_LOCKED => (
+            "Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password.",
+            "Your vault from the earlier installation is locked. Enter its password, then try again.",
+        ),
+        _ => return None,
+    };
+    Some((terminal.into(), app.into()))
+}
+
+/// Whether the failure's first line is the one that setup writes when
+/// `ck auth bootstrap` ends with `code`.
+fn bootstrap_ended_with(detail: &str, code: i32) -> bool {
+    detail.lines().next()
+        == Some(&format!(
+            "ck auth bootstrap failed with exit status: {code}"
+        ))
 }
 
 /// Build display rows from the plan's existing validation roster and operations.

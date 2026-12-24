@@ -6,7 +6,8 @@
 //!
 //! The appended text is `\n#updates-module {json}\n` with these members:
 //! `name` and `version` (what `--version` and the manifest report) and
-//! `settings` (`none`, `old` or `new`).
+//! `settings` (`none`, `old` or `new`). The new settings have one more, and
+//! another built-in value for `pace`.
 
 use std::{
     fs,
@@ -49,6 +50,8 @@ struct Module {
     release: Value,
     settings_folder: PathBuf,
     view: Mutex<Option<Value>>,
+    /// The values this process got first.
+    first: Mutex<Option<Value>>,
 }
 
 #[async_trait]
@@ -65,6 +68,7 @@ impl ModuleHandler for Module {
                 "pid": std::process::id(),
                 "version": self.release["version"],
                 "settings": *self.view.lock().unwrap(),
+                "first_settings": *self.first.lock().unwrap(),
             })
             .to_string()
             .into_bytes(),
@@ -78,8 +82,9 @@ impl ModuleHandler for Module {
         };
         let mut properties = json!({"limit": setting(json!(1), "integer", "How many")});
         match self.release["settings"].as_str() {
-            Some("old") => {}
+            Some("old") => properties["pace"] = setting(json!(60), "integer", "How fast"),
             Some("new") => {
+                properties["pace"] = setting(json!(30), "integer", "How fast");
                 properties["added"] = setting(json!("fresh"), "string", "New in this release");
             }
             _ => return None,
@@ -100,6 +105,10 @@ impl ModuleHandler for Module {
     }
 
     async fn config_apply(&self, view: ConfigView) -> Result<(), Vec<String>> {
+        self.first
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| view.effective.clone());
         *self.view.lock().unwrap() = Some(view.effective);
         Ok(())
     }
@@ -142,6 +151,7 @@ async fn serve(release: Value) {
         settings_folder: PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
             .join("cortexkit"),
         view: Mutex::new(None),
+        first: Mutex::new(None),
     };
     let (_handle, serving) = ServeOptions::default()
         .serve_from_env_with_handle(manifest, module)

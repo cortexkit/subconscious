@@ -12,7 +12,9 @@ use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 use super::{
     ck_hub_setup, ck_startup, discover_connection_file, policy_root_cli,
     preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
-    setup_unavailable_message, CkArgs, CkClient, CkError, Command,
+    setup_unavailable_message,
+    vault_lock::{self, Vault},
+    CkArgs, CkClient, CkError, Command,
 };
 
 pub(super) mod interaction;
@@ -218,6 +220,23 @@ async fn run_setup(
     } = options;
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();
+    let (stdin_terminal, stdout_terminal) = (
+        stream.is_some() || io::stdin().is_terminal(),
+        stream.is_some() || io::stdout().is_terminal(),
+    );
+    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    // Only a terminal asks for the vault's password. The stream has none.
+    let password_prompt = (may_ask && !json)
+        .then(|| session.password_prompt())
+        .flatten();
+    // A preview changes nothing, and uninstalling must work without the password.
+    let needs_vault = !request.dry_run && !request.uninstall;
+    let mut vault = Vault::Unknown;
+    if needs_vault {
+        vault = vault_lock::open(connection, password_prompt.as_ref())
+            .await
+            .map_err(|refusal| locked_vault_error(session, refusal))?;
+    }
     let mut backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
             program,
@@ -235,6 +254,15 @@ async fn run_setup(
             setup_preflight_error(stream, error)
         }
     })?;
+    // The step above can have started the service, and the vault with it.
+    if needs_vault && vault == Vault::Unknown {
+        vault_lock::open(connection, password_prompt.as_ref())
+            .await
+            .map_err(|refusal| locked_vault_error(session, refusal))?;
+    }
+    if let Some(prompt) = password_prompt {
+        backend.set_password_prompt(prompt);
+    }
     backend.set_rescan_preview(preview_rescan_restart_required);
     if stream.is_none() {
         backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
@@ -252,11 +280,6 @@ async fn run_setup(
         return refusal;
     }
 
-    let (stdin_terminal, stdout_terminal) = (
-        stream.is_some() || io::stdin().is_terminal(),
-        stream.is_some() || io::stdout().is_terminal(),
-    );
-    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let mut recovery = recovery::Offer::new(
         session,
         program,
@@ -532,6 +555,26 @@ async fn run_setup(
         .check()
         .map(|()| SetupCompletion::Completed)
         .map_err(CkError::Message)
+}
+
+/// Ends a run that found the vault locked, before it changed anything.
+fn locked_vault_error(
+    session: &setup::presentation::SetupSession,
+    refusal: vault_lock::Refusal,
+) -> CkError {
+    let sentence = match refusal {
+        vault_lock::Refusal::Say(sentence) => sentence,
+        vault_lock::Refusal::Unanswered if session.choice_stopping() => {
+            return CkError::RenderedExit { exit_code: 130 };
+        }
+        vault_lock::Refusal::Unanswered => vault_lock::LOCKED.into(),
+    };
+    let Some(stream) = session.stream() else {
+        return CkError::Message(sentence);
+    };
+    stream.start(None);
+    stream.error("vault_locked", &sentence, true);
+    CkError::RenderedExit { exit_code: 1 }
 }
 
 fn setup_blocking_notice(plan: &setup::SetupPlan) -> Option<String> {

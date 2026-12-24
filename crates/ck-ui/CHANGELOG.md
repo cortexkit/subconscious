@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.49
+
+- The setup screen can ask for a password: a masked field, or two when the password is new. `ask_password_on_terminal` asks the same question on a plain terminal.
+
 ## 0.9.48
 
 - When the keyboard can't be read, a setup screen that waits for a key ends with a sentence. It used to stay, and not even Ctrl-C closed it.

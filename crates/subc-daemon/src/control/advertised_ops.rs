@@ -99,6 +99,7 @@ pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
     "config.unstamp",
     "config.history",
     "config.rollback",
+    "config.program_check",
 ];
 
 pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[

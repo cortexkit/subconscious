@@ -8,8 +8,8 @@
 use super::*;
 use crate::config_gate::{reviewed_build, same_programs, CapturedInput, GateSnapshot, InputKey};
 use crate::config_store::{
-    program_keys, same_stored_programs, CommitKind, HistoryEntry, ModuleReleases, RecordedRelease,
-    ReleaseRecords, ReplacedPrograms, Snapshot, StoreBody,
+    program_keys, same_stored_programs, CommitKind, DueSettings, HistoryEntry, ModuleReleases,
+    RecordedRelease, ReleaseRecords, ReplacedPrograms, Snapshot, StoreBody,
 };
 use crate::program_origin::{kept_lists::KeptLists, unstamped::release_index_root};
 use semver::Version;
@@ -69,7 +69,14 @@ pub(super) fn judge(
         #[cfg(feature = "dev-placement")]
         Err(refused) => placed_build(module, &changed)
             .map(|source| Admitted {
-                records: releases,
+                records: ModuleReleases {
+                    settings_due: Some(DueSettings {
+                        source: source.clone(),
+                        version: None,
+                        restored: false,
+                    }),
+                    ..releases
+                },
                 source,
                 development: true,
             })
@@ -97,6 +104,7 @@ fn judge_release(
         .filter(|previous| same_stored_programs(&previous.programs, &actual));
     let mut floors = releases.floors.clone();
     let mut source = Vec::new();
+    let mut versions = BTreeMap::new();
     for file in changed {
         let (component, version, is_current) = match lists.find(file.path, file.sha256) {
             Some(listed) => {
@@ -134,15 +142,24 @@ fn judge_release(
             None if is_current || restored.is_some() => {}
             None => return Err(older_version(None)),
         }
-        source.push(match version {
+        source.push(match &version {
             Some(version) => format!("{component} {version}"),
-            None => component,
+            None => component.clone(),
         });
+        versions.insert(component, version.map(|version| version.to_string()));
     }
     source.dedup();
+    let source = format!("CortexKit release: {}", source.join(", "));
     let replaced = stored(approved).ok_or_else(needs_approval)?;
     Ok(Admitted {
         records: ModuleReleases {
+            settings: releases.settings.clone(),
+            settings_before: releases.settings_before.clone(),
+            settings_due: Some(DueSettings {
+                source: source.clone(),
+                version: module_version(versions),
+                restored: restored.is_some(),
+            }),
             floors,
             previous: restored.is_none().then(|| ReplacedPrograms {
                 releases: recorded_releases(lists, &replaced),
@@ -152,10 +169,22 @@ fn judge_release(
                 generation: 0,
                 programs: actual,
             }),
+            declarations: releases.declarations.clone(),
         },
-        source: format!("CortexKit release: {}", source.join(", ")),
+        source,
         development: false,
     })
+}
+
+/// The version a person knows the update by. A module that runs in one of
+/// CortexKit's script runners can get a new runner together with its own
+/// program, and then its own version counts.
+fn module_version(mut versions: BTreeMap<String, Option<String>>) -> Option<String> {
+    if versions.len() > 1 {
+        versions.remove("core");
+    }
+    let mut versions = versions.into_values();
+    versions.next().filter(|_| versions.next().is_none())?
 }
 
 /// The placement record of this module names exactly the changed file.
@@ -331,38 +360,50 @@ pub fn refused_after_restore(
     lists: &Path,
     saved: impl Fn(&Path) -> Option<std::path::PathBuf>,
 ) -> Vec<(String, StoppedReason)> {
+    refused_with(body, &KeptLists::read(lists), |_, path| {
+        Some(super::program_check::new_file(
+            &saved(Path::new(path))?,
+            path,
+        ))
+    })
+}
+
+/// The modules that the daemon would refuse to start if other files replaced
+/// some of the approved ones, with the reason. `replace` gets an approved
+/// program and its path, and gives what takes its place.
+pub(super) fn refused_with(
+    body: &StoreBody,
+    lists: &KeptLists,
+    replace: impl Fn(&CapturedInput, &str) -> Option<std::result::Result<CapturedInput, StoppedReason>>,
+) -> Vec<(String, StoppedReason)> {
     let Ok(approved) = GateSnapshot::from_store(&body.approved) else {
         return Vec::new();
     };
-    let lists = KeptLists::read(lists);
-    let records = updated_records(body, &lists, None);
-    let restore = |module: &str| -> std::result::Result<(), StoppedReason> {
+    let records = updated_records(body, lists, None);
+    let check = |module: &str| -> std::result::Result<(), StoppedReason> {
         let mut snapshot = approved.clone();
         if cfg!(feature = "dev-placement") {
             placement::overlay_programs(body, module, &mut snapshot);
         }
         let approved = snapshot.programs(module);
-        let mut restored = approved.clone();
-        for input in restored.values_mut() {
+        let mut replaced = approved.clone();
+        for input in replaced.values_mut() {
             let Some(path) = input.program_member("path").map(str::to_owned) else {
                 continue;
             };
-            let Some(copy) = saved(Path::new(&path)) else {
-                continue;
-            };
-            let (_, captured) = crate::config_gate::capture::capture_program(&copy)
-                .map_err(|_| needs_approval())?;
-            *input = captured.with_program_path(&path);
+            if let Some(next) = replace(input, &path) {
+                *input = next?;
+            }
         }
-        if unchanged(&approved, &restored) {
+        if unchanged(&approved, &replaced) {
             return Ok(());
         }
-        judge(&lists, &records, module, &approved, &restored).map(|_| ())
+        judge(lists, &records, module, &approved, &replaced).map(|_| ())
     };
     approved
         .modules()
         .into_iter()
-        .filter_map(|module| Some((module.clone(), restore(&module).err()?)))
+        .filter_map(|module| Some((module.clone(), check(&module).err()?)))
         .collect()
 }
 
@@ -498,7 +539,8 @@ fn commit(
             "approved".into()
         },
         // The settings in force stay the ones the module has now, so there is
-        // nothing to deliver.
+        // nothing to deliver. `release_settings` follows once the new version
+        // has said which settings it has.
         tuples: BTreeSet::new(),
         project_outcomes: BTreeMap::new(),
         configuration: configuration.clone(),

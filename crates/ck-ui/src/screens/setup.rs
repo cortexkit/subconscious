@@ -12,8 +12,8 @@ use ratatui::buffer::Buffer;
 use crate::draw::{footer_fit, frame_end, keys, trunc, width, Canvas};
 use crate::screens::upgrade::wrap_verbatim;
 use crate::setup::{
-    KeyOutcome, Mark, Question, Row, SafetyChoice, SafetyQuestion, SafetyStatus, SetupView, Tone,
-    CLOSE_LINE, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN, TITLE,
+    KeyOutcome, Mark, PasswordPage, Question, Row, SafetyChoice, SafetyQuestion, SafetyStatus,
+    SetupView, Tone, CLOSE_LINE, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN, TITLE,
 };
 use crate::theme::{Bg, St, Theme};
 
@@ -65,6 +65,8 @@ struct Panel {
     title: String,
     lines: Vec<(String, St)>,
     choices: Option<(Vec<PanelChoice>, usize)>,
+    /// A line under the choices that has its place also while it is empty.
+    status: Option<(String, St)>,
 }
 
 struct PanelChoice {
@@ -79,7 +81,8 @@ impl Panel {
             choices.iter().map(|choice| choice.lines.len()).sum()
         });
         let gap = usize::from(!self.lines.is_empty() && choices > 0);
-        self.lines.len() + gap + choices + 2 + 2 * usize::from(!compact)
+        let status = 2 * usize::from(self.status.is_some());
+        self.lines.len() + gap + choices + status + 2 + 2 * usize::from(!compact)
     }
 }
 
@@ -96,15 +99,23 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     let x = PANEL_X;
     let w = panel_width(c.w);
     let room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;
-    let panel = panel(view, panel_inner_width(w), room);
-    if let Some(panel) = &panel {
+    let mut panel = panel(view, panel_inner_width(w), room);
+    if let Some(panel) = &mut panel {
         let parts_rows = view.rows.len() + usize::from(!view.rows.is_empty());
         if panel.height(false) + parts_rows > room
-            && view
-                .question
-                .as_ref()
-                .is_some_and(Question::uses_paragraph_layout)
+            && (view.password.is_some()
+                || view
+                    .question
+                    .as_ref()
+                    .is_some_and(Question::uses_paragraph_layout))
         {
+            if view.password.is_some() {
+                // The fields must stay visible, so a very small window loses
+                // the first lines of the text.
+                let rows = (c.h - FOOTER_ROWS - FULL_BODY_Y).max(0) as usize;
+                let excess = panel.height(true).saturating_sub(rows);
+                panel.lines.drain(..excess.min(panel.lines.len()));
+            }
             // Give the prose and choices the space normally used by the parts list.
             draw_panel(c, x, FULL_BODY_Y, w, panel, true);
             draw_footer(c, view);
@@ -172,6 +183,8 @@ fn draw_footer(c: &mut Canvas, view: &SetupView) {
             ("⏎", "continue"),
             ("esc", "leave"),
         ]
+    } else if view.password.is_some() {
+        &[("⏎", "continue"), ("ctrl-c", "stop")]
     } else if view.question.is_some() {
         &[("↑↓", "choose"), ("⏎", "select")]
     } else if view.summary.is_some() {
@@ -279,6 +292,7 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
             title: trunc(SAFETY_QUESTION, (w - 6).max(0) as usize),
             lines: Vec::new(),
             choices: Some((choices, selected)),
+            status: None,
         };
         let height = panel.height(false) as i32;
         let footer = safety_footer_top(c.w, c.h, STACKED_HINTS);
@@ -518,7 +532,11 @@ fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
             title: checklist.title.clone(),
             lines,
             choices: Some((choices, checklist.selected().saturating_sub(window.start))),
+            status: None,
         });
+    }
+    if let Some(password) = &view.password {
+        return Some(password_panel(password, inner));
     }
     if let Some(question) = &view.question {
         return Some(question_panel(question, inner));
@@ -528,6 +546,7 @@ fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
             title: APPROVAL.into(),
             lines: wrapped(sentence, St::NONE),
             choices: None,
+            status: None,
         });
     }
     let summary = view.summary.as_ref()?;
@@ -541,6 +560,7 @@ fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
         title: SUMMARY.into(),
         lines,
         choices: None,
+        status: None,
     })
 }
 
@@ -564,6 +584,42 @@ fn question_panel(question: &Question, inner: usize) -> Panel {
                 .collect(),
             question.selected,
         )),
+        status: None,
+    }
+}
+
+fn password_panel(page: &PasswordPage, inner: usize) -> Panel {
+    let label_width = page
+        .fields
+        .iter()
+        .map(|(label, _)| width(label) + 1)
+        .max()
+        .unwrap_or(0);
+    // The mark of the field with the cursor takes two columns.
+    let dots = inner.saturating_sub(label_width + 3);
+    Panel {
+        title: page.title.clone(),
+        lines: page
+            .body
+            .iter()
+            .flat_map(|line| wrap_verbatim(line, inner))
+            .map(|line| (line, St::NONE))
+            .collect(),
+        choices: Some((
+            page.fields
+                .iter()
+                .map(|(label, typed)| PanelChoice {
+                    lines: vec![format!(
+                        "{:<label_width$} {}",
+                        format!("{label}:"),
+                        "•".repeat((*typed).min(dots))
+                    )],
+                    note: None,
+                })
+                .collect(),
+            page.focus,
+        )),
+        status: Some((page.status.clone(), St::W)),
     }
 }
 
@@ -651,6 +707,9 @@ fn draw_panel(c: &mut Canvas, x: i32, y: i32, w: i32, panel: &Panel, compact: bo
                 row += 1;
             }
         }
+    }
+    if let Some((line, st)) = &panel.status {
+        c.put(x + 3, row + 1, line, *st);
     }
 }
 

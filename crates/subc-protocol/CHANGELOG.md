@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.12
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.40.11
 
 - No change in the library: a test dependency is newer.

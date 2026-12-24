@@ -10,6 +10,7 @@ use subc_control::UpdateRunResult;
 use super::{unchanged_reason, Phase, UpdateRun};
 use crate::setup::{
     model::{Component, UpgradeOperation},
+    needs_approval::{NeedsApproval, NEEDS_APPROVAL},
     upgrade_executor::{KEEP_APP_STAGE, LOCAL_MCP_STAGE},
     upgrade_preview::{part_of, UpgradePreview},
     waiting_app, SystemUpgradeBackend, UpgradeExecutionBackend as _, UpgradeExecutionFailure,
@@ -39,6 +40,9 @@ pub struct Outcome {
     pub result: UpdateRunResult,
     pub app: Option<AppState>,
     pub undo: Option<Undo>,
+    /// Modules that kept their old version, because the service wouldn't start
+    /// the new one.
+    pub needs_approval: Vec<NeedsApproval>,
 }
 
 impl Outcome {
@@ -48,6 +52,7 @@ impl Outcome {
             result,
             app: None,
             undo: None,
+            needs_approval: Vec::new(),
         }
     }
 
@@ -109,6 +114,8 @@ struct Row {
     /// Some of its programs work already.
     proved: bool,
     progress: Progress,
+    /// Another try wouldn't update it either.
+    left_out: bool,
     download_bytes: u64,
     downloaded: u64,
 }
@@ -129,6 +136,8 @@ pub struct Recorder {
     pub(super) app_refused: Option<String>,
     /// An earlier run found that, so the app isn't in this plan.
     app_held: bool,
+    /// Modules that the engine passed over.
+    pub(super) left_out: Vec<NeedsApproval>,
 }
 
 impl Recorder {
@@ -156,6 +165,7 @@ impl Recorder {
                     .collect(),
                 proved: false,
                 progress: Progress::Waiting,
+                left_out: false,
                 download_bytes: part.download_bytes,
                 downloaded: 0,
             })
@@ -170,6 +180,7 @@ impl Recorder {
             app_kept: false,
             app_refused: None,
             app_held: false,
+            left_out: Vec::new(),
         }
     }
 
@@ -308,13 +319,10 @@ impl Recorder {
         let app = has_app.then(waiting_app::state).flatten();
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
         self.app_refused = report.app_needs_newer_system().map(str::to_owned);
+        self.left_out = report.needs_approval().to_vec();
         let result = match result {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
-                self.leave_app();
-                self.run.nothing_changed(unchanged_reason(
-                    self.app_refused.is_some() || self.app_held,
-                ));
-                UpdateRunResult::NothingChanged
+                self.unchanged()
             }
             Ok(report) => self.succeeded(app.as_ref(), report.app_failure().is_some()),
             Err(failure) => {
@@ -328,6 +336,7 @@ impl Recorder {
         };
         let mut outcome = Outcome::new(code, result).with_undo(update_id, finished_ms);
         outcome.app = app;
+        outcome.needs_approval = std::mem::take(&mut self.left_out);
         self.run.end(&outcome);
         code
     }
@@ -343,6 +352,53 @@ impl Recorder {
         }
     }
 
+    /// The engine had nothing to do, or passed over everything.
+    pub(super) fn unchanged(&mut self) -> UpdateRunResult {
+        self.leave_app();
+        self.leave_out();
+        self.run.nothing_changed(if self.left_out.is_empty() {
+            unchanged_reason(self.app_refused.is_some() || self.app_held)
+        } else {
+            NEEDS_APPROVAL
+        });
+        UpdateRunResult::NothingChanged
+    }
+
+    /// Say which modules keep their old version for want of an approval. A row
+    /// of which other programs were replaced is updated all the same, and a
+    /// notice names the module.
+    fn leave_out(&mut self) {
+        for left in &self.left_out {
+            let mut rows = left
+                .targets
+                .iter()
+                .filter_map(|target| self.part_of.get(target.label()).copied())
+                .collect::<Vec<_>>();
+            rows.dedup();
+            let whole = |at: &usize| {
+                let row = &self.rows[*at];
+                let left = |label: &str| left.targets.iter().any(|t| t.label() == label);
+                row.progress == Progress::Waiting && row.unproved.iter().all(|label| left(label))
+            };
+            match rows.as_slice() {
+                [at] if whole(at) => {
+                    let row = &mut self.rows[*at];
+                    row.progress = Progress::Settled;
+                    row.left_out = true;
+                    self.run.needs_approval(&row.component, &left.sentence);
+                }
+                _ => {
+                    for at in rows {
+                        let row = &mut self.rows[at];
+                        row.unproved
+                            .retain(|label| !left.targets.iter().any(|t| t.label() == *label));
+                    }
+                    self.run.notice(&left.sentence);
+                }
+            }
+        }
+    }
+
     /// The engine has done everything. `app` is what became of the app's own new
     /// version, and `app_failed` tells that it couldn't be downloaded.
     pub(super) fn succeeded(
@@ -351,6 +407,7 @@ impl Recorder {
         app_failed: bool,
     ) -> UpdateRunResult {
         self.leave_app();
+        self.leave_out();
         for part in 0..self.rows.len() {
             if self.rows[part].progress == Progress::Settled {
                 continue;
@@ -394,6 +451,7 @@ impl Recorder {
     ) -> UpdateRunResult {
         self.run.log(detail);
         self.leave_app();
+        self.leave_out();
         let part = self.part_of.get(target).copied();
         for (at, row) in self.rows.iter_mut().enumerate() {
             if matches!(row.progress, Progress::Done | Progress::Settled) {
@@ -455,7 +513,8 @@ impl Recorder {
             self.run.error("update_failed", sentence, true, detail);
             return UpdateRunResult::Failed;
         }
-        let refused = |row: &&Row| row.component == APP && self.app_refused.is_some();
+        let refused =
+            |row: &&Row| row.left_out || (row.component == APP && self.app_refused.is_some());
         if let Some((names, one)) = names(rows(false).filter(|row| !refused(row))) {
             let has = if one { "has" } else { "have" };
             sentence += &format!("{names} still {has} the old version. ");

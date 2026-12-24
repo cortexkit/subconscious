@@ -1,6 +1,6 @@
 [package]
 name = "subc-protocol"
-version = "0.40.11"
+version = "0.40.12"
 edition = "2021"
 publish = true
 description = "Shared wire contract for subc <-> modules: the 21-byte envelope, the Frame (header + opaque body), channel-0 control bodies, route.bind/RouteTarget session shapes, and the capability manifest. Single source of truth, depended on by subc-core and AFT."
@@ -16,4 +16,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 sha2 = "0.10"
-subc-config = { path = "../subc-config", version = "0.2.15" }
+subc-config = { path = "../subc-config", version = "0.2.16" }

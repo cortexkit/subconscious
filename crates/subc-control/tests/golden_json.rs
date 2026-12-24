@@ -16,8 +16,8 @@ use subc_control::{
     SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
     SupervisorRouteConsumer, SupervisorRouteModule, SupervisorRouteOpener,
     SupervisorRouteTransport, SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest,
-    APP_NOT_INSTALLED, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES, APP_OPEN_NOT_USED, APP_UNKNOWN,
-    APP_UPDATING, APP_VERIFICATION_FAILED,
+    APP_ENDED_AT_START, APP_NOT_INSTALLED, APP_NO_DESKTOP, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES,
+    APP_OPEN_NOT_USED, APP_UNKNOWN, APP_UPDATING, APP_VERIFICATION_FAILED,
 };
 use subc_protocol::{
     manifest::{
@@ -369,6 +369,8 @@ fn app_open_shapes_match_golden_json_and_round_trip() {
         (APP_UPDATING, "app_updating"),
         (APP_NOT_INSTALLED, "app_not_installed"),
         (APP_VERIFICATION_FAILED, "app_verification_failed"),
+        (APP_NO_DESKTOP, "app_no_desktop"),
+        (APP_ENDED_AT_START, "app_ended_at_start"),
     ] {
         assert_eq!(code, spelling);
         assert!(APP_OPEN_ERROR_CODES.contains(&code));
@@ -377,7 +379,7 @@ fn app_open_shapes_match_golden_json_and_round_trip() {
             &ErrorBody::new(code, format!("app.open refused: {code}")),
         );
     }
-    assert_eq!(APP_OPEN_ERROR_CODES.len(), 6);
+    assert_eq!(APP_OPEN_ERROR_CODES.len(), 8);
 }
 
 #[test]

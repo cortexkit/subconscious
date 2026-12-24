@@ -5,6 +5,7 @@ use super::super::{recorder::Failure, *};
 use crate::setup::{
     interrupted::{CutOff, Unfinished},
     model::{Component, UpgradeOperation, UpgradeTarget},
+    needs_approval::{self, When},
     upgrade_executor::KEEP_APP_STAGE,
     upgrade_preview::{
         answer, plan_error,
@@ -147,10 +148,14 @@ impl Rig {
     }
 
     fn end(&self, result: UpdateRunResult, app: Option<AppState>, backup: bool) {
-        let code = i32::from(result != UpdateRunResult::Updated);
+        let code = i32::from(!matches!(
+            result,
+            UpdateRunResult::Updated | UpdateRunResult::NothingChanged
+        ));
         let id = backup.then(|| "20261222-160000-1a2b".to_owned());
         let mut outcome = Outcome::new(code, result).with_undo(id, Some(NOW));
         outcome.app = app;
+        outcome.needs_approval = self.recorder.left_out.clone();
         self.run.end(&outcome);
     }
 
@@ -281,6 +286,50 @@ fn streams() -> BTreeMap<&'static str, String> {
     assert_eq!(result, UpdateRunResult::Updated);
     rig.end(result, None, true);
     samples.insert("updated-app-needs-newer-system", rig.stream());
+
+    let waiting = |module, component, binary, when| {
+        vec![needs_approval::sample(
+            module,
+            target(component, binary),
+            when,
+        )]
+    };
+    // The release list can't tell yet that the service won't start one of the
+    // new files, so the plan doesn't name it.
+    let mut rig = Rig::approved();
+    rig.run.phase(Phase::Backup);
+    rig.service();
+    rig.module("ck-claustrum");
+    rig.ok(APP, KEEP_APP_STAGE);
+    rig.recorder.left_out = waiting("magic-context", Component::Mc, "ck-mc", When::Done);
+    rig.succeed("waiting", false, true);
+    samples.insert("updated-one-needs-approval", rig.stream());
+
+    let mut rig = Rig::new();
+    let only = UpgradePreview {
+        parts: vec![preview().parts.remove(1)],
+        ..preview()
+    }
+    .with_needs_approval(waiting(
+        "magic-context",
+        Component::Mc,
+        "ck-mc",
+        When::Review,
+    ));
+    let plan = UpgradePlan {
+        operations: vec![UpgradeOperation::PostVerify {
+            target: target(Component::Mc, "ck-mc"),
+        }],
+        outcomes: Vec::new(),
+    };
+    rig.recorder = Recorder::new(rig.run.clone(), &plan, &only);
+    rig.run.start(Some(DIGEST), only.version.as_deref());
+    rig.run.plan(&only);
+    rig.run.phase(Phase::Download(1));
+    rig.recorder.left_out = waiting("magic-context", Component::Mc, "ck-mc", When::Done);
+    let result = rig.recorder.unchanged();
+    rig.end(result, None, false);
+    samples.insert("needs-approval", rig.stream());
 
     // On a computer that asks before a part stops, the approval ends with the
     // old service.
@@ -497,6 +546,18 @@ fn reviews() -> BTreeMap<&'static str, String> {
             Ok(preview().plan(checked_at_ms, &fits, &off, false)),
         ),
         (
+            "review-needs-approval",
+            fits.bytes,
+            &none,
+            Ok(preview()
+                .with_needs_approval(vec![needs_approval::sample(
+                    "magic-context",
+                    target(Component::Mc, "ck-mc"),
+                    When::Review,
+                )])
+                .plan(checked_at_ms, &fits, &none, false)),
+        ),
+        (
             "review-asks-again",
             fits.bytes,
             &none,
@@ -556,12 +617,12 @@ fn reviews() -> BTreeMap<&'static str, String> {
             left(Unfinished::CutOff(CutOff::Setup)),
         ),
     ] {
-        let review = answer(false, bytes, &stay_off.stay_off, Some(review), None);
+        let review = answer(false, bytes, &stay_off.stay_off, &[], Some(review), None);
         samples.insert(name, document(review));
     }
     samples.insert(
         "running",
-        document(answer(false, 0, &Default::default(), None, Some(RUN))),
+        document(answer(false, 0, &Default::default(), &[], None, Some(RUN))),
     );
 
     // The check report with a cut-off update. `updates.status` repeats it.

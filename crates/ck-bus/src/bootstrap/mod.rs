@@ -488,7 +488,7 @@ pub async fn boot(
     })?;
     let box_plane = inputs
         .broker
-        .connect_box(&box_jwt.jwt, &box_user, Reconnect::Unlimited)
+        .connect_box(&box_jwt.jwt, &box_user, Reconnect::WhileOwned)
         .await
         .map_err(|error| Failure::retry(cause::BOX_USER_UNISSUABLE, error.to_string()))?;
     renewals.push(renewal::spawn(

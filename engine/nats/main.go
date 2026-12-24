@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.4"
+const version = "0.1.5"
 const patchID = "reload-signaturecb-1"
 
 type terminal struct {
@@ -42,12 +42,24 @@ func main() {
 	os.Exit(run(*config, *hub, os.Stdin, os.Stdout))
 }
 
+// loadOptions reads the server's settings without its status page. NATS serves
+// that page without a password, so every account of this computer could read
+// the names of subjects and streams there. Nothing of ours needs it: health
+// comes from the server itself.
+func loadOptions(config string) (*server.Options, error) {
+	opts, err := server.ProcessConfigFile(config)
+	if err == nil {
+		opts.HTTPPort, opts.HTTPSPort = 0, 0
+	}
+	return opts, err
+}
+
 func run(config string, hub bool, in io.Reader, out io.Writer) int {
 	var opts *server.Options
 	var srv *server.Server
 	var err error
 	if !hub {
-		opts, err = server.ProcessConfigFile(config)
+		opts, err = loadOptions(config)
 		if err != nil {
 			log.Print(err)
 			return 1
@@ -123,7 +135,7 @@ func run(config string, hub bool, in io.Reader, out io.Writer) int {
 				} else {
 					listenerTLS, err = hubTLS(m.HubListener, sign)
 					if err == nil {
-						opts, err = server.ProcessConfigFile(config)
+						opts, err = loadOptions(config)
 					}
 					if err == nil {
 						configureHub(opts, m.HubListener, listenerTLS)
@@ -228,7 +240,7 @@ func serve(config string, srv *server.Server, jetstream bool, initial *message, 
 				}
 				continue
 			}
-			opts, err := server.ProcessConfigFile(config)
+			opts, err := loadOptions(config)
 			if err == nil {
 				switch {
 				case listener == nil && m.HubListener != nil:

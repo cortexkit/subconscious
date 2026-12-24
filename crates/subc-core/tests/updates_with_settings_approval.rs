@@ -7,10 +7,9 @@
 //!
 //! Every test starts the real service, runs the real `ck` against a private
 //! release index and prints a transcript of what a person would see. A genuine
-//! release needs no approval. Some results aren't wanted yet, and their tests
-//! say so: `ck upgrade` still stops a module before it knows that the service
-//! will refuse the new file, a new setting still needs an approval, and
-//! `ck setup` can't add or repair a module.
+//! release needs no approval, and an update leaves running what the service
+//! wouldn't start again. Some results aren't wanted yet, and their tests say
+//! so: `ck setup` can't add or repair a module.
 //!
 //! The tests need a service that accepts an unattested local program as the
 //! desktop app, so they are ignored by default:
@@ -315,13 +314,11 @@ impl Rig {
         let mut modules = serde_json::Map::new();
         for (id, component, binary) in MODULES {
             // The entries `ck setup` writes; it refuses to go on with others.
-            let mut entry = json!({"program": self.bin(binary), "registration_channel": true});
+            let mut entry = json!({
+                "program": self.bin(binary), "registration_channel": true, "reserved": true,
+            });
             match id {
-                "subc-mcp" => {
-                    entry["args"] = json!(["module"]);
-                    entry["reserved"] = json!(true);
-                }
-                "claustrum" => entry["reserved"] = json!(true),
+                "subc-mcp" => entry["args"] = json!(["module"]),
                 "nats-hub" => {
                     entry["args"] = json!(["-c", self.data().join("nats-hub/server.conf")]);
                 }
@@ -329,7 +326,6 @@ impl Rig {
             }
             if component == "core" && id != "subc-mcp" {
                 entry["protocol"] = json!("subc");
-                entry["reserved"] = json!(true);
                 entry["enabled"] = json!(true);
             }
             modules.insert(id.into(), entry);
@@ -677,6 +673,41 @@ impl Rig {
         );
         self.new_prompts();
         reply
+    }
+
+    /// Whose program the service says that a module runs, as the vault and
+    /// others read it.
+    async fn recognition(&self, module: &str) -> (Value, Value) {
+        let published = read_with_local_endpoint(self.connection()).unwrap();
+        let Some(LocalEndpoint::Unix { path }) = published.local_endpoint else {
+            panic!("the service has no local socket")
+        };
+        let mut stream = UnixStream::connect(path).await.unwrap();
+        authenticate_client_with_role(&mut stream, &published.info, LIMIT, "client")
+            .await
+            .unwrap();
+        let request = json!({"op": "catalog.list", "module_id": module});
+        let entry = send(&mut stream, &request).await["modules"][0].take();
+        (entry["origin"].clone(), entry["first_party"].clone())
+    }
+
+    /// Every stand-in is recognised as CortexKit's own once it is ready. The
+    /// MCP gateway runs programs of others, so it never is.
+    async fn wait_recognised(&self) {
+        let deadline = Instant::now() + LIMIT;
+        for (module, ..) in MODULES.iter().filter(|(id, ..)| *id != "subc-mcp") {
+            loop {
+                let found = self.recognition(module).await;
+                if found == (json!("release"), json!(true)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{module}: {found:?}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let gateway = self.recognition("subc-mcp").await;
+        assert_eq!(gateway, (json!("other"), json!(false)));
+        println!("[CortexKit's own: every module but the MCP gateway]");
     }
 
     async fn stamp(&self) {
@@ -1114,7 +1145,9 @@ fn assert_says_why(rig: &Rig, module: &str, why: &str) {
 async fn a_module_update_and_its_undo() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
+    rig.wait_recognised().await;
     rig.stamp().await;
+    rig.wait_recognised().await;
     let ok = |args: &[&str]| {
         let (exit, text) = rig.ck(args);
         assert_eq!(exit, 0, "{text}");
@@ -1128,6 +1161,7 @@ async fn a_module_update_and_its_undo() {
     look(&rig);
     let (_, status) = rig.ck(&["config", "status"]);
     assert!(status.contains("Nothing waits for an approval"), "{status}");
+    rig.wait_recognised().await;
     rig.ck(&["doctor"]);
     step("the undo");
     ok(&["upgrade", "--undo", "--list"]);
@@ -1135,6 +1169,7 @@ async fn a_module_update_and_its_undo() {
     assert_serves(&rig.facts("aft").await, "1.0.0");
     let (_, status) = rig.ck(&["config", "status"]);
     assert!(status.contains("Nothing waits for an approval"), "{status}");
+    rig.wait_recognised().await;
     step("the same update again");
     ok(&["upgrade"]);
     assert_serves(&rig.facts("aft").await, "1.1.0");
@@ -1159,47 +1194,136 @@ async fn a_module_update_and_its_undo() {
     assert_serves(&rig.facts("aft").await, "1.1.0");
 }
 
-/// `ck upgrade` doesn't ask the service before it stops a module yet, so an
-/// update that the service can't check still leaves the module off. Everything
-/// says why, and an undo puts the approved version back.
+/// `ck upgrade` asks the service before it stops anything. The module that the
+/// service can't check keeps running, and the other one is updated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn an_update_that_the_service_cant_check() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
     rig.stamp().await;
-    rig.publish(vec![unchecked("ck-aft", "1.1.0")]);
+    rig.publish(vec![
+        unchecked("ck-aft", "1.1.0"),
+        update("ck-insula", "1.1.0", "none"),
+    ]);
+    step("the review");
+    // The review answers from the list of the last check.
+    rig.json(&["upgrade", "--check", "--report"]);
+    let review = rig.json(&["upgrade", "--dry-run"]);
+    assert!(review["plan"].is_object(), "{review}");
+    assert_waits(&review["plan"], "aft", "won't be updated");
+    let (exit, text) = rig.ck(&["upgrade", "--dry-run"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(text.contains(&left_out("won't be")), "{text}");
     step("the update");
+    let running = rig.pid("aft").unwrap();
     let (exit, text) = rig.ck(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(text.contains(&left_out("wasn't")), "{text}");
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+    assert_eq!(rig.pid("aft"), Some(running), "it never stopped");
+    assert_serves(&rig.facts("insula").await, "1.1.0");
+    step("the same once more, with nothing else to update");
+    let answer = rig.json(&["upgrade"]);
+    assert_waits(&answer, "aft", "wasn't updated");
+    assert_eq!(answer["backup"], false, "{answer}");
+    let last = rig.json(&["upgrade", "--last"]);
+    assert_eq!(last["run"]["reason"], "needs_approval", "{last}");
+    assert_eq!(rig.pid("aft"), Some(running), "it never stopped");
+    step("the undo of the other module's update");
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    rig.wait_serving("insula", "1.0.0").await;
+    rig.wait_serving("aft", "1.0.0").await;
+    step("somebody puts the file there by hand, and restarts the module");
+    let running = rig.pid("aft").unwrap();
+    let next = rig.bin("ck-aft.new");
+    executable(&next, &module_release("ck-aft", "1.1.0", "none"));
+    fs::rename(next, rig.bin("ck-aft")).unwrap();
+    let (exit, text) = rig.ck(&["module", "restart", "aft"]);
     assert_eq!(exit, 1, "{text}");
-    assert_down(&rig.facts("aft").await, "1.1.0");
-    assert_says_why(&rig, "aft", NOT_CHECKED);
+    assert!(
+        text.contains("Agent Foundational Toolkit wasn't restarted, so it keeps running as it is.")
+            && text.contains(NOT_CHECKED),
+        "{text}"
+    );
+    assert_serves_old(&rig.facts("aft").await);
+    assert_eq!(rig.pid("aft"), Some(running), "it never stopped");
+    // It runs, so there is nothing to start.
+    let (exit, text) = rig.ck(&["module", "start", "aft"]);
+    assert_eq!(exit, 0, "{text}");
+    step("the module is off, and its start says why it stays off");
+    rig.ck(&["module", "stop", "aft"]);
     let (exit, text) = rig.ck(&["module", "start", "aft"]);
     assert_eq!(exit, 1, "{text}");
     assert!(text.contains(NOT_CHECKED), "{text}");
-    step("the undo");
-    // The failed run left its journal open, and only `ck upgrade` closes it.
-    let (_, text) = rig.ck(&["upgrade", "--undo"]);
-    assert!(text.contains("run ck setup or ck upgrade"), "{text}");
-    rig.ck(&["upgrade"]);
-    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
-    assert_eq!(exit, 0, "{text}");
-    rig.wait_serving("aft", "1.0.0").await;
-    look(&rig);
-    step("the update once more, and the desktop app approves it");
-    rig.ck(&["upgrade"]);
-    assert_eq!(rig.facts("aft").await["on_disk"], "1.1.0");
+    step("the desktop app approves the file");
     rig.desktop(json!({"op": "config.plan"})).await;
+    rig.ck(&["module", "start", "aft"]);
     rig.wait_serving("aft", "1.1.0").await;
+    // Approved, but not CortexKit's own.
+    let found = rig.recognition("aft").await;
+    assert_eq!(found, (json!("other"), json!(false)));
     look(&rig);
 }
 
+/// What the terminal says about the module that an update leaves alone.
+fn left_out(verb: &str) -> String {
+    format!("Agent Foundational Toolkit {verb} updated. Settings approval is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again.")
+}
+
+fn assert_waits(answer: &Value, module: &str, words: &str) {
+    let parts = &answer["needs_approval"];
+    let rows = parts.as_array().unwrap_or_else(|| panic!("{answer}"));
+    assert_eq!(rows.len(), 1, "{parts}");
+    assert_eq!(rows[0]["module_id"], module, "{parts}");
+    assert_eq!(rows[0]["code"], "needs_approval", "{parts}");
+    assert!(
+        rows[0]["sentence"].as_str().unwrap().contains(words),
+        "{parts}"
+    );
+}
+
+/// The message bus server can only be updated together with the service. If the
+/// service can't check the new server, both keep running as they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn a_message_bus_server_that_the_service_cant_check() {
+    let rig = Rig::new(&Extra::default());
+    rig.start().await;
+    rig.stamp().await;
+    let mut service = fs::read(rig.bin("ck-subc")).unwrap();
+    service.extend_from_slice(b"\nnew service\n");
+    let engine = b"#!/bin/sh\necho 'ck-nats-engine 0.2.0'\n".to_vec();
+    rig.publish(vec![
+        release("ck-subc", CORE, service),
+        release("ck-nats-engine", "0.2.0", engine),
+        unchecked("ck-nats-server", "0.2.0"),
+        update("ck-bus", "0.2.0", "none"),
+        update("ck-aft", "1.1.0", "none"),
+    ]);
+    let before = rig.pid_of_service();
+    let (exit, text) = rig.ck(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(
+        text.contains("CortexKit itself wasn't updated, because its Message Bus Server"),
+        "{text}"
+    );
+    assert_eq!(rig.pid_of_service(), before, "the service never stopped");
+    for module in ["ckbus", "nats-server", "nats-hub"] {
+        assert_serves(&rig.facts(module).await, "0.1.0");
+    }
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+}
+
+/// Nothing is there to roll back: the module that would fail never stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn a_module_update_that_rolls_back_when_it_fails() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
     rig.stamp().await;
+    let running = rig.pid("aft");
     rig.publish(vec![unchecked("ck-aft", "1.1.0")]);
     let output = rig
         .command(&["upgrade"])
@@ -1212,7 +1336,9 @@ async fn a_module_update_that_rolls_back_when_it_fails() {
         String::from_utf8_lossy(&output.stderr),
         output.status
     );
-    rig.wait_serving("aft", "1.0.0").await;
+    assert!(output.status.success());
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+    assert_eq!(rig.pid("aft"), running, "it never stopped");
     look(&rig);
 }
 
@@ -1253,32 +1379,81 @@ async fn an_undo_of_an_update_from_before_settings_approval() {
     assert_serves(&rig.facts("aft").await, "1.1.0");
 }
 
-/// A new setting still needs an approval before the module gets it.
+/// A new version starts with the value of its new setting and keeps the
+/// values from before. Nobody approves anything, and the undo brings back the
+/// settings from before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn a_module_update_that_adds_a_setting() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
     rig.stamp().await;
+    let before = json!({"limit": 5, "pace": 60});
+    let after = json!({"limit": 5, "pace": 60, "added": "fresh"});
+    let user_file = rig.root.join("config/cortexkit/magic-context.jsonc");
+    let file = fs::read(&user_file).unwrap();
     rig.publish(vec![update("ck-mc", "1.1.0", "new")]);
     step("before the update");
-    rig.facts("magic-context").await;
+    let facts = rig.facts("magic-context").await;
+    assert_eq!(facts["answer"]["settings"], before);
     step("the update");
     let (exit, text) = rig.ck(&["upgrade"]);
     assert_eq!(exit, 0, "{text}");
     let facts = rig.facts("magic-context").await;
     assert_serves(&facts, "1.1.0");
-    assert_eq!(facts["answer"]["settings"], json!({"limit": 5}));
-    look(&rig);
-    step("the desktop app approves the new settings description");
-    rig.desktop(json!({"op": "config.plan"})).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let facts = rig.facts("magic-context").await;
+    assert_eq!(facts["answer"]["settings"], after);
+    // The first values were complete, so nothing had to restart it again.
+    assert_eq!(facts["answer"]["first_settings"], after);
+    // The new settings count as taken before the module is recognised.
+    rig.wait_recognised().await;
     assert_eq!(
-        facts["answer"]["settings"],
-        json!({"limit": 5, "added": "fresh"})
+        fs::read(&user_file).unwrap(),
+        file,
+        "the file isn't changed"
     );
     look(&rig);
+    let (exit, text) = rig.ck(&["config", "show", "magic-context"]);
+    assert_eq!(exit, 0, "{text}");
+    for expected in [
+        "/added = \"fresh\" (built in)\n      New in version 1.1.0.",
+        "/limit = 5 (this computer)",
+        "/pace = 60 (kept from an earlier version)\n      Version 1.1.0 suggests 30 instead of 60.",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    // `ck upgrade` adds `reserved` to module entries in subc.jsonc, and that
+    // edit can need an approval of its own. So this looks only at the
+    // settings of the updated module.
+    let status = rig.json(&["config", "status"])["status"].clone();
+    assert!(
+        status["declaration_pending"]["magic-context"].is_null(),
+        "{status}"
+    );
+    let notes = status["setting_notes"]["magic-context"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{status}");
+    assert_eq!(notes[0]["code"], "kept", "{status}");
+    let (_, status) = rig.ck(&["config", "status"]);
+    assert!(status.contains("suggests 30 instead of 60"), "{status}");
+    let history = rig.json(&["config", "history"]);
+    let last = history["generations"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["approval_channel"], "release");
+    let notes = &last["changeset"]["apply_plan"]["setting_notes"];
+    assert!(
+        notes.to_string().contains("New in version 1.1.0."),
+        "{notes}"
+    );
+
+    step("the undo");
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    let facts = rig.facts("magic-context").await;
+    assert_serves(&facts, "1.0.0");
+    assert_eq!(facts["answer"]["first_settings"], before);
+    let (_, text) = rig.ck(&["config", "show", "magic-context"]);
+    assert!(
+        !text.contains("suggests") && !text.contains("New in"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1369,6 +1544,7 @@ async fn an_update_of_the_service_alone() {
     for (module, ..) in MODULES {
         assert_serves(&rig.facts(module).await, installed(module));
     }
+    rig.wait_recognised().await;
 
     step("in place again, after aft's program was replaced on disk");
     let next = rig.bin("ck-aft.new");
@@ -1596,9 +1772,12 @@ async fn the_way_out_without_a_desktop_app() {
     let next = rig.bin("ck-aft.new");
     executable(&next, &module_release("ck-aft", "1.1.1", "none"));
     fs::rename(next, rig.bin("ck-aft")).unwrap();
-    rig.ck(&["module", "restart", "aft"]);
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_down(&rig.facts("aft").await, "1.1.1");
+    let (exit, text) = rig.ck(&["module", "restart", "aft"]);
+    assert_eq!(exit, 1, "{text}");
+    assert!(text.contains(NOT_CHECKED), "{text}");
+    let facts = rig.facts("aft").await;
+    assert_eq!(facts["on_disk"], "1.1.1", "{facts}");
+    assert_eq!(facts["running"], "1.1.0", "{facts}");
     rig.apply_from_terminal(&["config", "plan"]);
     step("other ways");
     rig.apply_from_terminal(&["config", "unstamp"]);

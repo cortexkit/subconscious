@@ -1,0 +1,49 @@
+{
+  "base_generation": 3,
+  "effective": {
+    "interval": 60,
+    "language": "en",
+    "proxy": "",
+    "threads": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "interval": 30,
+        "language": "en",
+        "proxy": "",
+        "threads": 4
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "threads": 32
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "a",
+  "notes": [
+    {
+      "code": "new",
+      "message": "New in version 1.4.0.",
+      "path": "/language",
+      "version": "1.4.0"
+    },
+    {
+      "code": "new",
+      "message": "New in version 1.4.0.",
+      "path": "/proxy",
+      "version": "1.4.0"
+    }
+  ],
+  "op": "config.show",
+  "sources": {
+    "/interval": "default",
+    "/language": "default",
+    "/proxy": "default",
+    "/threads": "default"
+  },
+  "stamped": true
+}

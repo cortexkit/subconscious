@@ -150,7 +150,7 @@ pub(super) fn health_readable_line(entry: &Value) -> String {
     if let Some(until_ms) = super::module_status::update_hold_until_ms(entry) {
         return format!(
             "stopped for update (until {})",
-            super::local_clock_time(until_ms)
+            super::stop_for_update::local_clock_time(until_ms)
         );
     }
     if let Some(why) = super::module_status::stopped_text(entry) {

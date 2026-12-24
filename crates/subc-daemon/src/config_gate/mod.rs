@@ -32,7 +32,7 @@ mod value_diagnostics;
 
 pub(crate) use apply::Transition;
 pub use approval::*;
-pub use runtime::refused_after_restore;
+pub use runtime::{refused_after_restore, refused_by_list};
 pub(crate) use safety_asked::default_safety_data_directory;
 pub use safety_asked::{record_safety_asked, safety_asked_path};
 pub(crate) use snapshot::{same_programs, same_stored_input, FILE_OBJECT};

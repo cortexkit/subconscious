@@ -83,6 +83,30 @@ with no `project_id`. Project tuples carry their own per-tuple `pending_plan`
 plan (no edits, hence no `apply_plan.edit_plan`) ever sets it, the newest plan
 wins, and a capture and an edit plan never share a digest.
 
+## Settings after an update
+
+With settings approval on, module `a` was updated to version 1.4.0. The update
+brought two new settings, another built-in value for `/interval`, and a lower
+maximum for `/threads`. The user's settings file has `/threads: 32`, which the
+person approved, and a line for the new `/proxy`, which nobody approved.
+
+| File | Body |
+| --- | --- |
+| `show-update.reply.json` | The `config.show` reply with all of its `notes` |
+| `show-update.new.reply.json` | The same reply with only the notes about new settings |
+| `show-update.kept.reply.json` | Only the value from before that stays, with `source` `earlier_version` and the value that 1.4.0 suggests. `sources` says `default` |
+| `show-update.replaced.reply.json` | Only the value that 1.4.0 doesn't accept any more, with the one from before in `previous` |
+| `show-update.waiting.reply.json` | Only the line in the user's file that isn't used before it's approved |
+| `status-update.reply.json` | `config.status` with the same settings in `setting_notes`, without the new ones |
+| `history-update.generation.json` | The parts of the generation in `config.history` that name what the update brought |
+
+The members are optional. A reader that doesn't know them reads the rest as
+before. Regenerate with:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- samples_of_an_updates_settings_match
+```
+
 ## Safety level reads and plans
 
 | File | Body |

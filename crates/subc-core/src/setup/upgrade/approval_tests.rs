@@ -1,0 +1,154 @@
+//! What an update does with the service's answers about its new programs.
+
+use super::{switched_off_tests::Fixture, *};
+use crate::setup::{execute_upgrade, owner_control::ProgramCheckError};
+use std::sync::{Arc, Mutex};
+use subc_control::{
+    config::{ConfigProgramCheck, ConfigProgramVerdict},
+    stopped_codes, StoppedReason,
+};
+
+type Answer = Result<bool, ProgramCheckError>;
+type Asked = Arc<Mutex<Vec<Vec<ConfigProgramCheck>>>>;
+
+/// A service that refuses the modules in `refused` and answers `approval` to
+/// whether settings approval is on. Returns what it was asked.
+fn service(fixture: &mut Fixture, refused: &'static [&str], approval: fn() -> Answer) -> Asked {
+    let asked = Asked::default();
+    let log = asked.clone();
+    fixture.backend.approval.ask = Box::new(move |_, modules| {
+        log.lock().unwrap().push(modules.clone());
+        let stamped = approval()?;
+        let verdict = |check: ConfigProgramCheck| {
+            let reason = refused
+                .contains(&check.module_id.as_str())
+                .then(|| StoppedReason::new(stopped_codes::NEEDS_APPROVAL, "Approve it."));
+            ConfigProgramVerdict::new(check.module_id, reason)
+        };
+        Ok((stamped, modules.into_iter().map(verdict).collect()))
+    });
+    asked
+}
+
+fn update(fixture: &mut Fixture) -> UpgradeExecutionReport {
+    execute_upgrade(&fixture.plan(), &mut fixture.backend).unwrap()
+}
+
+fn check(fixture: &mut Fixture) {
+    let (plan, observed) = (fixture.plan(), fixture.observed());
+    fixture.backend.check_programs(&plan, &observed).unwrap();
+}
+
+#[test]
+fn a_refused_module_keeps_running_and_the_others_are_updated() {
+    let mut fixture = Fixture::new("running");
+    let asked = service(&mut fixture, &["aft"], || Ok(true));
+    check(&mut fixture);
+    let questions = asked.lock().unwrap().clone();
+    let [probe, question] = questions.as_slice() else {
+        panic!("{questions:?}")
+    };
+    assert!(probe.is_empty());
+    assert_eq!(question.len(), 2);
+    for check in question {
+        let [program] = check.programs.as_slice() else {
+            panic!("{check:?}")
+        };
+        assert!(fs::read(&program.file).unwrap() != fs::read(&program.path).unwrap());
+    }
+    let plan = fixture.plan();
+    assert!(fixture.backend.leaves_out_for_good(&plan));
+    let rest = fixture.backend.without_refused(&plan);
+    assert!(rest.operations.len() < plan.operations.len());
+
+    let report = update(&mut fixture);
+    let [left] = report.needs_approval() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(left.module_id, "aft");
+    assert_eq!(left.code, "needs_approval");
+    assert!(!report.nothing_changed());
+    let (aft, mc) = (fixture.aft, fixture.mc);
+    assert_ne!(fixture.bytes(aft), fixture.bytes(mc));
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("aft")).unwrap(),
+        "running"
+    );
+    assert!(!fixture.root.join("restart-aft").exists());
+    assert!(!fixture.root.join("stop-aft").exists());
+    assert!(fixture.root.join("restart-magic-context").exists());
+    assert!(
+        fixture.backend.prepared.is_empty(),
+        "nothing stays unpacked"
+    );
+}
+
+/// A service from before this question, and one without settings approval.
+#[test]
+fn an_older_service_or_approval_that_is_off_changes_nothing() {
+    for approval in [
+        (|| Err(ProgramCheckError::Unknown)) as fn() -> Answer,
+        || Ok(false),
+        || Err(ProgramCheckError::Failed("no service".into())),
+    ] {
+        let mut fixture = Fixture::new("running");
+        let asked = service(&mut fixture, &["aft", "magic-context"], approval);
+        check(&mut fixture);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let report = update(&mut fixture);
+        assert!(report.needs_approval().is_empty());
+        assert!(fixture.root.join("restart-aft").exists());
+        assert!(fixture.root.join("restart-magic-context").exists());
+    }
+}
+
+/// The new service decides about everything that comes after its start.
+#[test]
+fn what_only_the_new_service_admits_is_updated_in_the_same_run() {
+    let mut fixture = Fixture::new("running");
+    service(&mut fixture, &["aft"], || Ok(true));
+    check(&mut fixture);
+    service(&mut fixture, &["magic-context"], || Ok(true));
+    fixture.backend.ask_the_new_service();
+    let report = update(&mut fixture);
+    let left: Vec<_> = report.needs_approval().iter().collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].module_id, "magic-context");
+    assert!(fixture.root.join("restart-aft").exists());
+}
+
+/// Half of a module's steps must never run.
+#[test]
+fn what_the_update_has_passed_over_stays_out() {
+    let mut fixture = Fixture::new("running");
+    service(&mut fixture, &["aft"], || Ok(true));
+    check(&mut fixture);
+    let aft = fixture.aft;
+    assert!(fixture.backend.pass_over(aft).is_some());
+    service(&mut fixture, &[], || Ok(true));
+    fixture.backend.ask_the_new_service();
+    assert!(fixture.backend.pass_over(aft).is_some());
+}
+
+#[test]
+fn an_update_doesnt_start_when_the_service_cant_answer() {
+    let mut fixture = Fixture::new("running");
+    let asked = Arc::new(Mutex::new(0));
+    let log = asked.clone();
+    fixture.backend.approval.ask = Box::new(move |_, modules| {
+        *log.lock().unwrap() += 1;
+        if modules.is_empty() {
+            Ok((true, Vec::new()))
+        } else {
+            Err(ProgramCheckError::Failed("it ended".into()))
+        }
+    });
+    let (plan, observed) = (fixture.plan(), fixture.observed());
+    let failure = fixture
+        .backend
+        .check_programs(&plan, &observed)
+        .unwrap_err();
+    assert!(failure.to_string().contains("it ended"), "{failure}");
+    assert!(failure.report.nothing_changed());
+    assert_eq!(*asked.lock().unwrap(), 2);
+}

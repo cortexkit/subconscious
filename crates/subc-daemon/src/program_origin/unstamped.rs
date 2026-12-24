@@ -1,5 +1,7 @@
-//! Pre-launch evidence for origins on an unstamped store. A match does not
-//! establish which image actually ran and is never published on its own.
+//! Pre-launch evidence for release origins, and the lookup that decides them on
+//! an unstamped store. [`super::kept_lists`] decides them on a stamped one. A
+//! match does not establish which image actually ran and is never published on
+//! its own.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -19,12 +21,25 @@ use crate::spawn_authority::CapturedProgram;
 pub(crate) struct ReleaseMatch {
     pub(crate) component: String,
     pub(crate) binary: String,
-    pub(crate) version: Version,
+    /// `None` when our list gives this component no version. Such a program
+    /// counts only while the newest list names exactly this file.
+    pub(crate) version: Option<Version>,
+}
+
+impl ReleaseMatch {
+    /// The release as the history and the log name it.
+    pub(crate) fn name(&self) -> String {
+        match &self.version {
+            Some(version) => format!("{} {version}", self.component),
+            None => self.component.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReleaseEvidence {
     pub(crate) matched: ReleaseMatch,
+    /// The newest list when this was decided.
     pub(crate) current_generation: PathBuf,
     pub(crate) current_pair_sha256: [u8; 32],
     pub(crate) read_sequence: u64,
@@ -84,10 +99,9 @@ pub(crate) fn look_up_release(root: &Path, program: &CapturedProgram) -> Release
     }
 }
 
-/// The match of [`look_up_release`], for a caller to whom it doesn't matter why
-/// there is none. Outside tests, that is a daemon that takes over the running
-/// modules of the previous one, which doesn't exist on Windows.
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+/// The match of [`look_up_release`], for a test to which it doesn't matter why
+/// there is none.
+#[cfg(all(test, feature = "test-support"))]
 pub(crate) fn derive_release(root: &Path, program: &CapturedProgram) -> Option<ReleaseEvidence> {
     match look_up_release(root, program) {
         ReleaseLookup::Match(evidence) => Some(evidence),
@@ -111,7 +125,9 @@ pub(crate) fn match_release(
         GenerationMatch::One(matched) => matched,
         GenerationMatch::Rejected => return None,
     };
-    current_admits(&current.index, &matched).then(|| ReleaseEvidence {
+    let admitted = current_admits(&current.index, &matched)
+        || matched.version.is_none() && matcher.is_named_in(&current.index, &matched.component);
+    admitted.then(|| ReleaseEvidence {
         matched,
         current_pair_sha256: kept::pair_digest(&current.bytes, current.signature.as_bytes()),
         current_generation: current.generation.clone(),
@@ -169,17 +185,50 @@ impl<'a> ReleaseMatcher<'a> {
         Some(Self {
             target: current_target()?,
             binary,
-            sha256: format!(
-                "{:x}",
-                sha2::digest::Output::<sha2::Sha256>::from(program.sha256)
-            ),
+            sha256: program.hex_digest(),
+        })
+    }
+
+    fn listed<'i>(&self, index: &'i ReleaseIndex) -> Listed<'i> {
+        listed_component(index, self.target, self.binary, |digest| {
+            digest == self.sha256
         })
     }
 
     pub(crate) fn in_index(&self, index: &ReleaseIndex) -> GenerationMatch {
-        match_generation(index, self.target, self.binary, |digest| {
-            digest == self.sha256
-        })
+        match self.listed(index) {
+            Listed::One(component, entry) if entry.version.is_none() => {
+                GenerationMatch::One(ReleaseMatch {
+                    component: component.to_owned(),
+                    binary: self.binary.to_owned(),
+                    version: None,
+                })
+            }
+            _ => match_generation(index, self.target, self.binary, |digest| {
+                digest == self.sha256
+            }),
+        }
+    }
+
+    /// Whether `index` names exactly this file, for `component`.
+    fn is_named_in(&self, index: &ReleaseIndex, component: &str) -> bool {
+        matches!(self.listed(index), Listed::One(found, _) if found == component)
+    }
+
+    /// Whether the newest list `index` still allows a running program that
+    /// `matched` described at its start.
+    pub(crate) fn still_qualifies(&self, index: &ReleaseIndex, matched: &ReleaseMatch) -> bool {
+        match self.in_index(index) {
+            GenerationMatch::None => current_admits(index, matched),
+            // Our list began or ceased to give this component a version. It
+            // still names the file, so only a withdrawal of the version counts.
+            GenerationMatch::One(found) if found.version.is_none() || matched.version.is_none() => {
+                found.component == matched.component
+                    && (found.version.is_none() || current_admits(index, &found))
+            }
+            GenerationMatch::One(found) => &found == matched && current_admits(index, matched),
+            GenerationMatch::Rejected => false,
+        }
     }
 }
 
@@ -224,6 +273,8 @@ pub(crate) fn listed_component<'a>(
     }
 }
 
+/// A match with a comparable version, which every caller but
+/// [`ReleaseMatcher::in_index`] needs.
 pub(crate) fn match_generation(
     index: &ReleaseIndex,
     target: &str,
@@ -241,12 +292,15 @@ pub(crate) fn match_generation(
     GenerationMatch::One(ReleaseMatch {
         component: key.to_owned(),
         binary: binary.to_owned(),
-        version,
+        version: Some(version),
     })
 }
 
 pub(crate) fn current_admits(index: &ReleaseIndex, matched: &ReleaseMatch) -> bool {
-    index.admits(&matched.component, &matched.version.to_string())
+    matched
+        .version
+        .as_ref()
+        .is_some_and(|version| index.admits(&matched.component, &version.to_string()))
 }
 
 /// Decide eligibility before either release or development placement proof.
@@ -260,7 +314,7 @@ pub(crate) fn eligible_for_origin(
         tracing::warn!(
             module,
             variables = ?loaders,
-            "loader variables disqualify unstamped program origin"
+            "loader variables disqualify program origin"
         );
     }
     !script

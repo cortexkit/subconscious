@@ -10,6 +10,8 @@
 //! "Channel wire, v1") is the contract this follows.
 
 #[cfg(test)]
+mod abandoned_connection_tests;
+#[cfg(test)]
 #[path = "account/tests.rs"]
 mod account_tests;
 pub mod handoff;

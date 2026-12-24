@@ -1,0 +1,26 @@
+{
+  "reply": {
+    "modules": [
+      {
+        "admitted": true,
+        "module_id": "a"
+      }
+    ],
+    "op": "config.program_check",
+    "stamped": true
+  },
+  "request": {
+    "modules": [
+      {
+        "module_id": "a",
+        "programs": [
+          {
+            "file": "/home/example/downloaded-1.1.0",
+            "path": "/home/example/program"
+          }
+        ]
+      }
+    ],
+    "op": "config.program_check"
+  }
+}

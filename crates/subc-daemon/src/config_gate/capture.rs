@@ -1024,10 +1024,22 @@ impl ConfigCapturer {
         declaration: &ConfigDeclareRequest,
         layer_file: impl FnOnce(&Path) -> Result<CapturedFile>,
     ) -> Result<(CapturedModule, CapturedInput)> {
+        self.module_settings_path(module, declaration)?;
+        let schema = declared_schema(module, declaration)?;
+        let schema = self.fleet.carrying(module, declaration, schema);
+        self.capture_module_with(module, declaration, schema, layer_file)
+    }
+
+    /// [`Self::capture_module`] with a schema the caller prepared from
+    /// `declaration`.
+    pub(super) fn capture_module_with(
+        &self,
+        module: &str,
+        declaration: &ConfigDeclareRequest,
+        schema: Schema,
+        layer_file: impl FnOnce(&Path) -> Result<CapturedFile>,
+    ) -> Result<(CapturedModule, CapturedInput)> {
         let expected = self.module_settings_path(module, declaration)?;
-        let schema = super::settings_fingerprint::normalized_schema(&declaration.schema).map_err(
-            |refusal| GateError::invalid_declaration_schema(module, &declaration.schema, &refusal),
-        )?;
         let file_context = |mut error: GateError| {
             error.detail = format!("{module}: {}: {}", expected.display(), error.detail);
             error
@@ -1124,7 +1136,16 @@ impl CapturedFile {
     }
 }
 
-fn declaration_input(module: &str, declaration: &ConfigDeclareRequest) -> Result<CapturedInput> {
+pub(super) fn declared_schema(module: &str, declaration: &ConfigDeclareRequest) -> Result<Schema> {
+    super::settings_fingerprint::normalized_schema(&declaration.schema).map_err(|refusal| {
+        GateError::invalid_declaration_schema(module, &declaration.schema, &refusal)
+    })
+}
+
+pub(super) fn declaration_input(
+    module: &str,
+    declaration: &ConfigDeclareRequest,
+) -> Result<CapturedInput> {
     let value = serde_json::to_value(declaration).map_err(GateError::invalid)?;
     let digest =
         subc_config::digest(subc_config::PURPOSE_DECLARATION, &value).map_err(|error| {

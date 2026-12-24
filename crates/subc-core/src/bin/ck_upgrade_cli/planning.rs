@@ -69,6 +69,8 @@ pub(super) struct Planned {
     pub observed: setup::UpgradeObserved,
     pub plan: setup::UpgradePlan,
     pub off: OffModules,
+    /// Parts that the update will leave out, as far as the release list tells.
+    pub waiting: Vec<setup::needs_approval::NeedsApproval>,
     pub has_vault: bool,
     pub backup: setup::UpgradeBackupPlan,
     /// The same plan in the words of a review, or why there is none.
@@ -267,15 +269,24 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     };
     let observed = observe(supervised, (!check).then_some(&index.index));
     let plan = setup::plan_upgrade(&observed);
-    let preview = if reachable {
-        UpgradePreview::new(&plan, &observed, &discovered, &metadata, &index)
+    let describe = |plan: &setup::UpgradePlan, observed: &setup::UpgradeObserved| {
+        let preview = UpgradePreview::new(plan, observed, &discovered, &metadata, &index);
+        let waiting = if check || preview.is_err() {
+            Vec::new()
+        } else {
+            setup::needs_approval::waiting_parts(plan, observed, &discovered, &index)
+        };
+        (preview, waiting)
+    };
+    let (preview, waiting) = if reachable {
+        describe(&plan, &observed)
     } else {
         // The check report also plans without a running service. The upgrade
         // starts it before it does anything else.
         let observed = observe(Ok(Default::default()), Some(&index.index));
-        let plan = setup::plan_upgrade(&observed);
-        UpgradePreview::new(&plan, &observed, &discovered, &metadata, &index)
+        describe(&setup::plan_upgrade(&observed), &observed)
     };
+    let preview = preview.map(|preview| preview.with_needs_approval(waiting.clone()));
     let (stay_off, start_again) = roster
         .as_ref()
         .ok()
@@ -311,6 +322,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             stay_off,
             start_again,
         },
+        waiting,
         has_vault,
         backup,
         preview,

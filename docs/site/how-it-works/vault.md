@@ -15,9 +15,24 @@ The vault holds the secrets CortexKit modules need. For example:
 
 Secrets don't go in settings files. A setting that needs a credential names it, and the secret itself stays in the vault. See [Settings and how they are approved](./settings.md).
 
-The vault's data is protected by a master key. By default, the vault keeps that key in your operating system's key store. On Linux this is the Secret Service. If no key store is available, setup stops with a hint that shows the commands to use a key file instead, with `ck setup claustrum --key-path <file>`. Run the commands it prints.
+## Where the vault's own key is
 
-Setup makes the key file readable only by you. The vault refuses a key file inside its own data folder.
+The vault's data is encrypted with a master key. That key never lies unprotected on your disk:
+
+- **On macOS and Windows,** the system's key store keeps it.
+- **On Linux with a desktop,** your keyring keeps it. It opens when you log in with your password.
+- **On Linux without an open keyring,** for example on a server, the system encrypts it for this computer. This needs systemd 256 or newer.
+- **Otherwise, a password protects it.** `ck setup` asks you to choose one.
+
+With a password, the vault is locked after every restart of the computer. Open it with:
+
+```sh
+ck auth unlock
+```
+
+Until then, your Fonsos on this computer wait, and your phone can't reach it. The vault stays open until the next restart. `ck setup` and `ck upgrade` need it open, and ask for the password if it's locked.
+
+CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup shows you that key when it creates the vault.
 
 ## Who may read what
 

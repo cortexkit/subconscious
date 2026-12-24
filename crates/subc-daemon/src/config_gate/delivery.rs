@@ -301,6 +301,13 @@ impl DeliveryState {
                 .push((std::sync::Arc::downgrade(record), admission));
         }
     }
+    /// The program that the process on `connection` was started from.
+    pub(super) fn program_of(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<&super::admission::AdmittedProgram> {
+        self.children.get(&connection)?.admitted_program()
+    }
     /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(
         &mut self,
@@ -753,7 +760,7 @@ fn mark_acknowledgement(
         .delivery
         .children
         .get(&connection)
-        .filter(|spawn| spawn.stamped && spawn.module == module)
+        .filter(|spawn| spawn.module == module)
         .cloned()
     else {
         return Ok(None);
@@ -762,7 +769,11 @@ fn mark_acknowledgement(
         return Ok(None);
     };
     let facts = record.mark_facts();
-    if !facts.unmarked || !facts.origin_qualifies || !record.request_acknowledgement(generation) {
+    // The proof of a release may still be on its way, and the module asks for
+    // its settings only once.
+    let may_qualify = spawn.stamped && facts.origin_qualifies
+        || facts.may_be_release && facts.hosts_no_foreign_code;
+    if !facts.unmarked || !may_qualify || !record.request_acknowledgement(generation) {
         return Ok(None);
     }
     let mut attempt = state
@@ -1288,10 +1299,10 @@ impl RuntimeOwner {
             admitted_unstamped,
             admission.admitted_program(),
         )?;
-        if spawn.admitted_unstamped() {
+        if spawn.admitted_unstamped() || spawn.stamped() {
             if let Some(record) = spawn.authority() {
-                if record.record_unstamped_admission() {
-                    self.lower_unstamped_origin(record);
+                if record.record_admission(spawn.admitted_unstamped()) {
+                    self.lower_origin(record);
                 }
             }
         }

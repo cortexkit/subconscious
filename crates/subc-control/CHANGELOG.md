@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.16
+
+- Add the `app.open` refusal codes `APP_NO_DESKTOP` (`app_no_desktop`) and `APP_ENDED_AT_START` (`app_ended_at_start`), both on Linux only.
+- `config.show` replies have the optional member `notes` (read them as `ConfigShowReply`), and `ConfigStatus` has `setting_notes` by module: what a module's update means for its settings. Each `ConfigSettingNote` has a code from `setting_note_codes` and a finished sentence. For a value that stays from an earlier version, `source` is `earlier_version` and `suggested` is the new built-in value; `sources` says `default` there, as before.
+- Add `config.program_check`: the request `ConfigControlRequest::ProgramCheck` names the new program files of modules, and the reply says for each module whether a start with them would be admitted, or gives the `StoppedReason` that the refused start would have.
+
 ## 0.52.15
 
 - Add `StoppedReason`, a code and a finished sentence that say why a module isn't running. `SupervisorEntry` and `SupervisorHealthReport` carry it as the optional member `stopped`. The codes are in `stopped_codes`, among them `needs_approval`, `older_version`, `withdrawn_version` and `release_list_missing`; a reader that doesn't know one shows the sentence.

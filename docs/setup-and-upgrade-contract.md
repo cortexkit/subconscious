@@ -271,21 +271,19 @@ An old `ck`, such as the public 0.24.99, keeps no list, and it runs the whole
 update to a newer version. The service's own check for updates therefore keeps the first list; see
 [update checks](#update-checks-that-the-service-runs).
 
-Setup and upgrade do not stamp the configuration store. On an unstamped
-install, the first-party mark means the running image of a ready, supervised
+Setup and upgrade do not stamp the configuration store. With and without a
+stamped store, the first-party mark means the running image of a ready, supervised
 spawn was verified as a release admitted by the kept index, or as a verified
 placement on a development daemon, and the spawn's own HELLO says it does
 not host third-party code. Activation approves exactly that HELLO's
-requested declarations for either origin; stamped stores keep their existing
-rule. If a recheck lowers the spawn's first-party mark, the spawn shows
+requested declarations; on a stamped store, a person approves those of a
+development build. If a recheck lowers the spawn's first-party mark, the spawn shows
 `origin: other` and has no approved declarations.
 
-The install does not restart an unchanged module just to get the mark. A
-module left running from before the first publication stays unmarked until
-restarted. A spawn lowered against a generation whose swap is later undone
+The install does not restart an unchanged module just to get the mark. A spawn lowered against a generation whose swap is later undone
 also stays lowered until restarted. A publisher's revocations reach the
 machine only through setup or upgrade. See the daemon's
-[first-party mark and launch limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
+[first-party mark and launch limits](operating-the-daemon.md#first-party-mark).
 
 ### Bootstrap installers
 
@@ -398,8 +396,52 @@ The command surface is:
   omissions.
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
-  as `ck setup --with striatum --key-path <file>`. Otherwise setup uses the
-  default claustrum key path.
+  as `ck setup --with striatum --key-path <file>`. The key is in plain text in
+  that file, so this is only for people whose own secret store writes it. No
+  message suggests it. Without it, the vault chooses where its key is:
+- **The vault's own key** never lies in plain text on a disk. `ck auth bootstrap`
+  puts it into the desktop's keyring or lets the system encrypt it
+  (`systemd-creds`, on Linux with systemd 256 or newer). If only a password is
+  left, it writes nothing and exits with 50.
+- **The vault's password**, on Linux. Setup first asks
+  `ck auth bootstrap --check --json`, which changes nothing:
+  - A new vault that needs a password (`key_source` is `password`, `existing` is
+    false): with a person at the terminal, setup asks for a new password, twice,
+    in the middle of the run, and hands it to
+    `ck auth bootstrap --password-stdin`. It needs at least 12 characters.
+  - A vault with a password that is already there, for example one that an
+    uninstall kept: if `ck auth key status --json` says that it isn't open, setup
+    asks for that password as often as the person wants, and hands it to
+    `ck auth unlock --password-stdin`. After an empty field the vault's part
+    fails and the vault stays locked.
+  - Everything else, also a `key_source` that setup doesn't know and an older
+    vault that doesn't know `--check`: the plain `ck auth bootstrap`. If that
+    exits with 50, setup asks for a new password only if the check said that
+    there is no vault yet. It never offers a new password for a vault that may
+    exist.
+
+  A password goes through a pipe only: it is never an argument, an environment
+  variable or a line in the setup log. Nothing is downloaded again. Without a
+  person (`--yes`, no terminal, `--stream`, or `ckni`, the `ck` for scripts that
+  never asks) the vault's part fails and says what to do; it rolls back like any
+  other part that fails. Exit 4 of an older vault, whose keyring isn't open, never
+  asks for a password.
+- When a run created the vault's key, the last page says where it is, from
+  `ck auth key status --json`: encrypted for this computer
+  (`system-credential`), or behind a password that is needed after every restart
+  (`password`). It says nothing for the others, nor for a value it doesn't know.
+  After a new password, and while the account doesn't linger, the hint about
+  `loginctl enable-linger` also says that the vault asks for its password again
+  after the last logout.
+- **A locked vault.** A vault with a password is locked after a restart of the
+  computer; its health says `locked: "password_needed"`. `ck setup` (also with
+  `--choose`) and `ck upgrade` need it open, so they look before they change
+  anything. With a person at the terminal they ask for the password, up to three
+  times, hand it to `ck auth unlock --password-stdin` and wait until the vault
+  isn't locked any more. Without one they stop with a sentence that names
+  `ck auth unlock`, and have changed nothing; a stream ends with the error code
+  `vault_locked`. A dry run, `ck setup --uninstall`, `ck upgrade --check` and
+  `ck upgrade --undo` work with a locked vault.
   Per-module settings (such as `broca.jsonc` and `cerebellum.jsonc`) live
   under the config home's `cortexkit/` directory, alongside `subc.jsonc`.
   Setup does not overwrite existing settings files. On every platform a new
@@ -519,7 +561,11 @@ The command surface is:
 - `ck setup --uninstall` prints a removal plan, deregisters only manifest-owned
   runtime registrations, removes manifest-owned links and binaries, and leaves
   user configuration and stores on disk with a retention note. It keeps the
-  `bus-trust` row, the NATS directory and both bus module entries.
+  `bus-trust` row, the NATS directory and both bus module entries. The vault's
+  data and the folder with its own key, `claustrum-key/` beside it in the data
+  folder, stay together: one is of no use without the other. Only the rollback
+  of a first bootstrap that failed removes them, and only what that bootstrap
+  created.
 
 Before planning installation, setup inspects existing unowned binary
 destinations and reads `--version` with a two-second deadline. A newer binary,
@@ -893,6 +939,26 @@ nothing has a copy, recovery never restores the old program: it starts the new
 version once more, and commits the transaction whether or not that works.
 
 The command prints evidence for each completed stage.
+
+With settings approval on, the daemon starts only programs that it accepts. So
+after the downloads, and before anything is backed up, stopped or replaced, `ck`
+keeps the new release list beside the current one and asks the daemon about
+every new program
+([`config.program_check`](control-plane.md#checking-new-program-files)). A
+module whose new program would be refused keeps running its old version, and the
+other targets proceed. The exit status stays 0, and every form of output names
+the module.
+
+- The message bus server can only be upgraded together with the daemon. If its
+  new program would be refused, all of CortexKit's own programs stay as they are,
+  and so do modules that need the new daemon.
+- Once a new daemon runs, `ck` asks it again about the modules that are still to
+  come, because a new daemon can accept what the old one didn't. An old daemon
+  that doesn't know the question changes nothing; `ck` then goes on without it.
+- When the daemon doesn't answer, for example because the person stopped
+  CortexKit, `ck` compares the new programs itself with the settings and programs
+  that the person approved (`approved.json` in the config store) and with the
+  kept release lists, as an undo does.
 
 The ladder runs the daemon first, then the modules, then `ck`. A module built
 against a newer wire crate can send a HELLO that an older daemon refuses (the

@@ -9,7 +9,9 @@
 //! whether the app is already running (an `already_running` reply), whether a
 //! new version is being put in place ([`APP_UPDATING`]), whether the app is
 //! installed ([`APP_NOT_INSTALLED`]), and whether the installed binary passes
-//! verification ([`APP_VERIFICATION_FAILED`]).
+//! verification ([`APP_VERIFICATION_FAILED`]). On Linux it then looks for a
+//! screen of this account ([`APP_NO_DESKTOP`]) and watches the app's first
+//! second ([`APP_ENDED_AT_START`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -29,14 +31,23 @@ pub const APP_NOT_INSTALLED: &str = "app_not_installed";
 /// process was started.
 pub const APP_VERIFICATION_FAILED: &str = "app_verification_failed";
 
+/// Refusal code on Linux while this account has no desktop open on the computer.
+/// No process was started.
+pub const APP_NO_DESKTOP: &str = "app_no_desktop";
+/// Refusal code on Linux for an app that ended with an error within a second
+/// after its start.
+pub const APP_ENDED_AT_START: &str = "app_ended_at_start";
+
 /// Every `app.open` refusal code, in the order the daemon checks them.
-pub const APP_OPEN_ERROR_CODES: [&str; 6] = [
+pub const APP_OPEN_ERROR_CODES: [&str; 8] = [
     APP_OPEN_NOT_USED,
     APP_OPEN_DISABLED,
     APP_UNKNOWN,
     APP_UPDATING,
     APP_NOT_INSTALLED,
     APP_VERIFICATION_FAILED,
+    APP_NO_DESKTOP,
+    APP_ENDED_AT_START,
 ];
 
 /// Ask the daemon to start the operator app named `app`.

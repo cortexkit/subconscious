@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_ended_at_start",
+    "message": "Alfonso closed again right after it started (exit code 1). Open it once more. If it doesn't stay open, run `ck doctor`."
+  },
+  "request": {
+    "app": "test-app",
+    "op": "app.open"
+  }
+}

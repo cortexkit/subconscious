@@ -91,6 +91,20 @@ sudo passwd $USER
 
 Choose a long one: if the server allows logins with a password, it works there, too. Logging in with your key stays as it is.
 
+## On a server
+
+The [Credential Vault](../how-it-works/vault.md) locks your sign-ins and keys with a key of its own. On a computer with a desktop, your keyring keeps that key. On a server, the system encrypts it for this computer, if it has systemd 256 or newer. You don't have to do anything then.
+
+On an older system, a password does it. `ck setup` asks you to choose one, with at least 12 characters. Run it yourself in a terminal the first time, because `ck setup --yes` can't ask.
+
+After every restart of the computer, and after your last logout unless you [keep CortexKit running](#keep-it-running-on-a-server), enter the password once:
+
+```sh
+ck auth unlock
+```
+
+Until then, your Fonsos on this computer wait, and your phone can't reach it. `ck doctor` tells you when the vault is locked. CortexKit doesn't store the password anywhere. If you forget it, only your recovery key helps.
+
 ## Keep it running on a server
 
 On a computer without a desktop, Linux ends everything of your account when your last session closes, CortexKit and the work of your Fonsos included. To keep CortexKit running after you log out, and to have it start with the computer, type this once:
@@ -127,4 +141,4 @@ ck setup --uninstall --dry-run
 ck setup --uninstall
 ```
 
-Uninstall removes the programs it placed, the `PATH` block, and the systemd service. It keeps your settings and every module's data, and lists what it kept. To remove those too, delete `~/.config/cortexkit/` and `~/.local/share/cortexkit/` yourself.
+Uninstall removes the programs it placed, the `PATH` block, and the systemd service. It keeps your settings and every module's data, and lists what it kept. If your vault has a password, a later `ck setup` asks for it and opens the vault again. To remove those too, delete `~/.config/cortexkit/` and `~/.local/share/cortexkit/` yourself.

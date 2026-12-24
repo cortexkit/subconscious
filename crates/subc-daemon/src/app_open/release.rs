@@ -100,9 +100,8 @@ pub(super) fn expected_digest(
     if matched.component != current.id {
         return Err(DigestMismatch);
     }
-    if !policy_admits(policy, Some(&matched.version.to_string()))
-        || !current_admits(&current.index, &matched)
-    {
+    let version = matched.version.as_ref().map(ToString::to_string);
+    if !policy_admits(policy, version.as_deref()) || !current_admits(&current.index, &matched) {
         return Err(BelowFloor);
     }
     Ok(())

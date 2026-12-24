@@ -163,7 +163,7 @@ fn release_derivation_current_match_uses_target_filename_and_executable_hash() {
     let evidence = derive_release(&root, &program).expect("signed exact match");
     assert_eq!(evidence.matched.component, "widget");
     assert_eq!(evidence.matched.binary, "ck-widget");
-    assert_eq!(evidence.matched.version, Version::new(1, 10, 0));
+    assert_eq!(evidence.matched.version, Some(Version::new(1, 10, 0)));
     assert_eq!(evidence.current_generation, generation);
     assert_eq!(evidence.current_pair_sha256, pair_sha256);
 
@@ -324,7 +324,7 @@ fn release_derivation_history_requires_agreement_and_skips_failed_pairs() {
         if let Some(found) = found {
             assert_eq!(found.current_generation, generation);
             assert_eq!(found.current_pair_sha256, digest);
-            assert_eq!(found.matched.version, Version::new(1, 0, 0));
+            assert_eq!(found.matched.version, Some(Version::new(1, 0, 0)));
         }
     }
 
@@ -341,6 +341,45 @@ fn release_derivation_history_requires_agreement_and_skips_failed_pairs() {
         *read.lock().unwrap(),
         [kept::current_path(&root), root.join(unsigned)]
     );
+}
+
+/// Our lists give some components no version. Then nothing says which of two
+/// files is newer, but the one that the newest list names can't be old.
+#[test]
+fn a_program_without_a_version_is_a_release_while_the_newest_list_names_it() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::a_program_without_a_version_is_a_release_while_the_newest_list_names_it"
+    )) else {
+        return;
+    };
+    let (program, digest) = program(&sandbox, "ck-widget");
+    let matcher = ReleaseMatcher::for_program(&program).unwrap();
+    let root = sandbox.join("index");
+    let without_version = component(Value::Null, "ck-widget", &digest);
+    publish(&root, &json!({ "widget": without_version }), true);
+    let evidence = derive_release(&root, &program).unwrap();
+    assert_eq!(evidence.matched.version, None);
+    assert_eq!(evidence.matched.name(), "widget");
+    let still = |components: Value| {
+        publish(&root, &components, true);
+        let current = read_current(&root).1.unwrap();
+        matcher.still_qualifies(&current.index, &evidence.matched)
+    };
+    assert!(still(json!({ "widget": without_version })));
+    let mut below_floor = component(json!("1.0.0"), "ck-widget", &digest);
+    assert!(
+        still(json!({ "widget": below_floor })),
+        "the list began to give it a version"
+    );
+    below_floor["min_version"] = json!("1.1.0");
+    assert!(!still(json!({ "widget": below_floor })));
+    assert!(!still(json!({ "other": without_version })));
+    assert!(!still(
+        json!({ "widget": component(Value::Null, "ck-widget", "different") })
+    ));
+    // Only an older list names the file now.
+    assert_eq!(derive_release(&root, &program), None);
 }
 
 #[test]

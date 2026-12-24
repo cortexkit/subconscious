@@ -33,40 +33,70 @@ pub fn trusted_busctl(paths: &[&Path]) -> Option<PathBuf> {
     })
 }
 
-/// Ask the person's service manager to put process `pid` into the new scope
-/// `unit`. The caller adds the environment that names the session's bus.
-pub fn scope_command(busctl: &Path, unit: &str, pid: u32) -> Command {
+/// `busctl` for the person's own bus, without output and with an empty
+/// environment. The caller adds the environment that names the bus.
+fn user_bus_command(busctl: &Path) -> Command {
     let mut command = Command::new(busctl);
     command
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .args([
-            "--user",
-            "--timeout=2s",
-            "call",
-            "org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1",
-            "org.freedesktop.systemd1.Manager",
-            "StartTransientUnit",
-            "ssa(sv)a(sa(sv))",
-            unit,
-            "fail",
-            "1",
-            "PIDs",
-            "au",
-            "1",
-            &pid.to_string(),
-            "0",
-        ]);
+        .args(["--user", "--timeout=2s"]);
     command
 }
 
-/// [`scope_command`] for this session's bus. `None` when the session has none:
-/// an explicitly isolated runtime folder must not fall through to a real bus
-/// under `/run/user`.
+/// Ask the person's service manager to put process `pid` into the new scope
+/// `unit`. The caller adds the environment that names the session's bus.
+pub fn scope_command(busctl: &Path, unit: &str, pid: u32) -> Command {
+    let mut command = user_bus_command(busctl);
+    command.args([
+        "call",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        "ssa(sv)a(sa(sv))",
+        unit,
+        "fail",
+        "1",
+        "PIDs",
+        "au",
+        "1",
+        &pid.to_string(),
+        "0",
+    ]);
+    command
+}
+
+/// [`scope_command`] for this session's bus, if it has one.
 pub fn session_scope_command(unit: &str, pid: u32) -> Option<Command> {
+    on_the_session_bus(|busctl| scope_command(busctl, unit, pid))
+}
+
+/// Ask the person's service manager for its present environment, as JSON:
+/// `{"type":"as","data":["NAME=value"]}`. `None` when the session has no bus.
+///
+/// A desktop puts its variables there when it starts. A service that already
+/// runs never gets them.
+pub fn manager_environment_command() -> Option<Command> {
+    on_the_session_bus(|busctl| {
+        let mut command = user_bus_command(busctl);
+        command.stdout(Stdio::piped()).args([
+            "--json=short",
+            "get-property",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "Environment",
+        ]);
+        command
+    })
+}
+
+/// `None` when the session has no bus: an explicitly isolated runtime folder
+/// must not fall through to a real bus under `/run/user`.
+fn on_the_session_bus(command: impl FnOnce(&Path) -> Command) -> Option<Command> {
     let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
     if bus.is_none()
@@ -80,7 +110,7 @@ pub fn session_scope_command(unit: &str, pid: u32) -> Option<Command> {
         return None;
     }
     let busctl = trusted_busctl(&[Path::new("/usr/bin/busctl"), Path::new("/bin/busctl")])?;
-    let mut command = scope_command(&busctl, unit, pid);
+    let mut command = command(&busctl);
     if let Some(address) = bus {
         command.env("DBUS_SESSION_BUS_ADDRESS", address);
     }

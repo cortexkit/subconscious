@@ -351,6 +351,25 @@ impl AdmissionCache {
             .or_else(|| authority.held.then(settings_not_approved))
     }
 
+    pub(super) fn is_unstamped(&self) -> bool {
+        self.state == StoreState::Unstamped
+    }
+
+    /// The program files that a start of `module` is compared with, or why no
+    /// program of it would start.
+    pub(super) fn programs_to_start(
+        &self,
+        module: &str,
+    ) -> std::result::Result<BTreeMap<InputKey, CapturedInput>, StoppedReason> {
+        match self.start_decision(module) {
+            // A start that only has to wait isn't refused.
+            Err(error) if error.code != "config_delivery_deferred" => Err(self
+                .stopped_reason(module)
+                .unwrap_or_else(settings_not_approved)),
+            _ => Ok(self.approved_programs(module)),
+        }
+    }
+
     pub(super) fn gated_modules(&self) -> impl Iterator<Item = &String> {
         self.modules.keys()
     }
@@ -361,6 +380,16 @@ impl AdmissionCache {
             .get(module)
             .map(|authority| authority.snapshot.programs(module))
             .unwrap_or_default()
+    }
+
+    pub(super) fn release_rule(&self) -> crate::program_origin::kept_lists::ReleaseRule {
+        use crate::program_origin::kept_lists::ReleaseRule;
+        match self.state {
+            StoreState::Unstamped => ReleaseRule::Pointer,
+            _ => ReleaseRule::Lists {
+                seen_ms: self.releases.newest_list_ms,
+            },
+        }
     }
 
     pub(super) fn releases(&self) -> &crate::config_store::ReleaseRecords {
@@ -549,7 +578,8 @@ mod script_origin_tests {
 }
 
 impl SpawnAdmission {
-    /// Ungated admissions have no stamped origin or declarations to initialize.
+    /// A development origin from the stored evidence. Ungated admissions have
+    /// none, and a release is proven at the launch instead.
     pub(crate) fn initialize_origin(
         &self,
         record: &crate::spawn_authority::SpawnAuthorityRecord,
@@ -595,10 +625,28 @@ impl SpawnAdmission {
     pub(crate) fn gated(&self) -> bool {
         self.authority.is_some()
     }
-    /// A hint to collect program evidence off-lock. Delivery independently
-    /// checks the loaded store to witness admission.
+    /// Whether the launch collects evidence of the program's origin, off-lock.
+    /// Delivery independently checks the loaded store to witness admission.
+    pub(crate) fn collects_origin(&self) -> bool {
+        self.unstamped_at_prepare || self.gated()
+    }
+    #[cfg(test)]
     pub(crate) fn unstamped_at_prepare(&self) -> bool {
         self.unstamped_at_prepare
+    }
+    /// Whether `program` is the file this admission checked. Without settings
+    /// approval any file may start, so there is none to compare with.
+    pub(crate) fn admits(&self, program: &crate::spawn_authority::CapturedProgram) -> bool {
+        self.authority.is_none()
+            || self.launch.as_ref().is_some_and(|launch| {
+                launch.image == program.identity
+                    && launch.executable_value().is_ok_and(|value| {
+                        value["raw"]
+                            .as_str()
+                            .and_then(|raw| raw.strip_prefix("sha256:"))
+                            == Some(&program.hex_digest())
+                    })
+            })
     }
     pub(crate) fn registration_declaration(&self, module: &str) -> Option<String> {
         self.authority.as_ref().map(|authority| {
@@ -748,24 +796,19 @@ impl RuntimeOwner {
             })
             .unwrap_or(true)
     }
-    /// The approval of `module` while its program is refused.
-    fn refused_authority(&self, module: &str) -> Result<Option<ModuleAdmission>> {
+    /// The approval under which `module` may start, if its program passes.
+    fn start_authority(&self, module: &str) -> Result<Option<ModuleAdmission>> {
         let state = self.lock()?;
         let cache = AdmissionCache::from_state(&state);
-        Ok(cache
-            .start_decision(module)
-            .ok()
-            .flatten()
-            .filter(|authority| authority.refused.is_some())
-            .cloned())
+        Ok(cache.start_decision(module).ok().flatten().cloned())
     }
 
-    /// Whether a start of `module` would be held now. The file of a refused
-    /// program is read again, because a refusal ends when its reason is gone.
-    /// Ask this before stopping anything: a module that still runs then keeps
-    /// running when its file is still refused.
+    /// Whether a start of `module` would be held now. Its program file is read
+    /// for this, because it may have been replaced since the last start, and a
+    /// refusal ends when its reason is gone. Ask this before stopping anything:
+    /// a module that runs then keeps running when its file would be refused.
     pub(crate) fn check_start(&self, module: &str) -> Result<()> {
-        let Some(authority) = self.refused_authority(module)? else {
+        let Some(authority) = self.start_authority(module)? else {
             return self.check_module_hold(module);
         };
         let spec = approved_command(&authority)?.clone();
@@ -784,7 +827,10 @@ impl RuntimeOwner {
     /// supervisor asks when a running child exits: an old refusal, for example
     /// of a file that has been replaced since, must not keep the module down.
     pub(crate) fn end_refusal_if_resolved(&self, module: &str) -> Result<()> {
-        if let Some(authority) = self.refused_authority(module)? {
+        if let Some(authority) = self
+            .start_authority(module)?
+            .filter(|authority| authority.refused.is_some())
+        {
             let spec = approved_command(&authority)?.clone();
             self.capture_spawn_program(&spec, Some(authority), Capture::Spawn, false)?;
         }

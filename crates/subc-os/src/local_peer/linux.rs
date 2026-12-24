@@ -128,6 +128,14 @@ fn peer_pidfd(socket: BorrowedFd<'_>) -> Option<OwnedFd> {
     Some(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// The account and the process at the other end of a connected Unix socket. For
+/// the client's end, that is who listens there. The process id is 0 when it runs
+/// outside this pid namespace.
+pub fn socket_peer(socket: std::os::fd::BorrowedFd<'_>) -> Option<(u32, u32)> {
+    let peer = peer_credentials(std::os::fd::AsRawFd::as_raw_fd(&socket))?;
+    Some((peer.uid, u32::try_from(peer.pid).unwrap_or(0)))
+}
+
 fn peer_credentials(socket: RawFd) -> Option<libc::ucred> {
     let mut credentials = libc::ucred {
         pid: 0,

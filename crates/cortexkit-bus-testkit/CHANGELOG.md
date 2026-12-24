@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.16.0
 
 - Use the `subc-control` and `subc-client-rs` 0.52 release lines. Callers sharing subc types with these helpers need matching dependency versions.

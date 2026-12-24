@@ -12,6 +12,7 @@ use subc_control::UpgradeCheckHeld;
 use super::{
     local_mcp,
     model::{Component, UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget},
+    needs_approval::{NeedsApproval, NEEDS_APPROVAL},
     presentation::part_plain_name,
     release_index::{IndexAsset, SignedIndex},
     update_cache::UpdateMetadata,
@@ -81,6 +82,9 @@ pub struct UpgradePreview {
     /// The version of CortexKit in the release list.
     pub version: Option<String>,
     pub(super) held: Vec<UpgradeCheckHeld>,
+    /// Parts that the service won't start in their new version, as far as the
+    /// release list can tell.
+    pub needs_approval: Vec<NeedsApproval>,
 }
 
 #[cfg(test)]
@@ -150,7 +154,13 @@ impl UpgradePreview {
                 .get(Component::Core.label())
                 .and_then(|core| core.version.clone()),
             held,
+            needs_approval: Vec::new(),
         })
+    }
+
+    pub fn with_needs_approval(mut self, parts: Vec<NeedsApproval>) -> Self {
+        self.needs_approval = parts;
+        self
     }
 
     pub fn total_download_bytes(&self) -> u64 {
@@ -184,7 +194,7 @@ impl UpgradePreview {
                 .map(|id| json!({"module_id": id, "name": Component::module_name(None, id)}))
                 .collect()
         };
-        json!({
+        let mut plan = json!({
             "digest": self.digest, "checked_at_ms": checked_at_ms, "parts": parts,
             "total_download_bytes": self.total_download_bytes(),
             "backup": {
@@ -195,7 +205,17 @@ impl UpgradePreview {
             "stays_off": modules(&off.stay_off), "starts_again": modules(&off.start_again),
             "held": self.held, "asks_again": asks_again,
             "note": backup.finishes_last.then_some(FINISHES_LAST),
-        })
+        });
+        name_waiting(&mut plan, &self.needs_approval);
+        plan
+    }
+}
+
+/// Name the parts that need an approval first. The member is only there when
+/// there are some.
+pub(super) fn name_waiting(answer: &mut Value, parts: &[NeedsApproval]) {
+    if !parts.is_empty() {
+        answer[NEEDS_APPROVAL] = json!(parts);
     }
 }
 
@@ -315,6 +335,7 @@ pub fn answer(
     backup: bool,
     backup_bytes: u64,
     left_stopped: &BTreeSet<String>,
+    needs_approval: &[NeedsApproval],
     review: Option<Result<Value, Value>>,
     running: Option<&str>,
 ) -> Value {
@@ -322,6 +343,7 @@ pub fn answer(
         "schema": "ck.upgrade/v1", "backup": backup, "backup_bytes": backup_bytes,
         "left_stopped": left_stopped,
     });
+    name_waiting(&mut answer, needs_approval);
     match review {
         Some(Ok(plan)) => answer["plan"] = plan,
         Some(Err(error)) => {

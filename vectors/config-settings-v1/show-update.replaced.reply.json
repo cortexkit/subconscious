@@ -1,0 +1,47 @@
+{
+  "base_generation": 3,
+  "effective": {
+    "interval": 60,
+    "language": "en",
+    "proxy": "",
+    "threads": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "interval": 30,
+        "language": "en",
+        "proxy": "",
+        "threads": 4
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "threads": 32
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "a",
+  "notes": [
+    {
+      "code": "replaced",
+      "message": "Version 1.4.0 doesn't accept 32 any more, so 4 applies.",
+      "path": "/threads",
+      "previous": {
+        "kind": "value",
+        "value": 32
+      },
+      "version": "1.4.0"
+    }
+  ],
+  "op": "config.show",
+  "sources": {
+    "/interval": "default",
+    "/language": "default",
+    "/proxy": "default",
+    "/threads": "default"
+  },
+  "stamped": true
+}

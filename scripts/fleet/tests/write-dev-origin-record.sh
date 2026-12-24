@@ -262,6 +262,8 @@ while IFS='|' read -r data runtime config; do
       || fail "a probe ran outside a throwaway directory: $data|$runtime|$config"
   done
 done <"$PROBE_LOG"
-[[ -z $(ls -A "$TMPDIR") ]] || fail "probe directories were left behind: $(ls -A "$TMPDIR")"
+# Xcode's command line tools, git among them, sometimes write a cache file there.
+left=$(ls -A "$TMPDIR" | grep -vx 'xcrun_db' || true)
+[[ -z $left ]] || fail "probe directories were left behind: $left"
 printf 'PASS: staged probes stayed in throwaway directories\n'
 finished=1

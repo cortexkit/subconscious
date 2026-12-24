@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.23
+
+- Add `SubcConsumer::config_show_with_notes`: `config_show` with a list of `ConfigSettingNote`, which say what the module's last update means for its settings. The list is empty without settings approval.
+
 ## 0.52.22
 
 - No change in the library: its dependencies are newer.

@@ -908,9 +908,11 @@ async fn spawn_clears_the_previous_process_health() {
 #[tokio::test]
 async fn http_health_no_listener_restarts_after_consecutive_failures() {
     let dir = cortexkit_test_support::ScratchDir::new("http-refused");
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/healthz", unused.local_addr().unwrap());
-    drop(unused);
+    // Bound but never listening: connections are refused, and the port can't go to
+    // another test's server, which would then count these probes as its own.
+    let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+    refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/healthz", refusing.local_addr().unwrap());
     let configured = http_fixture(&dir, &url, 2);
     let module = Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
         .supervise_configured_with_health(

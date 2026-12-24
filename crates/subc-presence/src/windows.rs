@@ -16,7 +16,8 @@ use windows::{
             Credentials::{
                 CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
                 CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER,
-                CREDUIWIN_SECURE_PROMPT, CREDUI_INFOW, CRED_PACK_PROTECTED_CREDENTIALS,
+                CREDUIWIN_SECURE_PROMPT, CREDUI_INFOW, CRED_PACK_FLAGS,
+                CRED_PACK_PROTECTED_CREDENTIALS,
             },
             EqualSid, GetTokenInformation, LogonUserW, TokenUser, LOGON32_LOGON_INTERACTIVE,
             LOGON32_PROVIDER_DEFAULT, TOKEN_QUERY, TOKEN_USER,
@@ -447,75 +448,93 @@ impl Drop for Secrets {
     }
 }
 
+/// The account and the password that the person entered. `None` if Windows can't
+/// read the buffer with these flags.
 #[allow(unsafe_code)]
-fn check_credentials(buffer: &AuthBuffer) -> Outcome {
-    let (mut user_len, mut domain_len, mut password_len) = (0, 0, 0);
-    // SAFETY: query required UTF-16 lengths without providing output buffers.
-    let _ = unsafe {
-        CredUnPackAuthenticationBufferW(
-            CRED_PACK_PROTECTED_CREDENTIALS,
-            buffer.pointer,
-            buffer.bytes,
-            None,
-            &mut user_len,
-            None,
-            Some(&mut domain_len),
-            None,
-            &mut password_len,
-        )
-    };
-    if [user_len, domain_len, password_len]
-        .iter()
-        .any(|&len| len == 0 || len > 65536)
-    {
-        return Outcome::ProviderError;
-    }
+fn unpack(buffer: &AuthBuffer, flags: CRED_PACK_FLAGS) -> Option<Secrets> {
+    // A password has at most 256 characters, a protected one a few hundred more.
+    const CAPACITY: usize = 4096;
     let mut secrets = Secrets {
-        user: vec![0; user_len as usize],
-        domain: vec![0; domain_len as usize],
-        password: vec![0; password_len as usize],
+        user: vec![0; CAPACITY],
+        domain: vec![0; CAPACITY],
+        password: vec![0; CAPACITY],
     };
-    // SAFETY: each buffer has the queried writable capacity, including NUL.
-    // The immutable blob is owned for the duration of unpacking.
-    if unsafe {
+    let mut lengths = [CAPACITY as u32; 3];
+    let [user_len, domain_len, password_len] = &mut lengths;
+    // SAFETY: each buffer has the capacity that its length names. The immutable
+    // blob is owned for the duration of unpacking.
+    unsafe {
         CredUnPackAuthenticationBufferW(
-            CRED_PACK_PROTECTED_CREDENTIALS,
+            flags,
             buffer.pointer,
             buffer.bytes,
             Some(PWSTR(secrets.user.as_mut_ptr())),
-            &mut user_len,
+            user_len,
             Some(PWSTR(secrets.domain.as_mut_ptr())),
-            Some(&mut domain_len),
+            Some(domain_len),
             Some(PWSTR(secrets.password.as_mut_ptr())),
-            &mut password_len,
+            password_len,
         )
     }
-    .is_err()
-    {
-        return Outcome::ProviderError;
+    .ok()?;
+    // The lengths aren't used: Windows leaves the domain's as it was if the
+    // domain stands in the account's name. All three texts end with a NUL.
+    for text in [
+        &mut secrets.user,
+        &mut secrets.domain,
+        &mut secrets.password,
+    ] {
+        text[CAPACITY - 1] = 0;
     }
-    if !secrets.parse_user_name() {
-        return Outcome::Declined;
-    }
+    Some(secrets)
+}
+
+/// A sign-in to this computer with the account in `secrets`, or Windows' error.
+#[allow(unsafe_code)]
+fn log_on(secrets: &Secrets, password: PCWSTR) -> windows::core::Result<Token> {
     let mut token = HANDLE::default();
     // SAFETY: the non-null strings are NUL-terminated and remain live through
     // LogonUser. No credentials are persisted, logged or used for impersonation.
-    if let Err(error) = unsafe {
+    unsafe {
         LogonUserW(
             PCWSTR(secrets.user.as_ptr()),
             secrets.logon_domain(),
-            PCWSTR(secrets.password.as_ptr()),
+            password,
             LOGON32_LOGON_INTERACTIVE,
             LOGON32_PROVIDER_DEFAULT,
             &mut token,
         )
-    } {
-        // Only whether something was typed leaves the buffer, not what.
-        let typed_nothing = secrets.password.first() == Some(&0);
-        let code = WIN32_ERROR::from_error(&error).map(|code| code.0);
-        return refused_password_outcome(code, typed_nothing);
+    }?;
+    Ok(Token(token))
+}
+
+fn check_credentials(buffer: &AuthBuffer) -> Outcome {
+    // Windows' own screen protects the password. A newer Windows lets only
+    // itself undo that and refuses to unpack it here (error 775, seen with
+    // 10.0.26300). Without the flag the password stays protected, and LogonUser
+    // takes it that way.
+    let Some(mut secrets) = unpack(buffer, CRED_PACK_PROTECTED_CREDENTIALS)
+        .or_else(|| unpack(buffer, CRED_PACK_FLAGS(0)))
+    else {
+        return Outcome::ProviderError;
+    };
+    if !secrets.parse_user_name() {
+        return Outcome::Declined;
     }
-    match same_user(&Token(token)) {
+    let token = match log_on(&secrets, PCWSTR(secrets.password.as_ptr())) {
+        Ok(token) => token,
+        Err(error) => {
+            let code =
+                |error: &windows::core::Error| WIN32_ERROR::from_error(error).map(|code| code.0);
+            // A protected password doesn't show whether it's empty. Windows gives
+            // an account without a password the same error for an empty one, and
+            // another error to an account that has one.
+            return refused_password_outcome(code(&error), || {
+                log_on(&secrets, w!("")).err().as_ref().and_then(code)
+            });
+        }
+    };
+    match same_user(&token) {
         Ok(true) => Outcome::Approved,
         Ok(false) => Outcome::Declined,
         Err(_) => Outcome::ProviderError,

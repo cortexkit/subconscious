@@ -3,6 +3,7 @@
 ## 0.2.12
 
 - macOS writes "<program> is trying to " in front of a question and a period behind it. A question that begins with a capital letter now reads on from there ("Subconscious is trying to update …"), and its own closing period or question mark is left out. A question in small letters, like that of a module, keeps every word. Linux and Windows show the question as a sentence of its own, unchanged.
+- Windows: on a newer Windows (seen with 10.0.26300) every password counted as a "no", also the right one. That Windows no longer hands out the password that its own screen protects, so the protected one now goes to the sign-in as it is. An account without a password is recognised there, too: Windows is asked about a sign-in with an empty password, and only after it has answered that the account may not sign in this way.
 
 ## 0.2.11
 

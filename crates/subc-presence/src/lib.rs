@@ -124,13 +124,18 @@ pub(crate) fn reason_behind_program_name(text: &str) -> String {
 /// the person rightly types nothing, and answers with an error of its own. That is
 /// not a "no". The same error also stands for other restrictions of an account,
 /// for example the hours in which it may sign in, but Windows checks those only
-/// after the right password. So the error alone proves nothing after somebody
-/// typed something.
+/// after the right password. So the error alone proves nothing, and
+/// `error_with_nothing` asks Windows about a sign-in with an empty password: an
+/// account that has one is refused for the wrong password then. It's asked only
+/// if it can decide, because such a refusal counts as a failed sign-in.
 #[cfg(any(windows, test))]
-pub(crate) fn refused_password_outcome(error: Option<u32>, typed_nothing: bool) -> Outcome {
+pub(crate) fn refused_password_outcome(
+    error: Option<u32>,
+    error_with_nothing: impl FnOnce() -> Option<u32>,
+) -> Outcome {
     // Written out, so that this compiles and is tested without the Windows bindings.
-    const ERROR_ACCOUNT_RESTRICTION: u32 = 1327;
-    if typed_nothing && error == Some(ERROR_ACCOUNT_RESTRICTION) {
+    const ERROR_ACCOUNT_RESTRICTION: Option<u32> = Some(1327);
+    if error == ERROR_ACCOUNT_RESTRICTION && error_with_nothing() == ERROR_ACCOUNT_RESTRICTION {
         Outcome::ProviderErrorWithReason {
             reason: ACCOUNT_WITHOUT_PASSWORD,
         }
@@ -326,7 +331,7 @@ mod tests {
     #[test]
     fn windows_refusing_an_empty_password_by_rule_means_there_is_no_password() {
         assert_eq!(
-            refused_password_outcome(Some(1327), true),
+            refused_password_outcome(Some(1327), || Some(1327)),
             Outcome::ProviderErrorWithReason {
                 reason: "account_without_password"
             }
@@ -334,24 +339,31 @@ mod tests {
     }
 
     #[test]
-    fn every_other_password_that_windows_refuses_stays_a_decline() {
-        for (case, error, typed_nothing) in [
-            ("a restricted account, right password", Some(1327), false),
-            ("wrong password", Some(1326), false),
-            ("nothing typed, but there is a password", Some(1326), true),
-            ("sign-in hours", Some(1328), true),
-            ("expired password", Some(1330), true),
-            ("disabled account", Some(1331), true),
-            ("expired account", Some(1793), true),
-            ("password must be changed", Some(1907), true),
-            ("locked account", Some(1909), true),
-            ("no Win32 code", None, true),
-        ] {
+    fn a_restricted_account_that_has_a_password_stays_a_decline() {
+        for (case, with_nothing) in [("wrong password", Some(1326)), ("no Win32 code", None)] {
             assert_eq!(
-                refused_password_outcome(error, typed_nothing),
+                refused_password_outcome(Some(1327), || with_nothing),
                 Outcome::Declined,
                 "{case}"
             );
+        }
+    }
+
+    #[test]
+    fn every_other_password_that_windows_refuses_stays_a_decline() {
+        for (case, error) in [
+            ("wrong password", Some(1326)),
+            ("sign-in hours", Some(1328)),
+            ("expired password", Some(1330)),
+            ("disabled account", Some(1331)),
+            ("expired account", Some(1793)),
+            ("password must be changed", Some(1907)),
+            ("locked account", Some(1909)),
+            ("no Win32 code", None),
+        ] {
+            // A second failed sign-in could lock the account.
+            let outcome = refused_password_outcome(error, || panic!("{case}: asked again"));
+            assert_eq!(outcome, Outcome::Declined, "{case}");
         }
     }
 

@@ -641,7 +641,8 @@ mod supervision {
             async move { module.swap(Some(Duration::from_secs(10))).await }
         });
         rig.wait_for_starts(2).await;
-        // The incumbent can write its line after the candidate.
+        // Each program writes its process id when it starts, and a slow incumbent
+        // can write it after the candidate.
         let started = rig.started_pids();
         let [candidate] = started
             .iter()
@@ -706,8 +707,9 @@ mod supervision {
             rig.registry.get_module("a").unwrap().unwrap().connection_id,
             CANDIDATE
         );
-        // A launch that had to wait for the settings store uses up a generation
-        // without starting anything, so only the process tells about a restart.
+        // Nothing was started after the swap. `spawn_generation` can't tell that: a
+        // launch that had to wait for the settings store takes a new number for its
+        // next try, although no process ran.
         assert_eq!(rig.module.status().unwrap().pid, Some(*candidate));
         assert_eq!(rig.started_pids(), started);
         while let Ok(OutboundFrame { frame, .. }) = candidate_frames.try_recv() {

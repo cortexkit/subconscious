@@ -72,8 +72,9 @@ impl Windows {
     }
 
     /// Why an undo of the newest update would be refused now, as one sentence for
-    /// a person, if that update is `id` or `id` isn't known. This changes nothing. `None` also when that can't be told: the
-    /// undo itself checks again.
+    /// a person. Asks only if that update is `id`, or if `id` isn't known, and
+    /// changes nothing. `None` also when that can't be told: the undo itself checks
+    /// again.
     pub(crate) fn undo_refusal(&self, id: Option<&str>) -> Option<String> {
         self.undo_refusal_with(
             id,

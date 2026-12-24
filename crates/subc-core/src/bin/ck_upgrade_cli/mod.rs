@@ -996,7 +996,8 @@ async fn apply_command(
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
         recorder.stays_off(report.left_stopped());
     }
-    // Asked at the end: a new version says what it needs only while it starts.
+    // Whether an undo would be refused is asked only now, at the end: a new program
+    // records which stored data the old one can't read only when it starts.
     let undo_refusal = || finished.and(setup::undo_refusal(execution.update_id.as_deref()));
     let finish_run = |result: &_, recorder: Option<Recorder>, undo_refused: bool| {
         if let Some(mut recorder) = recorder {

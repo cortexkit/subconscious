@@ -1,16 +1,17 @@
 //! Read-only index resolution for the first-install handoff.
 
-use std::{ffi::OsString, sync::Arc, time::Duration};
+use std::{ffi::OsString, time::Duration};
 
 use cortexkit_release_index::{RELEASE_INDEX_KEY_GENERATION, RELEASE_INDEX_PUBKEY};
 use ureq::{
     http::{header, Response, Uri},
-    tls::{RootCerts, TlsConfig, TlsProvider},
+    tls::RootCerts,
     Body,
 };
 
 use super::{
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
+    internet::{self, is_unknown_issuer, tls_config},
     release_index::{
         unix_now_ms, verify_fresh_index, SignedIndex, DEFAULT_RELEASE_INDEX_URL,
         INSTALL_INDEX_DEADLINE, SIGNATURE_HEADER,
@@ -146,11 +147,7 @@ impl Source {
                 "the test release URL must be loopback",
             ));
         }
-        let response = self
-            .agent
-            .get(url.clone())
-            .header(header::ACCEPT_ENCODING, "identity")
-            .call()
+        let response = internet::get(&self.agent, url, (header::ACCEPT_ENCODING, "identity"))
             .map_err(source_error)?;
         if !response.status().is_success() {
             let status = response.status();
@@ -163,17 +160,10 @@ impl Source {
     }
 }
 
-pub(super) fn tls_config(roots: RootCerts) -> TlsConfig {
-    TlsConfig::builder()
-        .provider(TlsProvider::Rustls)
-        .root_certs(roots)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .build()
-}
-
 fn source_error(error: ureq::Error) -> BootstrapError {
     use ureq::Error;
     let class = match &error {
+        error if is_unknown_issuer(error) => BootstrapErrorClass::UnknownCertificate,
         Error::StatusCode(status) => status_class(*status),
         Error::HostNotFound
         | Error::Timeout(_)
@@ -265,6 +255,8 @@ impl ureq::unversioned::resolver::Resolver for LoopbackResolver {
 
 #[cfg(test)]
 mod tests {
+    use ureq::tls::TlsProvider;
+
     use super::*;
 
     #[test]

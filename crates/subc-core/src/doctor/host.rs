@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     setup::{
         self,
+        inspected_network::Inspected,
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
     stack::{self, manager::Job, MarkerState},
@@ -92,9 +93,8 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
         None
     }
-    /// The technical reason why CortexKit's connections fail here, if a program
-    /// inspects them: see `setup::inspected_network`.
-    fn inspected_network(&self) -> Option<String> {
+    /// Whether a program inspects encrypted connections here.
+    fn inspected_network(&self) -> Option<Inspected> {
         None
     }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
@@ -289,7 +289,7 @@ impl DoctorHost for SystemHost {
         super::account_checks::pending_deletion(deadline)
     }
 
-    fn inspected_network(&self) -> Option<String> {
+    fn inspected_network(&self) -> Option<Inspected> {
         setup::inspected_network::find()
     }
 

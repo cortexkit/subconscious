@@ -82,7 +82,9 @@ If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, whic
 
 ## Known limits
 
-**Antivirus programs and company networks that inspect encrypted connections.** Some antivirus programs, and many companies, open every encrypted connection and close it again with a certificate of their own. Your browser accepts that, because the certificate is on your computer's list. Most of CortexKit's modules don't use that list yet: `ck setup` can still download everything, but signing in and answers from an AI provider fail with a message about a certificate or a connection. Until that changes, exclude CortexKit's programs from the inspection (often called "HTTPS scanning" or "encrypted connections scanning"), or ask your company's IT for an exception. CortexKit's programs are in `~/.local/share/cortexkit/bin` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\bin` on Windows.
+**Antivirus programs and company networks that inspect encrypted connections.** Some antivirus programs, and many companies, open every encrypted connection and close it again with a certificate of their own. CortexKit accepts that when the certificate is on your computer's own list, as your browser does. Whoever runs the inspection can then read what CortexKit sends to the internet, including sign-in tokens and what you ask an AI provider. `ck setup` and `ck doctor` tell you when they notice an inspection.
+
+If they say that the certificate can't be found on your computer's list, ask the administrator to add it there. It must be on the list of the system itself: a certificate that only your browser or a variable such as `CURL_CA_BUNDLE` knows isn't enough. You can also exclude CortexKit's programs from the inspection (often called "HTTPS scanning" or "encrypted connections scanning"). They are in `~/.local/share/cortexkit/bin` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\bin` on Windows.
 
 **A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
 

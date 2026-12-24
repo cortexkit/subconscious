@@ -1,0 +1,274 @@
+//! Requests that `ck` itself sends to the internet.
+//!
+//! Some antivirus programs and company networks open encrypted connections and
+//! close them again with a certificate of their own, which only the computer's
+//! own list knows. A request uses the built-in list first. Only if nobody on it
+//! signed the certificate, it's sent once more with both lists, so on an
+//! ordinary computer the operating system's certificate service is never asked.
+//!
+//! Setup's other downloads run the system's `curl` or PowerShell instead.
+
+use std::{sync::Arc, time::Instant};
+
+use rustls::{pki_types::CertificateDer, CertificateError};
+use ureq::{
+    http::{HeaderName, Response, Uri},
+    tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
+    Agent, Body,
+};
+
+/// Gives the built-in list and the computer's list as one.
+type BothLists = fn() -> Vec<CertificateDer<'static>>;
+
+pub fn tls_config(roots: RootCerts) -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(roots)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
+}
+
+/// Sends a GET request with `agent`, whose own list decides first. Both requests
+/// together, and the reading of the computer's list between them, stay within
+/// the agent's global time limit.
+pub fn get(
+    agent: &Agent,
+    url: &Uri,
+    header: (HeaderName, &'static str),
+) -> Result<Response<Body>, ureq::Error> {
+    get_with(agent, url, header, cortexkit_tls::all_roots)
+}
+
+fn get_with(
+    agent: &Agent,
+    url: &Uri,
+    (name, value): (HeaderName, &'static str),
+    both_lists: BothLists,
+) -> Result<Response<Body>, ureq::Error> {
+    let start = Instant::now();
+    let request = || agent.get(url.clone()).header(&name, value);
+    let refused = match request().call() {
+        Err(error) if is_unknown_issuer(&error) => error,
+        answer => return answer,
+    };
+    let roots = root_certs(&both_lists());
+    let left = match agent.config().timeouts().global {
+        Some(limit) => match limit.checked_sub(start.elapsed()) {
+            Some(left) if !left.is_zero() => Some(left),
+            _ => return Err(refused),
+        },
+        None => None,
+    };
+    request()
+        .config()
+        .tls_config(tls_config(roots))
+        .timeout_global(left)
+        .build()
+        .call()
+}
+
+pub(super) fn root_certs(certificates: &[CertificateDer<'_>]) -> RootCerts {
+    certificates
+        .iter()
+        .map(|der| Certificate::from_der(der).to_owned())
+        .into()
+}
+
+/// Whether the certificate was refused only because nobody on the list signed
+/// it. A wrong name, or an expired or damaged certificate, is another error.
+pub(super) fn is_unknown_issuer(error: &ureq::Error) -> bool {
+    let error = match error {
+        ureq::Error::Rustls(error) => Some(error),
+        // rustls reports a failed handshake as an I/O error around its own.
+        ureq::Error::Io(error) => error.get_ref().and_then(|inner| inner.downcast_ref()),
+        _ => None,
+    };
+    matches!(
+        error,
+        Some(rustls::Error::InvalidCertificate(
+            CertificateError::UnknownIssuer
+        ))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::SocketAddr,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use ureq::{
+        config::Config,
+        http::header::ACCEPT,
+        unversioned::{
+            resolver::{ResolvedSocketAddrs, Resolver},
+            transport::{DefaultConnector, NextTimeout},
+        },
+    };
+
+    use super::*;
+    use crate::setup::inspected_network::inspecting_program::{Server, AUTHORITY, EXPIRED, VALID};
+
+    const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    fn never_asked() -> Vec<CertificateDer<'static>> {
+        panic!("the computer's list was read")
+    }
+
+    /// The computer's administrator has added the authority.
+    fn with_the_authority() -> Vec<CertificateDer<'static>> {
+        vec![CertificateDer::from(AUTHORITY)]
+    }
+
+    /// Nobody has added it. The built-in list, which would be here, doesn't know
+    /// it either.
+    fn without_the_authority() -> Vec<CertificateDer<'static>> {
+        Vec::new()
+    }
+
+    fn agent(roots: RootCerts) -> Agent {
+        let config = Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(LIMIT))
+            .tls_config(tls_config(roots))
+            .build();
+        Agent::new_with_config(config)
+    }
+
+    fn trusting_the_authority() -> RootCerts {
+        root_certs(&[CertificateDer::from(AUTHORITY)])
+    }
+
+    fn ask(agent: &Agent, url: &str, both: BothLists) -> Result<Response<Body>, ureq::Error> {
+        get_with(
+            agent,
+            &url.parse().unwrap(),
+            (ACCEPT, "application/json"),
+            both,
+        )
+    }
+
+    fn assert_refused(answer: Result<Response<Body>, ureq::Error>, reason: &str) {
+        let error = answer.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(is_unknown_issuer(&error), reason == "UnknownIssuer");
+    }
+
+    #[test]
+    fn an_ordinary_computer_never_reads_its_own_list() {
+        let trusted = agent(trusting_the_authority());
+        let server = Server::start(VALID, OK);
+        assert_eq!(
+            ask(&trusted, &server.url, never_asked).unwrap().status(),
+            200
+        );
+
+        let failing = Server::start(
+            VALID,
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        );
+        assert!(matches!(
+            ask(&trusted, &failing.url, never_asked),
+            Err(ureq::Error::StatusCode(503))
+        ));
+        assert_eq!((server.connections(), failing.connections()), (1, 1));
+    }
+
+    #[test]
+    fn an_authority_on_the_computers_list_is_accepted_at_the_second_request() {
+        let server = Server::start(VALID, OK);
+        let answer = ask(&agent(RootCerts::WebPki), &server.url, with_the_authority);
+        assert_eq!(answer.unwrap().status(), 200);
+        assert_eq!(server.connections(), 2);
+    }
+
+    #[test]
+    fn an_authority_nobody_knows_is_refused_after_one_more_request() {
+        let server = Server::start(VALID, OK);
+        assert_refused(
+            ask(
+                &agent(RootCerts::WebPki),
+                &server.url,
+                without_the_authority,
+            ),
+            "UnknownIssuer",
+        );
+        assert_eq!(server.connections(), 2);
+    }
+
+    #[test]
+    fn an_expired_certificate_stays_refused() {
+        let server = Server::start(EXPIRED, OK);
+        assert_refused(
+            ask(&agent(trusting_the_authority()), &server.url, never_asked),
+            "certificate expired",
+        );
+        assert_refused(
+            ask(&agent(RootCerts::WebPki), &server.url, never_asked),
+            "certificate expired",
+        );
+    }
+
+    /// Sends every name to one server, whose certificate is for 127.0.0.1 and
+    /// localhost only.
+    #[derive(Debug)]
+    struct Everywhere(SocketAddr);
+
+    impl Resolver for Everywhere {
+        fn resolve(
+            &self,
+            _: &Uri,
+            _: &Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let mut addresses = self.empty();
+            addresses.push(self.0);
+            Ok(addresses)
+        }
+    }
+
+    #[test]
+    fn a_certificate_for_another_name_stays_refused() {
+        let server = Server::start(VALID, OK);
+        let url: Uri = server.url.parse().unwrap();
+        let address = url.authority().unwrap().as_str().parse().unwrap();
+        for (roots, both) in [
+            (trusting_the_authority(), never_asked as BothLists),
+            (RootCerts::WebPki, with_the_authority),
+        ] {
+            let agent = Agent::with_parts(
+                agent(roots).config().clone(),
+                DefaultConnector::new(),
+                Everywhere(address),
+            );
+            assert_refused(
+                ask(&agent, "https://another.example/", both),
+                "not valid for name",
+            );
+        }
+    }
+
+    #[test]
+    fn both_requests_share_one_time_limit() {
+        fn slow() -> Vec<CertificateDer<'static>> {
+            thread::sleep(Duration::from_millis(1500));
+            with_the_authority()
+        }
+        let server = Server::start(VALID, OK);
+        let config = Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(1)))
+            .tls_config(tls_config(RootCerts::WebPki))
+            .build();
+        let start = Instant::now();
+        assert_refused(
+            ask(&Agent::new_with_config(config), &server.url, slow),
+            "UnknownIssuer",
+        );
+        assert!(start.elapsed() < LIMIT);
+        assert_eq!(server.connections(), 1);
+    }
+}

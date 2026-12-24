@@ -105,6 +105,7 @@ cortexkit-doctor = { version = "0.6.1", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.2" }
+cortexkit-tls = "0.1.0"
 cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

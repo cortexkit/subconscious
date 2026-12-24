@@ -507,24 +507,35 @@ fn doctor_plain_account_deletion_leads_attention_with_copyable_command() {
 
 #[test]
 fn doctor_plain_inspected_network_shows_its_hint_and_keeps_the_reason_for_verbose() {
-    use crate::setup::inspected_network::{HINT, SENTENCE};
+    let finding = |severity| {
+        Finding::new(
+            "network.inspected",
+            Layer::Service,
+            severity,
+            "A program inspects encrypted connections.",
+            json!({"hint": "What it means.", "reason": "invalid peer certificate: UnknownIssuer"}),
+        )
+    };
+    for (severity, shown) in [
+        (
+            Severity::Warning,
+            "1 thing needs attention\n  ! A program inspects encrypted connections.\n      What it means.\n\nFine\n",
+        ),
+        (
+            Severity::Info,
+            "\n  A program inspects encrypted connections.\n      What it means.\n",
+        ),
+    ] {
+        let report = report(true, vec![finding(severity)], &[]);
+        let text = String::from_utf8(render(&report, Some(1), false)).unwrap();
+        assert!(text.contains(shown), "{text}");
+        assert_eq!(text.contains("needs attention"), severity == Severity::Warning, "{text}");
+        assert!(!text.contains("UnknownIssuer"), "{text}");
 
-    let inspected = Finding::new(
-        "network.inspected",
-        Layer::Service,
-        Severity::Warning,
-        SENTENCE,
-        json!({"hint": HINT, "reason": "invalid peer certificate: UnknownIssuer"}),
-    );
-    let report = report(true, vec![inspected], &[]);
-    let text = String::from_utf8(render(&report, Some(1), false)).unwrap();
-    let shown = format!("1 thing needs attention\n  ! {SENTENCE}\n      {HINT}\n\nFine\n");
-    assert!(text.contains(&shown), "{text}");
-    assert!(!text.contains("UnknownIssuer"), "{text}");
-
-    let text = String::from_utf8(render(&report, Some(1), true)).unwrap();
-    assert!(
-        text.contains("      Details: invalid peer certificate: UnknownIssuer\n"),
-        "{text}"
-    );
+        let text = String::from_utf8(render(&report, Some(1), true)).unwrap();
+        assert!(
+            text.contains("      Details: invalid peer certificate: UnknownIssuer\n"),
+            "{text}"
+        );
+    }
 }

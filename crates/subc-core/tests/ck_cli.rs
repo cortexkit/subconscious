@@ -47,6 +47,8 @@ mod doctor_agent;
 mod doctor_log_files;
 mod inline_actions;
 mod inline_views;
+#[path = "common/inspecting_program/mod.rs"]
+mod inspecting_program;
 #[path = "ck_cli/install_crashes.rs"]
 mod install_crashes;
 #[cfg(feature = "key-list")]

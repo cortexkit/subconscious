@@ -23,6 +23,7 @@ use subc_control::{
 use subc_os::{host::DiskSpace, MemoryKind, ResourceUsage};
 
 use crate::{
+    setup::inspected_network::Inspected,
     stack::{manager::Job, ManagerState, MarkerState},
     window::{
         journal::{self, Action, Liveness, Locked, Owner, Record, Step},
@@ -64,7 +65,7 @@ struct Fixture {
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
-    inspected_network: Option<String>,
+    inspected_network: Option<Inspected>,
     network_gate: Option<Arc<Gate>>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
@@ -323,7 +324,7 @@ impl DoctorHost for Fixture {
         self.account_deletion_ms
     }
 
-    fn inspected_network(&self) -> Option<String> {
+    fn inspected_network(&self) -> Option<Inspected> {
         if let Some(gate) = &self.network_gate {
             gate.wait();
         }
@@ -2931,26 +2932,42 @@ fn doctor_account_deletion_pending_is_warning_first_in_json_without_failing_pass
     assert!(!result.document.ok);
 }
 
+fn inspected(accepted: bool) -> Option<Inspected> {
+    Some(Inspected {
+        accepted,
+        reason: "UnknownIssuer".into(),
+    })
+}
+
 #[test]
-fn doctor_inspected_network_is_a_warning_with_its_hint_and_reason() {
-    let mut host = Fixture::new("doctor-network-inspected");
-    host.inspected_network = Some("UnknownIssuer".into());
-    let result = execute(host);
-    let row = finding(&result, "network.inspected");
-    assert_eq!(
-        (row.severity, row.layer),
-        (Severity::Warning, Layer::Service)
-    );
-    assert_eq!(row.owner, "ck");
-    assert_eq!(row.summary, "A program on this computer or in its network inspects encrypted connections. CortexKit doesn't support that yet, so signing in and answers from AI providers fail.");
-    assert_eq!(
-        row.evidence,
-        json!({
-            "hint": "Exclude CortexKit's programs from the inspection (antivirus programs call it \"HTTPS scanning\"), or ask your company's IT for an exception.",
-            "reason": "UnknownIssuer",
-        })
-    );
-    assert_eq!(result.exit_code, 0);
+fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
+    for (accepted, severity, summary, hint) in [
+        (
+            true,
+            Severity::Info,
+            "A program on this computer or in its network inspects encrypted connections, and CortexKit accepts it because its certificate is on this computer's list.",
+            "Whoever runs that program can read what CortexKit sends to the internet, as with your browser.",
+        ),
+        (
+            false,
+            Severity::Warning,
+            "A program on this computer or in its network inspects encrypted connections, but CortexKit can't find that program's certificate on this computer's list, so it can't connect to the internet.",
+            "Ask the administrator to add the certificate to this computer's list, then try again.",
+        ),
+    ] {
+        let mut host = Fixture::new("doctor-network-inspected");
+        host.inspected_network = inspected(accepted);
+        let result = execute(host);
+        let row = finding(&result, "network.inspected");
+        assert_eq!((row.severity, row.layer), (severity, Layer::Service));
+        assert_eq!(row.owner, "ck");
+        assert_eq!(row.summary, summary);
+        assert_eq!(
+            row.evidence,
+            json!({"hint": hint, "reason": "UnknownIssuer"})
+        );
+        assert_eq!(result.exit_code, 0);
+    }
 
     let result = execute(Fixture::new("doctor-network-direct"));
     assert!(!ids(&result).contains(&"network.inspected"));
@@ -2960,7 +2977,7 @@ fn doctor_inspected_network_is_a_warning_with_its_hint_and_reason() {
 fn doctor_unfinished_network_probe_is_quiet() {
     let mut host = Fixture::new("doctor-network-hung");
     let gate = Arc::new(Gate::default());
-    host.inspected_network = Some("UnknownIssuer".into());
+    host.inspected_network = inspected(true);
     host.network_gate = Some(gate.clone());
     let limits = Limits {
         network: LOCAL_TIMEOUT,

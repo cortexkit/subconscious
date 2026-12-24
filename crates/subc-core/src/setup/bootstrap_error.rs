@@ -13,6 +13,9 @@ pub const SETUP_RUNNING: &str =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootstrapErrorClass {
     DownloadFailed,
+    /// Neither the built-in list nor the computer's knows who signed the
+    /// server's certificate.
+    UnknownCertificate,
     ListUnusable,
     SetupTooNew,
     DownloadDamaged,
@@ -103,7 +106,9 @@ impl BootstrapError {
 
     pub fn code(&self) -> &'static str {
         match self.class {
-            BootstrapErrorClass::DownloadFailed => "download_failed",
+            BootstrapErrorClass::DownloadFailed | BootstrapErrorClass::UnknownCertificate => {
+                "download_failed"
+            }
             BootstrapErrorClass::ListUnusable => "list_unusable",
             BootstrapErrorClass::SetupTooNew => "setup_too_new",
             BootstrapErrorClass::DownloadDamaged => "download_damaged",
@@ -123,6 +128,9 @@ impl BootstrapError {
         match self.class {
             BootstrapErrorClass::DownloadFailed => {
                 "CortexKit couldn't be downloaded. Check the internet connection and try again."
+            }
+            BootstrapErrorClass::UnknownCertificate => {
+                "CortexKit couldn't be downloaded. A program on this computer or in its network inspects encrypted connections, but its certificate can't be found on this computer's list. Ask the administrator to add it there, then try again."
             }
             BootstrapErrorClass::ListUnusable => {
                 "CortexKit's download list can't be used right now. Try again later."
@@ -362,6 +370,7 @@ mod tests {
     fn every_classified_sentence_is_short_plain_and_actionable() {
         for class in [
             BootstrapErrorClass::DownloadFailed,
+            BootstrapErrorClass::UnknownCertificate,
             BootstrapErrorClass::ListUnusable,
             BootstrapErrorClass::SetupTooNew,
             BootstrapErrorClass::DownloadDamaged,

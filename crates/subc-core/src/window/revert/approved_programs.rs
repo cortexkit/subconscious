@@ -53,8 +53,15 @@ pub(super) fn check(
         return Ok(());
     };
     let name = display_name(module).unwrap_or(module);
+    // The version before may be one of ours that no kept list names any more. If
+    // the module went back once already, that is the reason a person can use.
+    let went_back = body
+        .releases
+        .modules
+        .get(module)
+        .is_some_and(|releases| releases.admitted.is_some() && releases.previous.is_none());
     let why = match reason.code.as_str() {
-        codes::OLDER_VERSION => {
+        code if code == codes::OLDER_VERSION || (code == codes::NEEDS_APPROVAL && went_back) => {
             "Settings approval is on, so CortexKit can go back only to the version that the last update replaced.".into()
         }
         code => why(code, "that version").unwrap_or_else(|| reason.message.clone()),

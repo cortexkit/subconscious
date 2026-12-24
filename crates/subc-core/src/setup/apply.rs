@@ -2851,6 +2851,19 @@ mod tests {
         }
     }
 
+    /// A person can have moved only the vault's data away.
+    #[test]
+    fn bootstrap_rollback_leaves_a_key_that_was_there_before() {
+        let root = ScratchDir::new("setup-bootstrap-rollback-key");
+        let key = config::claustrum_key_dir(root.path());
+        fs::create_dir_all(&key).unwrap();
+        fs::write(key.join("password"), b"wrapped key").unwrap();
+        let directory = BootstrapDirectory::capture(root.path()).unwrap();
+        fs::create_dir(&directory.path).unwrap();
+        directory.rollback().unwrap();
+        assert_eq!(fs::read(key.join("password")).unwrap(), b"wrapped key");
+    }
+
     #[test]
     fn bootstrap_rollback_names_the_removed_or_preserved_directory() {
         let root = ScratchDir::new("setup-bootstrap-rollback-message");

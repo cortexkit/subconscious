@@ -2,8 +2,6 @@
 //! `ck` asks a local server whose authority the built-in list doesn't know.
 //! `SSL_CERT_FILE` stands in for the computer's own list.
 
-use std::time::{Duration, Instant};
-
 use super::*;
 use inspecting_program::{Server, AUTHORITY_FILE, EXPIRED, VALID};
 
@@ -66,6 +64,8 @@ fn an_authority_nobody_knows_stops_the_download_and_names_the_administrator() {
 #[cfg(unix)]
 #[test]
 fn a_computers_list_that_never_answers_stops_the_download_in_time() {
+    use std::time::{Duration, Instant};
+
     let folder = TempDir::new("setup-hanging-certificates");
     let fifo = folder.path().join("hanging.pem");
     assert!(Command::new("mkfifo")

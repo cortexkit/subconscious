@@ -65,7 +65,10 @@ fn with_new_files(
         .map(|program| {
             let path = Path::new(&program.path);
             // The store has the path of a program after links are followed.
-            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            let resolved = Some(path)
+                .filter(|path| !on_a_share(path))
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                .unwrap_or_else(|| path.to_owned());
             (path, resolved, Path::new(&program.file))
         })
         .collect();
@@ -95,7 +98,7 @@ pub(super) fn new_file(
     path: &str,
 ) -> std::result::Result<CapturedInput, StoppedReason> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if cfg!(target_os = "macos") && macos_would_ask(file, home.as_deref()) {
+    if cfg!(target_os = "macos") && macos_would_ask(file, home.as_deref()) || on_a_share(file) {
         return Err(needs_approval());
     }
     let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
@@ -126,6 +129,33 @@ fn macos_would_ask(file: &Path, home: Option<&Path>) -> bool {
                 })
     };
     guarded(file) || guarded(&resolved)
+}
+
+/// Whether Windows would have to sign in at another computer to open `file`.
+/// The path can name any server, and that server then learns who the person is.
+fn on_a_share(file: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        file.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_file_on_a_share_is_never_opened() {
+    for file in [
+        r"\\server\share\a.exe",
+        "//server/share/a.exe",
+        r"\\?\UNC\server\share\a.exe",
+        r"\\.\pipe\a",
+    ] {
+        assert!(on_a_share(Path::new(file)), "{file}");
+    }
+    for file in [r"C:\a.exe", r"\\?\C:\a.exe", "C:/a.exe"] {
+        assert!(!on_a_share(Path::new(file)), "{file}");
+    }
 }
 
 #[cfg(all(test, unix))]

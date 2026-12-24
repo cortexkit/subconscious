@@ -409,7 +409,7 @@ impl ConfigStore {
     }
 
     /// Take away the one way back to the programs before the last update.
-    #[cfg(all(test, feature = "test-support"))]
+    #[cfg(all(test, unix, feature = "test-support"))]
     pub(crate) fn forget_replaced_programs_for_test(&mut self, module: &str) {
         let mut releases = self.envelope.body.releases.clone();
         releases.modules.get_mut(module).unwrap().previous = None;

@@ -594,6 +594,7 @@ impl RuntimeOwner {
             .ok_or_else(|| GateError::new("unknown_plan", "the plan is no longer pending"))?;
         if plan.kind != PlanKind::Change
             || plan.edits.is_some()
+            || plan.program_module.is_some()
             || plan.development_approval.is_some()
         {
             return Err(GateError::new(
@@ -1539,6 +1540,7 @@ impl RuntimeOwner {
                     projects: None,
                     project_capture: (!projects.context.authority.is_empty()).then_some(projects),
                     settings_users: Some(users.clone()),
+                    programs: Default::default(),
                     candidate,
                     bases,
                     base_schemas,

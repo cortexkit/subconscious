@@ -44,6 +44,7 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     subc_control::policy_root::SET_OP,
     subc_control::policy_root::RECOVER_OP,
     "config.revert",
+    "config.plan_program",
     "config.safety_question",
     "config.safety_asked",
     ops::APP_CONFIRM,

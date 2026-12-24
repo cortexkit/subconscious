@@ -8,6 +8,7 @@ fn config_desktop_review_hook_is_limited_to_review_producing_requests() {
     let handler = ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(owner);
     for op in [
         "config.plan",
+        "config.plan_program",
         "config.stamp",
         "config.unstamp",
         "config.rollback",

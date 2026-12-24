@@ -567,6 +567,12 @@ pub(super) fn assert_watch_samples(samples: impl IntoIterator<Item = Sample>, ri
 }
 
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
+    // The samples are older than this member and keep their bytes.
+    assert!(reply["status"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval")
+        .is_some());
     // The sample describes a release daemon. Check the placement switch before
     // removing it so the same sample still pins the rest of the status reply.
     if cfg!(feature = "dev-placement") {

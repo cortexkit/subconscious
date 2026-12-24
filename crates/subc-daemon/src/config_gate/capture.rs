@@ -440,6 +440,13 @@ impl CapturedConfiguration {
         handles
     }
 
+    /// This configuration with other program files for `module`. They stay open
+    /// with it.
+    pub(super) fn replace_programs(&mut self, module: &str, launch: super::program::ProgramLaunch) {
+        self.diagnostic = self.diagnostic.with_programs(module, &launch.inputs);
+        self._program_handles.extend(launch.files);
+    }
+
     /// A rollback may restore a path different from the current configuration's
     /// path. Bind both programs in the observed read set without restoring any
     /// historical executable bytes or trusting a historical file identity.

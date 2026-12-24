@@ -32,6 +32,8 @@ mod child_output;
 mod child_resources;
 mod child_roster;
 mod clock;
+#[cfg(any(test, target_os = "macos"))]
+mod code_signer;
 pub mod config_gate;
 pub mod config_store;
 pub mod control;

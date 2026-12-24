@@ -752,6 +752,12 @@ fn samples_of_an_updates_settings_match() {
     // These differ between builds and computers.
     status["status"]["development_switches"] = json!([]);
     status["status"]["warnings"] = json!([]);
+    // The sample is older than this member and keeps its bytes.
+    assert!(status["status"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval")
+        .is_some());
     let (generations, _) = module.owner().history().unwrap();
     let generation = generations.last().unwrap();
     let history = json!({

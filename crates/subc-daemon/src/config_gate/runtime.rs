@@ -899,6 +899,8 @@ pub struct PreparedPlan {
     pub(crate) projects: Option<super::targets::ProjectReviews>,
     project_capture: Option<CapturePlan>,
     settings_users: Option<BTreeSet<String>>,
+    /// The program files that the plan view shows.
+    programs: program_rows::ProgramRows,
     pub candidate: CapturedConfiguration,
     pub bases: BTreeMap<String, ConfigView>,
     pub base_schemas: BTreeMap<String, subc_config::Schema>,
@@ -1023,6 +1025,10 @@ pub use release_rule::refused_after_restore;
 #[path = "program_check.rs"]
 mod program_check;
 pub use program_check::refused_by_list;
+#[path = "program_plan.rs"]
+mod program_plan;
+#[path = "program_rows.rs"]
+mod program_rows;
 #[path = "release_settings.rs"]
 mod release_settings;
 pub(crate) use release_settings::carried_settings;
@@ -2184,6 +2190,7 @@ impl RuntimeOwner {
             projects: None,
             project_capture: project_capture.take(),
             settings_users: None,
+            programs: Default::default(),
             candidate,
             bases,
             base_schemas,
@@ -2258,6 +2265,8 @@ impl RuntimeOwner {
         let mut current = if let Some(users) = &prepared.settings_users {
             self.capture_settings_users(state, Some(users), None)
                 .map(|(capture, ..)| capture)
+        } else if let Some(module) = &prepared.programs.module {
+            self.capture_module_programs(state, module)
         } else if let Some(edit) = &prepared.edits {
             self.edit_baseline(
                 state,
@@ -2273,7 +2282,7 @@ impl RuntimeOwner {
             self.capture_modules(state, &prepared.touched_modules)
         }
         .map_err(|_| GateError::stale())?;
-        if prepared.settings_users.is_none() {
+        if prepared.settings_users.is_none() && prepared.programs.module.is_none() {
             current
                 .capture_programs(&prepared.program_keys)
                 .map_err(|_| GateError::stale())?;
@@ -2495,6 +2504,7 @@ impl RuntimeOwner {
         }
         let daemon_fields = prepared.daemon_review_fields()?;
         let refusals = prepared.daemon_capture_refusals();
+        let programs = std::mem::take(&mut prepared.programs);
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2535,6 +2545,8 @@ impl RuntimeOwner {
             },
         )?;
         view.skipped = project_skips;
+        view.programs = programs.approved;
+        view.program_changes = programs.changes;
         if !file_summary.is_empty() {
             let fields = &view.plan.changeset.fields;
             for file in &mut file_summary {
@@ -2564,7 +2576,10 @@ impl RuntimeOwner {
             plan.user_restore = user_restore;
             plan.project_capture = project_context;
             plan.settings_users = prepared.settings_users;
+            plan.program_module = programs.module;
             plan.view.skipped.clone_from(&view.skipped);
+            plan.view.programs.clone_from(&view.programs);
+            plan.view.program_changes.clone_from(&view.program_changes);
             plan.view
                 .settings_file_change
                 .clone_from(&view.settings_file_change);
@@ -2682,9 +2697,12 @@ impl RuntimeOwner {
             .as_ref()
             .map(|edit| edit.user_modules.clone());
         let settings_users = state.gate.plans[digest].settings_users.clone();
+        let program_module = state.gate.plans[digest].program_module.clone();
         let mut current = if let Some(users) = &settings_users {
             self.capture_settings_users(&state, Some(users), None)
                 .map(|(capture, ..)| capture)
+        } else if let Some(module) = &program_module {
+            self.capture_module_programs(&state, module)
         } else if let Some(user_edits) = &user_edits {
             self.edit_baseline(&mut state, Some(user_edits))
         } else if let Some(capture) = &projects {
@@ -2696,7 +2714,7 @@ impl RuntimeOwner {
         if let Some(capture) = projects {
             current.diagnostic.inputs.extend(capture.witnesses.inputs);
         }
-        if settings_users.is_none() {
+        if settings_users.is_none() && program_module.is_none() {
             current
                 .capture_programs(&program_keys)
                 .map_err(|_| GateError::stale())?;
@@ -2820,6 +2838,7 @@ impl RuntimeOwner {
         }
         let project_capture = state.gate.plans[&digest].project_capture.clone();
         let settings_users = state.gate.plans[&digest].settings_users.clone();
+        let program_module = state.gate.plans[&digest].program_module.clone();
         if let Some(capture) = &project_capture {
             if !capture.authority.is_empty()
                 && project_apply
@@ -2862,6 +2881,8 @@ impl RuntimeOwner {
             let mut current = if let Some(users) = &settings_users {
                 self.capture_settings_users(&state, Some(users), None)
                     .map(|(capture, ..)| capture)
+            } else if let Some(module) = &program_module {
+                self.capture_module_programs(&state, module)
             } else if let Some(edit) = &edit_plan {
                 self.edit_baseline(&mut state, Some(&edit.user_modules))
             } else if let Some(capture) = &project_capture {
@@ -2882,7 +2903,7 @@ impl RuntimeOwner {
                     .inputs
                     .extend(capture.witnesses.inputs.clone());
             }
-            if settings_users.is_none() {
+            if settings_users.is_none() && program_module.is_none() {
                 current
                     .capture_programs(&program_keys)
                     .map_err(|_| GateError::stale())?;
@@ -3201,6 +3222,7 @@ impl RuntimeOwner {
         status.revision = store_status.revision;
         status.base_revision = store_status.base_revision;
         status.anchor_pending = store_status.anchor_pending;
+        status.approval = status_inputs::approval(&state.store);
         status.root_io = self.capturer.projects.root_io_health();
         status.ungated_inputs = self.startup_overrides.clone();
         #[cfg(feature = "test-support")]

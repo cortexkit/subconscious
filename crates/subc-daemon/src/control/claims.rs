@@ -3251,6 +3251,7 @@ pub(crate) mod tests {
             "config.applied",
             "config.status",
             "config.plan",
+            "config.plan_program",
             "config.stamp",
             "config.unstamp",
             "config.apply",

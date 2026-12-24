@@ -477,6 +477,12 @@ async fn config_plan_vectors_match_real_handler_bytes() {
             // A `dev-desktop-approval` build lists that switch; the sample
             // shows a release daemon either way.
             status["status"]["development_switches"] = json!([]);
+            // The sample is older than this member and keeps its bytes.
+            assert!(status["status"]
+                .as_object_mut()
+                .unwrap()
+                .remove("approval")
+                .is_some());
             let stamp_digest = normalized_view(stamp.clone(), root.to_str().unwrap()).digest;
             for pending in status["status"]["approved_but_inactive"]
                 .as_array_mut()

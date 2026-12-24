@@ -394,6 +394,23 @@ impl ConfigStore {
         self.key_status_revision
     }
 
+    /// Write the store as a daemon that doesn't know since when settings
+    /// approval is on or off.
+    #[cfg(test)]
+    pub(crate) fn rewrite_as_an_older_daemon_for_test(&mut self) {
+        let mut body = self.envelope.body.clone();
+        body.approval_switch = None;
+        self.publish(body, false, wall_time_ms()).unwrap();
+    }
+
+    /// Take away the one way back to the programs before the last update.
+    #[cfg(test)]
+    pub(crate) fn forget_replaced_programs_for_test(&mut self, module: &str) {
+        let mut releases = self.envelope.body.releases.clone();
+        releases.modules.get_mut(module).unwrap().previous = None;
+        self.record_releases(releases).unwrap();
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn clear_delivery_snapshot_for_test(&mut self, generation: u64) {
         let mut body = self.envelope.body.clone();
@@ -1258,7 +1275,7 @@ impl ConfigStore {
             self.envelope.integrity == IntegrityMode::Sealed,
             kind == CommitKind::Stamp,
         )?;
-        body.stamped = kind != CommitKind::Unstamp;
+        body.switch_approval(kind != CommitKind::Unstamp, channel, now_ms);
         // A stamp is the first approved generation, so it is also the daemon's
         // activation point. An unstamp makes files authoritative again.
         if matches!(kind, CommitKind::Stamp | CommitKind::Unstamp) {
@@ -1394,9 +1411,13 @@ impl ConfigStore {
             self.next_revision(self.envelope.integrity == IntegrityMode::Sealed, true)?;
         entry.generation.id = 1;
         entry.initialize_project_outcomes();
-        let stamped = entry.kind == CommitKind::Stamp;
         let mut body = StoreBody {
-            stamped,
+            stamped: entry.kind == CommitKind::Stamp,
+            // Nothing readable says whether approval was on before.
+            approval_switch: Some(ApprovalSwitch {
+                since_ms: now_ms,
+                channel: entry.generation.approval_channel,
+            }),
             base_revision: revision,
             last_generation: 1,
             min_daemon_version: floor.map(str::to_owned),

@@ -113,12 +113,16 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.history"}),
         json!({"op":"config.rollback","generation":1}),
         json!({"op":"config.program_check","modules":[]}),
+        json!({"op":"config.plan_program","module_id":"sample-reader"}),
     ] {
         let request: ConfigControlRequest = serde_json::from_value(body.clone()).unwrap();
         assert!(privileged_operation(&request).is_none(), "{}", request.op());
         if matches!(
             request.op(),
-            "config.revert" | "config.safety_question" | "config.safety_asked"
+            "config.revert"
+                | "config.plan_program"
+                | "config.safety_question"
+                | "config.safety_asked"
         ) {
             assert!(SUBC_CONTROL_OPS.contains(&request.op()));
         } else {
@@ -146,6 +150,8 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.safety_question","level":"balanced"}),
         json!({"op":"config.safety_asked","asked":false}),
         json!({"op":"config.program_check"}),
+        json!({"op":"config.plan_program"}),
+        json!({"op":"config.plan_program","module_id":"a","path":"/a"}),
         json!({"op":"config.program_check","modules":[{"module_id":"a","programs":[{"path":"/a"}]}]}),
     ] {
         let response = handler

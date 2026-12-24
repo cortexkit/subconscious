@@ -6,8 +6,10 @@ use super::super::join::{write_id_changes, IdChange};
 use super::*;
 
 const FLEET: &str = "dddddddddddddddddddddddddddddddd";
-const FIRST_DIGEST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const SECOND_DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+pub(super) const FIRST_DIGEST: &str =
+    "1111111111111111111111111111111111111111111111111111111111111111";
+pub(super) const SECOND_DIGEST: &str =
+    "2222222222222222222222222222222222222222222222222222222222222222";
 
 fn join_target(computer: &str) -> Action {
     Action::Join {
@@ -15,7 +17,7 @@ fn join_target(computer: &str) -> Action {
     }
 }
 
-fn changes() -> Value {
+pub(super) fn changes() -> Value {
     json!([
         {"kind":"project", "old_id":"project-old", "new_id":"project-new"},
         {"kind":"agent", "old_id":"head-old", "new_id":"head-new"},
@@ -23,7 +25,7 @@ fn changes() -> Value {
     ])
 }
 
-fn report(state: &str, digest: &str, lines: &[&str]) -> Value {
+pub(super) fn report(state: &str, digest: &str, lines: &[&str]) -> Value {
     json!({
         "state":state, "hub_id":NEW, "report_digest":digest, "summary":lines,
         "agents":[], "projects":[], "workspaces":[], "profile_differs":false
@@ -56,15 +58,15 @@ impl Calls {
         self.expect("entorhinal", "hub.join_cancel", json!({}), reply);
     }
 
-    fn inventory(&mut self, devices: Value) {
+    pub(super) fn inventory(&mut self, devices: Value) {
         self.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
     }
 
-    fn join_bus(&mut self, value: Value) {
+    pub(super) fn join_bus(&mut self, value: Value) {
         self.expect("ckbus", "ckbus.hub_status", json!({}), Ok(value));
     }
 
-    fn join_report(&mut self, reply: Result<Value, CallFailure>) {
+    pub(super) fn join_report(&mut self, reply: Result<Value, CallFailure>) {
         self.expect(
             "entorhinal",
             "hub.join_report",
@@ -73,7 +75,7 @@ impl Calls {
         );
     }
 
-    fn join_apply(&mut self, digest: &str, reply: Result<Value, CallFailure>) {
+    pub(super) fn join_apply(&mut self, digest: &str, reply: Result<Value, CallFailure>) {
         self.expect(
             "entorhinal",
             "hub.join_apply",
@@ -82,7 +84,7 @@ impl Calls {
         );
     }
 
-    fn join_status(&mut self, state: &str, id: Option<&str>, changes: Value) {
+    pub(super) fn join_status(&mut self, state: &str, id: Option<&str>, changes: Value) {
         self.expect(
             "entorhinal",
             "hub.join_status",
@@ -93,7 +95,7 @@ impl Calls {
         );
     }
 
-    fn join_records(&mut self, id: Option<&str>) {
+    pub(super) fn join_records(&mut self, id: Option<&str>) {
         let registry = registry(id, "installed");
         self.expect("entorhinal", "hub.move_status", json!({}), Ok(registry));
     }
@@ -742,23 +744,24 @@ async fn join_json_prints_only_one_final_object_with_the_structured_report() {
     );
 }
 
-const JOIN_HUB: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+pub(super) const JOIN_HUB: &str =
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
-fn join_review_report() -> Value {
+pub(super) fn join_review_report() -> Value {
     hub_join_samples("join-report.json")
         .into_iter()
         .find(|entry| entry["reply"]["result"]["state"] == "review")
         .expect("join-report.json records a review report")
 }
 
-fn join_sample(file: &str, state: &str) -> Value {
+pub(super) fn join_sample(file: &str, state: &str) -> Value {
     hub_join_samples(file)
         .into_iter()
         .find(|entry| entry["reply"]["result"]["state"] == state)
         .unwrap_or_else(|| panic!("{file} records a {state} reply"))
 }
 
-fn join_apply_success() -> Value {
+pub(super) fn join_apply_success() -> Value {
     hub_join_samples("join-apply.json")
         .into_iter()
         .find(|entry| entry["reply"].get("result").is_some())
@@ -778,7 +781,7 @@ impl Calls {
         self.join_bus(bus(Some(hub_id), "ok"));
     }
 
-    fn join_report_sample(&mut self, entry: &Value) {
+    pub(super) fn join_report_sample(&mut self, entry: &Value) {
         self.expect(
             "entorhinal",
             "hub.join_report",
@@ -787,7 +790,7 @@ impl Calls {
         );
     }
 
-    fn join_apply_sample(&mut self, digest: &str, entry: &Value) {
+    pub(super) fn join_apply_sample(&mut self, digest: &str, entry: &Value) {
         // The recorded refusal replies were captured with a zero request
         // digest; the command always sends the digest of the report it just
         // reviewed, so the caller supplies the reviewed digest and the
@@ -800,7 +803,7 @@ impl Calls {
         );
     }
 
-    fn join_status_sample(&mut self, entry: &Value) {
+    pub(super) fn join_status_sample(&mut self, entry: &Value) {
         self.expect(
             "entorhinal",
             "hub.join_status",
@@ -862,6 +865,20 @@ impl ModuleCalls for CheckReportBeforeApply<'_> {
             );
         }
         self.calls.call(module, method, params).await
+    }
+
+    async fn provides(&mut self, module: &str, capability: &str) -> bool {
+        self.calls.provides(module, capability).await
+    }
+
+    async fn read_within(
+        &mut self,
+        limit: Duration,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Option<Value> {
+        self.calls.read_within(limit, module, method, params).await
     }
 }
 

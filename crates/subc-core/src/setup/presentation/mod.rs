@@ -22,8 +22,8 @@ pub use screen::{
     terminal_for_question, QuestionLender, ScreenRenderer, ScreenSession, SearchModelChoice,
     SetupSession,
 };
-pub(in crate::setup) use stream::{plain, sorted, technical_detail};
-pub use stream::{RecoveryStop, SecretWords, SetupStream, StreamQuestion};
+pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};
+pub(in crate::setup) use stream::{sorted, technical_detail};
 pub(crate) use waiting::{waiting, Wait};
 
 use std::{

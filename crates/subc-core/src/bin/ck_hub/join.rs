@@ -3,8 +3,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::super::ck_terminal_confirm::why_not_asked;
+use super::refusal::{
+    self, apply_failure, is_busy, join_refusal, pending_writes, refused, still_connecting,
+    unconfirmed, Refusal,
+};
 use super::{
-    format_json_output, json, message, output_line, status, switch_failure, switch_hub,
+    callosum, format_json_output, json, message, output_line, status, switch_failure, switch_hub,
     terminal_safe_string, time, CallFailure, CkError, Duration, Instant, ModuleCalls, Output,
     Value, Write, DEFAULT_WAIT, POLL_INTERVAL, REGISTRY, TIMEOUT_EXIT_CODE,
 };
@@ -20,6 +24,12 @@ const REPORT_WAIT: Duration = Duration::from_secs(3 * 60);
 const LINK_WAIT: Duration = Duration::from_secs(3 * 60);
 /// How long a computer that was paired a moment ago may take to name its hub.
 const HUB_CLAIM_WAIT: Duration = Duration::from_secs(60);
+/// How long the app waits for something that another computer says or does by
+/// itself right after a pairing.
+const PEER_WAIT: Duration = Duration::from_secs(20);
+/// What Connected Devices declares when it can choose a hub without asking again,
+/// right after a person has confirmed a pairing.
+const AFTER_PAIRING: &str = "hub-set-after-pairing/v1";
 const STILL_CONNECTING: &str = "This computer is still connecting to the hub. Try again shortly.";
 const SAME_HUB: &str = "Not joined: already on the same hub.";
 const REPORT_TIMEOUT: &str = "A computer that's already in the fleet must be awake and connected. Run `ck hub join` again then.";
@@ -33,7 +43,7 @@ enum ReportState {
 }
 
 #[derive(Deserialize)]
-struct Report {
+pub(super) struct Report {
     state: ReportState,
     hub_id: String,
     report_digest: String,
@@ -105,99 +115,533 @@ enum JoinState {
 }
 
 #[derive(Serialize)]
-struct ResultSnapshot {
+pub(super) struct ResultSnapshot {
     hub_id: Option<String>,
     report: Option<Value>,
     id_changes: Vec<IdChange>,
     state: JoinState,
 }
 
+/// Why the command ends before the join is done.
+pub(super) enum Stop {
+    /// `terminal` names commands, `app` doesn't.
+    Refused {
+        terminal: Box<CkError>,
+        app: Box<Refusal>,
+    },
+    /// There is nothing to do: this computer has the records of its hub.
+    AlreadyJoined,
+    /// The other computer chose this one, so this one stays as it is.
+    Stays,
+    /// The person chose not to join now.
+    NotNow,
+    /// The time limit was reached, and the join goes on without this command.
+    Continues,
+    /// The terminal couldn't be written to.
+    Output(CkError),
+}
+
+impl Stop {
+    fn into_terminal(self) -> CkError {
+        match self {
+            Self::Refused { terminal, .. } => *terminal,
+            Self::Output(error) => error,
+            Self::AlreadyJoined => message(SAME_HUB),
+            // Only the app is asked, and only there two computers settle it alone.
+            Self::Stays | Self::NotNow => message("Not joined."),
+            Self::Continues => CkError::RenderedExit {
+                exit_code: TIMEOUT_EXIT_CODE,
+            },
+        }
+    }
+}
+
+/// A computer as the two kinds of output name it. A terminal gets its name with
+/// everything escaped that isn't ASCII, the app gets the name itself.
+pub(super) struct Name {
+    pub(super) terminal: String,
+    pub(super) app: String,
+    pub(super) this_computer: bool,
+}
+
+/// What begins now.
+pub(super) enum Step<'a> {
+    WaitingForHubClaim(&'a Name),
+    /// This computer stays if the other one joins it by itself.
+    WaitingToBeJoined(&'a Name),
+    /// `asks` is whether "Verify it's you" can come up.
+    ChoosingHub {
+        name: &'a Name,
+        asks: bool,
+    },
+    /// Both computers chose each other, and this one goes back to itself.
+    SteppingBack {
+        name: &'a Name,
+        asks: bool,
+    },
+    Connecting(&'a Name),
+    /// The hub was chosen before this command ran, and the link isn't there yet.
+    StillConnecting(&'a Name),
+    ReadingReport,
+    Applying(&'a Name),
+    Finishing,
+}
+
+/// Where a join shows what happens: lines in a terminal, or events for an app.
+/// What a terminal doesn't do is the default.
+pub(super) trait Front {
+    fn step(&mut self, step: Step<'_>) -> Result<(), Stop>;
+    /// Whether this is the app, which starts the join by itself after a pairing
+    /// and can start it twice.
+    fn is_app(&self) -> bool {
+        false
+    }
+    /// Whether nobody is asked, because this computer has nothing of its own.
+    fn joins_unasked(&self) -> bool {
+        false
+    }
+    /// Whether this computer may use another hub now.
+    fn hub_changed(&mut self, _changed: bool) {}
+    /// Asks whether to join, before anything changes. Returns whether a question
+    /// was on screen.
+    fn ask(&mut self, _name: &Name) -> Result<bool, Stop> {
+        Ok(false)
+    }
+    /// The request that can ask "Verify it's you" was answered.
+    fn verified(&mut self) {}
+    fn report(&mut self, name: &Name, report: &Report, value: &Value) -> Result<(), Stop>;
+    /// Asks about the report. In a terminal, "Verify it's you" is that question.
+    fn confirm(&mut self, _name: &Name, _report: &Value) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn arrived(&mut self, name: &Name) -> Result<(), Stop>;
+    fn done(&mut self, name: &Name, changes: &[IdChange]) -> Result<(), Stop>;
+    /// A time limit was reached. The lines are for a terminal.
+    fn timed_out(&mut self, _lines: &[&str]) -> Result<(), Stop> {
+        Ok(())
+    }
+}
+
+struct Terminal<'a, O, E>(Output<'a, O, E>);
+
+impl<O: Write, E: Write> Terminal<'_, O, E> {
+    fn print(&mut self, write: impl FnOnce(&mut O) -> Result<(), CkError>) -> Result<(), Stop> {
+        if self.0.json_output.enabled {
+            return Ok(());
+        }
+        write(self.0.out).map_err(Stop::Output)
+    }
+
+    fn note(&mut self, text: std::fmt::Arguments<'_>) -> Result<(), Stop> {
+        output_line(self.0.err, text).map_err(Stop::Output)
+    }
+}
+
+impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
+    fn step(&mut self, step: Step<'_>) -> Result<(), Stop> {
+        match step {
+            Step::WaitingForHubClaim(name) => {
+                self.note(format_args!("Waiting for {}…", name.terminal))
+            }
+            Step::StillConnecting(name) => {
+                self.note(format_args!("Connecting to the hub on {}…", name.terminal))
+            }
+            Step::WaitingToBeJoined(_)
+            | Step::ChoosingHub { .. }
+            | Step::SteppingBack { .. }
+            | Step::Connecting(_)
+            | Step::ReadingReport
+            | Step::Applying(_)
+            | Step::Finishing => Ok(()),
+        }
+    }
+
+    fn report(&mut self, name: &Name, report: &Report, _: &Value) -> Result<(), Stop> {
+        self.print(|out| {
+            write_report(out, &name.terminal, report)?;
+            // The report must be visible before the confirmation prompt appears.
+            out.flush().map_err(|error| message(error.to_string()))
+        })
+    }
+
+    fn arrived(&mut self, name: &Name) -> Result<(), Stop> {
+        self.print(|out| {
+            let name = &name.terminal;
+            let text = "The projects and Fonsos of your other computers are here now.";
+            output_line(out, format_args!("Joined the hub on {name}. {text}"))
+        })
+    }
+
+    fn done(&mut self, _: &Name, changes: &[IdChange]) -> Result<(), Stop> {
+        self.print(|out| {
+            write_id_changes(out, changes)?;
+            output_line(out, format_args!("done"))
+        })
+    }
+
+    fn timed_out(&mut self, lines: &[&str]) -> Result<(), Stop> {
+        lines
+            .iter()
+            .try_for_each(|line| self.note(format_args!("{line}")))
+    }
+}
+
+/// The paired computer that the person named.
+pub(super) fn target<'a>(
+    roster: &'a status::Roster,
+    computer: &str,
+) -> Result<&'a status::Computer, Stop> {
+    roster.find(computer, false).map_err(|terminal| {
+        refused(
+            terminal,
+            if roster.shares_name(computer) {
+                refusal::several_computers()
+            } else {
+                refusal::not_paired()
+            },
+        )
+    })
+}
+
+fn current_hub(roster: &status::Roster) -> Result<Option<&str>, Stop> {
+    roster
+        .hub_fingerprint()
+        .map_err(|terminal| refused(terminal, refusal::devices_unavailable()))
+}
+
 /// The hub that joining `computer` leads to, once one of the two named it.
-fn fleet_hub<'a>(roster: &'a status::Roster, computer: &str) -> Result<Option<&'a str>, CkError> {
-    let claimed = roster.find(computer, false)?.conflicting_hub()?;
+fn fleet_hub<'a>(roster: &'a status::Roster, computer: &str) -> Result<Option<&'a str>, Stop> {
+    let computer = target(roster, computer)?;
+    let claimed = computer.conflicting_hub().map_err(|terminal| {
+        let name = computer.name_for_output();
+        refused(terminal, refusal::hub_unknown(&name.app))
+    })?;
     let unpaired = roster.unpaired_hub.as_ref();
     Ok(claimed
-        .or(roster.hub_fingerprint()?)
+        .or(current_hub(roster)?)
         .or_else(|| unpaired.and_then(|hub| hub["fingerprint"].as_str())))
 }
 
 pub(super) async fn run(
     calls: &mut impl ModuleCalls,
+    roster: status::Roster,
+    computer: &str,
+    output: Output<'_, impl Write, impl Write>,
+) -> Result<(), CkError> {
+    let mut front = Terminal(output);
+    let mut snapshot = None;
+    let result = follow(calls, roster, computer, &mut front, &mut snapshot).await;
+    let output = front.0;
+    if let Some(snapshot) = snapshot.filter(|_| output.json_output.enabled) {
+        let value = output.json_output.value(&serde_json::to_value(&snapshot)?);
+        output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
+    }
+    result.map_err(Stop::into_terminal)
+}
+
+/// The whole join. `snapshot` is filled in once the hub change was accepted or a
+/// join was found to go on with.
+pub(super) async fn follow(
+    calls: &mut impl ModuleCalls,
     mut roster: status::Roster,
     computer: &str,
-    mut output: Output<'_, impl Write, impl Write>,
-) -> Result<(), CkError> {
+    front: &mut impl Front,
+    snapshot: &mut Option<ResultSnapshot>,
+) -> Result<(), Stop> {
     // Right after a pairing, the other computer hasn't said yet which hub it uses.
     let mut poll = Poll::new(HUB_CLAIM_WAIT);
     let mut told = false;
     while fleet_hub(&roster, computer)?.is_none() && poll.tick().await {
         if !told {
             told = true;
-            let name = roster.find(computer, false)?.display_name();
-            output_line(output.err, format_args!("Waiting for {name}…"))?;
+            let name = target(&roster, computer)?.name_for_output();
+            front.step(Step::WaitingForHubClaim(&name))?;
         } else if let Ok(read) = status::read_roster(calls).await {
             roster = read;
         }
     }
-    let roster = &roster;
-    let current = roster.hub_fingerprint()?;
-    let unpaired = roster.unpaired_hub.as_ref();
-    let fleet = fleet_hub(roster, computer)?.ok_or_else(|| {
-        message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again.")
-    })?;
-    let hub = roster.computer_by_fingerprint(fleet).ok_or_else(|| {
-        let name = unpaired
+    if front.is_app() {
+        wait_for_first_claim(calls, &mut roster, computer, front).await?;
+    }
+    let Some(fleet) = fleet_hub(&roster, computer)?.map(str::to_owned) else {
+        let name = target(&roster, computer)?.name_for_output();
+        return Err(refused(
+            message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again."),
+            refusal::hub_not_named(&name.app),
+        ));
+    };
+    let hub = roster.computer_by_fingerprint(&fleet).ok_or_else(|| {
+        let name = roster
+            .unpaired_hub
+            .as_ref()
             .filter(|hub| hub["fingerprint"] == fleet)
-            .and_then(|hub| hub["name"].as_str())
-            .unwrap_or(fleet);
-        message(format!("Pair with {} first.", terminal_safe_string(name)))
+            .and_then(|hub| hub["name"].as_str());
+        let shown = terminal_safe_string(name.unwrap_or(&fleet));
+        refused(
+            message(format!("Pair with {shown} first.")),
+            refusal::pair_with_hub(name),
+        )
     })?;
-    let name = hub.display_name();
-    let mut snapshot = ResultSnapshot {
+    let name = hub.name_for_output();
+    if current_hub(&roster)? == Some(&fleet) {
+        // A declined or timed-out join leaves the hub selected, and Connected
+        // Devices can select it by itself after a pairing. A pending join is
+        // resumed only if it belongs to the link we have now.
+        front.hub_changed(!hub.this_computer);
+        return resume_and_join(calls, &name, front, snapshot).await;
+    }
+
+    // Two computers that both have nothing can start this at the same moment.
+    // Both then come to the same answer: the one that was there first stays.
+    let own = roster.this_computer();
+    let may_cross = front.joins_unasked()
+        && current_hub(&roster)? == Some(&own.fingerprint)
+        && target(&roster, computer)?.fingerprint == fleet;
+    let stays_first = may_cross && !own.joins(target(&roster, computer)?);
+    if stays_first {
+        front.step(Step::WaitingToBeJoined(&name))?;
+        let mut poll = Poll::new(PEER_WAIT);
+        while poll.tick().await {
+            let Ok(read) = status::read_roster(calls).await else {
+                continue;
+            };
+            roster = read;
+            match target(&roster, computer)?.conflicting_hub() {
+                Ok(None) => return Err(Stop::Stays),
+                Ok(Some(hub)) if hub == fleet => {}
+                _ => return Err(hub_changed(&name)),
+            }
+        }
+    }
+    if front.ask(&name)? {
+        // Nobody knows how long the question was open.
+        roster = status::read_roster(calls)
+            .await
+            .map_err(|terminal| refused(terminal, refusal::devices_unavailable()))?;
+        let current = current_hub(&roster)?;
+        if current == Some(&fleet) {
+            front.hub_changed(true);
+            return resume_and_join(calls, &name, front, snapshot).await;
+        }
+        let now = fleet_hub(&roster, computer)?;
+        if now != Some(&fleet) {
+            let joined_here = now == Some(&roster.this_computer().fingerprint);
+            return Err(if joined_here {
+                Stop::Stays
+            } else {
+                hub_changed(&name)
+            });
+        }
+    }
+
+    let previous = current_hub(&roster)?.map(|fp| {
+        roster.computer_by_fingerprint(fp).map_or_else(
+            || Name {
+                terminal: fp.to_owned(),
+                app: status::UNNAMED.to_owned(),
+                this_computer: false,
+            },
+            |computer| Name {
+                terminal: computer.display_name_or_fingerprint(),
+                ..computer.name_for_output()
+            },
+        )
+    });
+    let old = status::old_hub_id(calls, "Not joined")
+        .await
+        .map_err(|terminal| refused(terminal, refusal::old_hub_unknown()))?;
+    front.hub_changed(true);
+    let choice = json!({"fingerprint": fleet});
+    let step = |asks| Step::ChoosingHub { name: &name, asks };
+    if let Err(error) = choose_hub(calls, choice, step, front).await? {
+        if front.is_app()
+            && matches!(&error, CallFailure::Refused(refusal) if is_busy(refusal))
+            && other_start_chose(calls, &fleet).await
+        {
+            return resume_and_join(calls, &name, front, snapshot).await;
+        }
+        front.hub_changed(matches!(error, CallFailure::NoReply));
+        return Err(refused(
+            switch_failure("Not joined", &error),
+            refusal::hub_change(&error, &name.app),
+        ));
+    }
+    let snapshot = snapshot.insert(ResultSnapshot {
         hub_id: None,
         report: None,
         id_changes: Vec::new(),
         state: JoinState::Connecting,
-    };
-    let result = if current == Some(fleet) {
-        // A declined or timed-out join leaves the hub selected, and Connected
-        // Devices can select it by itself after a pairing. A pending join is
-        // resumed only if it belongs to the link we have now.
-        let (id, state) = resume(calls, &name, output.err).await?;
-        snapshot.hub_id = Some(id);
-        snapshot.state = state;
-        join(calls, &name, None, &mut snapshot, &mut output).await
-    } else {
-        let previous = current.map(|fp| {
-            roster.computer_by_fingerprint(fp).map_or_else(
-                || fp.to_owned(),
-                status::Computer::display_name_or_fingerprint,
-            )
-        });
-        let old = status::old_hub_id(calls, "Not joined").await?;
-        switch_hub(calls, json!({"fingerprint": fleet}))
-            .await
-            .map_err(|error| switch_failure("Not joined", &error))?;
-        if let Some(id) = wait_for_link(calls, old.as_deref()).await {
-            snapshot.hub_id = Some(id);
-            snapshot.state = JoinState::JoinPending;
-            join(
-                calls,
-                &name,
-                previous.as_deref(),
-                &mut snapshot,
-                &mut output,
-            )
-            .await
-        } else {
-            timed_out(output.err, STILL_CONNECTING)
+    });
+    front.step(Step::Connecting(&name))?;
+    let crossing = stays_first.then_some(fleet.as_str());
+    let id = match wait_for_link(calls, old.as_deref(), crossing).await {
+        Link::Up(id) => id,
+        Link::Crossed => {
+            let choice = json!({"self": true});
+            let step = |asks| Step::SteppingBack { name: &name, asks };
+            return Err(match choose_hub(calls, choice, step, front).await? {
+                Ok(()) => Stop::Stays,
+                Err(error) => refused(
+                    switch_failure("Not joined", &error),
+                    refusal::hub_change(&error, &name.app),
+                ),
+            });
+        }
+        Link::TimedOut => {
+            front.timed_out(&[STILL_CONNECTING])?;
+            return Err(refused(
+                CkError::RenderedExit {
+                    exit_code: TIMEOUT_EXIT_CODE,
+                },
+                still_connecting(&name.app),
+            ));
         }
     };
-    if output.json_output.enabled {
-        let value = output.json_output.value(&serde_json::to_value(&snapshot)?);
-        output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
+    snapshot.hub_id = Some(id);
+    snapshot.state = JoinState::JoinPending;
+    join(calls, &name, previous.as_ref(), snapshot, front).await
+}
+
+fn hub_changed(name: &Name) -> Stop {
+    refused(
+        message("Not joined: the other computer uses another hub now."),
+        refusal::hub_changed(&name.app),
+    )
+}
+
+/// A computer that is its own hub sees no difference between a paired computer
+/// that uses it as a hub and one that hasn't said yet which hub it uses. Right
+/// after a pairing it is the second, so give the other one time to say it.
+async fn wait_for_first_claim(
+    calls: &mut impl ModuleCalls,
+    roster: &mut status::Roster,
+    computer: &str,
+    front: &mut impl Front,
+) -> Result<(), Stop> {
+    let undecided = |roster: &status::Roster| {
+        Ok::<_, Stop>(
+            current_hub(roster)? == Some(&roster.this_computer().fingerprint)
+                && fleet_hub(roster, computer)? == current_hub(roster)?,
+        )
+    };
+    let mut poll = Poll::new(PEER_WAIT);
+    let mut told = false;
+    while undecided(roster)? && poll.tick().await {
+        if !told {
+            told = true;
+            let name = target(roster, computer)?.name_for_output();
+            front.step(Step::WaitingForHubClaim(&name))?;
+        } else if let Ok(read) = status::read_roster(calls).await {
+            *roster = read;
+        }
     }
-    result
+    let computer = target(roster, computer)?;
+    if undecided(roster)? && !computer.is_connected() {
+        // It can't have said anything, so don't take its silence for a yes.
+        let name = computer.name_for_output();
+        return Err(refused(
+            message("Not joined: the other computer isn't connected."),
+            refusal::hub_not_named(&name.app),
+        ));
+    }
+    Ok(())
+}
+
+/// Chooses a hub. Right after a pairing Connected Devices can do it without a
+/// question, because a person has just confirmed the pairing.
+async fn choose_hub<'a>(
+    calls: &mut impl ModuleCalls,
+    choice: Value,
+    step: impl Fn(bool) -> Step<'a>,
+    front: &mut impl Front,
+) -> Result<Result<(), CallFailure>, Stop> {
+    if front.joins_unasked() && calls.provides(callosum::MODULE, AFTER_PAIRING).await {
+        front.step(step(false))?;
+        let mut unasked = choice.clone();
+        unasked["after_pairing"] = json!(true);
+        match switch_hub(calls, unasked).await {
+            Err(CallFailure::Refused(refusal))
+                if refusal.code == "fed_hub_confirmation_required" => {}
+            answer => return Ok(answer),
+        }
+    }
+    front.step(step(true))?;
+    let answer = switch_hub(calls, choice).await;
+    front.verified();
+    Ok(answer)
+}
+
+/// Another start of this command has the question open. Whether it made this
+/// computer use `hub` before the wait was over.
+async fn other_start_chose(calls: &mut impl ModuleCalls, hub: &str) -> bool {
+    let mut poll = Poll::new(HUB_CLAIM_WAIT);
+    while poll.tick().await {
+        let roster = status::read_roster(calls).await;
+        if roster.is_ok_and(|roster| roster.hub_fingerprint().ok().flatten() == Some(hub)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The same for the question about the report.
+async fn other_start_applied(calls: &mut impl ModuleCalls, hub_id: &str) -> bool {
+    let mut poll = Poll::new(HUB_CLAIM_WAIT);
+    while poll.tick().await {
+        let status = read_join_status(calls).await;
+        if status.is_ok_and(|status| {
+            matches!(status.state, JoinState::Applying | JoinState::Done)
+                && status.hub_id.as_deref() == Some(hub_id)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Goes on with a join on the hub that this computer has chosen already.
+async fn resume_and_join(
+    calls: &mut impl ModuleCalls,
+    name: &Name,
+    front: &mut impl Front,
+    snapshot: &mut Option<ResultSnapshot>,
+) -> Result<(), Stop> {
+    let (id, state) = resume(calls, name, front).await?;
+    let snapshot = snapshot.insert(ResultSnapshot {
+        hub_id: Some(id),
+        report: None,
+        id_changes: Vec::new(),
+        state,
+    });
+    join(calls, name, None, snapshot, front).await
+}
+
+/// Goes on with whatever join there is on this computer, without being told a
+/// computer. [`Stop::AlreadyJoined`] means that there is none.
+pub(super) async fn follow_running(
+    calls: &mut impl ModuleCalls,
+    roster: &status::Roster,
+    front: &mut impl Front,
+    snapshot: &mut Option<ResultSnapshot>,
+) -> Result<(), Stop> {
+    let hub = current_hub(roster)?.and_then(|hub| roster.computer_by_fingerprint(hub));
+    // A computer that is its own hub, or has none, isn't on its way to another
+    // one. It can still have a join to finish.
+    if hub.is_none_or(|hub| hub.this_computer) {
+        let status = read_join_status(calls).await.map_err(|_| status_unread())?;
+        if !matches!(status.state, JoinState::JoinPending | JoinState::Applying) {
+            return Err(Stop::AlreadyJoined);
+        }
+    }
+    let name = hub.map_or_else(
+        || Name {
+            terminal: status::UNNAMED.to_owned(),
+            app: status::UNNAMED.to_owned(),
+            this_computer: false,
+        },
+        status::Computer::name_for_output,
+    );
+    resume_and_join(calls, &name, front, snapshot).await
 }
 
 pub(super) async fn cancel(
@@ -265,9 +709,9 @@ pub(super) async fn cancel(
 /// up to a minute to get there.
 async fn resume(
     calls: &mut impl ModuleCalls,
-    name: &str,
-    err: &mut impl Write,
-) -> Result<(String, JoinState), CkError> {
+    name: &Name,
+    front: &mut impl Front,
+) -> Result<(String, JoinState), Stop> {
     let mut poll = Poll::new(LINK_WAIT);
     let mut told = false;
     while poll.tick().await {
@@ -276,27 +720,28 @@ async fn resume(
         }
         if !told {
             told = true;
-            output_line(err, format_args!("Connecting to the hub on {name}…"))?;
+            front.step(Step::StillConnecting(name))?;
         }
     }
-    Err(message(STILL_CONNECTING))
+    Err(refused(
+        message(STILL_CONNECTING),
+        still_connecting(&name.app),
+    ))
 }
 
 /// `None` while this computer is still on its way to the hub.
-async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, JoinState)>, CkError> {
+async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, JoinState)>, Stop> {
     let Ok(bus) = status::read_bus(calls, None).await else {
         return Ok(None);
     };
     let Some(id) = bus.linked_id() else {
         return Ok(None);
     };
-    let status = read_join_status(calls)
-        .await
-        .map_err(|_| message("Could not check whether a join is waiting. Try again shortly."))?;
+    let status = read_join_status(calls).await.map_err(|_| status_unread())?;
     match status.state {
         JoinState::None | JoinState::Done => {
             if status::has_records_of(calls, id).await {
-                Err(message(SAME_HUB))
+                Err(Stop::AlreadyJoined)
             } else {
                 Ok(Some((id.to_owned(), JoinState::Connecting)))
             }
@@ -308,7 +753,14 @@ async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, Join
     }
 }
 
-async fn registry_call(
+fn status_unread() -> Stop {
+    refused(
+        message("Could not check whether a join is waiting. Try again shortly."),
+        refusal::status_unread(),
+    )
+}
+
+pub(super) async fn registry_call(
     calls: &mut impl ModuleCalls,
     method: &str,
     params: Value,
@@ -344,28 +796,41 @@ impl Poll {
     }
 }
 
-async fn wait_for_link(calls: &mut impl ModuleCalls, old_id: Option<&str>) -> Option<String> {
+/// How the wait for the link to a new hub ended.
+enum Link {
+    Up(String),
+    /// The hub has chosen this computer in the meantime.
+    Crossed,
+    TimedOut,
+}
+
+/// `crossing` is the new hub if it can choose this computer at the same moment.
+async fn wait_for_link(
+    calls: &mut impl ModuleCalls,
+    old_id: Option<&str>,
+    crossing: Option<&str>,
+) -> Link {
     let mut poll = Poll::new(DEFAULT_WAIT);
     while poll.tick().await {
-        let sample = time::timeout_at(poll.deadline, status::read_bus(calls, None))
-            .await
-            .ok()?;
+        if let Some(hub) = crossing {
+            let roster = time::timeout_at(poll.deadline, status::read_roster(calls)).await;
+            if matches!(roster, Ok(Ok(roster)) if roster.is_hub_of(hub)) {
+                return Link::Crossed;
+            }
+        }
+        let Ok(sample) = time::timeout_at(poll.deadline, status::read_bus(calls, None)).await
+        else {
+            break;
+        };
         if let Some(id) = sample
             .as_ref()
             .ok()
             .and_then(|bus| bus.linked_id_if_changed(old_id))
         {
-            return Some(id.to_owned());
+            return Link::Up(id.to_owned());
         }
     }
-    None
-}
-
-fn timed_out(err: &mut impl Write, text: &str) -> Result<(), CkError> {
-    output_line(err, format_args!("{text}"))?;
-    Err(CkError::RenderedExit {
-        exit_code: TIMEOUT_EXIT_CODE,
-    })
+    Link::TimedOut
 }
 
 /// How the wait for a join report ended.
@@ -381,9 +846,15 @@ enum Awaited {
 async fn await_report(
     calls: &mut impl ModuleCalls,
     hub_id: &str,
-    previous: Option<&str>,
-) -> Result<Awaited, CkError> {
-    let unreadable = || message("Could not read the join report. Try again shortly.");
+    name: &Name,
+    previous: Option<&Name>,
+) -> Result<Awaited, Stop> {
+    let unreadable = || {
+        refused(
+            message("Could not read the join report. Try again shortly."),
+            refusal::report_unreadable(),
+        )
+    };
     let mut poll = Poll::new(REPORT_WAIT);
     while poll.tick().await {
         let Ok(reply) =
@@ -396,7 +867,10 @@ async fn await_report(
             Ok(value) => {
                 let report = Report::deserialize(&value).map_err(|_| unreadable())?;
                 if report.hub_id != hub_id {
-                    return Err(message("The join report is for a different hub. Check `ck hub status` before retrying."));
+                    return Err(refused(
+                        message("The join report is for a different hub. Check `ck hub status` before retrying."),
+                        refusal::report_of_another_hub(),
+                    ));
                 }
                 return Ok(Awaited::Report(Box::new(report), value));
             }
@@ -405,11 +879,12 @@ async fn await_report(
                 "no_join_pending" => {}
                 "pending_writes" => return Err(pending_writes(&refusal, previous)),
                 "hub_unavailable" => {
-                    return Err(message(
-                        "The fleet's hub did not answer. Try again when it reconnects.",
+                    return Err(refused(
+                        message("The fleet's hub did not answer. Try again when it reconnects."),
+                        refusal::hub_unavailable(&name.app),
                     ))
                 }
-                code => return Err(join_refusal(code).map_or_else(unreadable, message)),
+                code => return Err(join_refusal(code).unwrap_or_else(unreadable)),
             },
             Err(_) => return Err(unreadable()),
         }
@@ -423,44 +898,42 @@ async fn await_report(
 
 async fn join(
     calls: &mut impl ModuleCalls,
-    name: &str,
-    previous: Option<&str>,
+    name: &Name,
+    previous: Option<&Name>,
     snapshot: &mut ResultSnapshot,
-    output: &mut Output<'_, impl Write, impl Write>,
-) -> Result<(), CkError> {
+    front: &mut impl Front,
+) -> Result<(), Stop> {
     let hub_id = snapshot.hub_id.as_deref().expect("linked hub");
     for refreshed in [false, true] {
-        let (report, value) = match await_report(calls, hub_id, previous).await? {
+        front.step(Step::ReadingReport)?;
+        let (report, value) = match await_report(calls, hub_id, name, previous).await? {
             Awaited::Report(report, value) => (*report, value),
             Awaited::Arrived => {
                 snapshot.state = JoinState::Done;
-                if !output.json_output.enabled {
-                    let text = "The projects and Fonsos of your other computers are here now.";
-                    output_line(output.out, format_args!("Joined the hub on {name}. {text}"))?;
-                }
-                return Ok(());
+                return front.arrived(name);
             }
             Awaited::TimedOut => {
-                output_line(output.err, format_args!("{REPORT_TIMEOUT}"))?;
-                return timed_out(output.err, "This computer stays on the fleet's hub.");
+                front.timed_out(&[REPORT_TIMEOUT, "This computer stays on the fleet's hub."])?;
+                return Err(refused(
+                    CkError::RenderedExit {
+                        exit_code: TIMEOUT_EXIT_CODE,
+                    },
+                    refusal::report_timeout(&name.app),
+                ));
             }
         };
-        snapshot.report = Some(value);
-        if !output.json_output.enabled {
-            write_report(output.out, name, &report)?;
-            // The report must be visible before the confirmation prompt appears.
-            output
-                .out
-                .flush()
-                .map_err(|error| message(error.to_string()))?;
-        }
+        let value = snapshot.report.insert(value);
+        front.report(name, &report, value)?;
 
         if !matches!(report.state, ReportState::Review) {
             snapshot.state = JoinState::Applying;
             break;
         }
+        front.confirm(name, value)?;
+        front.step(Step::Applying(name))?;
         let reply =
             registry_call(calls, APPLY, json!({"report_digest": report.report_digest})).await;
+        front.verified();
         match reply {
             Ok(value) => {
                 snapshot.state = JoinState::Applying;
@@ -473,20 +946,27 @@ async fn join(
             {
                 continue
             }
-            Err(error) => return Err(apply_failure(error, previous)),
+            Err(error) => {
+                if front.is_app()
+                    && matches!(&error, CallFailure::Refused(refusal) if is_busy(refusal))
+                    && other_start_applied(calls, hub_id).await
+                {
+                    snapshot.state = JoinState::Applying;
+                    break;
+                }
+                return Err(apply_failure(error, previous));
+            }
         }
     }
 
+    front.step(Step::Finishing)?;
     let Some(changes) = wait_for_completion(calls, hub_id).await else {
-        return timed_out(output.err, "Stopped waiting. The join carries on by itself; run `ck hub status` to see its progress.");
+        front.timed_out(&["Stopped waiting. The join carries on by itself; run `ck hub status` to see its progress."])?;
+        return Err(Stop::Continues);
     };
     snapshot.state = JoinState::Done;
     snapshot.id_changes = changes;
-    if !output.json_output.enabled {
-        write_id_changes(output.out, &snapshot.id_changes)?;
-        output_line(output.out, format_args!("done"))?;
-    }
-    Ok(())
+    front.done(name, &snapshot.id_changes)
 }
 
 fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(), CkError> {
@@ -563,58 +1043,6 @@ pub(super) fn write_id_changes(out: &mut impl Write, changes: &[IdChange]) -> Re
         }
     }
     Ok(())
-}
-
-fn unconfirmed() -> CkError {
-    message("Could not confirm the join. Check `ck hub status` before retrying.")
-}
-
-fn apply_failure(error: CallFailure, previous: Option<&str>) -> CkError {
-    let CallFailure::Refused(refusal) = error else {
-        return unconfirmed();
-    };
-    message(match refusal.code.as_str() {
-        "pending_writes" => return pending_writes(&refusal, previous),
-        "no_join_pending" => "No join is waiting for confirmation. Run `ck hub status` to check the hub.",
-        "join_report_changed" => "The join report changed again. Run `ck hub join` again to review it.",
-        "operator_declined" => "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.",
-        "operator_presence_unavailable" => {
-            return message(match why_not_asked(refusal.detail.as_ref()) {
-                Some(why) => format!("Not joined: {why}. Run `ck hub join` again when you can verify it's you on this computer."),
-                None => "Not joined. Verifying it's you didn't complete. Try again when you can verify it's you on this computer.".into(),
-            })
-        }
-        code => return join_refusal(code).map_or_else(unconfirmed, message),
-    })
-}
-
-fn join_refusal(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "join_residence_unknown" => "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly.",
-        "join_agent_retired_in_fleet" => "A Fonso that's live on this computer is already retired in the selected fleet.",
-        "join_agent_conflict" => "A Fonso's role or relationships conflict with the selected fleet's records.",
-        "join_agent_held_in_fleet" => "Another computer in the selected fleet already holds a Fonso this computer would carry.",
-        "join_agent_name_unavailable" => "There is no available name for one of the Fonsos in the selected fleet.",
-        "join_record_refused" => "The selected fleet would not accept one of this computer's records.",
-        "join_hub_replaced" => "The hub has changed, so switch back to the hub this join was for before trying again.",
-        "join_not_cancellable" => "The join has already started changing this computer and can only finish.",
-        "join_member_removed" => "This computer was removed from that fleet and must be readmitted there before it can join.",
-        _ => return None,
-    })
-}
-
-fn pending_writes(refusal: &super::ErrorBody, previous: Option<&str>) -> CkError {
-    let count = refusal
-        .detail
-        .as_ref()
-        .and_then(|detail| detail["count"].as_u64())
-        .map_or_else(String::new, |count| format!("{count} "));
-    let switch_back = match previous {
-        Some(previous) => format!("Switch back to it with `ck callosum hub set {previous}`"),
-        None => "Switch back to the computer that was its hub before with `ck callosum hub set`"
-            .to_owned(),
-    };
-    message(format!("This computer has {count}changes its previous hub hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."))
 }
 
 async fn wait_for_completion(calls: &mut impl ModuleCalls, hub_id: &str) -> Option<Vec<IdChange>> {

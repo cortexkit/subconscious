@@ -1,0 +1,5 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"empty":true,"items":[{"count":0,"kind":"fonsos","names":[]},{"count":0,"kind":"projects","names":[]},{"count":0,"kind":"workspaces","names":[]}],"schema":"ck.hub.join.event/v1","seq":2,"type":"before"}
+{"phase":"waiting_to_be_joined","schema":"ck.hub.join.event/v1","seq":3,"text":"Waiting for Studio to join this computer.","type":"phase"}
+{"schema":"ck.hub.join.event/v1","seq":4,"text":"This computer is the main computer.","type":"stays"}
+{"exit_code":0,"schema":"ck.hub.join.event/v1","seq":5,"type":"end"}

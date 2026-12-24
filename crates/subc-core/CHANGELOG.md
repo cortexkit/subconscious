@@ -2,6 +2,7 @@
 
 ## 0.25.35
 
+- `ck hub join <computer> --stream` joins another computer's hub for an app: JSON lines on stdout, answers on stdin, as with `ck setup --stream`. It says what this computer has, asks before anything changes, and names the Fonsos that come along, get a new name or stay behind. `--yes-if-empty` doesn't ask on a computer that has nothing of its own, and settles which one stays when two such computers join each other. `--resume` goes on with a join that waits or runs.
 - `ck doctor` no longer says on a slow or busy computer that the service didn't answer while it runs well. It waits five seconds for the answer, no longer two.
 - `ck setup` and `ck upgrade` read a `daemon.jsonc` with the new `question_details` setting also while the service doesn't run.
 - "Verify it's you" shows no checksums and no process numbers any more, unless `question_details` is on (`subc-daemon` 0.72.0). On macOS, the questions of `ck` read on from the system's own words (`subc-presence` 0.2.12).

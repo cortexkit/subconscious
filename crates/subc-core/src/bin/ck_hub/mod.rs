@@ -11,21 +11,25 @@ use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    discover_connection_file, format_json_output, policy_root_cli, response_budget,
-    terminal_safe_string, CkClient, CkError, Command, JsonOutput, CONTROL_RESPONSE_TIMEOUT,
+    connection_choice, discover_connection_file, format_json_output, policy_root_cli,
+    response_budget, terminal_safe_string, CkClient, CkError, Command, JsonOutput,
+    CONTROL_RESPONSE_TIMEOUT,
 };
 
 #[cfg(test)]
 pub(super) use status::SetupHubTarget;
 pub(super) use status::{setup_hub, SetupHub};
 
+mod before;
 mod join;
+mod refusal;
 mod roaming_help;
 mod status;
+pub(super) mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
@@ -123,6 +127,19 @@ trait ModuleCalls {
         method: &str,
         params: Value,
     ) -> Result<Value, CallFailure>;
+
+    /// Whether `module` declares `capability` in `capabilities.provides`.
+    async fn provides(&mut self, module: &str, capability: &str) -> bool;
+
+    /// Reads something that can be left out. It takes at most `limit`, and an
+    /// answer that comes later disturbs no other request.
+    async fn read_within(
+        &mut self,
+        limit: Duration,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Option<Value>;
 }
 
 impl ModuleCalls for CkClient {
@@ -155,6 +172,34 @@ impl ModuleCalls for CkClient {
             .await;
         self.route_goodbye(route).await;
         reply
+    }
+
+    async fn provides(&mut self, module: &str, capability: &str) -> bool {
+        self.catalog_list().await.is_ok_and(|modules| {
+            modules
+                .into_iter()
+                .filter(|entry| entry.module_id == module)
+                .filter_map(|entry| entry.capabilities)
+                .any(|declared| declared.provides.iter().any(|name| name == capability))
+        })
+    }
+
+    async fn read_within(
+        &mut self,
+        limit: Duration,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Option<Value> {
+        // A connection of its own can be dropped in the middle of an answer.
+        let file = connection_choice::discover_connection_file_quiet(Some(&self.path)).ok()?;
+        time::timeout(limit, async {
+            let mut aside = CkClient::connect(file).await.ok()?;
+            aside.call(module, method, params).await.ok()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 

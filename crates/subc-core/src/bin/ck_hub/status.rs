@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    callosum, format_json_output, message, output_line, terminal_safe_string, CallFailure, CkError,
-    JsonOutput, ModuleCalls, REGISTRY,
+    callosum, format_json_output, join::Name, message, output_line, terminal_safe_string,
+    CallFailure, CkError, JsonOutput, ModuleCalls, REGISTRY,
 };
 
 const BUS: &str = "ckbus";
@@ -64,6 +64,9 @@ fn parse_hub(row: &Value) -> Option<Hub> {
     }
 }
 
+/// What the app reads instead of a name that isn't there.
+pub(super) const UNNAMED: &str = "your other computer";
+
 #[derive(Clone, Copy)]
 enum Tunnel {
     Established,
@@ -77,6 +80,8 @@ pub(super) struct Computer {
     pub(super) this_computer: bool,
     hub_conflict: Option<Value>,
     tunnel: Tunnel,
+    /// When it joined the account, by the account's clock.
+    account_joined_ms: Option<u64>,
 }
 
 impl Computer {
@@ -92,6 +97,33 @@ impl Computer {
 
     pub(super) fn display_name(&self) -> String {
         terminal_safe_string(self.name())
+    }
+
+    pub(super) fn is_connected(&self) -> bool {
+        matches!(self.tunnel, Tunnel::Established)
+    }
+
+    /// Which of two computers that both have nothing joins the other: the one
+    /// that joined the account later. Both computers must come to the same
+    /// answer, so the fingerprints decide when one of the times isn't known.
+    pub(super) fn joins(&self, other: &Self) -> bool {
+        match (self.account_joined_ms, other.account_joined_ms) {
+            (Some(own), Some(other)) if own != other => own > other,
+            _ => self.fingerprint > other.fingerprint,
+        }
+    }
+
+    pub(super) fn name_for_output(&self) -> Name {
+        let name = self.name.as_deref().map(str::trim);
+        Name {
+            terminal: self.display_name(),
+            app: match name.filter(|name| !name.is_empty()) {
+                Some(name) => name.to_owned(),
+                None if self.this_computer => "this computer".to_owned(),
+                None => UNNAMED.to_owned(),
+            },
+            this_computer: self.this_computer,
+        }
     }
 
     pub(super) fn display_name_or_fingerprint(&self) -> String {
@@ -142,10 +174,30 @@ impl Roster {
         })
     }
 
+    pub(super) fn this_computer(&self) -> &Computer {
+        &self.computers[0]
+    }
+
+    /// Whether the computer `peer` uses this one as its hub while this one
+    /// doesn't. Connected Devices reports a peer's hub only when it's another one.
+    pub(super) fn is_hub_of(&self, peer: &str) -> bool {
+        self.computer_by_fingerprint(peer).is_some_and(|peer| {
+            peer.conflicting_hub().ok().flatten() == Some(&self.this_computer().fingerprint)
+        })
+    }
+
     pub(super) fn computer_by_fingerprint(&self, fp: &str) -> Option<&Computer> {
         self.computers
             .iter()
             .find(|computer| computer.fingerprint == fp)
+    }
+
+    /// Whether `target` is the name of more than one paired computer.
+    pub(super) fn shares_name(&self, target: &str) -> bool {
+        let named = |computer: &&Computer| {
+            !computer.this_computer && computer.name.as_deref() == Some(target)
+        };
+        self.computers.iter().filter(named).count() > 1
     }
 
     pub(super) fn find(&self, target: &str, allow_self: bool) -> Result<&Computer, CkError> {
@@ -215,6 +267,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         this_computer: true,
         hub_conflict: None,
         tunnel: Tunnel::Established,
+        account_joined_ms: own["account_joined_ms"].as_u64(),
     }];
     for device in devices {
         if device["device_class"] != "computer" || device["trust"] == "tombstoned" {
@@ -239,6 +292,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
             this_computer: false,
             hub_conflict: device.get("hub_conflict").cloned(),
             tunnel,
+            account_joined_ms: device["account_joined_ms"].as_u64(),
         });
     }
     computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));

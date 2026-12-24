@@ -1,0 +1,8 @@
+{"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
+{"empty":false,"items":[{"count":3,"kind":"fonsos","names":["Local head","Robin","Wren"]},{"count":2,"kind":"projects","names":["Local project","Side project"]},{"count":1,"kind":"workspaces","names":["Work"]},{"count":4,"kind":"workspace_memories","names":["Work"]},{"count":1,"kind":"permissions"}],"schema":"ck.hub.join.event/v1","seq":2,"type":"before"}
+{"body":["Studio is then the main computer.","This computer's projects and Fonsos come along."],"choices":[{"detail":[],"label":"Join","tone":null},{"detail":[],"label":"Not now","tone":null}],"id":1,"kind":"confirm_join","leave":"Not now","schema":"ck.hub.join.event/v1","selected":0,"seq":3,"title":"Join Studio?","type":"question"}
+{"phase":"choosing_hub","schema":"ck.hub.join.event/v1","seq":4,"text":"Choosing Studio as the main computer. Connected Devices asks on this computer: \"Verify it's you\".","type":"phase"}
+{"schema":"ck.hub.join.event/v1","sentence":"Verify it's you on this computer.","seq":5,"type":"prompt"}
+{"schema":"ck.hub.join.event/v1","seq":6,"type":"prompt_end"}
+{"changed":false,"code":"computer_unavailable","next":"Check that it's on and connected, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Studio can't be reached right now.","seq":7,"type":"failed"}
+{"exit_code":1,"schema":"ck.hub.join.event/v1","seq":8,"type":"end"}

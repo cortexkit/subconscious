@@ -45,6 +45,8 @@ mod command_json;
 mod doctor_agent;
 #[path = "ck_cli/doctor_log_files.rs"]
 mod doctor_log_files;
+#[path = "ck_cli/hub_join_stream.rs"]
+mod hub_join_stream;
 mod inline_actions;
 mod inline_views;
 #[path = "common/inspecting_program/mod.rs"]

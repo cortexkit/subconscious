@@ -56,6 +56,9 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ], detail = "The move continues after ck exits."),
     command!("hub join", "<computer> | --cancel", "join a hub on another computer", true, [
         flag("--cancel", "cancel a pending join instead"),
+        flag("--stream", "print one JSON object a line for a program, and read its answers from stdin"),
+        flag("--yes-if-empty", "with --stream, don't ask if this computer has nothing of its own"),
+        flag("--resume", "with --stream and no computer, go on with a join that waits or runs"),
     ], detail = "Use a computer name or fingerprint. Review the report before confirming."),
     command!("hub join --cancel", "", "cancel a pending hub join", true, [VERBOSE]),
     command!("hub status", "", "show which computer is the hub", true, []),

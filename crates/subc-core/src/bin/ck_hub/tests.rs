@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use super::*;
 
 mod join;
+mod join_stream;
 
 const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PEER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -40,6 +41,23 @@ impl ModuleCalls for Calls {
             assert_eq!(params, json!({"request_key": key}));
         }
         call.reply
+    }
+
+    /// Scripted as a call named `provides`, so that a test says when it is asked.
+    async fn provides(&mut self, module: &str, capability: &str) -> bool {
+        let params = json!({"capability": capability});
+        self.call(module, "provides", params).await.unwrap() == true
+    }
+
+    async fn read_within(
+        &mut self,
+        limit: Duration,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Option<Value> {
+        assert!(limit <= Duration::from_secs(5));
+        self.call(module, method, params).await.ok()
     }
 }
 

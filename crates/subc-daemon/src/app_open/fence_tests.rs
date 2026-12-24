@@ -216,6 +216,27 @@ async fn a_launch_without_a_number_starts_nothing() {
     wait_for_retire(&service.handler).await;
 }
 
+/// The account of a connection is known without a handle for its program, so
+/// its owner may change settings and trust apps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owners_connection_counts_as_such_without_a_peer_handle() {
+    let service = Service::start(false, |_, _| {});
+    let (mut open, _) = service.describe(service.connect()).await;
+    let ask = Frame::build(
+        FrameType::Request,
+        Flags::new(false, Priority::Interactive, false),
+        0,
+        0,
+        2,
+        serde_json::to_vec(&subc_control::AppTrustedRequest::new()).unwrap(),
+    )
+    .unwrap();
+    crate::write_frame(&mut open, &ask).await.unwrap();
+    let reply = crate::read_frame(&mut open).await.unwrap().unwrap();
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(reply.header.ty, FrameType::Response, "{body}");
+}
+
 /// On a kernel that names the peer itself, a launch asks for no number, so it
 /// doesn't depend on the accept loop.
 #[tokio::test]

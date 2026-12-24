@@ -367,6 +367,18 @@ impl ControlHandler {
             .insert(connection, Arc::new(capture));
     }
 
+    /// The account that opened a local connection, from the socket's own
+    /// credentials, on a kernel without `SO_PEERPIDFD`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn peer_uid_without_handle(&self, connection: ConnectionId) -> Option<u32> {
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let peer = captures.get(&connection)?.peer.linux_socket_peer()?;
+        peer.handle_unsupported().then(|| peer.uid())
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn accepted_numbers(
         &self,

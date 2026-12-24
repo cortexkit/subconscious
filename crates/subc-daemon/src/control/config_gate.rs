@@ -1079,6 +1079,12 @@ impl ControlHandler {
     }
 
     pub(super) fn config_owner_connection(&self, connection: ConnectionId) -> bool {
+        // Before Linux 6.5, the kernel gives no handle for the peer, so its
+        // program stays unobserved. Its account doesn't depend on a PID.
+        #[cfg(target_os = "linux")]
+        if self.peer_uid_without_handle(connection) == Some(subc_os::effective_uid()) {
+            return true;
+        }
         let peers = self
             .observed_peers
             .lock()

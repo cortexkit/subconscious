@@ -80,10 +80,10 @@ final class FedGoodbyeTests: XCTestCase {
             let h = try await Harness.make()
             await h.peer.refuse(code)
             try? await h.client.connect()
-            let state = await h.client.state
-            switch state {
-            case .ready, .reconnectWaiting, .dialing: break
-            default: XCTFail("\(code): \(state)")
+            // The failed attempt shows for a moment before the next one is planned.
+            try await require {
+                if case .reconnectWaiting = await h.client.state { return true }
+                return false
             }
         }
         let h = try await Harness.make()

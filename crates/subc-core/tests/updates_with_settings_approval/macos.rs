@@ -41,8 +41,7 @@ pub(super) fn module_release(release: &Value) -> Vec<u8> {
             path.as_ref(),
         ],
     );
-    let bytes = fs::read(&path).unwrap();
-    bytes
+    fs::read(&path).unwrap()
 }
 
 /// The release in a module program. The signature is at the program's end.

@@ -533,17 +533,6 @@ fn plan_setup_with_text(
                 message: "fusiform (Model Catalog): fetching the model catalog".into(),
             });
         }
-        if component == Component::Cerebellum
-            && matches!(
-                target,
-                super::model::AlphaTarget::LinuxX64 | super::model::AlphaTarget::LinuxArm64
-            )
-        {
-            plan.outcomes.push(PlanOutcome::SetupNote {
-                message: "cerebellum (Browser and Computer Use): agent browser only on Linux"
-                    .into(),
-            });
-        }
 
         let module_steps = observed.module_steps.get(&component).into_iter().flatten();
         if let Some(notes) = observed.module_notes.get(&component) {
@@ -3059,7 +3048,7 @@ mod tests {
         let unpublished = format!("mc: left out — {}", super::super::text::MC_UNPUBLISHED_NOTE);
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
-            (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
+            (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::WindowsX64, format!("{COMMON}\n{CEREBELLUM}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet")),
         ] {
             let mut observed = observed_setup();

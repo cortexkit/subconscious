@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) const ASSET: &str = "ck-cerebellum-extension";
+pub(in crate::setup) const ASSET: &str = "ck-cerebellum-extension";
 pub(in crate::setup) const KIND: &str = "cerebellum-extension";
 const ZIP: &str = "zip_sha256";
 const TREE: &str = "tree_digest";

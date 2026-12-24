@@ -320,12 +320,16 @@ Windows x64 use the same set without the Apple Neural Engine worker; Arm Linux
 and Arm Windows take only `ck-synapse`. Releases that still carry the retired
 `ck-synapse-opctl` install as before, and the file is not placed; a Synapse
 upgrade removes a copy an earlier setup placed. Its commands are `ck synapse`. Setup checks `ck health synapse`, not
-whether the VM or host has a usable inference backend. Cerebellum provides only
-the agent browser on Linux. On Windows it is the single program
-`ck-cerebellum.exe`, with no native host and no extension. On macOS its
-native host is a command program and its browser extension zip
-(`ck-cerebellum-extension-darwin-arm64.zip`) is a separate
-release asset, not a binary. Plexus requires `ck-plexus`, `ck-plexus-admin`,
+whether the VM or host has a usable inference backend. For a person's own
+Chrome, Cerebellum has a native host, `ck-cerebellum-native-host`, and a browser extension zip
+(`ck-cerebellum-extension-<target>.zip`), which is a separate release asset, not
+a binary. macOS releases must have both. On Linux and Windows both are optional:
+a release without them is complete, and setup and upgrade then say nothing about
+them. `ck upgrade` adds a missing native host together with the module; the
+extension comes with the next `ck setup`, which also runs the host's
+`--register`. On macOS setup registers only when Google Chrome is installed, and
+a failed registration stops the module's setup. On Linux and Windows it always
+registers, and a failure is one sentence that doesn't stop setup. Plexus requires `ck-plexus`, `ck-plexus-admin`,
 and `ck-plexus-catalog` archives. The Windows release is incomplete while those
 assets are withheld. Basal requires `ck-basal` and `ck-basal-worker` archives.
 Setup checks for every required asset before placing any

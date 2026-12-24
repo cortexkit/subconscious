@@ -9,15 +9,50 @@ use crate::{
         },
         planner::SetupPlan,
         plexus_catalog,
-        runtime::RuntimePlatform,
+        runtime::{CommandResult, RuntimePlatform},
     },
 };
 use serde_json::Value;
 use std::path::PathBuf;
 
-const NATIVE_HOST: &str = "ck-cerebellum-native-host";
 const EXTENSION_UPGRADE: &str = "run ck upgrade, then ck setup, to refresh the Chrome extension";
 const MAC_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/// The sentence for a person when `--register` failed on Linux or Windows. The
+/// host refuses to write through a symbolic link, which tools that manage
+/// settings files often put in the way, so the module works on without it.
+pub(super) fn registration_problem(result: &Result<CommandResult, String>) -> Option<String> {
+    let line = match result {
+        Ok(result) if result.exit_code == Some(0) => return None,
+        Ok(result) => [&result.stderr, &result.stdout]
+            .into_iter()
+            .flat_map(|text| text.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map_or_else(
+                || {
+                    format!(
+                        "{} --register failed{}",
+                        components::NATIVE_HOST,
+                        vault::exit_description(result)
+                    )
+                },
+                str::to_owned,
+            ),
+        Err(error) => error.clone(),
+    };
+    Some(format!("A Fonso can't use your own Chrome yet: {line}"))
+}
+
+/// What the text that names the extension's folder adds on macOS, the only
+/// system that asks the person to allow these.
+pub(in crate::setup) fn mac_permissions(macos: bool) -> &'static str {
+    if macos {
+        "; macOS permissions: Accessibility, Screen Recording and Input Monitoring"
+    } else {
+        ""
+    }
+}
 
 /// Whether Chrome is installed where the macOS native host registers with it.
 pub(super) fn mac_chrome_installed() -> bool {
@@ -104,13 +139,9 @@ impl SetupBackend {
         if !vault::component_grants(component).is_empty() {
             steps.push(SetupOperation::GrantComponentVault { component });
         }
-        if component == Component::Cerebellum
-            && self.platform == RuntimePlatform::Macos
-            && !observed
-                .partial_installs
-                .get(&component)
-                .is_some_and(|partial| !partial.module_matches_release)
-        {
+        let registers_host =
+            component == Component::Cerebellum && self.registers_native_host(index, observed);
+        if registers_host && self.platform == RuntimePlatform::Macos {
             steps.push(SetupOperation::RegisterCerebellumNativeHost);
         }
         let settings = match component {
@@ -124,7 +155,7 @@ impl SetupBackend {
             settings::Plan::Note(note) => notes.push(note),
             settings::Plan::Skip => {}
         }
-        if component == Component::Cerebellum && self.platform == RuntimePlatform::Macos {
+        if component == Component::Cerebellum {
             let paths = extension::Paths::new(&self.paths.data_dir);
             if let Some(step) =
                 self.extension_step(&paths, eligible, index, observed, &mut notes)?
@@ -132,12 +163,35 @@ impl SetupBackend {
                 steps.push(step);
             }
         }
+        if registers_host && self.platform != RuntimePlatform::Macos {
+            steps.push(SetupOperation::RegisterCerebellumNativeHost);
+        }
         if component == Component::Plexus {
             if let Some(step) = self.plexus_catalog_step(eligible, index, observed, &mut notes)? {
                 steps.insert(0, step);
             }
         }
         Ok((steps, notes))
+    }
+
+    /// Whether this setup ends with a native host that Chrome can be told about.
+    fn registers_native_host(&self, index: &ReleaseIndex, observed: &SetupObserved) -> bool {
+        let component = Component::Cerebellum;
+        // Setup doesn't add a missing host to a module of another release.
+        if observed
+            .partial_installs
+            .get(&component)
+            .is_some_and(|partial| !partial.module_matches_release)
+        {
+            return false;
+        }
+        // macOS requires the host. Elsewhere a release may come without it.
+        self.platform == RuntimePlatform::Macos
+            || matches!(observed.platform, PlatformObservation::Supported(target) if index
+                .components
+                .get(component.label())
+                .and_then(|entry| entry.assets.get(target.label()))
+                .is_some_and(|assets| assets.contains_key(components::NATIVE_HOST)))
     }
 
     fn plexus_catalog_step(
@@ -217,14 +271,14 @@ impl SetupBackend {
         notes: &mut Vec<String>,
     ) -> Result<Option<SetupOperation>, String> {
         let checking = eligible.checks_program_files();
-        if !checking {
-            extension::check_ownership(paths, &self.inventory)?;
-        }
         let component = Component::Cerebellum;
+        let PlatformObservation::Supported(target) = observed.platform else {
+            return Ok(None);
+        };
         let Some(assets) = index
             .components
             .get(component.label())
-            .and_then(|entry| entry.assets.get("darwin-arm64"))
+            .and_then(|entry| entry.assets.get(target.label()))
         else {
             return Ok(None);
         };
@@ -233,7 +287,13 @@ impl SetupBackend {
         else {
             return Ok(None);
         };
-        let program = self.paths.binary_home.join("ck-cerebellum");
+        if !checking {
+            extension::check_ownership(paths, &self.inventory)?;
+        }
+        let program = self
+            .paths
+            .binary_home
+            .join(components::platform_binary("ck-cerebellum"));
         let installed_digest = program
             .is_file()
             .then(|| {
@@ -318,21 +378,32 @@ impl SetupBackend {
                 format!("{name} vault grants: {}", vault::report(changed))
             }
             SetupOperation::RegisterCerebellumNativeHost => {
-                if self.platform != RuntimePlatform::Macos {
-                    return Ok(());
-                }
-                // Without Chrome there is nothing to register with; the rest
-                // of the module installs normally.
-                if !mac_chrome_installed() {
+                // Without Chrome there is nothing to register with on macOS;
+                // the rest of the module installs normally. Elsewhere the host
+                // registers without looking for Chrome, so a Chrome installed
+                // later finds it.
+                let macos = self.platform == RuntimePlatform::Macos;
+                if macos && !mac_chrome_installed() {
                     "Chrome native messaging skipped: Google Chrome not found".into()
                 } else {
-                    let host = self.paths.binary_home.join(NATIVE_HOST);
+                    let host = components::desired_binary_path(
+                        &self.paths.binary_home,
+                        components::NATIVE_HOST,
+                    );
                     let result = self
                         .runner
-                        .run(&host.to_string_lossy(), &["--register".into()])?;
+                        .run(&host.to_string_lossy(), &["--register".into()]);
+                    if !macos {
+                        if let Some(sentence) = registration_problem(&result) {
+                            super::super::presentation::important(sentence);
+                            return Ok(());
+                        }
+                    }
+                    let result = result?;
                     if result.exit_code != Some(0) {
                         return Err(format!(
-                            "{NATIVE_HOST} --register failed{}: {}",
+                            "{} --register failed{}: {}",
+                            components::NATIVE_HOST,
                             vault::exit_description(&result),
                             result.explanation()
                         ));
@@ -342,7 +413,7 @@ impl SetupBackend {
             }
             SetupOperation::EnsureCerebellumExtension { path, url, sha256 } => {
                 let paths = extension::Paths::new(&self.paths.data_dir);
-                if self.platform != RuntimePlatform::Macos || &paths.live != path {
+                if &paths.live != path {
                     return Err("refusal: Chrome extension step does not match this host".into());
                 }
                 let changed = if checking {
@@ -350,7 +421,12 @@ impl SetupBackend {
                 } else {
                     extension::ensure(&paths, &mut self.inventory, url, sha256)?
                 };
-                format!("Chrome extension at {}: {}. Load this folder in chrome://extensions with Developer mode on; macOS permissions: Accessibility, Screen Recording and Input Monitoring.", path.display(), vault::report(changed))
+                format!(
+                    "Chrome extension at {}: {}. Load this folder in chrome://extensions with Developer mode on{}.",
+                    path.display(),
+                    vault::report(changed),
+                    mac_permissions(self.platform == RuntimePlatform::Macos)
+                )
             }
             SetupOperation::EnsurePlexusCatalog { path, url, sha256 } => {
                 if *path != plexus_catalog::path(&self.paths.data_dir) {

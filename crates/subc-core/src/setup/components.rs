@@ -932,7 +932,7 @@ fn predates_synapse_arm_workers(entry: &IndexComponent) -> bool {
         .is_some_and(|version| version < first)
 }
 
-const NATIVE_HOST: &str = "ck-cerebellum-native-host";
+pub(super) const NATIVE_HOST: &str = "ck-cerebellum-native-host";
 const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
 const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
 const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
@@ -959,7 +959,7 @@ pub(super) fn is_new_component_module(component: Component, binary: &str) -> boo
 
 fn extra_required_assets(component: Component, target: AlphaTarget) -> &'static [&'static str] {
     match (component, target) {
-        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &["ck-cerebellum-extension"],
+        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &[super::apply::extension::ASSET],
         (Component::Plexus, _) => &[super::plexus_catalog::ASSET],
         _ => &[],
     }
@@ -974,14 +974,25 @@ pub fn component_optional_binaries_for_target(
 ) -> &'static [&'static str] {
     match (component, target) {
         (Component::Cerebellum, AlphaTarget::DarwinArm64) => &[CEREBELLUM_PIM, CEREBELLUM_FDA],
+        // Releases for these systems began without the Chrome native host.
+        (
+            Component::Cerebellum,
+            AlphaTarget::LinuxX64
+            | AlphaTarget::LinuxArm64
+            | AlphaTarget::WindowsX64
+            | AlphaTarget::WindowsArm64,
+        ) => &[NATIVE_HOST],
         _ => &[],
     }
 }
 
+/// One system may require a program that another only offers, so a program that
+/// this computer requires is never optional here.
 pub(super) fn is_optional_companion(component: Component, binary: &str) -> bool {
-    AlphaTarget::ALL
-        .into_iter()
-        .any(|target| component_optional_binaries_for_target(component, target).contains(&binary))
+    !component_binaries(component).contains(&binary)
+        && AlphaTarget::ALL.into_iter().any(|target| {
+            component_optional_binaries_for_target(component, target).contains(&binary)
+        })
 }
 
 fn component_release_binaries_for_target(
@@ -1055,8 +1066,8 @@ pub fn component_binaries_for_target(
         (Component::Striatum, _) => &["ck-striatum"],
         (Component::Broca, _) => &["ck-broca", "broca-session"],
         (Component::Cerebellum, AlphaTarget::DarwinArm64) => &["ck-cerebellum", NATIVE_HOST],
-        // Linux and Windows ship only the module program: no Chrome native
-        // messaging host and no extension.
+        // Linux and Windows releases may also carry the Chrome native host and
+        // the extension; see `component_optional_binaries_for_target`.
         (
             Component::Cerebellum,
             AlphaTarget::LinuxX64
@@ -3999,7 +4010,7 @@ mod tests {
     }
 
     #[test]
-    fn cerebellum_programs_per_target_and_windows_needs_only_its_program() {
+    fn cerebellum_programs_per_target_and_only_macos_needs_the_native_host() {
         for (target, programs) in [
             (
                 AlphaTarget::DarwinArm64,
@@ -4020,9 +4031,8 @@ mod tests {
                 "{target}"
             );
         }
-        // Windows publishes one program and nothing else: no native host, no
-        // extension and no helpers, and that release is complete.
-        for target in [AlphaTarget::WindowsX64, AlphaTarget::WindowsArm64] {
+        // Outside macOS a release with the module's program alone is complete.
+        for target in NEW_CHROME_TARGETS {
             let mut index = darwin_cerebellum_index();
             let entry = index.components.get_mut("cerebellum").unwrap();
             entry.assets.clear();
@@ -4048,6 +4058,95 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    const NEW_CHROME_TARGETS: [AlphaTarget; 4] = [
+        AlphaTarget::LinuxX64,
+        AlphaTarget::LinuxArm64,
+        AlphaTarget::WindowsX64,
+        AlphaTarget::WindowsArm64,
+    ];
+
+    #[test]
+    fn linux_and_windows_place_the_native_host_only_when_the_release_has_it() {
+        for target in NEW_CHROME_TARGETS {
+            for listed in [false, true] {
+                let mut index = darwin_cerebellum_index();
+                let entry = index.components.get_mut("cerebellum").unwrap();
+                let mut assets = entry.assets.remove("darwin-arm64").unwrap();
+                if !listed {
+                    assets.remove(NATIVE_HOST);
+                }
+                entry.assets.insert(target.label().into(), assets);
+                let mut source = ReleaseArtifactSource::from_index(index, target);
+                assert_eq!(
+                    source.release_availability(Component::Cerebellum).unwrap(),
+                    ReleaseAvailability::Available,
+                    "{target}"
+                );
+                let release = source.release_binaries(Component::Cerebellum).unwrap();
+                assert_eq!(release.contains(&NATIVE_HOST), listed, "{target}");
+
+                let root = fixture_dir("cerebellum-native-host-optional");
+                let binary_home = root.join("bin");
+                fs::create_dir_all(&binary_home).unwrap();
+                let mut inventory =
+                    Inventory::load(root.join("installer-manifest.json"), target.label()).unwrap();
+                install_component_for_target(
+                    Component::Cerebellum,
+                    target,
+                    &binary_home,
+                    &mut inventory,
+                    &mut CompanionSource::release(&release),
+                )
+                .unwrap();
+                let host = desired_binary_path(&binary_home, NATIVE_HOST);
+                assert_eq!(host.is_file(), listed, "{target}");
+                assert_eq!(inventory.owns_path("managed-binary", &host), listed);
+                // Without the host, nothing about the installation is damaged.
+                assert_eq!(
+                    partial_install(
+                        Component::Cerebellum,
+                        &binary_home,
+                        &inventory,
+                        &source.cloned_index().unwrap(),
+                        target
+                    ),
+                    None,
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn removing_cerebellum_covers_the_native_host_on_every_system() {
+        let root = fixture_dir("cerebellum-removal-paths");
+        let inventory = Inventory::load(root.join("installer-manifest.json"), "test").unwrap();
+        assert!(
+            removal_binary_paths(Component::Cerebellum, &root, &inventory)
+                .unwrap()
+                .contains(&root.join(platform_binary(NATIVE_HOST)))
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_installation_without_the_native_host_counts_as_whole() {
+        let root = fixture_dir("cerebellum-whole-without-host");
+        let mut inventory = Inventory::load(root.join("installer-manifest.json"), "test").unwrap();
+        let program = root.join(platform_binary("ck-cerebellum"));
+        fs::write(&program, b"module").unwrap();
+        inventory.record("managed-binary", &program, Map::new());
+        assert!(is_installed(Component::Cerebellum, &root, &inventory));
+        assert!(is_optional_companion(Component::Cerebellum, NATIVE_HOST));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_never_treats_the_native_host_as_optional() {
+        assert!(!is_optional_companion(Component::Cerebellum, NATIVE_HOST));
+        assert!(!is_later_companion(Component::Cerebellum, NATIVE_HOST));
     }
 
     #[test]
@@ -4208,14 +4307,10 @@ mod tests {
                 assert!(digest_only_binary(helper));
             }
         }
-        for target in [
-            AlphaTarget::LinuxX64,
-            AlphaTarget::LinuxArm64,
-            AlphaTarget::WindowsX64,
-            AlphaTarget::WindowsArm64,
-        ] {
-            assert!(
-                component_optional_binaries_for_target(Component::Cerebellum, target).is_empty()
+        for target in NEW_CHROME_TARGETS {
+            assert_eq!(
+                component_optional_binaries_for_target(Component::Cerebellum, target),
+                [NATIVE_HOST]
             );
         }
     }

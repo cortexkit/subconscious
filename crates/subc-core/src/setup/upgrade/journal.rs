@@ -653,6 +653,186 @@ mod retirement_tests {
         assert_eq!(fs::read(&managed).unwrap(), b"operator's program");
     }
 
+    /// On macOS every release has the host, so it can't be added there.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn upgrade_adds_the_native_host_only_when_the_release_has_it_and_undo_removes_it() {
+        use crate::{
+            setup::{
+                planner::plan_upgrade,
+                update_cache::{CachedRelease, UpdateMetadata, UPDATE_CACHE_FORMAT_VERSION},
+                upgrade_backup::plan_backup_at,
+                UpgradeOperation,
+            },
+            window::{RevertOutcome, Windows},
+        };
+
+        let platform = components::host_alpha_target();
+        for listed in [true, false] {
+            let root = ScratchDir::new("cerebellum-native-host-added");
+            let bin = root.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let module = super::super::tests::upgrade_target("ck-cerebellum");
+            let native = super::super::tests::upgrade_target(components::NATIVE_HOST);
+            let main_path = bin.join(module.binary);
+            let native_path = bin.join(native.binary);
+            super::super::tests::version_binary(&main_path, "0.1.0");
+            let old_main = fs::read(&main_path).unwrap();
+            let mut backend = super::super::tests::managed_backend(&root, module, &main_path);
+            backend.platform = platform;
+            for (field, value) in [
+                ("sha256", files::digest(&main_path).unwrap().unwrap()),
+                ("archive_sha256", "33".repeat(32)),
+                ("version", "0.1.0".into()),
+            ] {
+                backend
+                    .inventory
+                    .update_owned_string("managed-binary", &main_path, field, value)
+                    .unwrap();
+            }
+            let config = root.join("subc.jsonc");
+            // Without its own data home, the undo would read this computer's real one.
+            let settings = serde_json::json!({
+                "version": 1,
+                "storage": {"backend": "sqlite", "data_home": root.join("data")},
+            });
+            fs::write(&config, settings.to_string()).unwrap();
+            backend
+                .inventory
+                .record("configuration", &config, serde_json::Map::new());
+            backend.inventory.save().unwrap();
+
+            let discovered = super::super::discover_managed_upgrade_targets(
+                &backend.inventory,
+                &backend.executable,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                discovered
+                    .iter()
+                    .map(|item| item.target)
+                    .collect::<Vec<_>>(),
+                [module, native]
+            );
+            let asset = |digit: &str| {
+                serde_json::json!({
+                    "url": "https://example.invalid/program.zip",
+                    "sha256": digit.repeat(32),
+                })
+            };
+            let mut assets = serde_json::json!({"ck-cerebellum": asset("11")});
+            if listed {
+                assets[components::NATIVE_HOST] = asset("22");
+            }
+            let index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "channel": "alpha",
+                "generated_at_ms": 0,
+                "components": {"cerebellum": {
+                    "release": "cerebellum-v0.2.0",
+                    "version": "0.2.0",
+                    "assets": {platform.label(): assets},
+                }},
+            }))
+            .unwrap();
+            backend.assets = ReleaseUpgradeAssetFetcher::from_index(index.clone());
+            let release = |digest: Option<&str>| CachedRelease {
+                version: "0.2.0".into(),
+                sha256: digest.map(|digit| digit.repeat(32)),
+                reports_release_version: true,
+            };
+            let metadata = UpdateMetadata {
+                format_version: UPDATE_CACHE_FORMAT_VERSION,
+                checked_at_unix_secs: 0,
+                targets: BTreeMap::from([
+                    (module.label().into(), release(Some("11"))),
+                    (native.label().into(), release(listed.then_some("22"))),
+                ]),
+            };
+            let observed = super::super::observed_upgrade_targets(
+                &metadata,
+                &discovered,
+                Ok(BTreeSet::from(["cerebellum".into()])),
+                Some(&index),
+            );
+            let plan = plan_upgrade(&observed);
+            let rendered = plan.render();
+            assert!(plan.is_authorized(), "{rendered}");
+            let placed = plan
+                .operations
+                .iter()
+                .filter_map(|operation| match operation {
+                    UpgradeOperation::ReplaceDestination { target } => Some(*target),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if !listed {
+                assert_eq!(placed, [module]);
+                assert!(!rendered.contains(components::NATIVE_HOST), "{rendered}");
+                continue;
+            }
+            assert_eq!(placed, [native, module]);
+
+            for item in &discovered {
+                backend
+                    .targets
+                    .insert(item.target.label().into(), item.clone());
+            }
+            backend.new_companions.insert(native.label().into());
+            let backup = plan_backup_at(
+                root.path().to_owned(),
+                &backend.inventory,
+                &plan,
+                &discovered,
+                &index,
+                None,
+                false,
+            )
+            .unwrap();
+            let candidate = root.join("new-main");
+            super::super::tests::version_binary(&candidate, "0.2.0");
+            backup
+                .apply(None, true, || {
+                    for (target, bytes) in [
+                        (native, b"native host".to_vec()),
+                        (module, fs::read(&candidate).unwrap()),
+                    ] {
+                        super::super::tests::stage_candidate(&mut backend, &root, target, &bytes);
+                        backend.create_rollback_copy(target).unwrap();
+                        backend.replace_destination(target).unwrap();
+                        // Running these bytes would fail: the host is never probed.
+                        backend.warm_execute(target).unwrap();
+                    }
+                    for target in [native, module] {
+                        backend.post_verify(target).unwrap();
+                        backend.finish_verified(target).unwrap();
+                    }
+                })
+                .unwrap();
+            assert_eq!(fs::read(&native_path).unwrap(), b"native host");
+            assert!(backend
+                .inventory
+                .owns_path("binary-placement", &native_path));
+            assert_ne!(fs::read(&main_path).unwrap(), old_main);
+            drop(backend);
+
+            let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+            assert_eq!(
+                result.outcome,
+                RevertOutcome::Reverted,
+                "{}",
+                result.human()
+            );
+            assert!(!native_path.exists());
+            assert_eq!(fs::read(&main_path).unwrap(), old_main);
+            let inventory =
+                Inventory::load_snapshot(root.join("installer-manifest.json"), "test").unwrap();
+            assert!(!inventory.owns_path("binary-placement", &native_path));
+            assert!(inventory.owns_path("managed-binary", &main_path));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn cerebellum_upgrade_removes_unlisted_helpers_and_undo_restores_them() {

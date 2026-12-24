@@ -334,6 +334,10 @@ impl tracing::Subscriber for Events {
 #[test]
 fn asking_again_logs_one_debug_line_without_the_prompt_text() {
     let events = Events::default();
+    // With a single listener, `tracing` asks only the thread that reaches a log
+    // line first whether anyone wants it. If that's another test, which listens to
+    // nothing, the line stays off for everyone. With two, all listeners are asked.
+    let _second_listener = tracing::Dispatch::new(Events::default());
     tracing::subscriber::with_default(events.clone(), || {
         run(
             vec![

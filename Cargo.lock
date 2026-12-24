@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.92"
+version = "0.13.93"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.33"
+version = "0.5.34"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.2"
+version = "0.16.3"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4200,7 +4200,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.18"
+version = "0.52.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.53"
+version = "0.2.54"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

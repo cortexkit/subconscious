@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_no_desktop",
+    "message": "Alfonso needs a desktop, and your account has none open on this computer. Sign in to its desktop, then open Alfonso again."
+  },
+  "request": {
+    "app": "test-app",
+    "op": "app.open"
+  }
+}

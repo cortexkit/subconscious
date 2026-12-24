@@ -2,7 +2,7 @@ use super::{busy, control_error_body_frame, unsupported, ControlHandler, Ownersh
 use crate::{
     control::upgrade_in_place::prepare_image::PrepareBoot,
     operator_confirm::{staged_upgrade::Clock, DeclineKey, Outcome},
-    privileged_prompt::{gate_prompt_text, PrivilegedOperation},
+    privileged_prompt::{gate_question, PrivilegedOperation},
     router::{RouteCtx, RouterError},
     Frame,
 };
@@ -104,7 +104,14 @@ impl ControlHandler {
         let description = format!(
             "Prepare CortexKit service update. Requester-supplied SHA-256, not yet verified: {digest}"
         );
-        let Some(text) = gate_prompt_text(&description, &[digest], &caller) else {
+        let details = self.question_details();
+        let Some(question) = gate_question(
+            &description,
+            Some("Prepare an update of the CortexKit service"),
+            &[digest],
+            &caller,
+            details,
+        ) else {
             return Ok(PrepareReview::Refused(
                 Outcome::unavailable("prompt_text").frame(frame),
             ));
@@ -115,27 +122,30 @@ impl ControlHandler {
                 executable_sha256: None,
             }),
             &caller,
+            details,
         );
         review.document.title = "Prepare CortexKit service update".into();
         review.document.sections[0].entries[0].label =
             "Approve placement before upgrading the service".into();
-        review.document.sections.insert(
-            1,
-            OperatorReviewSection {
-                heading: "Candidate (not the running image)".into(),
-                entries: vec![OperatorReviewEntry {
-                    label: "Requester-supplied, not yet verified SHA-256".into(),
-                    detail: Some(digest.into()),
-                }],
-            },
-        );
+        if details {
+            review.document.sections.insert(
+                1,
+                OperatorReviewSection {
+                    heading: "Candidate (not the running image)".into(),
+                    entries: vec![OperatorReviewEntry {
+                        label: "Requester-supplied, not yet verified SHA-256".into(),
+                        detail: Some(digest.into()),
+                    }],
+                },
+            );
+        }
         let outcome = self
             .forwarding
             .operator_confirms()
             .approve_staged_upgrade(
                 ctx,
                 frame,
-                text,
+                question,
                 caller.description(),
                 DeclineKey::for_caller(&caller, ctx.connection_id),
                 review,

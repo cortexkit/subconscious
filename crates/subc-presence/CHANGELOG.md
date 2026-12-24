@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12
+
+- macOS writes "<program> is trying to " in front of a question and a period behind it. A question that begins with a capital letter now reads on from there ("Subconscious is trying to update …"), and its own closing period or question mark is left out. A question in small letters, like that of a module, keeps every word. Linux and Windows show the question as a sentence of its own, unchanged.
+
 ## 0.2.11
 
 - Linux: `readiness()` waits a second at most for each answer of the system bus. On a computer whose bus hangs, it never came back.

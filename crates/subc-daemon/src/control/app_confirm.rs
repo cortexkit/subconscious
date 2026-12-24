@@ -49,6 +49,8 @@ impl ControlHandler {
                 computer,
                 check_code,
             } if valid_prompt_value(&computer, 64) && valid_check_code(&check_code) => {
+                // The person compares the check code with the one on the other
+                // computer, so no setting hides it.
                 let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso");
                 // This path neither enters the confirmation queue nor audits the prompt.
                 if let Err(reason) = self.approve_paired_review(ctx, text).await {
@@ -63,13 +65,13 @@ impl ControlHandler {
                     ops::APP_CONFIRM,
                 )?]);
             }
-            AppConfirmAction::DeleteAccount => ("delete your CortexKit account.".to_owned(), None),
+            AppConfirmAction::DeleteAccount => ("Delete your CortexKit account.".to_owned(), None),
             AppConfirmAction::ApproveForComputer { computer, summary }
                 if valid_prompt_value(&computer, 64)
                     && valid_prompt_value(&summary, MAX_SUMMARY_CHARS) =>
             {
                 (
-                    format!("approve a request from {computer}: {summary}"),
+                    format!("Approve a request from {computer}: {summary}"),
                     None,
                 )
             }
@@ -105,7 +107,7 @@ impl ControlHandler {
             .approve_app_confirm(
                 ctx,
                 &frame,
-                format!("{text}\nRequested by: Alfonso"),
+                format!("{text}\nRequested by: Alfonso").into(),
                 caller.description(),
                 DeclineKey::for_caller(&caller, ctx.connection_id),
             )

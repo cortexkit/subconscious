@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
 
 const APP: &str = "alfonso-desktop";
-const PROMPT: &str = "delete your CortexKit account.\nRequested by: Alfonso";
+const PROMPT: &str = "Delete your CortexKit account.\nRequested by: Alfonso";
 const APPROVAL_PROMPT: &str =
-    "approve a request from Büro PC: Add a shared workspace\nRequested by: Alfonso";
+    "Approve a request from Büro PC: Add a shared workspace\nRequested by: Alfonso";
 const COMPUTER: &str = "Büro PC";
 const SUMMARY: &str = "Add a shared workspace";
 
@@ -209,7 +209,7 @@ async fn app_confirm_approve_for_computer_uses_the_rendered_presence_prompt() {
 async fn app_confirm_approve_for_computer_accepts_inclusive_character_bounds() {
     for (computer, summary) in [("é".repeat(64), "A".into()), ("A".into(), "é".repeat(200))] {
         let expected =
-            format!("approve a request from {computer}: {summary}\nRequested by: Alfonso");
+            format!("Approve a request from {computer}: {summary}\nRequested by: Alfonso");
         let (f, provider) = rig_with_prompt(ProviderResult::Approved, &expected);
         let (client, _rx) = ctx_fn(101);
         mark(&f, client.connection_id);

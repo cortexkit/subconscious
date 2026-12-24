@@ -77,6 +77,12 @@ impl RuntimeOwner {
         )
     }
 
+    pub(crate) fn active_question_details(&self) -> bool {
+        self.published
+            .read()
+            .is_ok_and(|view| view.question_details)
+    }
+
     pub(super) fn refresh_daemon_settings(&self, state: &mut OwnerState) {
         let (store_state, body) = state.store.loaded_admission_state();
         let view = match store_state {

@@ -139,7 +139,9 @@ impl ControlHandler {
             .cloned();
         let caller =
             CallerIdentity::from_lookup_result(capture.and_then(|capture| capture.local_caller()));
-        let prompt = checksum_prompt(&entry, size, build_time, &caller);
+        let prompt = Question::new(self.question_details(), |details| {
+            checksum_prompt(&entry, size, build_time, &caller, home_folders(), details)
+        });
         let key = DeclineKey::for_caller(&caller, ctx.connection_id);
         let outcome = self
             .forwarding
@@ -207,14 +209,22 @@ fn checksum_prompt(
     size: u64,
     build_time: Option<u64>,
     caller: &CallerIdentity,
+    homes: &[std::path::PathBuf],
+    details: bool,
 ) -> String {
-    let requester = prompt_requester(caller, None);
+    let homes: &[std::path::PathBuf] = if details { &[] } else { homes };
+    let requester = prompt_requester(caller, homes);
+    let checksum = if details {
+        format!("\nSHA-256: {}", &entry.sha256[..16])
+    } else {
+        String::new()
+    };
     let build_time = build_time.map_or_else(
         || "unknown".into(),
         |seconds| format!("{seconds} seconds since 1970-01-01 UTC"),
     );
-    format!("trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nSize: {size} bytes\nVersion: {}\nBuild time: {build_time}\nSHA-256: {}\nOnly approve a build you just built or installed",
-        prompt_path(Path::new(&entry.path), None), entry.version.as_deref().unwrap_or("unknown"), &entry.sha256[..16])
+    format!("Trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nSize: {size} bytes\nVersion: {}\nBuild time: {build_time}{checksum}\nOnly approve a build you just built or installed",
+        prompt_path(Path::new(&entry.path), homes), entry.version.as_deref().unwrap_or("unknown"))
 }
 
 #[cfg(test)]
@@ -466,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn checksum_trust_prompt_names_opened_path_caller_size_and_digest_prefix() {
+    fn checksum_trust_prompt_names_opened_path_caller_and_size() {
         let caller = CallerIdentity::from_lookup_result(Some(subc_os::socket_peer::SocketPeer {
             pid: 7,
             executable: "/bin/ck".into(),
@@ -478,9 +488,19 @@ mod tests {
             0,
         );
         assert_eq!(
-            checksum_prompt(&entry, 456, None, &caller),
+            checksum_prompt(&entry, 456, None, &caller, &["/build".into()], false),
             concat!(
-                "trust an Alfonso Desktop development build.\n",
+                "Trust an Alfonso Desktop development build.\n",
+                "App: ~/Alfonso\\nSize: fake\n",
+                "Requested by: ck (/bin/ck)\n",
+                "Size: 456 bytes\nVersion: unknown\nBuild time: unknown\n",
+                "Only approve a build you just built or installed"
+            )
+        );
+        assert_eq!(
+            checksum_prompt(&entry, 456, None, &caller, &["/build".into()], true),
+            concat!(
+                "Trust an Alfonso Desktop development build.\n",
                 "App: /build/Alfonso\\nSize: fake\n",
                 "Requested by: ck (/bin/ck)\n",
                 "Size: 456 bytes\nVersion: unknown\nBuild time: unknown\n",

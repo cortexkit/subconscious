@@ -57,7 +57,7 @@ pub(super) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publi
     unsafe {
         context.evaluatePolicy_localizedReason_reply(
             LAPolicy::DeviceOwnerAuthentication,
-            &NSString::from_str(text),
+            &NSString::from_str(&crate::reason_behind_program_name(text)),
             &reply,
         );
     }

@@ -161,11 +161,13 @@ impl Move {
         if current.is_some_and(|key| key.key_id == next.key_id) || ledger.contains(&next.key_id) {
             return Err(refuse("policy_root_key_reused"));
         }
+        // The fingerprints are no technical detail: the person compares them with
+        // the key they mean to trust. So no setting hides them.
         let review = match (current, departure) {
             (None, _) => format!("Set the Fonso policy trust root: {}", next.fingerprint()),
             (Some(old), reason) => {
                 let heading = if reason == Some(ledger::Departure::Retired) {
-                    "This replaces the trust root without the old root's consent. Use it only if the old root is lost or leaked."
+                    "Replace the Fonso policy trust root without the old root's consent. Use it only if the old root is lost or leaked."
                 } else {
                     "Replace the Fonso policy trust root."
                 };

@@ -296,14 +296,18 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
     let prompts = presence.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("Alfonso Desktop development build"));
-    assert!(prompts[0].contains(&format!("App: {}\n", bundle.bundle().display())));
+    // The test's own folder can lie below the home folder.
+    let from_home =
+        |path: &std::path::Path| path_from_home(path, home_folders()).display().to_string();
+    assert!(prompts[0].contains(&format!("App: {}\n", from_home(bundle.bundle()))));
     assert!(prompts[0].contains(&format!(
         "Requested by: Fixture ({})\n",
-        requester.bundle().join("Contents/MacOS/Fixture").display()
+        from_home(&requester.bundle().join("Contents/MacOS/Fixture"))
     )));
     assert!(prompts[0].contains("Version: 1.2.3"));
     assert!(prompts[0].contains("Build time: 2026-11-29T12:00:00Z"));
-    assert!(prompts[0].contains(&format!("Code hash: {}\n", &expected_hash[..16])));
+    assert!(!prompts[0].contains("Code hash"));
+    assert!(!prompts[0].contains(&expected_hash[..12]));
     assert!(prompts[0].ends_with("Only approve a build you just built or installed"));
 }
 
@@ -321,17 +325,23 @@ fn app_trust_prompt_abbreviates_home_and_escapes_untrusted_path_text() {
         pid: 42,
         executable: PathBuf::from("/Users/test/bin/helper"),
     }));
-    let prompt = trust_prompt(
-        &entry,
-        Path::new("/Users/test/build\nVersion: spoof.app"),
-        &caller,
-        Some(Path::new("/Users/test")),
-    );
-    assert!(prompt.starts_with("trust an Alfonso Desktop development build.\n"));
+    let prompt = |details| {
+        trust_prompt(
+            &entry,
+            Path::new("/Users/test/build\nVersion: spoof.app"),
+            &caller,
+            &["/Users/test".into()],
+            details,
+        )
+    };
+    assert!(prompt(true).contains("\nCode hash: 0123456789abcdef\n"));
+    let prompt = prompt(false);
+    assert!(prompt.starts_with("Trust an Alfonso Desktop development build.\n"));
     assert!(prompt
         .contains("\nApp: ~/build\\nVersion: spoof.app\nRequested by: helper (~/bin/helper)\n"));
     assert!(!prompt.contains("/Users/test"));
-    assert!(prompt.contains("Code hash: 0123456789abcdef\n"));
+    assert!(!prompt.contains("0123456789ab"));
+    assert!(prompt.ends_with("\nOnly approve a build you just built or installed"));
 }
 
 #[tokio::test]

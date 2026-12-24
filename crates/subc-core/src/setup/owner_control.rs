@@ -852,7 +852,9 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
         serde_json::from_str(&json).map_err(|error| error.to_string())?;
     for (key, value) in &layer {
         let valid = match key.as_str() {
-            "confirm_module_control" | "confirm_update_undo" => value.is_boolean(),
+            "confirm_module_control" | "confirm_update_undo" | "question_details" => {
+                value.is_boolean()
+            }
             "settings_changes" => matches!(
                 value.as_str(),
                 Some("no_prompt" | "prompt_loosening" | "prompt_always")

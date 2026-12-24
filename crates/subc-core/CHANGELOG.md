@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.35
+
+- `ck setup` and `ck upgrade` read a `daemon.jsonc` with the new `question_details` setting also while the service doesn't run.
+- "Verify it's you" shows no checksums and no process numbers any more, unless `question_details` is on (`subc-daemon` 0.72.0). On macOS, the questions of `ck` read on from the system's own words (`subc-presence` 0.2.12).
+
 ## 0.25.34
 
 - Windows: `ck setup alfonso-desktop` and `ck upgrade` install Alfonso again. They refused its package because of the license file in it.

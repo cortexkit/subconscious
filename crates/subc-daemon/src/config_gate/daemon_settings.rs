@@ -70,6 +70,11 @@ pub(super) fn screen_reader_actions(view: Option<&ConfigView>) -> ScreenReaderAc
     }
 }
 
+/// Whether questions to the person show checksums and process numbers.
+pub(super) fn question_details(view: Option<&ConfigView>) -> bool {
+    values(view)["question_details"] == true
+}
+
 fn values(view: Option<&ConfigView>) -> &Value {
     static DEFAULTS: LazyLock<Value> = LazyLock::new(|| schema().defaults());
     view.map_or(&*DEFAULTS, |view| &view.effective)

@@ -40,7 +40,8 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    *privileged* in section 2 change what runs. With
    `privileged_operator_prompt: "enforce"` in the daemon config the daemon asks
    the person at the machine to approve each one before acting, naming the
-   operation and the requesting process. With the default, `"log"`, it logs
+   operation and the path of the requesting program (see
+   [What a question shows](#what-a-question-shows)). With the default, `"log"`, it logs
    that a prompt would have been shown and proceeds. Some operations, such as
    in-place daemon upgrade, always enforce. The live `confirm_module_control`
    setting can also require Verify it's you regardless of the legacy mode
@@ -48,6 +49,39 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    `privileged_operator_prompt_defaults_to_log_and_accepts_both_modes` (`crates/subc-daemon/src/daemon_config.rs`),
    `privileged_restart_approval_holds_dispatch_until_provider_approves` (`crates/subc-daemon/src/operator_confirm/tests.rs`) and
    `privileged_restart_decline_never_dispatches` (`crates/subc-daemon/src/operator_confirm/tests.rs`).
+
+### What a question shows
+
+The daemon's own questions, in the system's prompt as well as in an operator
+review, leave out what people can't check: checksums, code hashes and process
+numbers. They name the requesting program by its path, with `~` for the
+person's home folder, because a bare name is a claim that anybody can choose.
+If the system didn't name it, the text says "a program that CortexKit can't
+identify". An example:
+
+```text
+Update the CortexKit service without a restart — requested by ~/.local/bin/ck
+```
+
+The live setting [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings)
+adds the checksum of a new program and the process number of the requesting one.
+It changes only the words, never which question is asked or where. The audit and
+the logs hold both facts either way.
+
+Two facts stay visible without the setting, because the person compares them
+with a second copy: the fingerprint of a Fonso policy trust root, and the check
+code of an operator review. Don't hide them. A value in a settings change is
+shown as it is, too.
+
+The text is a sentence of its own on Linux (window or terminal) and Windows.
+macOS writes "Subconscious is trying to " in front of it and a period behind it,
+so there the first letter becomes small and a closing period or question mark is
+left out. Text from a module is never changed.
+Tests:
+`questions_show_no_checksum_and_no_process_number_by_default` (`crates/subc-daemon/src/privileged_prompt.rs`),
+`a_change_of_question_details_counts_for_the_next_question` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`),
+`the_facts_that_a_person_compares_stay_without_the_setting` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`) and
+`a_reason_reads_on_behind_the_program_name_that_macos_writes` (`crates/subc-presence/src/lib.rs`).
 
 ## 2. Client requests
 
@@ -472,7 +506,8 @@ The `config.settings.projects/v1` capability
 adds workspace and project settings. These operations remain on channel 0 with
 their existing admission checks; a `project_id` selects settings, not caller authority.
 
-`daemon` is the built-in settings id for live approval settings in `daemon.jsonc`.
+`daemon` is the built-in settings id for the live settings of the CortexKit
+service in `daemon.jsonc`.
 It is listed by `config.modules` and can be read and edited like other settings,
 but it has no declaring connection or pending delivery. External declarations
 of this id are refused with `reserved_module`. It is not the `subc.jsonc`
@@ -1057,7 +1092,7 @@ unaltered, with no sanitizer substitutions or target truncation, in the 200-char
 summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you alone. Stamp, ordinary unstamp, rollback,
 declaration changes and program changes are never small. Recovery unstamp is
-the exception, using the fixed sentence “Config files become authoritative again”. No legacy
+the exception, using the fixed sentence “Make the config files authoritative again”. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
 plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
@@ -1997,7 +2032,8 @@ trust too. An untrusted copy of Alfonso can ask for trust over its owner-local
 connection; its `connection.describe` reports `dev_build.status: "untrusted"`
 both before approval and on that same connection afterwards. The Verify it's
 you prompt names the app bundle path, requesting program and executable path,
-version, build time and first 16 hex digits of the code hash. It says "Only
+version and build time. With [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings),
+it also shows the first 16 hex digits of the code hash. It says "Only
 approve a build you just built or installed." An approval does not upgrade
 already-open connections. Reconnect to receive the stamp. Any owner-local
 program can untrust a build without a prompt: removal can deny access, never
@@ -2015,8 +2051,8 @@ or recognize trusted dev builds. There is no file fallback.
 On Windows choose `Alfonso.exe`, not the launcher. On Linux choose the app
 executable. The daemon opens the file and hashes the held bytes. The Verify
 it's you prompt (Windows Hello or polkit) names the path, requesting program,
-size, version and build time when available, and the first 16 hex characters
-of the SHA-256. It ends with `Only approve a build you just built or installed`.
+size, and version and build time when available. With `question_details`, it also
+shows the first 16 hex characters of the SHA-256. It ends with `Only approve a build you just built or installed`.
 The size and digest come from the held bytes. The version and build time are
 what the file reports about itself, read from its path, so they describe the
 build without proving it.
@@ -2030,7 +2066,7 @@ on those platforms.
 On the first open of each trusted path and checksum after the daemon starts,
 the daemon verifies the launched image and asks you to verify it's you through Windows Hello or
 polkit before recognising the process as Alfonso Desktop. The prompt names the
-program path and shows the first 12 hex characters of its SHA-256. Approval
+program path and, with `question_details`, shows the first 12 hex characters of its SHA-256. Approval
 lasts until the daemon restarts or the record is removed or changed. Opens of
 the same build share any prompt in progress. If approval is refused, times
 out, or is unavailable, the app still runs but is not recognised as Alfonso
@@ -2150,7 +2186,7 @@ or malformed action field receives `invalid_control_body`. Those refusals show
 no prompt.
 
 The daemon owns the prompt text. For `approve_for_computer`, it shows
-`approve a request from {computer}: {summary}`. For `approve_grant`, it shows
+`Approve a request from {computer}: {summary}`. For `approve_grant`, it shows
 `Approve on this computer: {summary}`, `Approve on every computer: {summary}`,
 `Approve on {A}, {B} and {C}: {summary}`, or
 `Approve on the {count} computers listed in the app: {summary}`. For
@@ -3290,8 +3326,11 @@ unchanged.
 **Daemon-authored reviews.** The daemon uses the same canonical and delivery
 formats when it asks for its own privileged operation or module-control grant.
 Only these reviews carry the display name `CortexKit` in `asked_by`. The title
-names the operation, and the entries identify its target and the OS-resolved
-requesting process when known. A grant also names its scope and lifetime.
+names the operation, and the entries identify its target and the path of the
+requesting program when known ([What a question shows](#what-a-question-shows)).
+`opened_by` and the entry about the requester name the computer as
+`computer_name` does ("a program on <computer name>"), never "this computer":
+the desktop app and paired devices show the same bytes. A grant also names its scope and lifetime.
 The requested operation still receives its regular control response, not an
 `operator.confirm` reply. With no eligible review surface, the regular local
 OS prompt can still answer a daemon-authored review; it cannot substitute for

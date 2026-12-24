@@ -82,7 +82,7 @@ Without a desktop, the question appears in the terminal in which you typed the c
 ```text
 $ ck module restart aft
 ==== AUTHENTICATING FOR io.cortexkit.subc.elevate.u1000 ====
-Restart module aft — requested by process 4121 (/home/ada/.local/share/cortexkit/cmd/ck)
+Restart module aft — requested by ~/.local/share/cortexkit/cmd/ck
 Authenticating as: ada
 Password:
 ```

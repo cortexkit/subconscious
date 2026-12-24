@@ -45,7 +45,8 @@ async fn config_gate_prompt_with_legacy_authority(attested: bool) {
     }
     let challenge = crate::config_gate::ApprovalChallenge::Desktop {
         attempt: 1,
-        prompt: "Approve config plan sha256:0123456789abcdef".into(),
+        prompt: "Approve the settings change".into(),
+        record: "Approve config plan sha256:0123456789abcdef".into(),
     };
     let decision = f
         .handler

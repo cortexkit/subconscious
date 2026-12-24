@@ -1033,19 +1033,15 @@ impl ControlHandler {
             let ctx = ctx.clone();
             let frame = frame.clone();
             let revoked = answer.clone();
+            let details = self.question_details();
             tokio::spawn(async move {
-                let record = candidate.record;
-                let text = format!(
-                    "Let this Alfonso test build act as the Alfonso app until CortexKit restarts?\nProgram: {}\nSHA-256: {}",
-                    record.path.escape_debug(),
-                    &record.sha256[..12],
-                );
+                let question = test_build_question(&candidate.record, details);
                 // Revocation resolves the answer and drops the presence
                 // request, withdrawing the OS prompt if it was already shown.
                 let outcome = tokio::select! {
                     biased;
                     _ = revoked.wait() => return,
-                    outcome = confirms.approve_app_launch(&ctx, &frame, text, &caller) => outcome,
+                    outcome = confirms.approve_app_launch(&ctx, &frame, question, &caller) => outcome,
                 };
                 let verdict = if outcome.code == "confirmed" {
                     LaunchVerdict::Approved
@@ -1059,6 +1055,27 @@ impl ControlHandler {
         }
         answer.wait().await
     }
+}
+
+/// Whether a trusted test build may act as the app. Only its path is shown,
+/// unless the person wants the start of its checksum too.
+#[cfg(any(windows, target_os = "linux"))]
+fn test_build_question(
+    record: &subc_control::ChecksumAppBuild,
+    details: bool,
+) -> crate::privileged_prompt::Question {
+    use crate::privileged_prompt::{home_folders, path_from_home, Question};
+    const ASK: &str =
+        "Let this Alfonso test build act as the Alfonso app until CortexKit restarts?\nProgram: ";
+    Question::new(details, |details| {
+        if details {
+            let path = record.path.escape_debug();
+            format!("{ASK}{path}\nSHA-256: {}", &record.sha256[..12])
+        } else {
+            let path = path_from_home(std::path::Path::new(&record.path), home_folders());
+            format!("{ASK}{}", path.to_string_lossy().escape_debug())
+        }
+    })
 }
 
 struct StartedApp {

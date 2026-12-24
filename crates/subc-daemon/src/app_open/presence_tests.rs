@@ -240,11 +240,29 @@ fn assert_prompt(event: Event, record: &ChecksumAppBuild) {
     };
     assert!(text
         .contains("Let this Alfonso test build act as the Alfonso app until CortexKit restarts?"));
-    assert!(text.contains(&format!(
-        "\nProgram: {}\nSHA-256: {}",
-        record.path.escape_debug(),
-        &record.sha256[..12]
+    let shown = crate::privileged_prompt::path_from_home(
+        std::path::Path::new(&record.path),
+        crate::privileged_prompt::home_folders(),
+    );
+    assert!(text.ends_with(&format!(
+        "\nProgram: {}",
+        shown.to_string_lossy().escape_debug()
     )));
+}
+
+#[test]
+fn test_build_question_shows_the_checksum_only_with_technical_details() {
+    let record = ChecksumAppBuild::new(
+        "0123456789abcdef".repeat(4),
+        "/opt/alfonso-desktop".into(),
+        None,
+        0,
+    );
+    let plain = super::test_build_question(&record, false);
+    let detailed = super::test_build_question(&record, true);
+    assert!(plain.shown.ends_with("\nProgram: /opt/alfonso-desktop"));
+    assert!(detailed.shown.ends_with("\nSHA-256: 0123456789ab"));
+    assert_eq!(plain.record, detailed.shown);
 }
 
 #[tokio::test]

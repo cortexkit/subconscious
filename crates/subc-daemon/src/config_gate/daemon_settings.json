@@ -107,6 +107,12 @@
         "careful": {"value": "prompt", "line": "Dangerous actions ask you, from the app or from ck"},
         "locked": {"value": "refuse", "line": "Dangerous actions work only from the Alfonso app"}
       }
+    },
+    "question_details": {
+      "type": "boolean",
+      "title": "Show technical details in questions",
+      "description": "Adds the checksum of a new program and the process number of the asking program to \"Verify it's you\".",
+      "default": false
     }
   }
 }

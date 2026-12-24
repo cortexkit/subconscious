@@ -202,8 +202,6 @@ mod tests {
             ("operator_apps.rs", 2),
             // `SUBC_TEST_YAMA_PTRACE_SCOPE`, compiled only with `test-support`.
             ("operator_apps/linux_stamp.rs", 1),
-            // The trust prompt shows the home folder as `~`; display only.
-            ("operator_apps/trust_ops.rs", 1),
             // `UPDATE_GOLDEN` rewrites the app-trust samples; test-only.
             ("operator_apps/vectors.rs", 4),
             // Windows `COMPUTERNAME` names this computer on an any-device
@@ -214,7 +212,9 @@ mod tests {
             ("operator_confirm/operator_review_desktop.rs", 3),
             // `UPDATE_GOLDEN` rewrites the setup state samples; test-only.
             ("operator_prompt.rs", 1),
-            ("privileged_prompt.rs", 1),
+            // HOME or USERPROFILE, which a question shows as `~`; display only. The
+            // other names the socket of a test's helper program.
+            ("privileged_prompt.rs", 2),
             // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
             ("program_origin/unstamped.rs", 1),
             // Ignored benchmark inputs, not startup overrides.

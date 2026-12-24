@@ -26,9 +26,11 @@ ck app trust /path/to/YourBuild.app
 
 The service first checks the bundle. It must be signed (an ad-hoc signature is fine), use the hardened runtime, and have a sealed bundle. It refuses a build with entitlements that weaken that protection: `get-task-allow`, `disable-library-validation`, or `allow-dyld-environment-variables`, even when they're set to false.
 
-Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, the build time, and the start of the build's code hash. It says `Only approve a build you just built or installed.` Check the details before you approve.
+Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, and the build time. It says `Only approve a build you just built or installed.` Check the details before you approve.
 
-On Windows, give the path to `Alfonso.exe` (not the launcher); on Linux, give the path to the desktop executable. Windows Hello or polkit asks you to verify it's you. The prompt names the path, the requesting program, the executable's size, any available version and build time, and the start of the SHA-256 checksum. It ends with `Only approve a build you just built or installed`.
+On Windows, give the path to `Alfonso.exe` (not the launcher); on Linux, give the path to the desktop executable. Windows Hello or polkit asks you to verify it's you. The prompt names the path, the requesting program, the executable's size, and any available version and build time. It ends with `Only approve a build you just built or installed`.
+
+To see the start of the code hash or checksum in the prompt too, turn on [Show technical details in questions](../how-it-works/approvals.md#show-technical-details).
 
 Verify it's you is there because a trusted app can act for you: it can show approval requests and change settings. It checks that you, at this computer, chose to trust the build. [Approvals and prompts](../how-it-works/approvals.md) explains these prompts.
 

@@ -269,7 +269,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
         json!({
             "settings_changes":"prompt_loosening", "confirm_update_undo":false, "confirm_module_control":false,
             "routine_actions":"app_only", "dangerous_from_terminal":"prompt",
-            "screen_reader_actions":"one_check_per_window",
+            "screen_reader_actions":"one_check_per_window", "question_details":false,
         })
     );
     let ConfigControlResponse::Modules { modules, stamped } =

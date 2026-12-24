@@ -812,6 +812,9 @@ impl<'a> OwnerGuard<'a> {
                 screen_reader_actions: super::daemon_settings::screen_reader_actions(
                     self.state.gate.daemon_view.as_ref(),
                 ),
+                question_details: super::daemon_settings::question_details(
+                    self.state.gate.daemon_view.as_ref(),
+                ),
                 admission: next,
                 approved_daemon,
                 refuses_control_in_recovery: Published::control_recovery(
@@ -1159,6 +1162,7 @@ impl RuntimeOwner {
         let published = std::sync::RwLock::new(std::sync::Arc::new(Published {
             daemon_settings: super::daemon_settings::active_settings(None),
             screen_reader_actions: super::daemon_settings::screen_reader_actions(None),
+            question_details: super::daemon_settings::question_details(None),
             admission,
             approved_daemon,
             refuses_control_in_recovery: Published::control_recovery(&store, false),

@@ -4,6 +4,7 @@ use super::*;
 #[cfg(target_os = "macos")]
 use crate::operator_apps::dev_builds::{self, IDENTIFIER};
 use crate::operator_confirm::DeclineKey;
+use crate::privileged_prompt::{home_folders, path_from_home, Question};
 use subc_control::{
     AppTrustReply, AppTrustRequest, AppTrustedReply, AppTrustedRequest, AppUntrustReply,
 };
@@ -222,13 +223,15 @@ impl ControlHandler {
                 .flatten(),
             None => None,
         });
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let prompt = trust_prompt(
-            &entry,
-            std::path::Path::new(&requested_path),
-            &caller,
-            home.as_deref(),
-        );
+        let prompt = Question::new(self.question_details(), |details| {
+            trust_prompt(
+                &entry,
+                std::path::Path::new(&requested_path),
+                &caller,
+                home_folders(),
+                details,
+            )
+        });
         let key = DeclineKey::for_caller(&caller, ctx.connection_id);
         let outcome = self
             .forwarding
@@ -262,14 +265,20 @@ fn trust_prompt(
     entry: &TrustedAppBuild,
     bundle: &std::path::Path,
     caller: &CallerIdentity,
-    home: Option<&std::path::Path>,
+    homes: &[std::path::PathBuf],
+    details: bool,
 ) -> String {
-    let requester = prompt_requester(caller, home);
-    format!("trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nVersion: {}\nBuild time: {}\nCode hash: {}\nOnly approve a build you just built or installed",
-        prompt_path(bundle, home), entry.version, entry.build_time.as_deref().unwrap_or("unknown"), &entry.cdhash[..16])
+    let requester = prompt_requester(caller, homes);
+    let hash = if details {
+        format!("\nCode hash: {}", &entry.cdhash[..16])
+    } else {
+        String::new()
+    };
+    format!("Trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nVersion: {}\nBuild time: {}{hash}\nOnly approve a build you just built or installed",
+        prompt_path(bundle, homes), entry.version, entry.build_time.as_deref().unwrap_or("unknown"))
 }
 
-fn prompt_requester(caller: &CallerIdentity, home: Option<&std::path::Path>) -> String {
+fn prompt_requester(caller: &CallerIdentity, homes: &[std::path::PathBuf]) -> String {
     caller.executable().map_or_else(
         || "Unknown local program".into(),
         |path| {
@@ -277,20 +286,13 @@ fn prompt_requester(caller: &CallerIdentity, home: Option<&std::path::Path>) -> 
                 .file_name()
                 .map(|name| prompt_text(&name.to_string_lossy()))
                 .unwrap_or_else(|| "Unknown executable".into());
-            format!("{name} ({})", prompt_path(path, home))
+            format!("{name} ({})", prompt_path(path, homes))
         },
     )
 }
 
-fn prompt_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    let shown = home
-        .filter(|home| home.is_absolute())
-        .and_then(|home| path.strip_prefix(home).ok())
-        .map_or_else(
-            || path.to_path_buf(),
-            |relative| std::path::Path::new("~").join(relative),
-        );
-    prompt_text(&shown.to_string_lossy())
+fn prompt_path(path: &std::path::Path, homes: &[std::path::PathBuf]) -> String {
+    prompt_text(&path_from_home(path, homes).to_string_lossy())
 }
 
 fn prompt_text(text: &str) -> String {

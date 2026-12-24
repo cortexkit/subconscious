@@ -2,7 +2,10 @@
 //! and report a result, but cannot settle the module request on its own.
 
 use super::*;
-use crate::{activity::ActivityLedger, forwarding::ChannelFlow, ForwardingTable};
+use crate::{
+    activity::ActivityLedger, forwarding::ChannelFlow, privileged_prompt::program_on,
+    ForwardingTable,
+};
 use serde_json::value::RawValue;
 use std::{
     sync::Weak,
@@ -565,6 +568,25 @@ pub(super) fn pending_queue_count(state: &State) -> usize {
             .count()
 }
 
+/// The name of this computer in a review's title. Paired devices show the same
+/// review, so its other sentences use this name as well, never "this computer".
+fn review_computer_name(#[cfg(test)] fixture: Option<&ReviewFixtureInputs>) -> String {
+    #[cfg(test)]
+    if let Some(fixture) = fixture {
+        return fixture.computer_name.clone();
+    }
+    any_device::computer_name().unwrap_or_else(|| "Unnamed computer".into())
+}
+
+impl OperatorConfirms {
+    pub(crate) fn review_computer_name(&self) -> String {
+        review_computer_name(
+            #[cfg(test)]
+            self.lock().reviews.fixture.as_ref(),
+        )
+    }
+}
+
 impl FrozenReview {
     fn new(
         request_id: String,
@@ -585,7 +607,7 @@ impl FrozenReview {
                 ReviewTarget::Device {
                     fingerprint: PhoneContext::fingerprint(binding).map(str::to_owned),
                 },
-                name,
+                name.to_owned(),
             )
         } else {
             let name = binding
@@ -594,14 +616,18 @@ impl FrozenReview {
                 .filter(|stamp| stamp.app.app == "alfonso-desktop")
                 .map_or_else(
                     || match &binding.principal {
-                        Principal::Direct => "a program on this computer",
+                        Principal::Direct => program_on(&review_computer_name(
+                            #[cfg(test)]
+                            fixture.as_ref(),
+                        )),
                         Principal::Reserved { module_id } => {
                             module_prompt_name(module_id, names.opener_display_name)
                                 .unwrap_or(GENERIC_MODULE_PROMPT_NAME)
+                                .to_owned()
                         }
                         Principal::Unverified => unreachable!("permission checked"),
                     },
-                    |_| "Alfonso Desktop",
+                    |_| "Alfonso Desktop".to_owned(),
                 );
             (ReviewTarget::Local, name)
         };
@@ -610,7 +636,7 @@ impl FrozenReview {
             summary,
             content,
             names.asked_by(),
-            opened_by.to_owned(),
+            opened_by,
             route,
             now + WINDOW,
             WINDOW,
@@ -637,14 +663,14 @@ impl FrozenReview {
             .iter()
             .map(|section| section.entries.len())
             .sum();
-        let computer_name =
-            any_device::computer_name().unwrap_or_else(|| "Unnamed computer".into());
+        let computer_name = review_computer_name(
+            #[cfg(test)]
+            fixture.as_ref(),
+        );
         let asked_by = asked_by.to_owned();
         let expires_at_ms = wall_ms().saturating_add(remaining.as_millis() as u64);
         #[cfg(test)]
-        let (computer_name, expires_at_ms) = fixture
-            .map(|fixture| (fixture.computer_name, fixture.expires_at_ms))
-            .unwrap_or((computer_name, expires_at_ms));
+        let expires_at_ms = fixture.map_or(expires_at_ms, |fixture| fixture.expires_at_ms);
         let canonical = OperatorReviewHeader::new(
             computer_name.clone(),
             asked_by.clone(),

@@ -2,7 +2,7 @@ use super::{
     review::ServiceReview, ClientPrompt, DeclineKey, OperatorConfirms, Outcome, Request,
     RequestKind,
 };
-use crate::{router::RouteCtx, Frame};
+use crate::{privileged_prompt::Question, router::RouteCtx, Frame};
 use std::sync::Arc;
 
 const APPROVAL_WINDOW_NS: u64 = 300_000_000_000;
@@ -59,7 +59,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        text: String,
+        question: Question,
         caller: String,
         key: DeclineKey,
         review: ServiceReview,
@@ -69,7 +69,7 @@ impl OperatorConfirms {
             ctx,
             frame,
             subc_control::ops::DAEMON_PREPARE_UPGRADE,
-            text,
+            question,
             caller,
             key,
             None,

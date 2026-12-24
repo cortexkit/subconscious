@@ -12,7 +12,7 @@ The settings folder is `~/.config/cortexkit` on macOS and Linux (or `$XDG_CONFIG
 | File | What it holds |
 | --- | --- |
 | `subc.jsonc` in the settings folder | The service's startup configuration and the list of modules it runs. `ck setup` writes it. |
-| `daemon.jsonc` in the settings folder | The service's live approval settings. You can set them only in this user file, not in a workspace or project. |
+| `daemon.jsonc` in the settings folder | The service's live settings: when it asks you, and whether its questions show technical details. You can set them only in this user file, not in a workspace or project. |
 | `<module id>.jsonc` in the settings folder | Your settings for one module. |
 | `.cortexkit/<module id>.jsonc` in a workspace folder | Settings for every project in that workspace. |
 | `.cortexkit/<module id>.jsonc` in a project folder | Settings for that one project. |

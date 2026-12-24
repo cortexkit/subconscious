@@ -4210,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.34"
+version = "0.25.35"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4253,7 +4253,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.11",
+ "subc-presence 0.2.12",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.71.7"
+version = "0.72.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4301,7 +4301,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.11",
+ "subc-presence 0.2.12",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4404,7 +4404,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "block2",
  "objc2",

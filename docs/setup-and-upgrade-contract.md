@@ -35,6 +35,13 @@ non-zero refusals:
 - **unsupported-platform:** The host target is not one of the fixed alpha
   target tuples. This refusal is made before looking for release assets and
   names the unsupported tuple.
+- **macos-too-old:** The Mac's macOS is older than 15. The installer, setup and
+  every form of `ck upgrade` that updates or looks for updates say so, with both
+  versions and how to update macOS, before they download or change anything. The
+  streams and JSON answers call it `macos_too_old`. The version is the number that
+  the system names, compared as numbers. One that can't be read counts as supported,
+  and setup and updates write that to their log. `ck upgrade --undo` and `ck setup --uninstall`
+  work on every macOS, and `ck doctor` reports `install.macos_too_old`.
 - **release-incomplete:** The host target is supported, but a required
   convention-derived archive or its matching digest sidecar is unavailable
   from the release lane. This refusal names the missing asset or sidecar and

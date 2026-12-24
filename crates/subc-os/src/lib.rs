@@ -155,6 +155,7 @@ pub mod user_scope;
 pub use loopback_connect::connect_loopback;
 mod free_memory;
 mod glibc_version;
+mod macos_version;
 pub mod named_pipe;
 #[cfg(target_os = "macos")]
 mod named_terminal;
@@ -167,6 +168,7 @@ pub use own_identity::answer_for_itself;
 pub mod privacy_identity;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;
+pub use macos_version::macos_version;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

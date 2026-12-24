@@ -6,7 +6,8 @@
 
 use std::fmt;
 
-/// A glibc version. Its numbers are compared one by one: 2.9 is older than 2.35.
+/// The version of a system or of a part of it, such as glibc. Its numbers are
+/// compared one by one: 2.9 is older than 2.35.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Version(Vec<u32>);
 

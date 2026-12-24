@@ -28,6 +28,14 @@ cat > "$fixture/ck-menu" <<'EOF'
 echo "${CK_MENU_TEST_VERSION:-ck-menu 1.2.3}"
 EOF
 chmod +x "$fixture/ck-menu"
+# The stand-in program is a script, so vtool has nothing to read from it.
+mkdir "$fixture/bin"
+cat > "$fixture/bin/vtool" <<'EOF'
+#!/bin/sh
+printf 'cmd LC_BUILD_VERSION\n platform MACOS\n minos 11.0\n'
+EOF
+chmod +x "$fixture/bin/vtool"
+export PATH="$fixture/bin:$PATH"
 out="$fixture/with spaces"
 notices="$fixture/notices.md"
 printf 'menu notices\n' > "$notices"
@@ -48,6 +56,7 @@ assert info["CFBundlePackageType"] == "APPL"
 assert info["CFBundleIconFile"] == "CortexKit.icns"
 assert info["CFBundleVersion"] == info["CFBundleShortVersionString"] == "1.2.3"
 assert info["LSUIElement"] is True
+assert info["LSMinimumSystemVersion"] == "15.0"
 PY
 iconutil -c iconset "$contents/Resources/CortexKit.icns" -o "$fixture/unpacked.iconset"
 properties=$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$fixture/unpacked.iconset/icon_32x32.png")

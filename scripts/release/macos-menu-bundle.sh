@@ -18,6 +18,7 @@ fail() { echo "$*" >&2; exit 1; }
 [[ -s "$notices" ]] || fail "missing third-party notices: $notices"
 [[ ! -e "$bundle" && ! -L "$bundle" ]] || fail "refusing to overwrite existing bundle: $bundle"
 version=$("$binary" --version)
+minimum=$("$root/scripts/release/macos-minimum-version.sh" "$binary")
 
 mkdir -p "$out_dir"
 scratch=$(mktemp -d "$out_dir/.menu-bundle.XXXXXX")
@@ -37,7 +38,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 cp -p "$binary" "$contents/MacOS/ck-menu"
 cp "$notices" "$contents/Resources/THIRD-PARTY-NOTICES.md"
 
-python3 - "$version" "$contents/Info.plist" <<'PY'
+python3 - "$version" "$contents/Info.plist" "$minimum" <<'PY'
 import plistlib
 import re
 import sys
@@ -56,6 +57,7 @@ with open(sys.argv[2], "wb") as dest:
         "CFBundleVersion": match[1],
         "CFBundleShortVersionString": match[1],
         "LSUIElement": True,
+        "LSMinimumSystemVersion": sys.argv[3],
     }, dest)
 PY
 

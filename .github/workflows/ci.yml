@@ -771,19 +771,29 @@ jobs:
   # checks, and with /tmp and /var being symlinks. Tests written on Linux can
   # fail there every time without anyone noticing, so its library tests run here.
   # The script also builds the helper programs these tests start.
+  #
+  # They run on the newest macOS and on the oldest one that CortexKit supports,
+  # which setup requires as well (crates/subc-core/src/setup/macos_version.rs).
   test-macos-daemon-lib:
-    name: Test (${{ matrix.os }} daemon library)
-    runs-on: ${{ matrix.os }}
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # macOS 15 is the oldest one that CortexKit supports.
-        os: [macos-latest, macos-15]
-    timeout-minutes: 45
+        include:
+          - name: macos daemon library
+            runner: macos-latest
+            clippy: true
+          - name: macos 15 daemon library
+            runner: macos-15
+            clippy: false
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
+      - name: Show which macOS this is
+        run: sw_vers
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -792,8 +802,10 @@ jobs:
         with:
           tool: nextest@0.9.152
       # Code that only macOS compiles is linted nowhere else, so a method that lost
-      # its last macOS caller would go unnoticed.
+      # its last macOS caller would go unnoticed. Its verdict doesn't depend on the
+      # version of macOS.
       - name: Clippy for the macOS code
+        if: ${{ matrix.clippy }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Daemon library tests
         run: scripts/test-daemon-lib.sh --nextest

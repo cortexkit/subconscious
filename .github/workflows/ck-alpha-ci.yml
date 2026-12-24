@@ -132,7 +132,7 @@ jobs:
         include:
           - platform: macos
             runner: macos-latest
-          # The oldest macOS that CortexKit supports.
+          # The oldest macOS that setup accepts.
           - platform: macos 15
             runner: macos-15
           - platform: linux
@@ -140,6 +140,10 @@ jobs:
           - platform: windows
             runner: windows-latest
     steps:
+      - name: Show which macOS this is
+        if: ${{ runner.os == 'macOS' }}
+        run: sw_vers
+
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@1.100.1

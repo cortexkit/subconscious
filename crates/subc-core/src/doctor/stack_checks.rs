@@ -325,6 +325,20 @@ pub(super) fn install(
     findings
 }
 
+/// A macOS that CortexKit doesn't support explains many other findings. No
+/// repair of ours helps, only an update of macOS.
+pub(super) fn macos_too_old(host: &dyn DoctorHost) -> Option<Finding> {
+    host.macos_too_old().map(|old| {
+        Finding::new(
+            "install.macos_too_old",
+            Layer::Install,
+            Severity::Warning,
+            old.fact(),
+            old.evidence(),
+        )
+    })
+}
+
 fn app_finding(app: DamagedApp) -> Finding {
     let path = app.path.to_string_lossy().into_owned();
     let name = app.name;

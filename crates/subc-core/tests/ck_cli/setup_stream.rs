@@ -14,6 +14,8 @@ mod bootstrap_expectation;
 mod choose;
 #[path = "setup_stream/inspected_network.rs"]
 mod inspected_network;
+#[path = "setup_stream/macos_too_old.rs"]
+mod macos_too_old;
 #[path = "setup_stream/operator_prompt.rs"]
 mod operator_prompt;
 #[path = "setup_stream/protection.rs"]

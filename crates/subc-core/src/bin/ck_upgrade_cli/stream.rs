@@ -111,6 +111,9 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     Some(match request {
         Request::Follow(id) => follow(&id).unwrap_or_else(|| refuse(Refusal::RunNotFound, None)),
         Request::Start { plan, backup } => {
+            if let Some(old) = setup::macos_too_old() {
+                return Some(refuse(Refusal::MacosTooOld(old), None));
+            }
             let started = running_executable()
                 .map_err(|error| error.to_string())
                 .and_then(|ck| {
@@ -196,6 +199,7 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
             log.log(&line);
         }
     }));
+    setup::log_unreadable_macos();
     let options = Options {
         check: false,
         verbose: false,

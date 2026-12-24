@@ -1,0 +1,1 @@
+{"backup":false,"backup_bytes":0,"error":{"code":"macos_too_old","sentence":"CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then update CortexKit again."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

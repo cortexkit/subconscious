@@ -35,6 +35,7 @@ as the small downloader.
 | `failed-part.jsonl` | An asset fails verification; the stream gives a plain explanation. |
 | `stopped.jsonl` | Interrupt setup during an asset download. |
 | `bad-command.jsonl` | Refuse malformed and out-of-state input without closing the question. |
+| `macos-too-old.jsonl` | This Mac's macOS is older than CortexKit supports. Nothing is downloaded or changed. `--bootstrap-desktop` writes the same three lines. |
 | `bad-args.jsonl` | Refuse a command-line flag that bypasses questions. |
 | `plan-changed.jsonl` | Refuse to apply the confirmed plan after the installation changes. |
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |

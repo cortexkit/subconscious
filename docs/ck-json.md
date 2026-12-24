@@ -688,6 +688,7 @@ uses the following fields (`?` here denotes an optional key):
 | `install.binary_changed` | `binary:string`, `path:string`, `component:string` |
 | `install.signature_invalid` | `binary:string`, `path:string` |
 | `install.old_layout` | `path:string` (the legacy `ck` binary) |
+| `install.macos_too_old` | `version:string` (what this Mac has), `oldest:string` (the oldest macOS that CortexKit supports), `hint:string` (what the person can do); `severity` is `warning` and there is never a `fix`. Absent when the version can't be read |
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
@@ -1111,6 +1112,9 @@ the question was open; nothing was applied; retry with a new plan),
 `choice_refused` (a checklist answer omitted a locked or required part; the
 sentence names the parts, `retry` is false, and setup asks again with a new `id`
 and the original starting ticks),
+`macos_too_old` (this Mac's macOS is older than CortexKit supports, and nothing was
+downloaded or changed; the sentence names both versions and what to do; `retry` is
+false; removing with `--uninstall` never gives this code),
 `not_installed` (finish setup first; `retry` is false),
 `daemon_not_running` (start CortexKit and try again; `retry` is true),
 `needs_repair` (use Repair with setup; `retry` is false),
@@ -1123,9 +1127,9 @@ as terminal setup, including releasing it while waiting for a checklist answer
 or confirmation and checking for changes when it takes the lock again.
 
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
-uses these error codes. The technical cause is in `detail`; the person-facing
-sentence is exactly the text below, with the values for what stands in `<…>`. A
-code can have more than one sentence.
+uses these error codes, besides `macos_too_old` from the list above. The technical
+cause is in `detail`; the person-facing sentence is exactly the text below, with
+the values for what stands in `<…>`. A code can have more than one sentence.
 
 | Code | Retry | When | Sentence |
 |---|---|---|---|
@@ -1325,6 +1329,7 @@ repaired release can replace it.
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
+| `macos_too_old` | This Mac's macOS is older than CortexKit supports. There is no run, `run_id` is null, and nothing was downloaded or changed. The `sentence` names both versions and what to do. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
@@ -1681,6 +1686,10 @@ or undone:
 `error` also appears without `plan` when `ck --json upgrade` finds that another
 update runs: `upgrade_running` with its `run_id`.
 
+On a Mac whose macOS is older than CortexKit supports, every form of the command but
+`--undo` and `--last` has the `error` `macos_too_old` and the exit status 1, and
+downloads and changes nothing. With `--check`, `updates` is empty then.
+
 `hub_step` reports the automatic first-hub step after a successful upgrade,
 or why it was skipped when a required module was missing or did not answer.
 It is absent for previews and when no change is needed or the message bus
@@ -1812,6 +1821,7 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | `signature_invalid` | The index signature did not verify. |
 | `index_invalid` | The index is malformed or otherwise invalid. |
 | `unsupported_platform` | The planner does not support this platform. |
+| `macos_too_old` | This Mac's macOS is older than CortexKit supports. The list isn't read, so `signed_at_ms` is null. `message` is a sentence for the person. |
 | `release_incomplete` | The release is missing a required asset. |
 | `recovery_needed` | An update or a setup was cut off. The reason also has `plan_digest`, `installed` and `of`, as in [the review](#ckupgradev1). |
 | `busy` | Another `ck` is in the middle of changing the installation. |

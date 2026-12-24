@@ -42,7 +42,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `no-list-offline.jsonl` | The release list couldn't be downloaded. |
 | `second-start.jsonl` | Another update runs already. Its lines follow the first one. |
 | `interrupted.jsonl` | The process of the update ended without a last line. The last two lines aren't in its file. |
-| `refused-bad-args.jsonl`, `refused-ckni.jsonl`, `refused-not-installed.jsonl`, `refused-not-started.jsonl`, `refused-run-not-found.jsonl` | There is no run. |
+| `refused-bad-args.jsonl`, `refused-ckni.jsonl`, `refused-macos-too-old.jsonl`, `refused-not-installed.jsonl`, `refused-not-started.jsonl`, `refused-run-not-found.jsonl` | There is no run. |
 
 ## Documents
 
@@ -58,6 +58,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `review-up-to-date.json` | same | Nothing to update. |
 | `review-finishes-last.json` | same | The last update stopped between two parts, and this one completes it first (`note`). |
 | `review-offline.json`, `review-refused.json` | same | Nothing can be planned. |
+| `review-macos-too-old.json` | same | This Mac's macOS is older than CortexKit supports. |
 | `review-busy.json` | same | Another `ck` is in the middle of a change. |
 | `review-recovery-needed.json` | same | An update was cut off after one of four parts. |
 | `review-recovery-needed-no-progress.json` | same | The same, and no file tells how far it came. |

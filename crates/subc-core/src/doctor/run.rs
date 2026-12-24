@@ -761,6 +761,7 @@ fn pass(
     {
         findings.push(stack_checks::versions_finding(&Default::default()));
     }
+    findings.extend(stack_checks::macos_too_old(host.as_ref()));
     findings.extend(local_findings(install_result, Layer::Install, "install"));
     findings.extend(local_findings(disk.receive(), Layer::Disk, "disk"));
     findings.extend(local_findings(

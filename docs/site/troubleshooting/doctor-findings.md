@@ -38,6 +38,7 @@ Findings you are likely to see:
 | This computer's network settings leave the choice of a proxy to a script or to automatic detection, which CortexKit doesn't use, and it can't connect to the internet without a proxy. | Check that this computer is online. If your network has a proxy, set `HTTPS_PROXY` to its address. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy). |
 | Changes to CortexKit's settings wait for your approval. | Look at them in Alfonso: Settings, Settings protection. See [Settings protection](../how-it-works/settings.md#settings-protection). |
 | Settings protection is off (a note, shown by `--verbose`). | The note names the reason and what turns it on. If you turned it off yourself, nothing is said. |
+| CortexKit needs macOS 15 or newer, and this Mac has an older one. | Update macOS in System Settings, General, Software Update. Until then CortexKit gets no updates, and parts of it can fail. `ck setup --uninstall` still works. |
 | This installation is missing a program. | Run `ck setup`. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |

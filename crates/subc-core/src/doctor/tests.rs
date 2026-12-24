@@ -64,6 +64,7 @@ struct Fixture {
     disk_gate: Option<Arc<Gate>>,
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     programs_unprotected: Option<bool>,
+    macos_too_old: Option<crate::setup::MacosTooOld>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
     network: Option<Obstacle>,
@@ -118,6 +119,7 @@ impl Fixture {
             disk_gate: None,
             operator_prompt: None,
             programs_unprotected: None,
+            macos_too_old: None,
             account_deletion_ms: None,
             account_deletion_gate: None,
             network: None,
@@ -321,6 +323,10 @@ impl DoctorHost for Fixture {
 
     fn programs_unprotected(&self) -> Option<bool> {
         self.programs_unprotected
+    }
+
+    fn macos_too_old(&self) -> Option<crate::setup::MacosTooOld> {
+        self.macos_too_old.clone()
     }
 
     fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
@@ -3130,6 +3136,38 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
 
     let result = execute(Fixture::new("doctor-network-direct"));
     assert!(!ids(&result).contains(&"network.inspected"));
+}
+
+#[test]
+fn a_macos_that_is_too_old_is_a_warning_without_a_repair() {
+    use crate::setup::{macos_too_old, macos_version};
+    for supported in ["15.0", "26.2", "not a version"] {
+        let mut host = Fixture::new("doctor-macos-supported");
+        host.macos_too_old = macos_version::with(supported, macos_too_old);
+        assert!(!ids(&execute(host)).contains(&"install.macos_too_old"));
+    }
+    let mut host = Fixture::new("doctor-macos-too-old");
+    host.macos_too_old = macos_version::with("14.7", macos_too_old);
+    let result = execute(host);
+    let row = finding(&result, "install.macos_too_old");
+    assert_eq!(
+        (row.severity, row.layer),
+        (Severity::Warning, Layer::Install)
+    );
+    assert_eq!(row.owner, "ck");
+    assert_eq!(
+        row.summary,
+        "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7."
+    );
+    assert_eq!(
+        row.evidence,
+        json!({
+            "version": "14.7", "oldest": "15",
+            "hint": "Update macOS in System Settings, General, Software Update.",
+        })
+    );
+    assert!(row.fix.is_none());
+    assert_eq!(result.exit_code, 0);
 }
 
 #[test]

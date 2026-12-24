@@ -15,6 +15,9 @@
 - `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
 - `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings protection is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
 - Windows and Linux: Alfonso opens after an update was taken back. The installed Alfonso stays as it is then, but the older release list came back, which doesn't know a newer Alfonso, and the service refused to open the app until the next update.
+- macOS: CortexKit needs macOS 15 or newer. On an older one, the install script, `ck setup` and `ck upgrade` say so before they download or change anything, and how to go on. It is also said by `ck upgrade --check` and `--dry-run`, by the update report, and in the streams that apps read, with the code `macos_too_old`. If the version can't be read, setup and updates go on and note it in their log. `ck upgrade --undo` and `ck setup --uninstall` work on every macOS.
+- macOS: `ck doctor` warns when macOS is older than 15.
+- macOS: the apps of the service and of the menu say that they need macOS 15.
 
 ## 0.25.36
 

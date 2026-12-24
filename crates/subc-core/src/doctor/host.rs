@@ -105,6 +105,9 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     ) -> setup::settings_protection::Standing {
         setup::settings_protection::Standing::Unknown
     }
+    fn macos_too_old(&self) -> Option<setup::MacosTooOld> {
+        None
+    }
     /// What stands between CortexKit and the internet here, if anything.
     fn network(&self) -> Option<Obstacle> {
         None
@@ -349,6 +352,10 @@ impl DoctorHost for SystemHost {
         connection: Option<&Path>,
     ) -> setup::settings_protection::Standing {
         setup::settings_protection::standing(connection)
+    }
+
+    fn macos_too_old(&self) -> Option<setup::MacosTooOld> {
+        setup::macos_too_old()
     }
 
     fn network(&self) -> Option<Obstacle> {

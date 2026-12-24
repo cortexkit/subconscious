@@ -3,7 +3,11 @@ use std::{
     io,
 };
 
-use subc_core::setup::presentation::{self, SetupEvent, SetupLog, SetupSession, SetupStream};
+use subc_core::setup::{
+    self,
+    presentation::{self, SetupEvent, SetupLog, SetupSession, SetupStream},
+    MacosTooOld,
+};
 
 use super::{
     interaction::CKNI_CHOOSE, parse_choice_options, parse_setup_options, run_setup, SetupRunOptions,
@@ -74,7 +78,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     }
     let removing = !bootstrap && !choosing && tail.iter().any(|arg| arg == "--uninstall");
     let dry_run = !bootstrap && tail.iter().any(|arg| arg == "--dry-run");
-    let refusal = |code, sentence| stream_refusal(removing, dry_run, code, sentence);
+    let refusal = |code, sentence: &str| stream_refusal(removing, dry_run, code, sentence);
     if ckni {
         return refusal("ckni", "Setup needs the interactive CortexKit executable.");
     }
@@ -85,6 +89,9 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         else {
             return refusal("bad_args", BAD_STREAM_ARGS);
         };
+        if let Some(old) = setup::macos_too_old() {
+            return refusal(MacosTooOld::CODE, &old.for_setup());
+        }
         return Some(request.run());
     }
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
@@ -108,6 +115,9 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Ok(parsed) => parsed,
         Err(_) => return refusal("bad_args", BAD_STREAM_ARGS),
     };
+    if let Some(old) = super::unsupported_macos(&request) {
+        return refusal(MacosTooOld::CODE, &old.for_setup());
+    }
     request.first_install = options.expected_archive.is_some() || options.continues;
     let log = if options.expected_archive.is_some() {
         Ok(None)

@@ -36,6 +36,7 @@ pub(crate) mod install_journal;
 pub use install_journal::with_plan_digest;
 pub(crate) mod install_lock;
 mod local_mcp;
+pub(crate) mod macos_version;
 mod messages;
 pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
 pub(crate) mod inspected_network;
@@ -160,6 +161,8 @@ pub use install_journal::bootstrap::installed::replaced_ck_note;
 pub use install_journal::bootstrap_entry;
 #[doc(hidden)]
 pub use local_mcp::{damaged_programs, DamagedProgram};
+#[doc(hidden)]
+pub use macos_version::{log_unreadable_macos, macos_too_old, MacosTooOld};
 #[doc(hidden)]
 pub use model::UpgradeObserved;
 pub use model::{

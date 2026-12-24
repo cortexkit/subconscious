@@ -7,6 +7,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 
 ## Requirements
 
+- macOS 15 or newer. On an older macOS, the installer stops before it downloads anything. To update macOS, open System Settings, General, Software Update.
 - A Mac with Apple silicon. Intel Macs aren't supported.
 - `bash` and `curl`. Both come with macOS.
 - `unzip` (also built in).

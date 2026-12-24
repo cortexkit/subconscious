@@ -9,7 +9,7 @@ account.
 
 ## 1. Install `ck`
 
-macOS and Linux (needs `bash` and `curl`):
+macOS 15 or newer and Linux (needs `bash` and `curl`):
 
 ```sh
 curl -fsSL https://cortexkit.io/install | bash

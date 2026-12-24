@@ -8,6 +8,7 @@
 ## 0.1.90
 
 - On Windows, add `runs_on_visible_desktop()`: whether the program belongs to a session that shows windows. It is false for services and for logins over SSH.
+- Add `macos_version()`: the version of the running macOS, such as `15.7.1`.
 
 ## 0.1.89
 

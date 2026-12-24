@@ -215,6 +215,8 @@ struct Report {
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
     /// The review of a dry run: its `plan`, or its `error`.
     review: Option<Result<Value, Value>>,
+    /// Why this Mac can't have any update.
+    unsupported: Option<setup::MacosTooOld>,
 }
 
 #[derive(serde::Serialize)]
@@ -264,7 +266,14 @@ pub(super) async fn upgrade_command(
     }
     let mut report = Report::default();
     let mut running = None;
-    let result = if options.check || options.dry_run {
+    let result = if let Some(old) = setup::macos_too_old() {
+        out(options).line(old.for_update());
+        if options.dry_run {
+            report.review = Some(Err(old.update_error()));
+        }
+        report.unsupported = Some(old);
+        Err(CkError::RenderedExit { exit_code: 1 })
+    } else if options.check || options.dry_run {
         look(executable, subc, options, &mut report).await
     } else if let Err(refusal) = open_vault(subc).await {
         Err(refusal)
@@ -303,6 +312,9 @@ pub(super) async fn upgrade_command(
         );
         if options.check {
             output["updates"] = serde_json::json!(report.updates);
+        }
+        if let Some(old) = &report.unsupported {
+            output["error"] = old.update_error();
         }
         if let Some(hub_step) = report.hub_step {
             output["hub_step"] = serde_json::json!(hub_step);

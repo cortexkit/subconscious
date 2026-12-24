@@ -152,6 +152,10 @@ impl SetupUpgradeService {
         details: &mut CheckDetails,
         decision: Option<super::protected::Decision>,
     ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
+        if let Some(old) = super::macos_too_old() {
+            details.refusal_body = Some(old.for_update());
+            return Ok((refused(old.for_update()), None));
+        }
         let catalog = self.daemon.catalog().await.unwrap_or_else(|error| {
             details.raw.push(format!("Module catalog: {error}"));
             Vec::new()
@@ -374,6 +378,13 @@ impl SetupUpgradeService {
         ask: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
     ) -> UpgradeOutcome {
         use super::update_run::{running_sentence, Begin, UpdateRun};
+        if let Some(old) = super::macos_too_old() {
+            report(UpgradeEvent::Planned(refused(old.for_update())));
+            return UpgradeOutcome {
+                error: Some(old.for_update()),
+                ..UpgradeOutcome::default()
+            };
+        }
         let begun = super::upgrade::current_install()
             .map(|root| UpdateRun::begin(&root))
             .transpose();

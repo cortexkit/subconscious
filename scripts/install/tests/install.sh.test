@@ -209,7 +209,19 @@ if [[ "$stage_mode" != "700" || "$stage_owner" != "$expected_owner" ]]; then
 fi
 exec /bin/chmod "$@"
 EOF
-chmod +x "$stub_dir/uname" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod"
+cat >"$stub_dir/sw_vers" <<'EOF'
+#!/usr/bin/env bash
+[[ $# -eq 1 && "$1" == -productVersion && "${SYSTEM_VERSION_COMPAT:-}" == 0 ]] || exit 64
+[[ "${CK_TEST_MACOS:-}" != fails ]] || exit 1
+printf '%s\n' "${CK_TEST_MACOS-15.7}"
+EOF
+chmod +x "$stub_dir/uname" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod" "$stub_dir/sw_vers"
+
+# The script names sw_vers by its full path, where no stand-in can lie. The tests
+# run a copy that differs only in that path.
+[[ $(grep -c '/usr/bin/sw_vers -productVersion' "$installer") -eq 1 ]] || fail 'the installer does not ask the system for its macOS version once'
+sed "s|/usr/bin/sw_vers|'$stub_dir/sw_vers'|" "$installer" >"$test_root/install.sh"
+installer="$test_root/install.sh"
 
 tty_runner="$test_root/run-installer.py"
 cat >"$tty_runner" <<'PY'
@@ -332,6 +344,31 @@ mkdir -p "$darwin_home"
 run_installer "$darwin_home" "$darwin_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 || fail 'Darwin journal handover failed'
 grep -Fxq 'https://release.fixture.example/ck-darwin-arm64.zip' "$darwin_home/requests.log" || fail 'wrong Darwin archive'
 grep -Fxq "setup $darwin_home/.bashrc posix" "$darwin_home/setup-called" || fail 'Darwin setup did not run'
+
+# An empty or odd answer, or none, must never keep a Mac out.
+for version in 15 15.0 15.7.1 16.0 26.1 27.0 100.2 '' fails Sequoia '14.x' '14.7 beta' '-14' '14,7'; do
+  supported_home=$(mktemp -d "$test_root/macos-supported.XXXXXX")
+  run_installer "$supported_home" "$supported_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 CK_TEST_MACOS="$version" || fail "macOS '$version' was refused"
+  grep -Fxq "setup $supported_home/.bashrc posix" "$supported_home/setup-called" || fail "setup did not run on macOS '$version'"
+done
+for version in 14.7 14.7.8 13 11.6 10.16 10.15.7 9.0 08.1; do
+  old_home="$test_root/macos-old-$version"
+  mkdir -p "$old_home"
+  if run_installer "$old_home" "$old_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 CK_TEST_MACOS="$version" 2>/dev/null; then
+    fail "macOS $version was accepted"
+  fi
+  grep -Fxq "refusal: macos-too-old: CortexKit needs macOS 15 or newer. This Mac has macOS $version. Update macOS in System Settings, General, Software Update, then run this installer again." "$old_home/output" || {
+    cat "$old_home/output" >&2
+    fail "macOS $version got another answer"
+  }
+  [[ ! -e "$old_home/requests.log" ]] || fail "macOS $version was refused after a download"
+  [[ ! -e "$old_home/.local" && ! -e "$old_home/.bashrc" ]] || fail "a refused macOS $version was changed"
+done
+# Nobody asks another system for its macOS version.
+linux_with_old_answer="$test_root/linux-with-old-answer"
+mkdir -p "$linux_with_old_answer"
+run_installer "$linux_with_old_answer" "$linux_with_old_answer/output" CK_TEST_MACOS=14.7 || fail 'Linux was asked for its macOS version'
+
 # The documented invocation pipes into bash. On Debian and Ubuntu /bin/sh is
 # dash, where `set -o pipefail` is fatal before any line of the script runs;
 # the guard ahead of it must refuse by name under a POSIX shell. Run the arm

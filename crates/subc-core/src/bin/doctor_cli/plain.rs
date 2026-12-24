@@ -467,6 +467,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Install, "install.app_missing") => P::say(format!("The app of {} is missing, so it can't start", text("name").unwrap_or("a module"))).run(setup_command(text("component"))),
         (Layer::Install, "install.app_changed") => P::say(format!("The app of {} was changed after it was installed. macOS can refuse to start it", text("name").unwrap_or("a module"))).run(setup_command(text("component"))),
         (Layer::Install, "install.app_link") => P::say(format!("{} is a link that CortexKit didn't make. Move it aside, then install {} again", text("path").unwrap_or("A program"), text("name").unwrap_or("the module"))).run(setup_command(text("component"))),
+        (Layer::Install, "install.macos_too_old") => P::say(&finding.summary).hint(text("hint")),
         (Layer::Install, "install.old_layout") => P::say("Your copy of ck is installed in the old location. The next upgrade can move it").run("ck upgrade"),
         (Layer::Install, "install.signature_invalid") => P::say(format!("The system couldn't verify the signature on {}", text("binary").unwrap_or("an installed program"))).run("ck setup"),
         (Layer::Install, "install.versions") => {

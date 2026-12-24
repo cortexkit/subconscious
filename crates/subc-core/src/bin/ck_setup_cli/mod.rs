@@ -139,6 +139,10 @@ async fn setup_command_inner(
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation;
 
+    // Before setup opens its screen and its log.
+    if let Some(old) = unsupported_macos(request) {
+        return Err(CkError::rejected(old.for_setup()));
+    }
     let stdin_terminal = io::stdin().is_terminal();
     let stdout_terminal = io::stdout().is_terminal();
     if request.choose {
@@ -252,6 +256,11 @@ fn ask_on_terminal(
     })
 }
 
+/// Why setup can't run on this Mac. Removing CortexKit works on every macOS.
+fn unsupported_macos(request: &setup::SetupRequest) -> Option<setup::MacosTooOld> {
+    (!request.uninstall).then(setup::macos_too_old).flatten()
+}
+
 struct SetupRunOptions<'a> {
     ckni: bool,
     json: bool,
@@ -281,6 +290,9 @@ async fn run_setup(
         updated,
         chosen,
     } = options;
+    if updated.is_none() && !request.uninstall {
+        setup::log_unreadable_macos();
+    }
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();
     let (stdin_terminal, stdout_terminal) = (

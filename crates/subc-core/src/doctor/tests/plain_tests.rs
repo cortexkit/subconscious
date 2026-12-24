@@ -533,6 +533,24 @@ fn doctor_plain_account_deletion_leads_attention_with_copyable_command() {
 }
 
 #[test]
+fn doctor_plain_macos_too_old_says_how_to_go_on_and_names_no_command() {
+    let old = crate::setup::macos_version::with("14.7", crate::setup::macos_too_old).unwrap();
+    let finding = Finding::new(
+        "install.macos_too_old",
+        Layer::Install,
+        Severity::Warning,
+        old.fact(),
+        old.evidence(),
+    );
+    let report = report(true, vec![finding], &[]);
+    let text = String::from_utf8(render(&report, Some(1), false)).unwrap();
+    assert!(
+        text.contains("1 thing needs attention\n  ! CortexKit needs macOS 15 or newer. This Mac has macOS 14.7.\n      Update macOS in System Settings, General, Software Update.\n\nFine\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn doctor_plain_inspected_network_shows_its_hint_and_keeps_the_reason_for_verbose() {
     let finding = |severity| {
         Finding::new(

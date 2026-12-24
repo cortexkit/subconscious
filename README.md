@@ -42,7 +42,7 @@ channel 0. The `ck` CLI installs, upgrades and operates it.
 
 ## Install
 
-macOS and Linux:
+macOS 15 or newer and Linux:
 
 ```sh
 curl -fsSL https://cortexkit.io/install | bash

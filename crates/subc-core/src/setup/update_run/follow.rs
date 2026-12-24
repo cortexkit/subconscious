@@ -1,6 +1,7 @@
 //! Print a run's file from its first line to its last, while it grows.
 
 use std::{
+    borrow::Cow,
     io::{self, Read as _, Write},
     path::Path,
     thread,
@@ -11,6 +12,7 @@ use serde_json::{json, Value};
 use subc_daemon::update_runs::{self as records, INTERRUPTED};
 
 use super::{envelope, error, line, now_ms};
+use crate::setup::MacosTooOld;
 
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const GONE_LIMIT: Duration = Duration::from_secs(120);
@@ -82,19 +84,20 @@ fn show(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
 }
 
 /// Why a streamed command has no run to show.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refusal {
     BadArgs,
     /// `ckni` can't ask the person anything.
     Ckni,
     NotInstalled,
+    MacosTooOld(MacosTooOld),
     RunNotFound,
     NotStarted,
 }
 
 impl Refusal {
-    fn words(self) -> (&'static str, &'static str) {
-        match self {
+    fn words(&self) -> (&'static str, Cow<'static, str>) {
+        let (code, sentence) = match self {
             Self::BadArgs => (
                 "bad_args",
                 "Those arguments aren't supported by the update stream.",
@@ -106,7 +109,9 @@ impl Refusal {
             ),
             Self::RunNotFound => ("run_not_found", "This update isn't known any more."),
             Self::NotStarted => ("not_started", "The update couldn't be started. Try again."),
-        }
+            Self::MacosTooOld(old) => return (MacosTooOld::CODE, old.for_update().into()),
+        };
+        (code, sentence.into())
     }
 }
 
@@ -124,7 +129,7 @@ pub fn refuse(
     });
     envelope(&mut start, "start", 1);
     let (code, sentence) = refusal.words();
-    let mut refused = error(code, sentence, refusal == Refusal::NotStarted, detail);
+    let mut refused = error(code, &sentence, refusal == Refusal::NotStarted, detail);
     envelope(&mut refused, "error", 2);
     let mut end = json!({"exit_code": 2, "at_ms": now_ms(), "upgrade": null});
     envelope(&mut end, "end", 3);

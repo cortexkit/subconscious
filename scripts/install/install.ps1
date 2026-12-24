@@ -146,6 +146,21 @@ function Confirm-UserPath {
     $env:Path = (@($CmdDir) + @($sessionEntries | Where-Object { $_ -ine $CmdDir })) -join ';'
 }
 
+function Invoke-Ck {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList
+    )
+    # Start-Process -Wait would also wait for everything that ck starts. Setup
+    # leaves the CortexKit menu running, so the installer would never end.
+    $process = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru
+    # Windows PowerShell knows the exit code of a program that has ended only
+    # if its handle was read while it was there.
+    $null = $process.Handle
+    $process.WaitForExit()
+    $process.ExitCode
+}
+
 function New-PrivateStage {
     param([Parameter(Mandatory = $true)][string]$Path)
 
@@ -242,13 +257,13 @@ try {
         Refuse 'extraction-failed' "$archiveName did not contain ck.exe at its archive root"
     }
     Check-UserPath
-    $placement = Start-Process -FilePath $candidate -ArgumentList @('__install-bootstrap', $expectedDigest, $releaseVersion) -NoNewWindow -Wait -PassThru
-    if ($placement.ExitCode -ne 0) { Refuse 'placement-failed' 'verified ck could not complete journaled placement' }
+    $placed = Invoke-Ck -FilePath $candidate -ArgumentList @('__install-bootstrap', $expectedDigest, $releaseVersion)
+    if ($placed -ne 0) { Refuse 'placement-failed' 'verified ck could not complete journaled placement' }
     $previousFlag = $env:CK_BOOTSTRAP_WINDOWS_PATH
     try {
         $env:CK_BOOTSTRAP_WINDOWS_PATH = '1'
-        $setup = Start-Process -FilePath $destination -ArgumentList @('setup') -NoNewWindow -Wait -PassThru
-        if ($setup.ExitCode -ne 0) { Refuse 'setup-failed' "ck setup did not complete; run $destination setup to retry" }
+        $setup = Invoke-Ck -FilePath $destination -ArgumentList @('setup')
+        if ($setup -ne 0) { Refuse 'setup-failed' "ck setup did not complete; run $destination setup to retry" }
     }
     finally {
         $env:CK_BOOTSTRAP_WINDOWS_PATH = $previousFlag

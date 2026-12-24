@@ -10,6 +10,12 @@ BeforeAll {
         param($Path, $Name, $Value, [Microsoft.Win32.RegistryValueKind]$Type)
         throw 'unmocked registry write'
     }
+    function New-EndedProcess {
+        param($ExitCode)
+        $process = [pscustomobject]@{ ExitCode = $ExitCode; Handle = 1 }
+        $process | Add-Member ScriptMethod WaitForExit {}
+        $process
+    }
 }
 
 Describe 'native ck installer' {
@@ -115,7 +121,7 @@ Describe 'native ck installer' {
                 $env:CK_BOOTSTRAP_WINDOWS_PATH | Should -Be '1'
                 $registryKey.RawPath = "$(Split-Path -Parent $destination);$($registryKey.RawPath)"
             }
-            [pscustomobject]@{ ExitCode = 0 }
+            New-EndedProcess 0
         }
         Mock Set-ItemProperty { throw 'bootstrap must not write to the registry' }
     }
@@ -203,7 +209,7 @@ Describe 'native ck installer' {
     }
 
     It 'does not run setup if placement refuses' {
-        Mock Start-Process { [pscustomobject]@{ ExitCode = 1 } }
+        Mock Start-Process { New-EndedProcess 1 }
         & $installerPath 2>&1 | Out-Null
         Should -Invoke Start-Process -Times 1 -ParameterFilter { $ArgumentList[0] -eq '__install-bootstrap' }
         Should -Invoke Start-Process -Times 0 -ParameterFilter { $ArgumentList[0] -eq 'setup' }
@@ -226,4 +232,31 @@ Describe 'native ck installer' {
         $env:PROCESSOR_ARCHITECTURE = 'AMD64'
     }
 
+}
+
+Describe 'waiting for ck' {
+    It 'ends when ck ends and leaves running what ck has started' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($installerPath, [ref]$null, [ref]$null)
+        $invokeCk = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-Ck'
+            }, $true)
+        . ([scriptblock]::Create($invokeCk.Extent.Text))
+        $shell = (Get-Process -Id $PID).Path
+        $idFile = Join-Path $TestDrive 'started-id'
+        # It stands in for setup, which starts the CortexKit menu and ends.
+        $script = "(Start-Process -FilePath '$shell' -ArgumentList '-NoProfile','-Command','Start-Sleep 60' -PassThru).Id | Set-Content '$idFile'; exit 7"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+
+        $code = Invoke-Ck -FilePath $shell -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded)
+
+        $started = Get-Process -Id (Get-Content $idFile) -ErrorAction SilentlyContinue
+        try {
+            $code | Should -Be 7
+            $started | Should -Not -BeNullOrEmpty
+        }
+        finally {
+            if ($started) { Stop-Process -Id $started.Id -Force }
+        }
+    }
 }

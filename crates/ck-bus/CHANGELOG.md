@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.91
+
+- A module that asks for its credential while the service still finishes starting it waits up
+  to three seconds instead of getting `ckbus_generation_not_live`. That answer is final, so
+  the module stayed without the message bus until its next restart. It happened when a
+  computer started everything at once.
+
 ## 0.13.90
 
 - A connection that nobody uses any more stops reconnecting. async-nats goes on trying

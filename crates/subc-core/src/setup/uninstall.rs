@@ -17,6 +17,65 @@ use super::{
 const CHROME_MANIFEST_NOTE: &str = "Chrome native-messaging manifest left in place: ~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.cortexkit.cerebellum.json";
 const CHROME_MANIFEST: &str =
     "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.cortexkit.cerebellum.json";
+const CHROME_MANIFEST_FILE: &str = "com.cortexkit.cerebellum.json";
+const CHROME_REGISTRY_KEY: &str =
+    r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.cortexkit.cerebellum";
+
+/// What the native host wrote for Chrome on this computer, as names for a
+/// person. The host can't take its entry back, so removal leaves it.
+fn chrome_registrations(platform: RuntimePlatform) -> Vec<String> {
+    let folder = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let home = super::apply::user_home().ok();
+    let config = match platform {
+        RuntimePlatform::Macos => home,
+        RuntimePlatform::Linux => folder("XDG_CONFIG_HOME").or_else(|| Some(home?.join(".config"))),
+        RuntimePlatform::Windows => folder("LOCALAPPDATA"),
+    };
+    config
+        .map(|config| registrations_in(platform, &config))
+        .unwrap_or_default()
+}
+
+fn registrations_in(platform: RuntimePlatform, folder: &Path) -> Vec<String> {
+    let paths = match platform {
+        RuntimePlatform::Macos => vec![folder.join(CHROME_MANIFEST)],
+        RuntimePlatform::Linux => ["google-chrome", "chromium"]
+            .map(|browser| {
+                folder
+                    .join(browser)
+                    .join("NativeMessagingHosts")
+                    .join(CHROME_MANIFEST_FILE)
+            })
+            .to_vec(),
+        RuntimePlatform::Windows => vec![folder
+            .join("CortexKit")
+            .join("cerebellum")
+            .join(CHROME_MANIFEST_FILE)],
+    };
+    paths
+        .into_iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok())
+        .map(|path| match platform {
+            RuntimePlatform::Windows => format!("{} and {CHROME_REGISTRY_KEY}", path.display()),
+            _ => path.display().to_string(),
+        })
+        .map(|place| format!("Chrome native-messaging manifest left in place: {place}"))
+        .collect()
+}
+
+/// A full uninstall names the macOS entry even when it isn't there. The other
+/// systems name only what exists, because most installations never had it.
+fn uninstall_registration_notes(platform: RuntimePlatform) -> Vec<String> {
+    if platform == RuntimePlatform::Macos {
+        vec![CHROME_MANIFEST_NOTE.to_string()]
+    } else {
+        chrome_registrations(platform)
+    }
+}
 
 pub(super) fn component_retention_notes(
     component: Component,
@@ -33,17 +92,7 @@ pub(super) fn component_retention_notes(
             .map(|path| ("Connected Devices profile", path))
             .collect(),
         Component::Cerebellum => {
-            let extension = extension::Paths::new(data_dir);
-            let mut paths = vec![("Chrome extension", extension.live)];
-            if platform == RuntimePlatform::Macos {
-                if let Ok(home) = super::apply::user_home() {
-                    paths.push((
-                        "Chrome native-messaging manifest",
-                        home.join(CHROME_MANIFEST),
-                    ));
-                }
-            }
-            paths
+            vec![("Chrome extension", extension::Paths::new(data_dir).live)]
         }
         Component::Plexus => vec![("Plexus catalog", super::plexus_catalog::path(data_dir))],
         _ => Vec::new(),
@@ -52,6 +101,12 @@ pub(super) fn component_retention_notes(
         .into_iter()
         .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
         .map(|(name, path)| format!("{name} left in place: {}", path.display()))
+        .chain(
+            (component == Component::Cerebellum)
+                .then(|| chrome_registrations(platform))
+                .into_iter()
+                .flatten(),
+        )
         .collect()
 }
 
@@ -293,9 +348,9 @@ pub(super) fn uninstall_user_data(
         )?;
     }
     uninstall_extension(inventory, &mut report)?;
-    if platform == RuntimePlatform::Macos {
-        report.retained.push(CHROME_MANIFEST_NOTE.to_string());
-    }
+    report
+        .retained
+        .extend(uninstall_registration_notes(platform));
     Ok(report)
 }
 
@@ -316,7 +371,7 @@ pub(super) fn unmanaged_uninstall_notes(
     [&paths.live, &paths.new, &paths.old]
         .into_iter()
         .filter_map(|path| extension_retention_note(path))
-        .chain((platform == RuntimePlatform::Macos).then(|| CHROME_MANIFEST_NOTE.to_string()))
+        .chain(uninstall_registration_notes(platform))
         .collect()
 }
 
@@ -625,6 +680,82 @@ mod tests {
             assert!(!disk.owns_path(extension::KIND, &paths.live));
             assert!(disk.owns_path("broca-key-intent", &broca));
             assert!(disk.owns_path("settings-receipt", &fusiform));
+        }
+    }
+
+    #[test]
+    fn removal_names_the_chrome_entries_that_exist_on_linux_and_windows() {
+        for (platform, places, key) in [
+            (
+                RuntimePlatform::Linux,
+                &[
+                    "google-chrome/NativeMessagingHosts",
+                    "chromium/NativeMessagingHosts",
+                ][..],
+                false,
+            ),
+            (
+                RuntimePlatform::Windows,
+                &["CortexKit/cerebellum"][..],
+                true,
+            ),
+        ] {
+            let root = fixture_dir("uninstall-chrome-entries");
+            assert!(registrations_in(platform, &root).is_empty());
+            for place in places {
+                fs::create_dir_all(root.join(place)).unwrap();
+                fs::write(root.join(place).join(CHROME_MANIFEST_FILE), "{}").unwrap();
+            }
+            let notes = registrations_in(platform, &root);
+            assert_eq!(notes.len(), places.len());
+            for note in notes {
+                assert!(note.starts_with("Chrome native-messaging manifest left in place: "));
+                assert!(note.contains(CHROME_MANIFEST_FILE), "{note}");
+                assert_eq!(note.contains(CHROME_REGISTRY_KEY), key, "{note}");
+            }
+        }
+    }
+
+    #[test]
+    fn uninstall_removes_the_native_host_and_the_extension_on_linux_and_windows() {
+        for platform in [RuntimePlatform::Linux, RuntimePlatform::Windows] {
+            let root = fixture_dir("uninstall-chrome-parts");
+            let mut inventory = mac_inventory(&root.join("installer-manifest.json"));
+            let host = root.join("ck-cerebellum-native-host");
+            fs::write(&host, "host").unwrap();
+            inventory.record(
+                "managed-binary",
+                &host,
+                Map::from_iter([("sha256".into(), digest_file(&host).unwrap().into())]),
+            );
+            let live = extension::Paths::new(&root).live;
+            let tree = seed_extension(&live, "extension");
+            inventory
+                .persist_retained(
+                    extension::KIND,
+                    &live,
+                    Map::from_iter([
+                        ("zip_sha256".into(), "11".repeat(32).into()),
+                        ("tree_digest".into(), tree.into()),
+                    ]),
+                )
+                .unwrap();
+            uninstall(
+                platform,
+                &RuntimePaths {
+                    definition: root.join("unit"),
+                    daemon: root.join("ck-subc"),
+                    config_store_root: root.join("config-store"),
+                },
+                None,
+                &mut SuccessfulRunner,
+                &mut inventory,
+                &root.join("subc.jsonc"),
+                &[],
+            )
+            .unwrap();
+            assert!(!host.exists());
+            assert!(!live.exists());
         }
     }
 

@@ -543,7 +543,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
             "review",
             fits.bytes,
             &off,
-            Ok(preview().plan(checked_at_ms, &fits, &off, false)),
+            Ok(preview().plan(checked_at_ms, &fits, &off, false, false)),
         ),
         (
             "review-needs-approval",
@@ -555,19 +555,25 @@ fn reviews() -> BTreeMap<&'static str, String> {
                     target(Component::Mc, "ck-mc"),
                     When::Review,
                 )])
-                .plan(checked_at_ms, &fits, &none, false)),
+                .plan(checked_at_ms, &fits, &none, false, false)),
+        ),
+        (
+            "review-asks",
+            fits.bytes,
+            &none,
+            Ok(preview().plan(checked_at_ms, &fits, &none, true, false)),
         ),
         (
             "review-asks-again",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &fits, &none, true)),
+            Ok(preview().plan(checked_at_ms, &fits, &none, true, true)),
         ),
         (
             "review-no-backup",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &no_space(), &none, false)),
+            Ok(preview().plan(checked_at_ms, &no_space(), &none, false, false)),
         ),
         (
             "review-up-to-date",
@@ -581,13 +587,14 @@ fn reviews() -> BTreeMap<&'static str, String> {
                 },
                 &none,
                 false,
+                false,
             )),
         ),
         (
             "review-finishes-last",
             fits.bytes,
             &none,
-            Ok(preview().plan(checked_at_ms, &finishes_last, &none, false)),
+            Ok(preview().plan(checked_at_ms, &finishes_last, &none, false, false)),
         ),
         ("review-offline", 0, &none, error("offline")),
         ("review-refused", 0, &none, error("check_refused")),

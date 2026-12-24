@@ -293,13 +293,9 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
         .filter(|_| plan.is_authorized())
         .map(|roster| planned_module_stops(&plan, roster))
         .unwrap_or_default();
-    let cerebellum = cfg!(target_os = "macos")
-        .then(|| {
-            discovered
-                .iter()
-                .find(|item| item.target.module_id() == Some("cerebellum"))
-        })
-        .flatten();
+    let cerebellum = discovered
+        .iter()
+        .find(|item| item.target.module_id() == Some("cerebellum"));
     if let Some(module) = cerebellum.filter(|_| plan.is_authorized()) {
         if module
             .chrome_extension_refresh_needed(&index)

@@ -35,6 +35,7 @@ mod broca;
 pub(in crate::setup) mod extension;
 mod journal;
 mod module_steps;
+pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
 mod module_steps_tests;
 mod repair;

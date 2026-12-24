@@ -150,6 +150,7 @@ impl UpdateSet {
     pub(crate) fn stage(&self, title: String, now: u64) -> Result<Staging<'_>, String> {
         require_idle(&self.open()?)?;
         let owner = journal::owner::capture(std::process::id())?;
+        let title = id::fit_note(&title);
         let windows = self.windows.root.join("windows");
         for path in journal::entries(&windows)? {
             if path

@@ -305,16 +305,9 @@ fn module_grant_retries_only_documented_codes_and_reports_uncertain_retry_as_ens
 }
 
 #[test]
-fn native_host_register_runs_on_macos_only() {
-    let root = ScratchDir::new("native-host-macos-only");
+fn native_host_register_runs_everywhere_and_only_macos_looks_for_chrome() {
+    let root = ScratchDir::new("native-host-register");
     let mut backend = tests::backend_without_user_manager(&root);
-    backend.runner = Box::new(Fake::default());
-    for platform in [RuntimePlatform::Linux, RuntimePlatform::Windows] {
-        backend.platform = platform;
-        backend
-            .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
-            .unwrap();
-    }
     struct Register(std::sync::Arc<std::sync::atomic::AtomicBool>);
     impl CommandRunner for Register {
         fn run(
@@ -322,7 +315,7 @@ fn native_host_register_runs_on_macos_only() {
             program: &str,
             args: &[String],
         ) -> Result<runtime::CommandResult, String> {
-            assert!(program.ends_with("ck-cerebellum-native-host"));
+            assert!(program.ends_with(&components::platform_binary("ck-cerebellum-native-host")));
             assert_eq!(args, ["--register"]);
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(runtime::CommandResult {
@@ -334,6 +327,13 @@ fn native_host_register_runs_on_macos_only() {
     }
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     backend.runner = Box::new(Register(called.clone()));
+    for platform in [RuntimePlatform::Linux, RuntimePlatform::Windows] {
+        backend.platform = platform;
+        backend
+            .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
+            .unwrap();
+        assert!(called.swap(false, std::sync::atomic::Ordering::SeqCst));
+    }
     backend.platform = RuntimePlatform::Macos;
     backend
         .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
@@ -345,6 +345,237 @@ fn native_host_register_runs_on_macos_only() {
         called.load(std::sync::atomic::Ordering::SeqCst),
         chrome_installed
     );
+}
+
+#[test]
+fn a_failed_registration_is_one_sentence_and_no_failure_on_linux_and_windows() {
+    struct Failing(Result<runtime::CommandResult, String>);
+    impl CommandRunner for Failing {
+        fn run(&mut self, _: &str, _: &[String]) -> Result<runtime::CommandResult, String> {
+            self.0.clone()
+        }
+    }
+    let exit = |code, stderr: &str| {
+        Ok(runtime::CommandResult {
+            exit_code: Some(code),
+            stderr: stderr.into(),
+            ..Default::default()
+        })
+    };
+    for (result, reason) in [
+        (
+            exit(1, "/home/p/.config is a symbolic link\n"),
+            "/home/p/.config is a symbolic link",
+        ),
+        (exit(2, "unknown option\n"), "unknown option"),
+        (
+            exit(2, ""),
+            "ck-cerebellum-native-host --register failed with exit 2",
+        ),
+        (Err("could not start it".into()), "could not start it"),
+    ] {
+        assert_eq!(
+            module_steps::registration_problem(&result),
+            Some(format!("A Fonso can't use your own Chrome yet: {reason}"))
+        );
+        let root = ScratchDir::new("native-host-register-failed");
+        let mut backend = tests::backend_without_user_manager(&root);
+        backend.runner = Box::new(Failing(result));
+        for platform in [RuntimePlatform::Linux, RuntimePlatform::Windows] {
+            backend.platform = platform;
+            backend
+                .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
+                .unwrap();
+        }
+        backend.platform = RuntimePlatform::Macos;
+        assert_eq!(
+            backend
+                .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
+                .is_err(),
+            module_steps::mac_chrome_installed()
+        );
+    }
+    assert_eq!(module_steps::registration_problem(&exit(0, "")), None);
+}
+
+#[test]
+fn only_the_macos_text_names_macos_permissions() {
+    assert_eq!(mac_permissions(false), "");
+    assert!(mac_permissions(true).contains("macOS permissions: "));
+    let step = SetupOperation::EnsureCerebellumExtension {
+        path: "extension-folder".into(),
+        url: String::new(),
+        sha256: String::new(),
+    }
+    .to_string();
+    assert!(step.contains("extension-folder"), "{step}");
+    assert_eq!(step.contains("macOS"), cfg!(target_os = "macos"), "{step}");
+}
+
+/// Serve `body` once and return its address.
+fn serve_once(body: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/extension.zip", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(&body).unwrap();
+    });
+    url
+}
+
+#[test]
+fn linux_and_windows_set_up_chrome_when_the_release_has_its_parts_and_stay_silent_without() {
+    use crate::setup::release_index::{fixture_component, IndexAsset, ReleaseIndex};
+    use std::io::Write;
+
+    let component = Component::Cerebellum;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("manifest.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"{}").unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+    let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&zip));
+    let asset = |url: &str, sha256: &str| IndexAsset {
+        url: url.into(),
+        sha256: sha256.into(),
+        bytes: 1,
+        reports: None,
+        executable_sha256: None,
+    };
+    let others = CEREBELLUM_PLATFORMS
+        .into_iter()
+        .filter(|(platform, _)| *platform != RuntimePlatform::Macos);
+    for ((platform, target), listed) in others.flat_map(|other| [(other, true), (other, false)]) {
+        let root = ScratchDir::new("setup-chrome-parts");
+        let mut backend = cerebellum_backend(&root, platform);
+        let mut assets = BTreeMap::from([(
+            "ck-cerebellum".to_owned(),
+            asset("https://example.invalid/a.zip", &"1".repeat(64)),
+        )]);
+        if listed {
+            assets.insert(
+                components::NATIVE_HOST.into(),
+                asset("https://example.invalid/b.zip", &"2".repeat(64)),
+            );
+            assets.insert(
+                extension::ASSET.into(),
+                asset(&serve_once(zip.clone()), &digest),
+            );
+        }
+        let release = fixture_component(
+            "v1.0.0",
+            "1.0.0",
+            BTreeMap::from([(target.label().into(), assets)]),
+        );
+        let index = ReleaseIndex {
+            schema: 1,
+            channel: "alpha".into(),
+            generated_at_ms: 0,
+            components: BTreeMap::from([(component.label().into(), release)]),
+        };
+        let mut observed = installed_observation();
+        observed.platform = PlatformObservation::Supported(target);
+        observed
+            .components
+            .insert(component, ComponentState::Missing);
+        let request = SetupRequest::install(vec![component]);
+        backend.observe_module_steps(&request, &index, &mut observed);
+        assert_eq!(observed.module_notes.get(&component), None, "{target}");
+        // The same plan is what a dry run prints.
+        let plan = crate::setup::plan_setup(&observed, &request);
+        let rendered = plan.render();
+        assert!(plan.is_authorized(), "{target}: {rendered}");
+        let position =
+            |wanted: fn(&SetupOperation) -> bool| plan.operations.iter().position(wanted);
+        let extension_step =
+            position(|step| matches!(step, SetupOperation::EnsureCerebellumExtension { .. }));
+        let register =
+            position(|step| matches!(step, SetupOperation::RegisterCerebellumNativeHost));
+        if !listed {
+            assert_eq!((extension_step, register), (None, None), "{target}");
+            assert!(!rendered.contains("Chrome"), "{target}: {rendered}");
+            continue;
+        }
+        let install = plan
+            .operations
+            .iter()
+            .position(|step| step == &SetupOperation::InstallComponent { component });
+        // Chrome is told about the host when both parts are in place.
+        assert!(install.is_some() && install < extension_step, "{target}");
+        assert!(extension_step < register, "{target}: {rendered}");
+
+        let live = extension::Paths::new(&backend.paths.data_dir).live;
+        assert!(rendered.contains(&live.display().to_string()));
+        fs::create_dir_all(&backend.paths.data_dir).unwrap();
+        backend
+            .apply_module_step(&plan.operations[extension_step.unwrap()])
+            .unwrap();
+        assert!(live.join("manifest.json").is_file(), "{target}");
+    }
+}
+
+/// An installed module of another release keeps its programs until `ck upgrade`,
+/// so there may be no host yet that could register itself.
+#[test]
+fn a_module_of_another_release_registers_no_native_host() {
+    use crate::setup::{
+        model::PartialInstall,
+        release_index::{fixture_component, IndexAsset, ReleaseIndex},
+    };
+
+    let component = Component::Cerebellum;
+    for (platform, target) in CEREBELLUM_PLATFORMS {
+        for module_matches_release in [true, false] {
+            let root = ScratchDir::new("setup-chrome-other-release");
+            let mut backend = cerebellum_backend(&root, platform);
+            let assets = ["ck-cerebellum", components::NATIVE_HOST].map(|name| {
+                let asset = IndexAsset {
+                    url: format!("https://example.invalid/{name}.zip"),
+                    sha256: "1".repeat(64),
+                    bytes: 1,
+                    reports: None,
+                    executable_sha256: None,
+                };
+                (name.to_owned(), asset)
+            });
+            let release = fixture_component(
+                "v1.0.0",
+                "1.0.0",
+                BTreeMap::from([(target.label().into(), assets.into())]),
+            );
+            let index = ReleaseIndex {
+                schema: 1,
+                channel: "alpha".into(),
+                generated_at_ms: 0,
+                components: BTreeMap::from([(component.label().into(), release)]),
+            };
+            let mut observed = installed_observation();
+            observed.platform = PlatformObservation::Supported(target);
+            observed.partial_installs.insert(
+                component,
+                PartialInstall {
+                    missing_commands: vec![components::NATIVE_HOST],
+                    module_matches_release,
+                    module_state: ComponentState::Correct,
+                },
+            );
+            let request = SetupRequest::install(vec![component]);
+            backend.observe_module_steps(&request, &index, &mut observed);
+            let registers = observed
+                .module_steps
+                .get(&component)
+                .is_some_and(|steps| steps.contains(&SetupOperation::RegisterCerebellumNativeHost));
+            assert_eq!(registers, module_matches_release, "{target}");
+        }
+    }
 }
 
 fn cerebellum_backend(root: &ScratchDir, platform: RuntimePlatform) -> SetupBackend {
@@ -380,7 +611,7 @@ const CEREBELLUM_PLATFORMS: [(RuntimePlatform, AlphaTarget); 5] = [
 ];
 
 #[test]
-fn cerebellum_writes_automatic_settings_everywhere_and_chrome_parts_only_on_macos() {
+fn cerebellum_writes_automatic_settings_everywhere_and_only_macos_needs_chrome_parts() {
     use crate::setup::install_journal::bootstrap::FileRecovery;
     let component = Component::Cerebellum;
     for (platform, target) in CEREBELLUM_PLATFORMS {
@@ -389,7 +620,8 @@ fn cerebellum_writes_automatic_settings_everywhere_and_chrome_parts_only_on_maco
         let path = root.join("cerebellum.jsonc");
         let observed = observe_cerebellum(&mut backend, target);
         // Setup checks nothing about Chrome before writing the settings: the
-        // module finds Chrome itself. Only macOS adds the native host.
+        // module finds Chrome itself. This release has no Chrome parts, which
+        // only macOS requires.
         let mut expected = vec![SetupOperation::GrantComponentVault { component }];
         if platform == RuntimePlatform::Macos {
             expected.push(SetupOperation::RegisterCerebellumNativeHost);
@@ -778,7 +1010,8 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
                     r#"{"module":{"live":true}}"#
                 }
                 "--register" => {
-                    assert!(program.ends_with("ck-cerebellum-native-host"));
+                    assert!(program
+                        .ends_with(&components::platform_binary("ck-cerebellum-native-host")));
                     ""
                 }
                 _ => panic!("unexpected command {program} {args:?}"),

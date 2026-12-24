@@ -734,6 +734,70 @@ fn upgrade_backup_unbacked_attempt_preserves_old_copies_until_commit() {
     );
 }
 
+/// After a few weeks nearly every part has an update at once. How many there are
+/// must not decide whether an update starts.
+#[test]
+fn an_update_of_every_part_is_recorded_under_a_short_title() {
+    let every: BTreeSet<String> = crate::setup::Component::ALL
+        .into_iter()
+        .map(|component| component.person_name().into())
+        .collect();
+    let root = ScratchDir::new("upgrade-every-part");
+    fs::write(root.join("module"), "old executable").unwrap();
+    let mut plan = record_fixture(&root);
+    plan.names = every.clone();
+    let mut inventory = inventory(&root);
+    plan.apply(None, true, || {
+        record_files(&root, &mut inventory, b"new executable");
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    let (_, update) = read_update(&root);
+    let rest = format!(" and {} more at ", every.len() - 4);
+    assert!(update.title.contains(&rest), "{}", update.title);
+
+    let titled = |names: &[&str]| {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        title(&names, "10:24")
+    };
+    assert_eq!(titled(&[]), "Updated settings at 10:24");
+    assert_eq!(titled(&["A"]), "Updated A at 10:24");
+    assert_eq!(
+        titled(&["A", "B", "C", "D", "E"]),
+        "Updated A, B, C, D and E at 10:24"
+    );
+    assert_eq!(
+        titled(&["A", "B", "C", "D", "E", "F"]),
+        "Updated A, B, C, D and 2 more at 10:24"
+    );
+}
+
+#[test]
+fn a_long_title_is_cut_and_the_update_still_starts() {
+    let root = ScratchDir::new("upgrade-long-title");
+    let windows = Windows::at(&root, None).unwrap();
+    let set = windows.lock_updates().unwrap();
+    let title = format!("Updated\n{} at 10:24", "ä".repeat(300));
+    let mut recording = set
+        .stage(title, 1_700_000_000_000)
+        .unwrap()
+        .publish()
+        .unwrap();
+    recording
+        .add(
+            None,
+            ChangeAction::Restart {
+                module: "worker".into(),
+            },
+        )
+        .unwrap();
+    set.finish(recording, 1_700_000_000_000).unwrap();
+    // The reader of the journal checks the length again.
+    let title = set.open().unwrap()[0].1.as_ref().unwrap().title.clone();
+    assert_eq!(title.chars().count(), 200, "{title}");
+    assert!(title.starts_with("Updatedää") && title.ends_with("ä…"));
+}
+
 #[test]
 fn upgrade_backup_sequence_orders_later_publication_even_when_wall_time_goes_back() {
     let root = ScratchDir::new("upgrade-sequence");

@@ -15,6 +15,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -411,11 +412,35 @@ impl LiveGenerations for SpawnSnapshotGenerations {
             })
             .await
             .map_err(|error| format!("cannot reach the daemon: {error}"))?;
-        let snapshot = consumer
-            .spawn_snapshot()
-            .await
-            .map_err(|error| error.to_string())?;
-        listed_generation(&snapshot, module_id, self.upgrades.is_open())
+        once_listed(|| async {
+            let snapshot = consumer
+                .spawn_snapshot()
+                .await
+                .map_err(|error| error.to_string())?;
+            listed_generation(&snapshot, module_id, self.upgrades.is_open())
+        })
+        .await
+    }
+}
+
+/// How long a module that asks may be missing from the snapshot. The service
+/// lists a process only when it has finished starting it, and on a computer
+/// that starts everything at once the process can ask here before that. "Not
+/// live" is final for the module: it asks no more until it is restarted.
+const LISTING_WAIT: Duration = Duration::from_secs(3);
+const LISTING_POLL: Duration = Duration::from_millis(100);
+
+async fn once_listed<F>(mut read: impl FnMut() -> F) -> Result<Option<u64>, String>
+where
+    F: std::future::Future<Output = Result<Option<u64>, String>>,
+{
+    let deadline = tokio::time::Instant::now() + LISTING_WAIT;
+    loop {
+        let listed = read().await?;
+        if listed.is_some() || tokio::time::Instant::now() >= deadline {
+            return Ok(listed);
+        }
+        tokio::time::sleep(LISTING_POLL).await;
     }
 }
 
@@ -623,6 +648,40 @@ mod listed_generation_tests {
         }
         assert!(listed_generation(&snapshot, "missing", true).is_err());
         assert_eq!(listed_generation(&snapshot, "missing", false), Ok(None));
+    }
+}
+
+#[cfg(test)]
+mod once_listed_tests {
+    use super::*;
+    use std::{cell::Cell, future::ready};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_module_that_is_listed_a_moment_later_is_live() {
+        let reads = Cell::new(0);
+        let started = tokio::time::Instant::now();
+        let listed = once_listed(|| {
+            reads.set(reads.get() + 1);
+            ready(Ok((reads.get() == 4).then_some(7)))
+        })
+        .await;
+        assert_eq!(listed, Ok(Some(7)));
+        assert_eq!(started.elapsed(), LISTING_POLL * 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_module_that_stays_missing_is_not_live_after_the_wait() {
+        let started = tokio::time::Instant::now();
+        assert_eq!(once_listed(|| ready(Ok(None))).await, Ok(None));
+        assert_eq!(started.elapsed(), LISTING_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_snapshot_is_answered_at_once() {
+        let started = tokio::time::Instant::now();
+        let answer = once_listed(|| ready(Err("the service is gone".to_owned()))).await;
+        assert_eq!(answer, Err("the service is gone".to_owned()));
+        assert!(started.elapsed().is_zero());
     }
 }
 

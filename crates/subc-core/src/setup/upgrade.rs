@@ -86,12 +86,13 @@ impl ManagedUpgradeTarget {
 
     /// Whether setup still needs to prepare the installed module's Chrome extension.
     pub fn chrome_extension_refresh_needed(&self, index: &ReleaseIndex) -> Result<bool, String> {
-        if !cfg!(target_os = "macos") || self.target.module_id() != Some("cerebellum") {
+        if self.target.module_id() != Some("cerebellum") {
             return Ok(false);
         }
         Ok(chrome_extension_refresh_needed(
             &load_current_inventory()?,
             index,
+            components::host_alpha_target(),
         ))
     }
 }
@@ -619,23 +620,28 @@ fn upgrade_components(inventory: &Inventory, owned: &[PathBuf]) -> Vec<Component
         .collect()
 }
 
-fn chrome_extension_refresh_needed(inventory: &Inventory, index: &ReleaseIndex) -> bool {
+fn chrome_extension_refresh_needed(
+    inventory: &Inventory,
+    index: &ReleaseIndex,
+    target: AlphaTarget,
+) -> bool {
+    let Some(asset) = index
+        .components
+        .get(Component::Cerebellum.label())
+        .and_then(|entry| entry.assets.get(target.label()))
+        .and_then(|assets| assets.get(extension::ASSET))
+    else {
+        return false;
+    };
     let data_dir = inventory
         .manifest()
         .parent()
         .expect("inventory has a parent");
     let paths = extension::Paths::new(data_dir);
-    let Some(row) = inventory.entry_for_path(extension::KIND, &paths.live) else {
-        return true;
-    };
-    index
-        .components
-        .get(Component::Cerebellum.label())
-        .and_then(|entry| entry.assets.get(AlphaTarget::DarwinArm64.label()))
-        .and_then(|assets| assets.get("ck-cerebellum-extension"))
-        .is_some_and(|asset| {
-            row.get("zip_sha256").and_then(Value::as_str) != Some(asset.sha256.as_str())
-        })
+    inventory
+        .entry_for_path(extension::KIND, &paths.live)
+        .and_then(|row| row.get("zip_sha256").and_then(Value::as_str))
+        != Some(asset.sha256.as_str())
 }
 
 /// Reads only inventory evidence for the dashboard. It avoids probing binaries:
@@ -3006,7 +3012,7 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
-    fn version_binary(path: &Path, version: &str) {
+    pub(super) fn version_binary(path: &Path, version: &str) {
         write_executable(
             path,
             format!("#!/bin/sh\necho 'binary {version}'\n").as_bytes(),
@@ -3418,7 +3424,18 @@ pub(super) mod tests {
                     "url": "https://example.invalid/extension.zip", "sha256": "22".repeat(32), "reports": null
                 }}}}}
         })).unwrap();
-        assert!(chrome_extension_refresh_needed(&inventory, &index));
+        let mac = AlphaTarget::DarwinArm64;
+        assert!(chrome_extension_refresh_needed(&inventory, &index, mac));
+        // Releases for the other systems may come without the extension, and
+        // then the person hears nothing about it.
+        for target in AlphaTarget::ALL.into_iter().filter(|target| *target != mac) {
+            assert!(!chrome_extension_refresh_needed(&inventory, &index, target));
+            let mut listed = index.clone();
+            let assets = &mut listed.components.get_mut("cerebellum").unwrap().assets;
+            let extension = assets.remove(mac.label()).unwrap();
+            assets.insert(target.label().into(), extension);
+            assert!(chrome_extension_refresh_needed(&inventory, &listed, target));
+        }
         for (digest, needs_refresh) in [("11", true), ("22", false)] {
             inventory
                 .persist_retained(
@@ -3437,7 +3454,7 @@ pub(super) mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                chrome_extension_refresh_needed(&inventory, &index),
+                chrome_extension_refresh_needed(&inventory, &index, mac),
                 needs_refresh
             );
         }

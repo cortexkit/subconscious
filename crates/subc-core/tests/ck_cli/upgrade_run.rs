@@ -244,6 +244,7 @@ fn upgrade_run_does_what_the_review_said_and_everyone_can_read_it() {
         .sum();
     assert!(total > 0);
     assert_eq!(plan["total_download_bytes"], total);
+    assert_eq!(plan["asks"], false);
     assert_eq!(plan["asks_again"], false);
     assert_eq!(plan["backup"]["possible"], true);
     assert_eq!(plan["backup"]["free_bytes"], 10_u64 << 30);

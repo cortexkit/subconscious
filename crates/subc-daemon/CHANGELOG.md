@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.71.3
+
+- A settings file that begins with a byte order mark, as some Windows editors and PowerShell write it, is read like any other. The service refused it as invalid before (`subc-jsonc` 0.1.6).
+
 ## 0.71.2
 
 - The service finds `ck` where setup installs it, in `cmd/`. It only looked beside itself, in `bin/`, so on a new computer Alfonso said "Update information is unavailable." and a waiting version of Alfonso was never put in place when it was opened.

@@ -4,10 +4,19 @@ mod samples;
 use cortexkit_test_support::ScratchDir;
 use std::io::BufRead as _;
 
+/// A process that another test is just starting holds a copy of every lock of
+/// this one until it runs its own program, so a finished run can look alive for
+/// a moment.
 fn started(root: &Path) -> UpdateRun {
-    match UpdateRun::begin(root).unwrap() {
-        Begin::Started(run) => run,
-        Begin::Running(seen) => panic!("{seen:?} runs"),
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match UpdateRun::begin(root).unwrap() {
+            Begin::Started(run) => return run,
+            Begin::Running(_) if std::time::Instant::now() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Begin::Running(seen) => panic!("{seen:?} runs"),
+        }
     }
 }
 

@@ -965,7 +965,7 @@ impl fmt::Display for SetupOperation {
             }
             Self::GrantComponentVault { component } => write!(formatter, "ensure {component} vault grants"),
             Self::RegisterCerebellumNativeHost => formatter.write_str("ensure Chrome native messaging with ck-cerebellum-native-host --register"),
-            Self::EnsureCerebellumExtension { path, .. } => write!(formatter, "extract Chrome extension to {}; load that folder in chrome://extensions with Developer mode on; macOS permissions: Accessibility, Screen Recording and Input Monitoring", path.display()),
+            Self::EnsureCerebellumExtension { path, .. } => write!(formatter, "extract Chrome extension to {}; load that folder in chrome://extensions with Developer mode on{}", path.display(), super::apply::mac_permissions(cfg!(target_os = "macos"))),
             Self::EnsurePlexusCatalog { path, .. } => write!(formatter, "verify and replace the Plexus catalog at {}", path.display()),
             Self::ConfigureMessageHub => formatter.write_str(super::message_plane::HUB_STEP),
             Self::AdoptRunningCk { path } => {

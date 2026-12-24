@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.27
+
+- `ck upgrade` starts also when many parts have an update at once. With about nine of them it refused with "window note must be at most 200 characters", every time.
+- The review of an update says in `asks` whether "Verify it's you" comes before anything changes, so Alfonso's button promises the question only where it comes.
+- Linux and Windows: `ck setup` connects Browser and Computer Use to your own Google Chrome, as on macOS. It installs the program that talks to Chrome and the extension, and names the folder to load in `chrome://extensions`. An existing installation gets the program with the next `ck upgrade` and the extension with `ck setup` after that. If Chrome can't be connected, setup says why and goes on.
+- `ck upgrade` updates Browser and Computer Use on Linux and Windows. It refused there and asked for a repair.
+- Setup no longer says that Browser and Computer Use offers only the agent browser on Linux; it works in other apps there, too.
+- A settings file that an editor on Windows saved with a byte order mark is read like any other file; the service refused it as invalid before (`subc-jsonc` 0.1.6).
+- Live display and run notices of a module no longer stay off until its next start when the message bus started in the same moment (`ck-bus` 0.13.91).
+
 ## 0.25.26
 
 - Linux: `ck stack restart` starts CortexKit again. With Third-Party Harnesses installed, it waited a minute, reported `container_unproven` and left everything stopped. When only a module can't be proven gone, a restart now goes on, and `ck stack stop` says in words what may still be running.

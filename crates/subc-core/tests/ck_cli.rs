@@ -78,6 +78,8 @@ mod setup_stream;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/stack_vectors.rs"]
 mod stack_vectors;
+#[path = "common/stand_in_proxy/mod.rs"]
+mod stand_in_proxy;
 #[cfg(unix)]
 #[path = "ck_cli/store_formats.rs"]
 mod store_formats;
@@ -88,6 +90,8 @@ mod upgrade_contract;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/upgrade_in_place.rs"]
 mod upgrade_in_place;
+#[path = "ck_cli/upgrade_proxy.rs"]
+mod upgrade_proxy;
 #[path = "ck_cli/upgrade_record.rs"]
 mod upgrade_record;
 #[path = "ck_cli/upgrade_report.rs"]

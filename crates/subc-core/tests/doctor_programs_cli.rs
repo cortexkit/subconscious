@@ -22,6 +22,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 
 #[path = "common/inspecting_program/mod.rs"]
 mod inspecting_program;
+#[path = "common/stand_in_proxy/mod.rs"]
+mod stand_in_proxy;
 
 const CK: &str = env!("CARGO_BIN_EXE_ck-under-test");
 const FIXTURE: &str = env!("CARGO_BIN_EXE_doctor-module-fixture");
@@ -3294,4 +3296,121 @@ fn doctor_says_whether_cortexkit_accepts_an_inspected_network() {
         );
         assert_eq!(finding["finding"]["next"], json!([]));
     }
+}
+
+/// Doctor's own request goes to a server that only the stand-in proxy finds.
+#[test]
+fn doctor_names_a_proxy_that_lets_nothing_through() {
+    use stand_in_proxy::{nobody, PlainServer, Proxy, StandInProxy, REFUSED, WANTS_SIGN_IN};
+
+    const PASSWORD: &str = "tr0ub4dor";
+    let rig = Rig::new();
+    let command = |args: &[&str], variables: &[(&str, String)]| {
+        let mut command = rig.command(args);
+        command.env("CK_TEST_INSPECTED_NETWORK_URL", "http://health.test/health");
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    };
+    let network = |output: &Output| -> Vec<Value> {
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        document["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["id"].as_str().unwrap().starts_with("network."))
+            .cloned()
+            .collect()
+    };
+
+    let server = PlainServer::ok();
+    let working = StandInProxy::start(Proxy::LeadTo(server.address));
+    let through = [("HTTP_PROXY", working.place.clone())];
+    assert_eq!(
+        network(&command(&["doctor", "--json"], &through)),
+        [Value::Null; 0]
+    );
+    assert_eq!((working.seen().len(), server.requests()), (1, 1));
+
+    let (refusing, asking) = (
+        StandInProxy::start(REFUSED),
+        StandInProxy::start(WANTS_SIGN_IN),
+    );
+    for (place, what, reason, hint) in [
+        (nobody(), "didn't answer.", "proxy_no_answer", "Check the proxy's address in HTTP_PROXY and whether this computer is in the network it belongs to, then try again."),
+        (refusing.place, "refused the connection (status 403).", "proxy_refused", "Ask your network's administrator to allow connections to cortexkit.io and github.com."),
+        (asking.place, "didn't accept the name and password.", "proxy_sign_in_required", "Check the name and password in HTTP_PROXY, then try again."),
+    ] {
+        let variables = [("HTTP_PROXY", format!("http://somebody:{PASSWORD}@{place}"))];
+        let sentence = format!("The proxy http://{place} from HTTP_PROXY {what}");
+        let json = command(&["doctor", "--json"], &variables);
+        let findings = network(&json);
+        let [finding] = &findings[..] else {
+            panic!("{findings:?}");
+        };
+        assert_eq!(finding["id"], "network.proxy_failed");
+        assert_eq!((&finding["layer"], &finding["severity"]), (&json!("service"), &json!("error")));
+        assert_eq!(finding["summary"], json!(sentence));
+        let evidence = &finding["evidence"];
+        assert_eq!(evidence["hint"], hint);
+        assert_eq!(evidence["proxy"], json!(format!("http://{place}")));
+        assert_eq!(evidence["set_in"], "HTTP_PROXY");
+        assert!(evidence["reason"].as_str().unwrap().contains(reason), "{finding}");
+
+        let plain = command(&["doctor"], &variables);
+        assert!(
+            text(&plain.stdout).contains(&format!("\n  ! {sentence}\n      {hint}\n")),
+            "{}",
+            text(&plain.stdout)
+        );
+        let report = rig.root.join("report.json");
+        let reported = command(
+            &["doctor", "--json", "--report", report.to_str().unwrap()],
+            &variables,
+        );
+        let report = fs::read_to_string(&report).unwrap();
+        assert!(report.contains("network.proxy_failed"), "{report}");
+        for said in [&json, &plain, &reported] {
+            let said = format!("{}{}{report}", text(&said.stdout), text(&said.stderr));
+            assert!(!said.contains(PASSWORD), "{said}");
+        }
+    }
+}
+
+#[test]
+fn doctor_says_that_it_does_not_run_a_script_only_if_nothing_else_leads_out() {
+    use stand_in_proxy::PlainServer;
+
+    let rig = Rig::new();
+    let findings = |url: &str| {
+        let output = rig
+            .command(&["doctor", "--json"])
+            .env("CK_TEST_INSPECTED_NETWORK_URL", url)
+            .env("CK_TEST_PROXY_SCRIPT", "1")
+            .output()
+            .unwrap();
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut findings = document["findings"].as_array().unwrap().clone();
+        findings.retain(|finding| finding["id"].as_str().unwrap().starts_with("network."));
+        findings
+    };
+    let server = PlainServer::ok();
+    assert_eq!(
+        findings(&format!("http://{}/health", server.address)),
+        [Value::Null; 0]
+    );
+    assert_eq!(server.requests(), 1);
+
+    let nobody = stand_in_proxy::nobody();
+    let found = findings(&format!("http://{nobody}/health"));
+    let [finding] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(finding["id"], "network.proxy_script");
+    assert_eq!(finding["severity"], "warning");
+    assert!(finding["evidence"]["hint"]
+        .as_str()
+        .unwrap()
+        .contains("set HTTPS_PROXY"));
 }

@@ -54,7 +54,7 @@ impl DesktopBootstrap {
                 stream.start(None);
                 stream.error_with_detail(
                     error.code(),
-                    error.sentence(),
+                    &error.sentence(),
                     error.retry(),
                     error.detail(),
                 );

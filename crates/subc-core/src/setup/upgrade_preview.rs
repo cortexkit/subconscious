@@ -2,6 +2,7 @@
 //! member of `ck --json upgrade --dry-run` and the `plan` line of a run.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -14,6 +15,7 @@ use super::{
     model::{Component, UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget},
     needs_approval::{NeedsApproval, NEEDS_APPROVAL},
     presentation::part_plain_name,
+    proxy,
     release_index::{IndexAsset, SignedIndex},
     update_cache::UpdateMetadata,
     update_check::upgrade_target_index_path,
@@ -322,9 +324,13 @@ pub fn list_failure(
     index_failure(error, refusal.as_ref())
 }
 
-/// What a person reads when nothing can be planned.
-pub fn plan_error_sentence(code: &str) -> &'static str {
-    match code {
+/// What a person reads when nothing can be planned. `detail` is the technical
+/// cause, which can name a proxy.
+pub fn plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
+    if let Some(proxy) = proxy::explained(detail).filter(|_| code == "offline") {
+        return format!("The list of updates couldn't be downloaded. {proxy}").into();
+    }
+    let sentence = match code {
         "offline" => {
             "The list of updates couldn't be downloaded. Check the network connection, then try again."
         }
@@ -338,7 +344,8 @@ pub fn plan_error_sentence(code: &str) -> &'static str {
         }
         "discovery_failed" => "The records of this installation couldn't be read.",
         _ => "No safe update plan could be made for this installation. Nothing was changed.",
-    }
+    };
+    sentence.into()
 }
 
 /// The answer of `ck --json upgrade`. `review` is what a dry run found: its
@@ -374,8 +381,8 @@ pub fn answer(
 }
 
 /// The `error` member of a dry run whose `plan` is null.
-pub fn plan_error(code: &str) -> Value {
-    json!({"code": code, "sentence": plan_error_sentence(code)})
+pub fn plan_error(code: &str, detail: &str) -> Value {
+    json!({"code": code, "sentence": plan_error_sentence(code, detail)})
 }
 
 pub(super) fn no_space_sentence(needed_bytes: u64) -> String {

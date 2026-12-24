@@ -9,7 +9,6 @@ use super::{
 // in that case, and dump separate header values rather than joining them.
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 $headers = @{}
 if ($env:CK_IF_NONE_MATCH) { $headers['If-None-Match'] = $env:CK_IF_NONE_MATCH }
 try {
@@ -63,7 +62,7 @@ pub(in super::super) fn get(
         }
         command
     };
-    run_download(command, url)?;
+    run_download(command, url, deadline)?;
     let header_bytes = fs::read(header_path).map_err(|error| error.to_string())?;
     let mut response = final_response(&String::from_utf8_lossy(&header_bytes))?;
     if response.status == 200 {

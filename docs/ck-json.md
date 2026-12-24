@@ -696,6 +696,8 @@ uses the following fields (`?` here denotes an optional key):
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `network.inspected` | `hint:string` (what the person should know or can do), `reason:string` (the technical reason): a program on this computer or in its network inspects encrypted connections. Present only when `ck`'s own request to `cortexkit.io` fails because nobody on the built-in list signed the certificate. `ck` then asks once more with this computer's own certificate list. If that request gets an answer, `severity` is `info`: CortexKit works there. If the issuer isn't on that list either, or the system didn't give the list within three seconds, `severity` is `warning`: CortexKit can't connect. `layer` is `service` and `owner` is `ck`. A missing or slow network, or any other failure, adds nothing. The stream puts the hint after the finding's `sentence` |
+| `network.proxy_failed` | `hint:string` (what the person can do), `reason:string` (the technical reason, with a code such as `proxy_no_answer`, `proxy_refused` or `proxy_sign_in_required`), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name, such as `HTTPS_PROXY`, or `computer_settings` for the network settings of macOS or Windows): a proxy is set, and `ck`'s own request to `cortexkit.io` couldn't get through it. `severity` is `error`, `layer` is `service` and `owner` is `ck`. A proxy that works adds nothing, and so does a failure behind it. The stream puts the hint after the finding's `sentence` |
+| `network.proxy_script` | `hint:string`, `reason:string` (the technical reason): the network settings of macOS or Windows have no proxy, only a script (PAC) or automatic detection that would choose one, and `ck`'s own direct request to `cortexkit.io` failed. CortexKit doesn't run such scripts. `severity` is `warning`, `layer` is `service` and `owner` is `ck`. Windows has the automatic detection switched on from the start, so there it can also mean that there is no network. If the direct request works, nothing is added |
 | `daemon.not_running`, `daemon.unreachable` | `manager:Manager`, `manager_error:string\|null`, `recorded_pid:number\|null`, `process_entry:{pid:number,start_time_ms:number\|null}\|null`, `connection_pid_hint:number\|null`, `override_path:string\|null`; the connection pid is a hint, not an identity |
 | `daemon.resources`, `daemon.cpu_high` | `cpu_ms:number\|null`, `elapsed_ms:number\|null`, `cores:number\|null`, `memory_bytes:number\|null`, `memory_kind:MemoryKind\|null`, `reason:string\|null`; `reason` is set when resources were not measured |
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
@@ -1113,11 +1115,13 @@ or confirmation and checking for changes when it takes the lock again.
 
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
 uses these error codes. The technical cause is in `detail`; the person-facing
-sentence is exactly the text below. A code can have more than one sentence.
+sentence is exactly the text below, with the values for what stands in `<…>`. A
+code can have more than one sentence.
 
 | Code | Retry | When | Sentence |
 |---|---|---|---|
 | `download_failed` | true | The connection, name resolution, timeout or TLS fails, except as in the next row; HTTP 408, 429 or 5xx; or a transfer ends early. | CortexKit couldn't be downloaded. Check the internet connection and try again. |
+| `download_failed` | true | A proxy is set on this computer and doesn't let the connection through. `<address>` has no name or password. `<place>` is `this computer's network settings` or the variable's name, such as `HTTPS_PROXY`. `<what>` is, for example, `didn't answer`, `refused the connection (status 403)`, `wants a sign-in` or `didn't accept the name and password`. | CortexKit couldn't be downloaded. The proxy `<address>` from `<place>` `<what>`. Check the proxy or ask your network's administrator, then try again. |
 | `download_failed` | true | Neither the built-in certificate list nor this computer's own has the authority that signed the server's certificate, or the system didn't give its list within three seconds. | CortexKit couldn't be downloaded. A program on this computer or in its network inspects encrypted connections, but its certificate can't be found on this computer's list. Ask the administrator to add it there, then try again. |
 | `list_unusable` | true | Another HTTP answer, an absent or bad signature, a stale or malformed list, a tag/version mismatch, or a missing or malformed system entry, digest or size. | CortexKit's download list can't be used right now. Try again later. |
 | `setup_too_new` | true | The listed core is older than this bootstrap. | This Alfonso Setup is newer than the CortexKit it can download. Try again later. |
@@ -1236,7 +1240,9 @@ and any later step that needs no answer.
 Secrets are never written to stdout or the log. Detailed diagnostics and
 non-secret child output go to the log. The app can offer actions such as opening
 the log or trying again. When setup cannot continue, the final notice says
-“Setup could not continue. See the log, then try again.” A first computer creates
+“Setup could not continue. See the log, then try again.” If a proxy stopped the
+download, the notice, and the `text` of a part that failed for it, name the proxy
+and where it is set instead. A first computer creates
 its recovery key in the app, not through the stream. Choosing to add a computer
 to the others leaves sign-in and pairing to the app.
 
@@ -1310,7 +1316,7 @@ repaired release can replace it.
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
-| `download_failed` | Nothing was changed. |
+| `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
 | `cannot_verify` | The service couldn't ask "Verify it's you", so nobody answered. |

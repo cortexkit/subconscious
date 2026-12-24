@@ -138,7 +138,7 @@ impl Rig {
             version: "0.2.0".into(),
             state: app,
         });
-        let result = self.recorder.succeeded(app.as_ref(), failed);
+        let result = self.recorder.succeeded(app.as_ref(), failed.then_some(""));
         self.end(result, app, backup);
     }
 
@@ -282,7 +282,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     let mut rig = Rig::approved();
     rig.all_parts();
     rig.recorder.app_refused = Some(crate::setup::app_glibc::Unmet::sample().stays("0.2.0"));
-    let result = rig.recorder.succeeded(None, false);
+    let result = rig.recorder.succeeded(None, None);
     assert_eq!(result, UpdateRunResult::Updated);
     rig.end(result, None, true);
     samples.insert("updated-app-needs-newer-system", rig.stream());
@@ -529,7 +529,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
         parts: Vec::new(),
         ..preview()
     };
-    let error = |code: &str| Err(plan_error(code));
+    let error = |code: &str| Err(plan_error(code, ""));
     let left = |what: Unfinished| Err(what.error());
     let update = |progress| {
         Unfinished::CutOff(CutOff::Update {

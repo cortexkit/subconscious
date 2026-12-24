@@ -645,7 +645,7 @@ fn pass(
     });
     let network = launch(start + limits.network, {
         let host = host.clone();
-        move || stack_checks::inspected_network(host.as_ref())
+        move || stack_checks::network(host.as_ref())
     });
     let service = launch(start + limits.budget(Budget::Manager), {
         let host = host.clone();

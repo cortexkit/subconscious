@@ -75,7 +75,7 @@ mod filing {
     use subc_control::ModuleProtocol;
     use subc_core::{
         doctor::{self, run_program_pool, DoctorOptions, Programs, Prompter},
-        setup::{self, internet},
+        setup::{self, internet, proxy},
     };
     use subc_daemon::daemon_config;
     use ureq::http::header;
@@ -776,7 +776,7 @@ mod filing {
     }
 
     fn public_check_agent() -> ureq::Agent {
-        ureq::Agent::new_with_config(
+        internet::agent(
             ureq::Agent::config_builder()
                 .max_redirects(0)
                 .proxy(None)
@@ -829,6 +829,8 @@ mod filing {
         command
             .env("GH_HOST", "github.com")
             .env("GH_PROMPT_DISABLED", "1")
+            // It reads the variables only.
+            .envs(proxy::variables_for_children())
             .stdin(Stdio::null())
             .kill_on_drop(true);
         #[cfg(unix)]

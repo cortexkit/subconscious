@@ -10,8 +10,10 @@ use serde::Serialize;
 use serde_json::json;
 use subc_os::{MemoryKind, ResourceUsage};
 
-use crate::setup::{AppDamage, DamagedApp};
-use crate::stack::{manager::Job, ManagerState, MarkerState};
+use crate::{
+    setup::{inspected_network::Obstacle, proxy::Place, AppDamage, DamagedApp},
+    stack::{manager::Job, ManagerState, MarkerState},
+};
 
 use super::{
     host::{DescribeOutcome, DoctorHost, SafetyLevelState},
@@ -409,20 +411,26 @@ pub(super) fn safety_level(state: SafetyLevelState) -> Option<Finding> {
     ))
 }
 
-pub(super) fn inspected_network(host: &dyn DoctorHost) -> Option<Finding> {
-    host.inspected_network().map(|inspected| {
-        let (sentence, hint) = inspected.message();
-        Finding::new(
-            "network.inspected",
-            Layer::Service,
-            if inspected.accepted {
-                Severity::Info
-            } else {
-                Severity::Warning
-            },
-            sentence,
-            json!({"hint": hint, "reason": inspected.reason}),
-        )
+pub(super) fn network(host: &dyn DoctorHost) -> Option<Finding> {
+    host.network().map(|obstacle| {
+        let (sentence, hint) = obstacle.message();
+        let mut evidence = json!({"hint": hint, "reason": obstacle.reason()});
+        let (id, severity) = match &obstacle {
+            Obstacle::Inspected(inspected) if inspected.accepted => {
+                ("network.inspected", Severity::Info)
+            }
+            Obstacle::Inspected(_) => ("network.inspected", Severity::Warning),
+            Obstacle::Proxy(failure) => {
+                evidence["proxy"] = json!(failure.address.to_string());
+                evidence["set_in"] = json!(match failure.place {
+                    Place::Variable(name) => name,
+                    Place::ComputerSettings => "computer_settings",
+                });
+                ("network.proxy_failed", Severity::Error)
+            }
+            Obstacle::Script { .. } => ("network.proxy_script", Severity::Warning),
+        };
+        Finding::new(id, Layer::Service, severity, sentence, evidence)
     })
 }
 

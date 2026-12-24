@@ -23,7 +23,7 @@ use subc_control::{
 use subc_os::{host::DiskSpace, MemoryKind, ResourceUsage};
 
 use crate::{
-    setup::inspected_network::Inspected,
+    setup::inspected_network::{Inspected, Obstacle},
     stack::{manager::Job, ManagerState, MarkerState},
     window::{
         journal::{self, Action, Liveness, Locked, Owner, Record, Step},
@@ -65,7 +65,7 @@ struct Fixture {
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
-    inspected_network: Option<Inspected>,
+    network: Option<Obstacle>,
     network_gate: Option<Arc<Gate>>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
@@ -118,7 +118,7 @@ impl Fixture {
             operator_prompt: None,
             account_deletion_ms: None,
             account_deletion_gate: None,
-            inspected_network: None,
+            network: None,
             network_gate: None,
             binaries: Ok([true, true]),
             legacy_ck: false,
@@ -324,11 +324,11 @@ impl DoctorHost for Fixture {
         self.account_deletion_ms
     }
 
-    fn inspected_network(&self) -> Option<Inspected> {
+    fn network(&self) -> Option<Obstacle> {
         if let Some(gate) = &self.network_gate {
             gate.wait();
         }
-        self.inspected_network.clone()
+        self.network.clone()
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {
@@ -3065,11 +3065,11 @@ fn doctor_account_deletion_pending_is_warning_first_in_json_without_failing_pass
     assert!(!result.document.ok);
 }
 
-fn inspected(accepted: bool) -> Option<Inspected> {
-    Some(Inspected {
+fn inspected(accepted: bool) -> Option<Obstacle> {
+    Some(Obstacle::Inspected(Inspected {
         accepted,
         reason: "UnknownIssuer".into(),
-    })
+    }))
 }
 
 #[test]
@@ -3089,7 +3089,7 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
         ),
     ] {
         let mut host = Fixture::new("doctor-network-inspected");
-        host.inspected_network = inspected(accepted);
+        host.network = inspected(accepted);
         let result = execute(host);
         let row = finding(&result, "network.inspected");
         assert_eq!((row.severity, row.layer), (severity, Layer::Service));
@@ -3110,7 +3110,7 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
 fn doctor_unfinished_network_probe_is_quiet() {
     let mut host = Fixture::new("doctor-network-hung");
     let gate = Arc::new(Gate::default());
-    host.inspected_network = inspected(true);
+    host.network = inspected(true);
     host.network_gate = Some(gate.clone());
     let limits = Limits {
         network: LOCAL_TIMEOUT,

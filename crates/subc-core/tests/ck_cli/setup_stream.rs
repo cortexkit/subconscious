@@ -16,6 +16,8 @@ mod choose;
 mod inspected_network;
 #[path = "setup_stream/operator_prompt.rs"]
 mod operator_prompt;
+#[path = "setup_stream/proxy.rs"]
+mod proxy;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 

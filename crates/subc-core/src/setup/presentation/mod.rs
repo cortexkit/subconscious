@@ -426,6 +426,10 @@ fn plain_failure(detail: &str) -> (String, String) {
     if let Some(sentences) = super::vault_key_file::sentences(detail) {
         return sentences;
     }
+    if let Some(proxy) = super::proxy::explained(detail) {
+        let reason = format!("This part could not be downloaded. {proxy}");
+        return (reason.clone(), reason);
+    }
     if let Some(hint) = password_hint(detail) {
         return hint;
     }

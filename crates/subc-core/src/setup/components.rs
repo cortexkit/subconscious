@@ -16,13 +16,14 @@ use super::{
     config,
     desktop_session::{self, DesktopSession},
     file_modes,
-    inspected_network::{self, Inspected},
+    inspected_network::{self, Obstacle},
     inventory::Inventory,
     local_mcp,
     model::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
         UnownedBinary,
     },
+    proxy,
     release_index::{
         self, IndexAsset, IndexRefusal, ReleaseIndex, ReleaseIndexStores, SignedIndex,
     },
@@ -118,7 +119,7 @@ pub struct ReleaseArtifactSource {
     index_url: String,
     index: Option<Result<SignedIndex, IndexRefusal>>,
     /// Looked for only after the index couldn't be downloaded.
-    inspected: Option<Inspected>,
+    obstacle: Option<Obstacle>,
     expected_bootstrap_archive: Option<String>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
@@ -138,7 +139,7 @@ impl ReleaseArtifactSource {
             target: host_alpha_target(),
             index_url: release_index::index_url(),
             index: None,
-            inspected: None,
+            obstacle: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -157,7 +158,7 @@ impl ReleaseArtifactSource {
             target,
             index_url: String::new(),
             index: Some(Ok(index)),
-            inspected: None,
+            obstacle: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -308,8 +309,11 @@ impl ReleaseArtifactSource {
         if self.index.is_none() {
             let index =
                 release_index::fetch_index(&self.index_url, release_index::INSTALL_INDEX_DEADLINE);
-            if matches!(index, Err(IndexRefusal::Unreachable { .. })) {
-                self.inspected = inspected_network::find();
+            if let Err(IndexRefusal::Unreachable { reason, .. }) = &index {
+                // Nothing more to find out if the download names the proxy already.
+                if proxy::named_in(reason).is_none() {
+                    self.obstacle = inspected_network::find();
+                }
             }
             self.index = Some(index);
         }
@@ -329,13 +333,13 @@ impl ReleaseArtifactSource {
 
     fn network_index_error(&self, raw: &str) -> String {
         let retry = self.retry_component.label();
-        let cause = match &self.inspected {
-            Some(inspected) if !inspected.accepted => {
-                let (sentence, hint) = inspected.message();
-                format!("{sentence} {hint} ")
-            }
-            _ => String::new(),
-        };
+        let cause = proxy::explained(raw)
+            .or_else(|| {
+                let obstacle = self.obstacle.as_ref().filter(|found| found.stops())?;
+                let (sentence, hint) = obstacle.message();
+                Some(format!("{sentence} {hint}"))
+            })
+            .map_or_else(String::new, |cause| cause + " ");
         let message = format!(
             "could not reach CortexKit to download the release index (network error); nothing was installed. {cause}Retry: ck setup {retry}"
         );
@@ -348,8 +352,9 @@ impl ReleaseArtifactSource {
 
     fn network_download_error(&self, binary: &str, raw: &str) -> String {
         let retry = self.retry_component.label();
+        let cause = proxy::explained(raw).map_or_else(String::new, |cause| cause + " ");
         let message = format!(
-            "could not reach GitHub to download {binary} (network error); nothing was installed. Retry: ck setup {retry}"
+            "could not reach GitHub to download {binary} (network error); nothing was installed. {cause}Retry: ck setup {retry}"
         );
         if self.verbose {
             format!("{message}\n{raw}")
@@ -3762,10 +3767,10 @@ mod tests {
         source.set_download_context(Component::Mc, false);
         let plain = source.network_index_error("");
         for accepted in [true, false] {
-            source.inspected = Some(Inspected {
+            source.obstacle = Some(Obstacle::Inspected(inspected_network::Inspected {
                 accepted,
                 reason: String::new(),
-            });
+            }));
             let message = source.network_index_error("");
             assert_eq!(message == plain, accepted, "{message}");
             assert_eq!(

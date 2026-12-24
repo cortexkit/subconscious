@@ -452,7 +452,7 @@ async fn look(
         Err(stopped) => {
             if review {
                 tracing::debug!(detail = %stopped.detail, "no plan");
-                summary.review = Some(Err(plan_error(stopped.code)));
+                summary.review = Some(Err(plan_error(stopped.code, &stopped.detail)));
             }
             return Err(*stopped.error);
         }
@@ -578,7 +578,7 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
         Ok(preview) => preview,
         Err((code, detail)) => {
             tracing::debug!(%detail, "no plan");
-            return Ok(Err(plan_error(code)));
+            return Ok(Err(plan_error(code, detail)));
         }
     };
     let changes = mutates(&planned.plan);

@@ -29,7 +29,7 @@ use tokio::{
 use crate::{
     setup::{
         self,
-        inspected_network::Inspected,
+        inspected_network::Obstacle,
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
     stack::{self, manager::Job, MarkerState},
@@ -93,8 +93,8 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
         None
     }
-    /// Whether a program inspects encrypted connections here.
-    fn inspected_network(&self) -> Option<Inspected> {
+    /// What stands between CortexKit and the internet here, if anything.
+    fn network(&self) -> Option<Obstacle> {
         None
     }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
@@ -327,7 +327,7 @@ impl DoctorHost for SystemHost {
         super::account_checks::pending_deletion(deadline)
     }
 
-    fn inspected_network(&self) -> Option<Inspected> {
+    fn network(&self) -> Option<Obstacle> {
         setup::inspected_network::find()
     }
 

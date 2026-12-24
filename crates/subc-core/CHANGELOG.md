@@ -21,6 +21,10 @@
 - Linux: Setup and `ck upgrade` place the math libraries from NVIDIA that come with a release beside the program that needs them, so nobody has to install them. Releases without them still install as before.
 - The backup before an update counts the files of the part for NVIDIA cards, and the space that a new one takes while it is installed.
 - `ck doctor` reports a missing file of the installed part for NVIDIA cards and names `ck setup synapse`, but only on a computer with the driver.
+- CortexKit can be installed and updated in networks that let programs out only through a proxy. `ck setup`, `ck upgrade`, the update check and `ck doctor` use the proxy from `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, and without one the proxy in the network settings of macOS or Windows (`cortexkit-tls` 0.1.1). `NO_PROXY` names exceptions; this computer and private addresses always go direct. Scripts that choose a proxy aren't run.
+- A proxy that is set is never bypassed. If it doesn't answer, refuses or wants a sign-in, setup, Alfonso Setup and updates name it and where it is set. Its password isn't shown and isn't on a command line.
+- `ck doctor` reports a proxy that doesn't let CortexKit through (`network.proxy_failed`), and a computer that has only a script or automatic detection for its proxy and can't connect without one (`network.proxy_script`).
+- The rescue agent of `ck doctor` and `gh`, which files a problem report, get the proxy from the network settings of macOS and Windows, too.
 
 ## 0.25.35
 

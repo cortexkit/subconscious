@@ -66,6 +66,8 @@ mod planner;
 mod plexus_catalog;
 pub mod presentation;
 mod prompt;
+#[doc(hidden)]
+pub mod proxy;
 pub(crate) mod release_index;
 #[doc(hidden)]
 pub use release_index::SignedIndex;

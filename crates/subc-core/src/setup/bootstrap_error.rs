@@ -4,7 +4,9 @@
 //! retain the technical explanation. Keeping the class beside that explanation
 //! avoids recovering either one by parsing display text.
 
-use std::{error::Error, fmt, io};
+use std::{borrow::Cow, error::Error, fmt, io};
+
+use super::proxy;
 
 /// What a person reads when another installer holds the install lock.
 pub const SETUP_RUNNING: &str =
@@ -124,7 +126,16 @@ impl BootstrapError {
         }
     }
 
-    pub fn sentence(&self) -> &'static str {
+    pub fn sentence(&self) -> Cow<'static, str> {
+        if self.class == BootstrapErrorClass::DownloadFailed {
+            if let Some(proxy) = proxy::explained(&self.detail) {
+                return format!("CortexKit couldn't be downloaded. {proxy}").into();
+            }
+        }
+        self.class_sentence().into()
+    }
+
+    fn class_sentence(&self) -> &'static str {
         match self.class {
             BootstrapErrorClass::DownloadFailed => {
                 "CortexKit couldn't be downloaded. Check the internet connection and try again."
@@ -242,7 +253,7 @@ mod tests {
         stream.start(None);
         stream.error_with_detail(
             error.code(),
-            error.sentence(),
+            &error.sentence(),
             error.retry(),
             error.detail(),
         );
@@ -255,7 +266,7 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert_eq!(events[1]["type"], "error");
         assert_eq!(events[1]["code"], error.code());
-        assert_eq!(events[1]["sentence"], error.sentence());
+        assert_eq!(events[1]["sentence"], &*error.sentence());
         assert_eq!(events[1]["retry"], error.retry());
         assert_eq!(events[1]["detail"], detail);
 

@@ -6,16 +6,29 @@
 //! signed the certificate, it's sent once more with both lists, so on an
 //! ordinary computer the operating system's certificate service is never asked.
 //!
+//! Every connection takes the proxy that is set on this computer, if one is.
+//!
 //! Setup's other downloads run the system's `curl` or PowerShell instead.
 
-use std::{sync::Arc, time::Instant};
+use std::{io, sync::Arc, time::Instant};
 
+use cortexkit_tls::proxy::{connect_over, ProxyError, ProxyKind};
 use rustls::{pki_types::CertificateDer, CertificateError};
 use ureq::{
+    config::Config,
     http::{HeaderName, Response, Uri},
     tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{
+            ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
+            TransportAdapter,
+        },
+    },
     Agent, Body,
 };
+
+use super::proxy::{self, ProxyFailure};
 
 /// Gives the built-in list and the computer's list as one.
 type BothLists = fn() -> Vec<CertificateDer<'static>>;
@@ -26,6 +39,118 @@ pub fn tls_config(roots: RootCerts) -> TlsConfig {
         .root_certs(roots)
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .build()
+}
+
+/// An agent whose connections take the proxy that is set on this computer.
+///
+/// `config` has to say `proxy(None)`: `ureq` would read the variables by itself, take
+/// the same proxy for every server and know nothing of the computer's settings.
+pub fn agent(config: Config) -> Agent {
+    agent_with_names(config, DefaultResolver::default())
+}
+
+/// `names` finds the addresses of proxies and of servers that go direct.
+pub(super) fn agent_with_names(config: Config, names: impl Resolver) -> Agent {
+    debug_assert!(config.proxy().is_none());
+    let connector = ProxyConnector {
+        names: Box::new(names),
+        tcp: TcpConnector::default(),
+    };
+    Agent::with_parts(
+        config,
+        connector.chain(RustlsConnector::default()),
+        NamesLater,
+    )
+}
+
+/// `ureq` looks for the server's address before it connects. Behind a proxy that
+/// often fails, because only the proxy knows the internet's names, so the connector
+/// does it, and only for a direct connection.
+#[derive(Debug)]
+struct NamesLater;
+
+impl Resolver for NamesLater {
+    fn resolve(
+        &self,
+        _: &Uri,
+        _: &Config,
+        _: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        Ok(self.empty())
+    }
+}
+
+/// Asks for the proxy of each connection, so a redirect to another server gets the
+/// one of that server. If the proxy fails, so does the connection.
+#[derive(Debug)]
+struct ProxyConnector {
+    names: Box<dyn Resolver>,
+    tcp: TcpConnector,
+}
+
+impl ProxyConnector {
+    fn open(&self, details: &ConnectionDetails, uri: &Uri) -> Result<impl Transport, ureq::Error> {
+        let addrs = self.names.resolve(uri, details.config, details.timeout)?;
+        let there = ConnectionDetails {
+            uri,
+            addrs,
+            config: details.config,
+            request_level: details.request_level,
+            resolver: details.resolver,
+            now: details.now,
+            timeout: details.timeout,
+            current_time: Arc::clone(&details.current_time),
+            run_connector: Arc::clone(&details.run_connector),
+        };
+        self.tcp
+            .connect(&there, None::<()>)?
+            .ok_or(ureq::Error::ConnectionFailed)
+    }
+}
+
+impl Connector<()> for ProxyConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        _: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let set = proxy::for_uri(details.uri);
+        let (Some(set), Some((_, host, port))) = (set, proxy::target_of(details.uri)) else {
+            return Ok(Some(Box::new(self.open(details, details.uri)?)));
+        };
+        let failed = |error: ProxyError| ureq::Error::Other(Box::new(set.failure(&error)));
+        let not_reached = |error: io::Error| failed(ProxyError::not_reached(&set.proxy, error));
+
+        let address = set.proxy.address();
+        if !matches!(address.kind(), ProxyKind::Http | ProxyKind::Socks5) {
+            return Err(not_reached(io::ErrorKind::Unsupported.into()));
+        }
+        let place = if address.host().contains(':') {
+            format!("http://[{}]:{}", address.host(), address.port())
+        } else {
+            format!("http://{}:{}", address.host(), address.port())
+        };
+        let place = place
+            .parse::<Uri>()
+            .map_err(|error| not_reached(io::Error::other(error)))?;
+        let stream = self
+            .open(details, &place)
+            .map_err(|error| not_reached(error.into_io()))?;
+        let mut stream = TransportAdapter::new(stream);
+        stream.set_timeout(details.timeout);
+        connect_over(&mut stream, &set.proxy, host, port).map_err(failed)?;
+        Ok(Some(Box::new(stream.into_inner())))
+    }
+}
+
+/// What was wrong with the proxy, if that is why a request failed.
+pub(super) fn proxy_failure(error: &ureq::Error) -> Option<&ProxyFailure> {
+    match error {
+        ureq::Error::Other(error) => error.downcast_ref(),
+        _ => None,
+    }
 }
 
 /// Sends a GET request with `agent`, whose own list decides first. Both requests
@@ -99,14 +224,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use ureq::{
-        config::Config,
-        http::header::ACCEPT,
-        unversioned::{
-            resolver::{ResolvedSocketAddrs, Resolver},
-            transport::{DefaultConnector, NextTimeout},
-        },
-    };
+    use ureq::http::header::ACCEPT;
 
     use super::*;
     use crate::setup::inspected_network::inspecting_program::{Server, AUTHORITY, EXPIRED, VALID};
@@ -135,7 +253,7 @@ mod tests {
             .timeout_global(Some(LIMIT))
             .tls_config(tls_config(roots))
             .build();
-        Agent::new_with_config(config)
+        super::agent(config)
     }
 
     fn trusting_the_authority() -> RootCerts {
@@ -261,7 +379,7 @@ mod tests {
             .timeout_global(Some(Duration::from_secs(2)))
             .tls_config(tls_config(RootCerts::WebPki))
             .build();
-        let agent = Agent::with_parts(config, DefaultConnector::new(), resolver);
+        let agent = agent_with_names(config, resolver);
         let (answer, answered) = std::sync::mpsc::channel();
         let address = server.url.clone();
         thread::spawn(move || {
@@ -283,11 +401,7 @@ mod tests {
             (trusting_the_authority(), never_asked as BothLists),
             (RootCerts::WebPki, with_the_authority),
         ] {
-            let agent = Agent::with_parts(
-                agent(roots).config().clone(),
-                DefaultConnector::new(),
-                Everywhere(address),
-            );
+            let agent = agent_with_names(agent(roots).config().clone(), Everywhere(address));
             assert_refused(
                 ask(&agent, "https://another.example/", both),
                 "not valid for name",
@@ -309,7 +423,7 @@ mod tests {
             .build();
         let start = Instant::now();
         assert_refused(
-            ask(&Agent::new_with_config(config), &server.url, slow),
+            ask(&super::agent(config), &server.url, slow),
             "UnknownIssuer",
         );
         assert!(start.elapsed() < LIMIT);

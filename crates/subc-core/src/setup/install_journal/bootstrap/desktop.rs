@@ -14,6 +14,7 @@ use crate::setup::{
 use freshness::{FreshInstall, FreshInstallError, Inspection};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -37,7 +38,7 @@ impl DesktopBootstrapError {
         self.error().code()
     }
 
-    pub fn sentence(&self) -> &str {
+    pub fn sentence(&self) -> Cow<'static, str> {
         self.error().sentence()
     }
 

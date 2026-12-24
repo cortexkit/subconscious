@@ -7,6 +7,7 @@
 //! engine. A wrapping backend reports each stage's start and result to the
 //! wizard as it happens.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -78,19 +79,23 @@ struct CheckDetails {
 #[derive(Debug)]
 struct CheckError {
     detail: String,
-    body: &'static str,
+    body: Cow<'static, str>,
 }
 
 impl CheckError {
     fn installation(detail: String) -> Self {
         Self {
             detail,
-            body: "Couldn't read the installation records. Run ck setup to check the installation.",
+            body: "Couldn't read the installation records. Run ck setup to check the installation."
+                .into(),
         }
     }
 
     fn index(error: super::UpdateCheckError) -> Self {
         use super::UpdateCheckError;
+        let detail = error.to_string();
+        let proxy = super::proxy::explained(&detail)
+            .filter(|_| matches!(error, UpdateCheckError::IndexUnreachable { .. }));
         let body = match &error {
             UpdateCheckError::IndexUnreachable { .. } => {
                 "Couldn't reach the update source. Check your connection and try again."
@@ -115,8 +120,11 @@ impl CheckError {
             UpdateCheckError::KeyList(_) => super::key_list::INSTALL_REFUSAL,
         };
         Self {
-            detail: error.to_string(),
-            body,
+            detail,
+            body: match proxy {
+                Some(proxy) => format!("Couldn't reach the update source. {proxy}").into(),
+                None => body.into(),
+            },
         }
     }
 }
@@ -193,7 +201,7 @@ impl SetupUpgradeService {
                 };
                 let index = source.cloned_index().map_err(|error| CheckError {
                     detail: error.to_string(),
-                    body: "Couldn't verify the list of available updates. Try again later.",
+                    body: "Couldn't verify the list of available updates. Try again later.".into(),
                 })?;
                 Ok((metadata, index))
             },

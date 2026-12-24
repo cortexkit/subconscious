@@ -218,12 +218,12 @@ struct BootstrapHandoff<'a> {
 /// Setup downloads with the system's program. That can succeed also where the
 /// modules it has just installed can't connect, so its last page says which of
 /// the two it is.
-fn note_inspected_network() {
+fn note_network() {
     use super::{inspected_network, presentation};
 
-    if let Some(inspected) = inspected_network::find() {
-        presentation::log(inspected.reason.clone());
-        let (sentence, hint) = inspected.message();
+    if let Some(obstacle) = inspected_network::find() {
+        presentation::log(obstacle.reason());
+        let (sentence, hint) = obstacle.message();
         presentation::summary_note(format!("{sentence} {hint}"));
     }
 }
@@ -1516,7 +1516,7 @@ impl SetupBackend {
             super::presentation::summary_note(hint.into());
         }
         if changed {
-            note_inspected_network();
+            note_network();
         }
         Ok(())
     }

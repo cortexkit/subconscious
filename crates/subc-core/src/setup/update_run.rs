@@ -423,7 +423,12 @@ impl UpdateRun {
     /// report.
     pub fn stop_unplanned(&self, code: &str, detail: &str) {
         let retry = code == "offline";
-        self.stop(code, plan_error_sentence(code), retry, Some(detail));
+        self.stop(
+            code,
+            &plan_error_sentence(code, detail),
+            retry,
+            Some(detail),
+        );
     }
 
     /// Write a line to the log that the run names. It may be technical.

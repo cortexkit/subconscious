@@ -271,7 +271,7 @@ fn write_finding(
 fn operator_detail(finding: &Finding) -> Option<&str> {
     let key = match finding.id.as_str() {
         "module.unhealthy" | "module.degraded" => "detail",
-        "network.inspected" => "reason",
+        "network.inspected" | "network.proxy_failed" | "network.proxy_script" => "reason",
         _ => return None,
     };
     finding.evidence[key]
@@ -511,7 +511,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }
-        (Layer::Service, "network.inspected") => P::say(&finding.summary).hint(text("hint")),
+        (Layer::Service, "network.inspected" | "network.proxy_failed" | "network.proxy_script") => P::say(&finding.summary).hint(text("hint")),
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

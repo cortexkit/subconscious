@@ -184,7 +184,10 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
         } => (hold, discovered, recovered, completed),
         setup::UpgradeDiscovery::Recovered(finished, recovered) => {
             if let Some(finished) = finished {
-                out.line(super::backup::undo_line(finished));
+                out.line(super::backup::undo_line(
+                    finished,
+                    setup::undo_refusal(None),
+                ));
             }
             return Ok(Planning::Recovered {
                 backup: finished.is_some(),

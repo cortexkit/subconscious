@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.29
+
+- The end of an update names `ck upgrade --undo` only if an undo would work. When a new version has already saved data that the old one can't read, it says so instead, and `undo` in the last line of `--stream` is null. `ck upgrade --undo` refuses such an update before it asks "Verify it's you".
+
 ## 0.25.28
 
 - `ck upgrade` updates Browser and Computer Use on Linux and Windows, and Local AI Engine on Windows Arm. There these parts are one program, and the update refused with "placement target has no managed worker".

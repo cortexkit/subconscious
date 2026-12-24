@@ -309,6 +309,24 @@ fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
     assert!(update.changes.iter().any(|change| matches!(&change.action, ChangeAction::Inventory { path, before: Some(old), after: Some(new), .. } if path.canonicalize().unwrap() == auth && old["archive_sha256"] != new["archive_sha256"])));
 }
 
+/// The new version's data already needs a newer program than the one that an
+/// undo would put back.
+#[test]
+fn an_update_that_cannot_be_undone_says_so_instead_of_naming_the_undo() {
+    let (fixture, _, root, _, _) = setup();
+    let index = replacement_auth_index();
+    let floor = root.join("claustrum/format-floor.json");
+    fs::create_dir_all(floor.parent().unwrap()).unwrap();
+    fs::write(floor, r#"{"floors":{"vault.sqlite":99}}"#).unwrap();
+    let output = run(&fixture, &index, &["--backup"], GIB * 2);
+    assert_exit(&output, 0);
+    assert_eq!(result(&output)["backup"], true);
+    let said = text(&output.stderr);
+    let last = said.lines().last().unwrap();
+    assert!(last.ends_with("can't be undone."), "{said}");
+    assert!(!last.contains("claustrum"), "{said}");
+}
+
 pub(super) fn kept_index_files(root: &Path, index: &SignedIndex) -> [PathBuf; 2] {
     let root = root.join("release-index");
     let generation = cortexkit_release_index::kept::current_generation(&root).unwrap();

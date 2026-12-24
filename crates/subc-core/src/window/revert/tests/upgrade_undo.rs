@@ -103,6 +103,58 @@ fn upgrade_undo_version_floor_uses_the_saved_daemon_and_needs_no_store_key() {
     }
 }
 
+/// The update that has just ended names its way back only if there is one.
+#[cfg(unix)]
+#[test]
+fn an_undo_that_would_be_refused_is_known_before_anybody_asks_for_it() {
+    let rig = Rig::new();
+    let (_, store) = daemon_update(&rig, Some("0.58.9"));
+    let id = rig.windows.undo_candidates().unwrap()[0]
+        .snapshot
+        .id
+        .clone();
+    let refusal = |id| rig.windows.undo_refusal_with(id, &rig.env);
+    assert_eq!(refusal(Some(id.as_str())), None);
+    fs::write(
+        store,
+        json!({"body":{"min_daemon_version":"0.59.0"}}).to_string(),
+    )
+    .unwrap();
+    let expected = "The settings on this computer need version 0.59.0 of the CortexKit service or a later one, so this update can't be undone.";
+    assert_eq!(refusal(Some(id.as_str())).as_deref(), Some(expected));
+    assert_eq!(refusal(None).as_deref(), Some(expected));
+    // Another update is the newest by now, so this says nothing about ours.
+    assert_eq!(refusal(Some("20000101-000000-0000")), None);
+    assert!(!rig.env.happened("prompt") && !rig.env.happened("lock"));
+}
+
+#[test]
+fn data_that_the_old_version_cannot_read_refuses_before_the_question() {
+    let rig = Rig::new();
+    let binary = rig.windows.root().join("bin/worker");
+    fs::create_dir(binary.parent().unwrap()).unwrap();
+    let step = rig.file(
+        &binary,
+        Some(b"old"),
+        Some(b"new"),
+        Some("worker"),
+        Some(Role::Binary),
+    );
+    update(&rig, vec![journaled(step, ChangeState::Done)]);
+    let floor = rig.env.data.join("worker/format-floor.json");
+    let refusal = || rig.windows.undo_refusal_with(None, &rig.env);
+    assert_eq!(refusal(), None);
+
+    put(&floor, FLOOR_2);
+    // Without a list of what the old version reads, the sentence stays general.
+    assert_eq!(refusal().as_deref(), Some("This update can't be undone."));
+    rig.env.skip_undo_prompt.set(true);
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(!rig.env.happened("prompt"));
+    assert_eq!(fs::read(&binary).unwrap(), b"new");
+}
+
 #[cfg(unix)]
 #[test]
 fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {

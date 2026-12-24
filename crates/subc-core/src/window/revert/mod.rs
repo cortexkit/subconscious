@@ -71,6 +71,48 @@ impl Windows {
         )
     }
 
+    /// Why an undo of the newest update would be refused now, as one sentence for
+    /// a person, if that update is `id` or `id` isn't known. This changes nothing. `None` also when that can't be told: the
+    /// undo itself checks again.
+    pub(crate) fn undo_refusal(&self, id: Option<&str>) -> Option<String> {
+        self.undo_refusal_with(
+            id,
+            &System {
+                windows: self,
+                stack: Stack::current(self.connection.as_deref()),
+            },
+        )
+    }
+
+    fn undo_refusal_with(&self, id: Option<&str>, env: &impl Environment) -> Option<String> {
+        let update = self.undo_candidates().ok()?.into_iter().next()?;
+        if id.is_some_and(|id| update.snapshot.id != id) {
+            return None;
+        }
+        let error = self.check_undo(&update, env).err()?;
+        // The lines after the first one are for a problem report.
+        Some(match error.lines().next() {
+            Some(sentence) if sentence.contains("can't be undone") => {
+                format!("{}.", sentence.trim_end_matches('.'))
+            }
+            _ => "This update can't be undone.".to_owned(),
+        })
+    }
+
+    /// Everything that refuses an undo and can be read before anything stops.
+    fn check_undo(&self, update: &UndoCandidate, env: &impl Environment) -> Result<(), String> {
+        let (plan, metadata) = (&update.snapshot, update.metadata.as_ref());
+        let platform = env.platform();
+        let dir = journal::dir(&self.root, &plan.id)?;
+        floors::check_daemon_version(&self.root, &dir, plan, metadata, platform)?;
+        approved_programs::check(&self.root, &dir, plan, metadata, platform)?;
+        // An unreadable roster is reported later, where the undo needs it.
+        if let (None, Ok(data)) = (&plan.restored, env.roster()) {
+            floors::check(&data, &dir, plan, metadata)?;
+        }
+        Ok(())
+    }
+
     fn undo_revert_with(
         &self,
         plan: &UndoCandidate,
@@ -107,15 +149,7 @@ impl Windows {
         if let Some(update) = update {
             update.require_idle(|owner| env.liveness(owner))?;
             require_installer_idle(&self.root)?;
-            let dir = journal::dir(&self.root, &plan.id)?;
-            floors::check_daemon_version(
-                &self.root,
-                &dir,
-                plan,
-                update.metadata.as_ref(),
-                platform,
-            )?;
-            approved_programs::check(&self.root, &dir, plan, update.metadata.as_ref(), platform)?;
+            self.check_undo(update, env)?;
         } else {
             env.confirm(&prompt(plan, platform))?;
         }

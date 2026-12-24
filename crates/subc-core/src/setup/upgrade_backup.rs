@@ -597,6 +597,13 @@ fn local_time(ms: u64, format: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Why `ck upgrade --undo` would refuse the update that has just finished. `id`
+/// is its id, where the caller knows it.
+pub fn undo_refusal(id: Option<&str>) -> Option<String> {
+    let root = super::data_directory().ok()?;
+    Windows::at(&root, None).ok()?.undo_refusal(id)
+}
+
 pub fn undo_deadline(finished_ms: u64) -> String {
     local_time(finished_ms.saturating_add(24 * 60 * 60 * 1000), "%A %H:%M")
 }

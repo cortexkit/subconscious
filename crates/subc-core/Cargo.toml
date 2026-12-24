@@ -88,7 +88,7 @@ bench-harness = ["subc-daemon/bench-harness"]
 loom = ["subc-daemon/loom"]
 key-list = ["dep:cortexkit-trust", "subc-daemon/key-list"]
 # Enables the dedicated CLI fixture targets, never the shipped CLI test key.
-test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-daemon/test-support"]
+test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-daemon/test-support", "subc-presence/test-support"]
 
 [[bench]]
 name = "forwarding_contention"
@@ -130,7 +130,7 @@ subc-client-rs = { path = "../subc-client-rs", version = "0.52.22" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.85" }
-subc-presence = { path = "../subc-presence", version = "0.2.8" }
+subc-presence = { path = "../subc-presence", version = "0.2.9" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.11" }
 subc-transport = { path = "../subc-transport", version = "0.20.1" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }

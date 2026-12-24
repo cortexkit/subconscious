@@ -4,6 +4,7 @@
 //! test key.
 
 use super::*;
+use crate::config_gate::GateSnapshot;
 use crate::program_origin::unstamped::tests::{component, release_test_sandbox, signing_key};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_release_index::{current_target, kept};
@@ -261,6 +262,10 @@ fn an_update_can_be_undone_once_and_made_again() {
     let owner = computer.rig.owner("undo-restarted");
     computer.install("1.1.0");
     computer.start(&owner).unwrap();
+    assert!(
+        body(&owner).releases.modules["a"].previous.is_none(),
+        "the undo used up the one way back"
+    );
     let floors = |owner: &RuntimeOwner| body(owner).releases.modules["a"].floors.clone();
     assert_eq!(floors(&owner)["widget"], "1.2.0", "an undo lowers nothing");
     // It isn't a way to go back step by step.
@@ -288,6 +293,77 @@ fn the_same_update_and_undo_work_a_second_time() {
         computer.start(&owner).unwrap();
         assert_eq!(body(&owner).last_generation, step as u64 + 2);
     }
+}
+
+/// `ck` deletes lists of old versions, and then nothing on disk says any more
+/// which version an admitted file was.
+#[test]
+fn the_newest_admitted_version_counts_after_its_list_is_gone() {
+    let computer = computer!(the_newest_admitted_version_counts_after_its_list_is_gone);
+    computer.keep(10, "1.0.0");
+    computer.install("1.0.0");
+    let owner = computer.rig.owner("floor");
+    computer.rig.stamp(&owner);
+    let admitted = computer.keep(20, "1.2.0");
+    computer.install("1.2.0");
+    computer.start(&owner).unwrap();
+    std::fs::remove_dir_all(admitted).unwrap();
+    computer.keep(30, "1.1.0");
+    computer.install("1.1.0");
+    computer.refused(&owner, codes::OLDER_VERSION, "already had version 1.2.0");
+}
+
+/// While settings approval is off, any program may run, so what the last
+/// update replaced before that says nothing any more.
+#[test]
+fn turning_settings_approval_off_and_on_ends_the_way_back() {
+    let computer = computer!(turning_settings_approval_off_and_on_ends_the_way_back);
+    computer.keep(10, "1.0.0");
+    computer.keep(20, "1.1.0");
+    computer.install("1.0.0");
+    let owner = computer.rig.owner("restamp");
+    computer.rig.stamp(&owner);
+    computer.install("1.1.0");
+    computer.start(&owner).unwrap();
+    super::super::key_access::unstamp(&computer.rig, &owner);
+    computer.rig.stamp(&owner);
+    computer.install("1.0.0");
+    computer.refused(&owner, codes::OLDER_VERSION, "already had version 1.1.0");
+}
+
+/// Reading a module's description runs the program too, but only a start may
+/// record a release.
+#[test]
+fn asking_a_new_release_for_its_manifest_admits_nothing() {
+    let computer = computer!(asking_a_new_release_for_its_manifest_admits_nothing);
+    computer.keep(10, "1.0.0");
+    computer.keep(20, "1.1.0");
+    computer.install("1.0.0");
+    let owner = computer.rig.owner("probe");
+    computer.rig.stamp(&owner);
+    computer.install("1.1.0");
+    let refused = owner.prepare_manifest_probe(&spec(&computer.rig)).err();
+    assert_eq!(refused.unwrap().code, "program_refused");
+    assert_eq!(body(&owner).last_generation, 1);
+    computer.start(&owner).unwrap();
+}
+
+/// An approval can change while a start reads the program file. Then nothing
+/// may be recorded on top of the new one.
+#[test]
+fn a_release_compared_with_an_outdated_approval_isnt_recorded() {
+    let computer = computer!(a_release_compared_with_an_outdated_approval_isnt_recorded);
+    computer.keep(10, "1.0.0");
+    computer.install("1.0.0");
+    let owner = computer.rig.owner("outdated");
+    computer.rig.stamp(&owner);
+    let approved = GateSnapshot::from_store(&body(&owner).approved)
+        .unwrap()
+        .programs("a");
+    let outdated = subc_config::raw_digest(b"the approval before");
+    let refused = owner.admit_release("a", &outdated, &approved, &approved);
+    assert_eq!(refused.err().unwrap().code, "config_delivery_deferred");
+    assert_eq!(body(&owner).last_generation, 1);
 }
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -638,8 +714,13 @@ fn changed_arguments_beside_a_genuine_program_stay_unused() {
     assert_eq!(status.pending_proposals, 1, "the arguments wait");
     assert!(status.waiting_programs.is_empty());
 
-    // Another place for the program is a changed entry, whatever lies there.
-    let copy = computer.rig.path.join("elsewhere");
+    // Another place for the program is a changed entry, whatever lies there,
+    // so here lies a genuine release under its own name.
+    computer.install("1.2.0");
+    computer.keep(30, "1.2.0");
+    let elsewhere = computer.rig.path.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let copy = elsewhere.join(BINARY);
     std::fs::rename(computer.rig.path.join(BINARY), &copy).unwrap();
     std::os::unix::fs::symlink(&copy, computer.rig.path.join(BINARY)).unwrap();
     computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");

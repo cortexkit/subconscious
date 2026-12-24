@@ -1,11 +1,15 @@
 [package]
 name = "subc-presence"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2021"
 publish = true
 description = "Operating-system operator authentication prompts for the subc daemon."
 license = "MIT"
 repository = "https://github.com/cortexkit/subconscious"
+
+[features]
+# For programs built for tests: they ask nobody unless SUBC_TEST_REAL_PROMPT=1.
+test-support = []
 
 [dependencies]
 tracing = { version = "0.1", default-features = false, features = ["std"] }

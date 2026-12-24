@@ -18,7 +18,7 @@ pub(super) fn owner(rig: &Rig, key: &TestStoreKey) -> RuntimeOwner {
     )
 }
 
-fn unstamp(rig: &Rig, owner: &RuntimeOwner) {
+pub(super) fn unstamp(rig: &Rig, owner: &RuntimeOwner) {
     let plan = owner
         .finish_plan(owner.prepare(PlanKind::Unstamp).unwrap(), daemon_review)
         .unwrap();

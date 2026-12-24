@@ -488,6 +488,10 @@ public struct AskAttachment: Codable, Equatable, Hashable {
     public var sealed: Bool?
     public var kind: String?
     public var url: String?
+    /// The artifacts that stood in this one's place before the asker replaced
+    /// the file, oldest first. Notes written on one of them belong to an
+    /// earlier version. Empty for a file that was never replaced.
+    public var earlierArtifactIDs: [String]
 
     /// The pointer's `kind` value for a URL with no bytes behind it.
     public static let linkKind = "link"
@@ -506,7 +510,8 @@ public struct AskAttachment: Codable, Equatable, Hashable {
         byteCount: Int? = nil,
         sealed: Bool? = nil,
         kind: String? = nil,
-        url: String? = nil
+        url: String? = nil,
+        earlierArtifactIDs: [String] = []
     ) {
         self.index = index
         self.artifactID = artifactID
@@ -516,6 +521,7 @@ public struct AskAttachment: Codable, Equatable, Hashable {
         self.sealed = sealed
         self.kind = kind
         self.url = url
+        self.earlierArtifactIDs = earlierArtifactIDs
     }
 
     /// Hand-written so an element missing BOTH identities still decodes, and so the
@@ -542,6 +548,20 @@ public struct AskAttachment: Codable, Equatable, Hashable {
         sealed = key("sealed").flatMap { try? container.decode(Bool.self, forKey: $0) }
         kind = string(["kind"])
         url = string(["url"])
+        // The producer's member, or what this type itself wrote.
+        earlierArtifactIDs = key("earlier").flatMap { try? container.decode([Earlier].self, forKey: $0) }?.compactMap(\.artifactID)
+            ?? key("earlierArtifactIDs").flatMap { try? container.decode([String].self, forKey: $0) } ?? []
+    }
+
+    private struct Earlier: Decodable {
+        let artifactID: String?
+
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: AnyAskCodingKey.self)
+            artifactID = ["artifactID", "artifactId", "artifact_id"].lazy
+                .compactMap { AnyAskCodingKey(stringValue: $0) }
+                .compactMap { try? container?.decode(String.self, forKey: $0) }.first
+        }
     }
 }
 

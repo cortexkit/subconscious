@@ -1541,6 +1541,29 @@ where
     );
 }
 
+#[test]
+fn manifest_hooks_match_golden_json_and_round_trip() {
+    use subc_protocol::hooks::{HookEntry, ModuleHooks, PHASE_VALIDATE, UNAVAILABLE_PASS};
+    let hooks = ModuleHooks::new(vec![
+        HookEntry::pre_user(&["replace"])
+            .and_then(|entry| entry.with_on_unavailable(UNAVAILABLE_PASS))
+            .unwrap(),
+        HookEntry::post_tool_reading_structured(&["replace", "replace_structured"])
+            .and_then(|entry| entry.with_tools(&["bash"]))
+            .unwrap(),
+        HookEntry::pre_tool(PHASE_VALIDATE)
+            .and_then(|entry| entry.with_tools(&["bash", "write"]))
+            .unwrap(),
+    ])
+    .unwrap();
+    assert_golden(
+        "module_manifest_with_hooks",
+        &ModuleManifest::builder("chat-notes", "1.0.0")
+            .hooks(Some(hooks))
+            .build(),
+    );
+}
+
 fn read_manifest_vector(name: &str) -> Value {
     serde_json::from_str(
         &fs::read_to_string(golden_path(name)).expect("self-signal vector is readable"),

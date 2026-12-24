@@ -10,6 +10,7 @@
 - Linux: while Linux waits for the administrator's password, no other program can exchange the rule for "Verify it's you" that setup is about to install.
 - `ck doctor` reports when no safety level is in force on this computer, and when the service refuses to set one.
 - Setup ends with "Not finished" when the safety level couldn't be set; it began its summary with "Done." and named the failure only in a later line. When the service refuses for good, setup and `ck safety set` say why, and no longer advise to try again.
+- `ck catalog <module>` says in plain sentences what the module declares that it does in chats, or that its declaration can't be read.
 
 ## 0.25.33
 

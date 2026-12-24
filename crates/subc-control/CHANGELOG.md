@@ -5,6 +5,7 @@
 - `ConfigSettingNote` has the optional members `layer` and `warning`, and the codes `unknown`, `invalid`, `not_allowed` and `more`: which pieces of a project's settings file aren't used, in `config.show` for a project and in `config.status`. The last has them with settings approval off, too.
 - `ConfigPlanView` has `field_texts`: for every changed setting a `ConfigFieldText` with the module's name, the setting's title and both values in words. It is for display and outside the digest. Empty means that the texts were not computed.
 - `ConfigFieldDirection` and `FieldDirection` are exported from `subc-config`. `subc_control::config` still exports both names.
+- Add the optional member `CatalogEntry.hooks` and `CatalogEntry::with_hooks`: what a module declares that it does in chats. `ModuleHooks::entries` returns an error for a declaration that can't be read; don't treat such a module as one that declared nothing. Entries without the member have the same bytes as before.
 
 ## 0.52.17
 

@@ -1681,10 +1681,11 @@ are omitted when no window was resolved. Read `outcome`, not the message:
   operation_delivery?:{[operation:string]:string},
   operation_payload?:{[operation:string]:{max_bytes:number}},
   flow_operations?:[string],
-  role_declarations?:{[role:string]:object}, nonce_verified?:boolean,
+  role_declarations?:{[role:string]:object},
+  hooks?:[hook]|{malformed:string}, nonce_verified?:boolean,
   hosts_third_party_code?:boolean, effective_declarations_digest?:string,
   effective_declarations?:{[provider:string]:object}}`.
-  The `role`, `capabilities`, `self_signal`, `event` and `rich_ui` shapes are
+  The `role`, `capabilities`, `self_signal`, `event`, `rich_ui` and `hook` shapes are
   described below. An older daemon that omits `ready` is shown as `ready:true`.
   Empty operation/role maps and false `nonce_verified` are omitted.
   `operation_delivery` recognizes `"watch"`; other string values are retained.
@@ -1746,6 +1747,11 @@ The remaining catalog declarations are:
 - Each `event` in `events` is `{name:string,version:number,headers:[string],
   summary?:string}`.
 - `rich_ui`: `{schema:string,manifest_digest:string,bytes:number,chunks:number}`.
+- Each `hook` in `hooks` is `{hook:string,phase?:string,ops?:[string],
+  tools?:[string],reads_structured?:boolean,on_unavailable?:string}` with any
+  member that a newer module declares. `{malformed:string}` in place of the list
+  means that it can't be read, and why. See
+  [What a module declares about chats](control-plane.md#what-a-module-declares-about-chats).
 
 #### Pending reload and running images
 

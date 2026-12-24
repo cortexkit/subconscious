@@ -391,6 +391,41 @@ The optional `confirm_operations` and `routine_operations` lists are omitted
 when absent or dropped from the decoded manifest.
 `rich_ui` is opaque and fixed for the registration's lifetime.
 
+### What a module declares about chats
+
+`hooks` in a `catalog.list` entry is what the module declares that it does in
+chats, for running modules and for those that aren't. The author's side and the
+members are in [module-surface.md](module-surface.md#32-what-a-module-does-in-chats).
+The member has three forms:
+
+| `hooks` | Meaning | What a reader does |
+| --- | --- | --- |
+| absent | The module declared nothing, or the daemon predates the member. | The module takes no part in chats. |
+| a list | As the module declared it. Entries with an unknown hook, name or member are served as they stand. | Ask the person about it. Don't use an entry that you don't fully understand. |
+| `{"malformed": "<reason>"}` | The module declared something that can't be read. | Leave the module out, and say that its declaration can't be read. |
+
+A malformed list has its own form in the same member, so that no reader takes
+the module for one that declared nothing. The reason is a short English
+text such as `hooks[1].tools must not be empty; leave it out for every tool`. It
+names the place and the rule, and the daemon's log has the same text. It is for
+people: show it, don't parse it.
+
+The daemon checks the shape, but it doesn't interpret the list and grants nothing
+because of it. A registration with another list raises the catalog generation,
+so `catalog.watch` pushes and a reader compares again. An entry that isn't
+running shows the module's last registration, also after a daemon restart, or
+what its program answers to `--manifest` if it never registered. A manifest
+that an older daemon stored has no `hooks` until the module registers again.
+
+`hooks` is in none of the `*_declarations_digest` members. Those cover the
+provider-owned entries that a grant for a paired device is checked against. A
+reader that wants to know whether an allowed list is still the same compares the
+list itself.
+
+In Rust, `ModuleHooks::entries()` returns the entries or the reason. In
+TypeScript, `readCatalogHooks(entry)` returns `undeclared`, `declared` or
+`malformed`. The Swift client doesn't read the member.
+
 ### Provider declarations for paired devices
 
 A module's HELLO `provider_declarations` contains its requested provider-owned

@@ -344,6 +344,34 @@ fn catalog_confirm_operations_match_golden_json_and_absence_keeps_bytes() {
 }
 
 #[test]
+fn catalog_entry_hooks_match_golden_json_and_round_trip() {
+    use subc_protocol::hooks::ModuleHooks;
+    for (name, hooks) in [
+        (
+            "catalog_entry_with_hooks",
+            serde_json::json!([
+                {"hook":"pre_user","ops":["replace"],"on_unavailable":"pass"},
+                {"hook":"post_tool","ops":["replace","replace_structured"],"tools":["bash"],"reads_structured":true},
+                {"hook":"pre_tool","phase":"validate","tools":["bash","write"]},
+                {"hook":"pre_compact","ops":["summarize"],"limits":{"bytes":1024}}
+            ]),
+        ),
+        (
+            "catalog_entry_with_malformed_hooks",
+            serde_json::json!([
+                {"hook":"pre_user","ops":["replace"]},
+                {"hook":"pre_tool","phase":"validate","tools":[]}
+            ]),
+        ),
+    ] {
+        assert_golden(
+            name,
+            &catalog_entry().with_hooks(Some(ModuleHooks::from_value(hooks))),
+        );
+    }
+}
+
+#[test]
 fn app_open_shapes_match_golden_json_and_round_trip() {
     assert_eq!(subc_control::ops::APP_OPEN, "app.open");
     assert_golden(

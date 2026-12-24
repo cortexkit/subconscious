@@ -561,6 +561,11 @@ impl ControlHandler {
             }
         };
 
+        if let Some(Err(reason)) = hello.manifest.hooks.as_ref().map(ModuleHooks::entries) {
+            let module_id = &hello.manifest.module_id;
+            warn!(module_id, %reason, "the module's hooks list can't be read; the catalog serves it as malformed");
+        }
+
         if hello.protocol_ver != hello.manifest.protocol_ver {
             return Ok(vec![control_error_frame(
                 &frame,

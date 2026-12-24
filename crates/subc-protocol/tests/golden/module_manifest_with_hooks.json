@@ -1,0 +1,34 @@
+{
+  "hooks": [
+    {
+      "hook": "pre_user",
+      "on_unavailable": "pass",
+      "ops": [
+        "replace"
+      ]
+    },
+    {
+      "hook": "post_tool",
+      "ops": [
+        "replace",
+        "replace_structured"
+      ],
+      "reads_structured": true,
+      "tools": [
+        "bash"
+      ]
+    },
+    {
+      "hook": "pre_tool",
+      "phase": "validate",
+      "tools": [
+        "bash",
+        "write"
+      ]
+    }
+  ],
+  "module_id": "chat-notes",
+  "module_version": "1.0.0",
+  "protocol_ver": 2,
+  "provides": []
+}

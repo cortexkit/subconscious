@@ -30,7 +30,9 @@ pub use subc_protocol::claim::{
 };
 pub use subc_protocol::peer::CallerOrigin as CatalogOrigin;
 pub use subc_protocol::RouteCloseReason;
-use subc_protocol::{peer::MAX_ATTESTATION_INTEGER, provider_declarations::ProviderDeclarations};
+use subc_protocol::{
+    hooks::ModuleHooks, peer::MAX_ATTESTATION_INTEGER, provider_declarations::ProviderDeclarations,
+};
 
 mod activity;
 pub use activity::*;
@@ -2884,6 +2886,17 @@ pub struct CatalogEntry {
     /// does not host third-party code; otherwise it is the approved set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_declarations: Option<ProviderDeclarations>,
+    /// What the module declares that it does in chats, as in its manifest.
+    /// Absent means that it declared nothing, or that the daemon predates the
+    /// field. [`ModuleHooks::entries`] returns an error for a list that can't be
+    /// read: say so and leave the module out, and don't treat it as one that
+    /// declared nothing. The list is a promise and grants nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "subc_protocol::hooks::deserialize_present"
+    )]
+    pub hooks: Option<ModuleHooks>,
 }
 
 impl CatalogEntry {
@@ -2979,7 +2992,15 @@ impl CatalogEntry {
             approved_declarations: None,
             requested_declarations: None,
             effective_declarations: None,
+            hooks: None,
         }
+    }
+
+    /// Mirrors the module's `hooks` declaration, also one that can't be read.
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Option<ModuleHooks>) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// Set raw request payload limits mirrored from the registered manifest.

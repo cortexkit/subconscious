@@ -7085,6 +7085,9 @@ mod capability_deny;
 #[path = "real_daemon/binary_replies.rs"]
 mod binary_replies;
 
+#[path = "real_daemon/hooks.rs"]
+mod hooks;
+
 #[path = "real_daemon/reconnect.rs"]
 mod reconnect;
 

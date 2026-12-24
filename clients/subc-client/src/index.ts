@@ -185,6 +185,7 @@ export {
   type TrustTier,
   type VaultGrantInput,
 } from "./provider.js";
+export { readCatalogHooks, type CatalogHook, type CatalogHooks, type ModuleHookInput } from "./hooks.js";
 export {
   LIVE_UPGRADE_CAPABILITY,
   RESUME_REFUSED,

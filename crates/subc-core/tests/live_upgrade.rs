@@ -120,9 +120,10 @@ impl Rig {
             UpgradeFixture::ReleaseOrigin {
                 signed_at_launch, ..
             } => {
-                if *signed_at_launch {
-                    publish_release_origin(root.path(), true);
-                }
+                // A module that starts before this computer has any list gets
+                // its mark with the first one, also while it runs. So the list
+                // exists from the start, and only what it names differs.
+                publish_release_origin(root.path(), *signed_at_launch);
                 let mut carried = module("release-carry", true, true);
                 // The mark requires a health answer from this registration.
                 carried["health"] = json!({ "cadence_ms": 100 });

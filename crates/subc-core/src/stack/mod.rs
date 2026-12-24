@@ -618,6 +618,7 @@ impl LockedStack<'_> {
             ));
         }
 
+        let mut left = Vec::new();
         if job.live() {
             let stopped = self.stop_steps(
                 Budget::new(clock, STOP_TIMEOUT),
@@ -626,9 +627,10 @@ impl LockedStack<'_> {
                 host,
                 runner,
             );
-            if stopped.exit != 0 {
+            if stopped.exit != 0 && !stopped.only_modules_left() {
                 return stopped;
             }
+            left = stopped.survivors;
         }
 
         // The window was already checked under the locks held across both legs.
@@ -644,6 +646,14 @@ impl LockedStack<'_> {
             started.describe_failed_restart(
                 manager::observe(platform, &mut reader).is_ok_and(Job::live),
             );
+        }
+        // The starting service ends what its predecessor left behind, and holds
+        // a module back while it can't. Leaving everything stopped is worse.
+        for module in left {
+            started.note(format!(
+                "{} may not have ended before the restart.",
+                report::module_name(&module.name)
+            ));
         }
         started
     }
@@ -775,6 +785,7 @@ impl LockedStack<'_> {
         }
 
         snapshot_roster(host, &mut children, &mut result);
+        share_containers(&mut children);
         loop {
             result.survivors.clear();
             children.retain(|(child, retained)| {
@@ -1125,6 +1136,28 @@ fn snapshot_roster(
                 result.note(format!("Earlier roster error: {}", earlier.message));
             }
             result.roster_error = Some(error);
+        }
+    }
+}
+
+/// A module that keeps its container across restarts has two rows: one for the
+/// container and one for the running process, and only the first says where the
+/// container is. The cgroup name belongs to one container, so the process's row
+/// takes it from there.
+fn share_containers(children: &mut [(LiveChild, bool)]) {
+    let containers: Vec<_> = children
+        .iter()
+        .filter(|(child, _)| child.cgroup_name.is_some() && child.container.is_some())
+        .map(|(child, _)| child.clone())
+        .collect();
+    for (child, _) in children {
+        if child.container.is_none() && child.cgroup_name.is_some() {
+            child.container = containers
+                .iter()
+                .find(|row| {
+                    row.module_id == child.module_id && row.cgroup_name == child.cgroup_name
+                })
+                .and_then(|row| row.container.clone());
         }
     }
 }

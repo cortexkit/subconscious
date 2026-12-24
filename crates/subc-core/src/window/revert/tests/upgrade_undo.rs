@@ -204,7 +204,7 @@ fn upgrade_undo_stop_failure_reports_the_surviving_process() {
     assert_eq!(result.outcome, Outcome::StoppedPartWay);
     let message = result.report.message.unwrap();
     assert!(
-        message.starts_with("could not stop the stack: worker (pid 123,"),
+        message.starts_with("could not stop the stack: worker (process 123) is still running."),
         "{message}"
     );
     assert_eq!(fs::read(&target).unwrap(), b"new");

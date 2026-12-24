@@ -5,6 +5,7 @@ use std::{
     fs,
     io::{self, Seek},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -188,8 +189,14 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("ck-plexus-catalog-{}-{nonce}", std::process::id()));
+        // Two calls in one process can read the same time: the clock of Windows
+        // moves in steps.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ck-plexus-catalog-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         file_modes::create_private_directory(&path)?;
         Ok(Self(path))
     }

@@ -42,7 +42,7 @@ It prints the state of the service manager, the service's process and version, a
 ck doctor
 ```
 
-`ck doctor` checks the CortexKit service, the modules, and the programs they need. It works even when it is down.
+`ck doctor` checks the CortexKit service, the modules, and the programs they need. It works even when it is down. It asks `cortexkit.io` once whether it can be reached.
 
 Its report has two parts. If something is wrong, it starts with a count such as `1 thing needs attention`, followed by one line per problem, each starting with `!`. Then comes `Fine`, a summary of everything that passed. [What ck doctor findings mean](../troubleshooting/doctor-findings.md) explains the findings.
 

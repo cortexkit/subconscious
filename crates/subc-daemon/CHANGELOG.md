@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.71.2
+
+- The service finds `ck` where setup installs it, in `cmd/`. It only looked beside itself, in `bin/`, so on a new computer Alfonso said "Update information is unavailable." and a waiting version of Alfonso was never put in place when it was opened.
+
 ## 0.71.1
 
 - "Verify it's you" for a module's request says "requested by Alfonso" when Alfonso asked, and no longer "requested by a local program". It says so only for an app that the service has recognised on that connection.

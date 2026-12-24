@@ -509,7 +509,7 @@ fn stop_failure_and_two_undos_report_durable_counts_then_resume() {
     }
     rig.env.fail_stop.set(true);
     let stopped = rig.expect(Outcome::StoppedPartWay, 4, 0);
-    assert!(stopped.human().contains("worker (pid 123"));
+    assert!(stopped.human().contains("worker (process 123"));
     assert!(!rig.env.happened("start"));
     let list = rig.windows.list().unwrap();
     assert_eq!(list.windows[0].state, State::RevertInterrupted);

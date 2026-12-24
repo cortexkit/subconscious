@@ -240,8 +240,15 @@ fn write_finding(
     prefix: &str,
     verbose: bool,
 ) -> io::Result<()> {
-    let Presentation { message, commands } = present(report, finding);
+    let Presentation {
+        message,
+        hint,
+        commands,
+    } = present(report, finding);
     writeln!(out, "{prefix}{}", sentence(&message))?;
+    if let Some(hint) = hint {
+        writeln!(out, "      {}", sentence(&hint))?;
+    }
     for (label, command) in commands {
         writeln!(out, "      {label}: {command}")?;
     }
@@ -259,11 +266,16 @@ fn write_finding(
     Ok(())
 }
 
-/// The module's own operator `detail` on a health finding, if it gave one.
+/// The module's own operator `detail` on a health finding, if it gave one, or
+/// the technical reason behind a finding whose sentence leaves it out.
 fn operator_detail(finding: &Finding) -> Option<&str> {
-    matches!(finding.id.as_str(), "module.unhealthy" | "module.degraded")
-        .then(|| finding.evidence["detail"].as_str())
-        .flatten()
+    let key = match finding.id.as_str() {
+        "module.unhealthy" | "module.degraded" => "detail",
+        "network.inspected" => "reason",
+        _ => return None,
+    };
+    finding.evidence[key]
+        .as_str()
         .filter(|detail| !detail.trim().is_empty())
 }
 
@@ -297,6 +309,8 @@ pub(super) fn sentence(message: &str) -> String {
 
 pub(super) struct Presentation {
     pub message: String,
+    /// What to do about the finding when no command can fix it.
+    pub hint: Option<String>,
     pub commands: Vec<(&'static str, String)>,
 }
 
@@ -304,8 +318,14 @@ impl Presentation {
     fn say(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            hint: None,
             commands: Vec::new(),
         }
+    }
+
+    fn hint(mut self, hint: Option<&str>) -> Self {
+        self.hint = hint.map(str::to_owned);
+        self
     }
 
     fn command(mut self, label: &'static str, command: impl Into<String>) -> Self {
@@ -480,6 +500,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
         }
         (Layer::Service, "vault.locked") => P::say("Your vault is locked since this computer started").command("Enter its password", text("command").unwrap_or("ck auth unlock")),
+        (Layer::Service, "network.inspected") => P::say(&finding.summary).hint(text("hint")),
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

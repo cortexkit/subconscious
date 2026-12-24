@@ -64,6 +64,8 @@ struct Fixture {
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
+    inspected_network: Option<String>,
+    network_gate: Option<Arc<Gate>>,
     binaries: Result<[bool; 2], String>,
     legacy_ck: bool,
     damaged_programs: Vec<crate::setup::DamagedProgram>,
@@ -115,6 +117,8 @@ impl Fixture {
             operator_prompt: None,
             account_deletion_ms: None,
             account_deletion_gate: None,
+            inspected_network: None,
+            network_gate: None,
             binaries: Ok([true, true]),
             legacy_ck: false,
             damaged_programs: Vec::new(),
@@ -317,6 +321,13 @@ impl DoctorHost for Fixture {
             gate.wait();
         }
         self.account_deletion_ms
+    }
+
+    fn inspected_network(&self) -> Option<String> {
+        if let Some(gate) = &self.network_gate {
+            gate.wait();
+        }
+        self.inspected_network.clone()
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {
@@ -2918,6 +2929,48 @@ fn doctor_account_deletion_pending_is_warning_first_in_json_without_failing_pass
     assert_eq!(ids(&result).first(), Some(&"account.deletion_pending"));
     assert!(ids(&result).contains(&"install.binary_missing"));
     assert!(!result.document.ok);
+}
+
+#[test]
+fn doctor_inspected_network_is_a_warning_with_its_hint_and_reason() {
+    let mut host = Fixture::new("doctor-network-inspected");
+    host.inspected_network = Some("UnknownIssuer".into());
+    let result = execute(host);
+    let row = finding(&result, "network.inspected");
+    assert_eq!(
+        (row.severity, row.layer),
+        (Severity::Warning, Layer::Service)
+    );
+    assert_eq!(row.owner, "ck");
+    assert_eq!(row.summary, "A program on this computer or in its network inspects encrypted connections. CortexKit doesn't support that yet, so signing in and answers from AI providers fail.");
+    assert_eq!(
+        row.evidence,
+        json!({
+            "hint": "Exclude CortexKit's programs from the inspection (antivirus programs call it \"HTTPS scanning\"), or ask your company's IT for an exception.",
+            "reason": "UnknownIssuer",
+        })
+    );
+    assert_eq!(result.exit_code, 0);
+
+    let result = execute(Fixture::new("doctor-network-direct"));
+    assert!(!ids(&result).contains(&"network.inspected"));
+}
+
+#[test]
+fn doctor_unfinished_network_probe_is_quiet() {
+    let mut host = Fixture::new("doctor-network-hung");
+    let gate = Arc::new(Gate::default());
+    host.inspected_network = Some("UnknownIssuer".into());
+    host.network_gate = Some(gate.clone());
+    let limits = Limits {
+        network: LOCAL_TIMEOUT,
+        ..fixture_limits()
+    };
+    let result = execute_with_limits(host, &limits);
+    gate.open();
+    assert!(!ids(&result)
+        .iter()
+        .any(|id| id.starts_with("network.") || id.ends_with(".timed_out")));
 }
 
 /// A daemon whose vault reports `locked`, with a module that reads the vault.

@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tracing::warn;
 
-pub(crate) use child::{resolve_ck_path, run_ck};
+pub(crate) use child::{ck_places, run_ck};
 use child::{run_check, CheckFailure};
 
 use crate::{update_runs, waiting_app};
@@ -31,7 +31,7 @@ const WATCH_CAPACITY: usize = 4;
 const REPORT_FILE: &str = "updates-report.json";
 
 pub(crate) struct Updates {
-    ck: Option<PathBuf>,
+    ck: Vec<PathBuf>,
     run_dir: Option<PathBuf>,
     wall_now_ms: fn() -> u64,
     state: Mutex<State>,
@@ -80,12 +80,12 @@ impl State {
 
 impl Updates {
     pub(crate) fn new(
-        ck: Option<PathBuf>,
+        ck: impl IntoIterator<Item = PathBuf>,
         run_dir: Option<PathBuf>,
         wall_now_ms: fn() -> u64,
     ) -> Arc<Self> {
         Arc::new(Self {
-            ck,
+            ck: ck.into_iter().collect(),
             run_dir,
             wall_now_ms,
             state: Mutex::new(State {
@@ -105,9 +105,15 @@ impl Updates {
         let _ = self.install.set(install);
     }
 
-    /// The installed `ck`, if the daemon knows where it is.
+    /// The installed `ck`, if the daemon knows where it is. Ask for each run:
+    /// setup can move it from an older place while the service runs. When no
+    /// place has it, the answer is the first one, whose run then says so.
     pub(crate) fn ck(&self) -> Option<&Path> {
-        self.ck.as_deref()
+        self.ck
+            .iter()
+            .find(|place| place.is_file())
+            .or_else(|| self.ck.first())
+            .map(PathBuf::as_path)
     }
 
     #[cfg(test)]
@@ -220,8 +226,7 @@ impl Updates {
 
             // The check may take a while. What `ck` wrote down shows at once.
             self.refresh_records(&mut observations, &report_file).await;
-            let Some(result) = run_check(self.ck.as_deref(), &connection_file, &mut stopped).await
-            else {
+            let Some(result) = run_check(self.ck(), &connection_file, &mut stopped).await else {
                 return;
             };
             let ended = Instant::now();

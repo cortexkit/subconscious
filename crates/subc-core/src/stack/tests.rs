@@ -620,6 +620,8 @@ struct FakeHost {
     daemon_epochs: VecDeque<u64>,
     image_reasons: BTreeMap<u32, SurvivorReason>,
     reads: Vec<&'static str>,
+    /// Whether a container whose place is on record reads as empty.
+    recorded_containers_are_empty: bool,
 }
 impl Host for FakeHost {
     fn list(&mut self, _: Duration) -> Option<SupervisorListResponse> {
@@ -678,8 +680,8 @@ impl Host for FakeHost {
     fn same_boot(&mut self, _: &LiveChild) -> Option<bool> {
         Some(true)
     }
-    fn container_empty(&mut self, _: &LiveChild) -> bool {
-        false
+    fn container_empty(&mut self, child: &LiveChild) -> bool {
+        self.recorded_containers_are_empty && child.container.is_some()
     }
 }
 
@@ -936,7 +938,14 @@ fn stop_waits_for_daemon_then_both_rosters_without_signalling() {
                 ("fresh", Some(SurvivorReason::ExecutableChanged)),
             ]
         );
-        assert!(result.human(true).contains("old (pid 50, executable"));
+        let human = result.human(true);
+        for line in [
+            "old (process 50) is still running.",
+            "hidden (process 52) may still be running.",
+            " or a program it started may still be running.",
+        ] {
+            assert!(human.contains(line), "{human}");
+        }
         assert!(fixture.marker().exists());
         let json = serde_json::to_value(result).unwrap();
         let survivor = json["survivors"][0].as_object().unwrap();
@@ -1295,7 +1304,13 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             let mut runner = fixture.runner(&clock);
             runner.default_job = Seen::Live(None);
             runner.fail_stop = fail_stop;
-            let mut host = FakeHost::default();
+            // A module that is left doesn't excuse a service that is.
+            let mut carried = entry("thalamus-harness", 50);
+            carried.cgroup_name = Some("m-thalamus-harness_1".into());
+            let mut host = FakeHost {
+                rosters: VecDeque::from([Ok(Some(roster(vec![carried])))]),
+                ..FakeHost::default()
+            };
             let result = fixture.stack.restart_with(
                 &mut FakePresence {
                     texts: Vec::new(),
@@ -1309,6 +1324,7 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             assert_eq!(result.exit, 1);
             assert_eq!(result.manager_error.is_some(), fail_stop);
             assert_eq!(result.daemon_past_bound, !fail_stop);
+            assert_eq!(result.survivors.len(), usize::from(!fail_stop));
             assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
             assert!(runner.login_sets().is_empty());
             assert!(!runner
@@ -1318,6 +1334,125 @@ fn restart_does_not_start_after_an_unsuccessful_stop() {
             assert!(!fixture.marker().exists());
         }
     }
+}
+
+/// The service has ended and only a module can't be proven gone: the starting
+/// service deals with that one, so the others must not stay off.
+#[test]
+fn restart_starts_again_when_only_a_module_is_not_proven_gone() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let stopped = if platform == Macos {
+            Seen::Absent
+        } else {
+            Seen::Idle
+        };
+        runner.jobs = VecDeque::from([Seen::Live(None), stopped, stopped]);
+        let mut carried = entry("thalamus-harness", 50);
+        carried.cgroup_name = Some("m-thalamus-harness_1".into());
+        let mut host = FakeHost {
+            list_replies: VecDeque::from([list(vec![])]),
+            list: Some(list(vec![])),
+            rosters: VecDeque::from([
+                Ok(Some(roster(vec![carried]))),
+                Ok(None),
+                Ok(None),
+                Ok(None),
+            ]),
+            ..FakeHost::default()
+        };
+        let result = fixture.stack.restart_with(
+            &mut FakePresence {
+                texts: Vec::new(),
+                outcome: Outcome::Approved,
+            },
+            &mut runner,
+            |locked, runner| {
+                locked.restart_steps(&clock, SHORT, || WindowCheck::NoWindow, &mut host, runner)
+            },
+        );
+        assert_eq!(result.exit, 0, "{platform:?}: {result:?}");
+        assert_eq!(
+            runner.mutations(),
+            [
+                stop_call(&fixture.stack),
+                start_call(&fixture.stack, platform == Macos)
+            ]
+        );
+        assert!(result.survivors.is_empty());
+        assert_eq!(
+            result.human_restart(),
+            "Stack restarted.\nThird-Party Harnesses may not have ended before the restart."
+        );
+    }
+}
+
+/// The service records a module that keeps its container across restarts twice.
+#[test]
+fn a_stop_accepts_both_rows_of_a_container_that_has_emptied() {
+    for module_of_the_process in ["thalamus-harness", "other"] {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let mut container = entry("thalamus-harness", 50);
+        container.cgroup_name = Some("m-thalamus-harness_1".into());
+        container.container = Some(subc_daemon::ContainerIdentity::default());
+        let mut process = entry(module_of_the_process, 50);
+        process.cgroup_name = container.cgroup_name.clone();
+        let mut host = FakeHost {
+            rosters: VecDeque::from([Ok(Some(roster(vec![container, process])))]),
+            recorded_containers_are_empty: true,
+            ..FakeHost::default()
+        };
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, Duration::from_secs(61)),
+            StopIntent::Stop,
+            Update,
+            &mut host,
+            &mut runner,
+        );
+        let left: Vec<_> = result.survivors.iter().map(|row| &row.name).collect();
+        if module_of_the_process == "other" {
+            assert_eq!(left, ["other"]);
+        } else {
+            assert!(left.is_empty(), "{left:?}");
+            assert_eq!(result.exit, 0, "{result:?}");
+        }
+    }
+}
+
+/// Only the container's row says where the container is.
+#[test]
+fn a_process_row_takes_the_container_of_its_own_cgroup() {
+    let row = |module: &str, pid, cgroup: Option<&str>, contained: bool| {
+        let mut child = entry(module, pid);
+        child.cgroup_name = cgroup.map(str::to_owned);
+        child.container = contained.then(|| subc_daemon::ContainerIdentity {
+            pgid: Some(pid),
+            ..Default::default()
+        });
+        (child, false)
+    };
+    let mut children = [
+        row("harness", 50, Some("harness_1"), true),
+        row("harness", 60, Some("harness_1"), false),
+        row("harness", 70, Some("harness_2"), false),
+        row("other", 80, Some("harness_1"), false),
+        row("harness", 90, None, false),
+    ];
+    share_containers(&mut children);
+    let groups: Vec<_> = children
+        .iter()
+        .map(|(child, _)| {
+            child
+                .container
+                .as_ref()
+                .and_then(|container| container.pgid)
+        })
+        .collect();
+    assert_eq!(groups, [Some(50), Some(50), None, None, None]);
 }
 
 #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- The menu works on a new computer: it finds `ck` in `cmd/`, where setup installs it. It looked only in `bin/`, so it could show no state, start or stop nothing and offer no update.
+
 ## 0.1.2
 
 - On macOS, the Open at login entry identifies itself as part of CortexKit, so background-activity notices and Login Items show "CortexKit" instead of the signing certificate holder's personal name. An existing entry is left unchanged until the menu enables it again.

@@ -15,7 +15,7 @@ use super::{
     is_listening, listen, log, summary_count, waiting::log_command, EventScope, PartState,
     SetupEvent, SetupEventSink, SetupPart,
 };
-use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN};
+use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN, start_failure};
 use ck_ui::setup::{Checklist, PasswordAnswer, PasswordForm, Question};
 
 #[cfg(unix)]
@@ -399,9 +399,10 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn write_failure_detail(&mut self, component: Component) -> io::Result<()> {
-        // The sign-in instruction replaces launchctl's diagnostic on screen.
-        // The command and its output remain in the setup log.
-        if matches!(self.states.get(&component), Some(PartState::Failed { reason }) if reason.starts_with(MACOS_DESKTOP_SIGN_IN))
+        // These sentences replace the service manager's diagnostic on screen.
+        // The commands and their output remain in the setup log.
+        if matches!(self.states.get(&component), Some(PartState::Failed { reason })
+            if reason.starts_with(MACOS_DESKTOP_SIGN_IN) || start_failure::tells_why(reason))
         {
             return self.write_details();
         }
@@ -1491,6 +1492,42 @@ mod tests {
             let screen = renderer.final_screen();
             let summary = screen.split_once("Not finished:").unwrap().1;
             assert!(summary.contains(&row), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_told_reason_for_a_failed_start_needs_no_log_lines() {
+        for (words, told) in [
+            ("port 8757 in use on loopback 127.0.0.1: Address already in use (os error 98); set the port in config", true),
+            ("failed to load the health settings", true),
+            ("", false),
+        ] {
+            let reason = if told {
+                super::super::plain_failure(&format!("The CortexKit service couldn't start: {words}\nx")).0
+            } else {
+                "The service did not answer.".into()
+            };
+            let scratch = ScratchDir::new("setup-render-told-reason");
+            let mut renderer = renderer(&scratch, false);
+            started(&mut renderer, false);
+            renderer.handle(SetupEvent::Part {
+                component: Component::Core,
+                state: PartState::Working {
+                    phrase: "starting".into(),
+                },
+            });
+            renderer.handle(SetupEvent::Log {
+                line: "$ systemctl --user is-active cortexkit-subc.service".into(),
+            });
+            renderer.handle(SetupEvent::Part {
+                component: Component::Core,
+                state: PartState::Failed { reason },
+            });
+            let output = normalized(&renderer);
+            assert_eq!(output.contains("systemctl"), !told, "{output}");
+            assert!(output.contains("Details: "), "{output}");
+            let log = std::fs::read_to_string(renderer.log.path()).unwrap();
+            assert!(log.contains("systemctl"), "{log}");
         }
     }
 

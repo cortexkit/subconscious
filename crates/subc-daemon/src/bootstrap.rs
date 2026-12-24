@@ -1098,10 +1098,13 @@ async fn run_with_config_inner(
     #[cfg(all(test, feature = "test-support"))]
     let test_control = config.test_control;
     let updates_ck = env::current_exe()
-        .ok()
-        .and_then(|path| crate::updates::resolve_ck_path(&path));
+        .map(|daemon| crate::updates::ck_places(&daemon))
+        .unwrap_or_default();
     #[cfg(all(test, unix))]
-    let updates_ck = config.test_updates_ck.clone().or(updates_ck);
+    let updates_ck = config
+        .test_updates_ck
+        .clone()
+        .map_or(updates_ck, |ck| vec![ck]);
     #[cfg(feature = "key-list")]
     let key_list_source = config.key_list_source.clone();
     #[cfg(all(
@@ -1456,7 +1459,7 @@ async fn serve_bound_daemon(
     capture_logs_dir: Option<PathBuf>,
     terminal_journal_path: Option<PathBuf>,
     privacy_trampoline: Option<PathBuf>,
-    updates_ck: Option<PathBuf>,
+    updates_ck: Vec<PathBuf>,
     #[cfg(feature = "key-list")] key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] upgrade: Option<UpgradeStartup>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] resume: Option<resume::Resume>,

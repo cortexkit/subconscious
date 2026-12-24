@@ -400,7 +400,7 @@ impl SetupStream {
             json!({
                 "kind": "safety_level", "title": "Safety level", "body": sentences(&body),
                 "choices": rows, "selected": selected.min(choices.len().saturating_sub(1)),
-                "leave": "Keep current settings",
+                "leave": status.leave(),
             }),
         ) {
             Some(Reply::Choice(index)) => Ok(Some(index)),
@@ -1059,10 +1059,10 @@ mod tests {
                 None,
             ),
             (
-                SafetyStatus::Unanswered { nearest: Some(1) },
+                SafetyStatus::Unanswered,
                 "Nothing is chosen yet.",
                 None,
-                Some("closest"),
+                None,
             ),
         ] {
             assert_eq!(
@@ -1074,7 +1074,8 @@ mod tests {
                         "How careful should CortexKit be on this computer?",
                         format!("{body_now} You can change this later in Settings."),
                     ],
-                    "selected": 1, "leave": "Keep current settings",
+                    "selected": 1,
+                    "leave": if status == SafetyStatus::Unanswered { "Decide later" } else { "Keep current settings" },
                     "choices": [
                         {
                             "label": "Open", "tone": null,

@@ -314,7 +314,12 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
         }
         STACKED_HINTS
     };
-    safety_footer(c, hints);
+    let leave = question.status.leave().to_lowercase();
+    let mut hints: Vec<(&str, &str)> = hints.to_vec();
+    if let Some(last) = hints.last_mut() {
+        last.1 = &leave;
+    }
+    safety_footer(c, &hints);
 }
 
 const LEVEL_WIDTH: i32 = 24;

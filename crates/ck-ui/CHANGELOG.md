@@ -2,7 +2,7 @@
 
 ## 0.9.52
 
-- The safety level page says "Nothing is chosen yet." the first time. It called the settings of a new computer "Custom, closest to Balanced", as if somebody had chosen them (`SafetyStatus::Unanswered`).
+- The safety level page says "Nothing is chosen yet." the first time. It called the settings of a new computer "Custom, closest to Balanced", as if somebody had chosen them (`SafetyStatus::Unanswered`). No level is marked as the closest one there, and the way out is called "decide later" instead of "keep current settings" (`SafetyStatus::leave`).
 
 ## 0.9.51
 

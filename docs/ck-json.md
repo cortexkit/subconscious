@@ -1038,7 +1038,8 @@ characters; truncation ends in `…`.
 
 Each `safety_level` choice also has `recommended` (whether Balanced is the
 recommended level), `now` (`"current"` for an exact match, `"closest"` for the
-closest level to custom settings, or null), `points`, and `every_setting`.
+closest level to settings that a person changed, or null), `points`, and `every_setting`.
+On a computer where nobody has chosen a level yet, `now` is null for every level.
 `points` groups the level's plain-language highlights as objects with a module
 `name` and an array of `lines`. `every_setting` is the complete, opt-in raw
 settings detail for a reader that offers a technical view; `detail` remains the

@@ -1013,7 +1013,8 @@ async fn setup_stream_full_install_answers_search_and_safety() {
         ]
     );
     assert_eq!(levels[1]["recommended"], true);
-    assert_eq!(levels[1]["now"], "closest");
+    assert!(levels.iter().all(|level| level["now"].is_null()));
+    assert_eq!(safety_question["leave"], "Decide later");
     assert_eq!(
         safety_question["body"][1],
         "Nothing is chosen yet. You can change this later in Settings."

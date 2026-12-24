@@ -173,10 +173,7 @@ impl Outcome {
     fn app_sentence(&self) -> String {
         const LATER: &str = "You can choose one later in Settings.";
         match self.reason {
-            None => format!(
-                "Safety level: {}. You can change it later in Settings.",
-                text::label(self.level)
-            ),
+            None => format!("Safety level: {}.", text::label(self.level)),
             Some(Reason::Declined) => {
                 format!("The safety level wasn't set, because the check was declined. {LATER}")
             }
@@ -190,9 +187,15 @@ impl Outcome {
     }
 
     fn app_note(&self, lines: Vec<String>) -> SetupEvent {
+        let mut line = self.app_sentence();
+        // The service's lines say it for most levels, and better.
+        let told = lines.iter().any(|line| line.contains("later in Settings"));
+        if self.reason.is_none() && !told {
+            line.push_str(" You can change it later in Settings.");
+        }
         SetupEvent::StreamNote {
             kind: "safety_level",
-            line: self.app_sentence(),
+            line,
             lines: if self.reason.is_none() {
                 lines
             } else {
@@ -600,7 +603,7 @@ async fn offer_with(
         );
         // This question is asked once, before anybody answered it.
         let now = match text::chooser_status(&status) {
-            SafetyStatus::Custom { nearest } => SafetyStatus::Unanswered { nearest },
+            SafetyStatus::Custom { .. } => SafetyStatus::Unanswered,
             matching => matching,
         };
         let index = match pick(&choices, selected, now) {

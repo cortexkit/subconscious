@@ -130,8 +130,8 @@ fn safety_stream_closing_note_covers_every_outcome_without_repeating_warning_box
         ),
         (
             Outcome::applied(SafetyLevel::Balanced, false),
-            "Safety level: Balanced. You can change it later in Settings.",
-            vec!["Fonsos work freely in their own projects.".into()],
+            "Safety level: Balanced.",
+            vec!["You can change the level later in Settings. Lowering it asks you to verify it's you.".into()],
         ),
         (
             Outcome::from_error(

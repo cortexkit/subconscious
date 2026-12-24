@@ -25,9 +25,7 @@ pub enum SafetyStatus {
     },
     /// Nobody was ever asked here. The modules bring settings of their own that may
     /// match no level, but calling them "Custom" would say that somebody chose them.
-    Unanswered {
-        nearest: Option<usize>,
-    },
+    Unanswered,
 }
 
 impl SafetyStatus {
@@ -35,9 +33,8 @@ impl SafetyStatus {
     pub fn mark(self) -> Option<(usize, &'static str)> {
         match self {
             Self::Current(index) => Some((index, "current")),
-            Self::Custom { nearest } | Self::Unanswered { nearest } => {
-                nearest.map(|index| (index, "closest"))
-            }
+            Self::Custom { nearest } => nearest.map(|index| (index, "closest")),
+            Self::Unanswered => None,
         }
     }
 
@@ -45,7 +42,7 @@ impl SafetyStatus {
     pub fn sentence(self, choices: &[SafetyChoice]) -> String {
         let label = |index: usize| choices.get(index).map(|choice| choice.label.as_str());
         let now = match self {
-            Self::Unanswered { .. } => return "Nothing is chosen yet.".into(),
+            Self::Unanswered => return "Nothing is chosen yet.".into(),
             Self::Current(index) => label(index).unwrap_or("Custom").into(),
             Self::Custom { nearest } => nearest.and_then(label).map_or_else(
                 || "Custom".into(),
@@ -53,6 +50,14 @@ impl SafetyStatus {
             ),
         };
         format!("Now: {now}.")
+    }
+
+    /// The way out of the question without choosing a level.
+    pub fn leave(self) -> &'static str {
+        match self {
+            Self::Unanswered => "Decide later",
+            Self::Current(_) | Self::Custom { .. } => "Keep current settings",
+        }
     }
 }
 
@@ -149,8 +154,8 @@ impl SafetyQuestion {
     }
 }
 
-/// The numbered equivalent of the full-screen chooser. A blank answer keeps
-/// current settings, while EOF means the terminal closed without an answer.
+/// The numbered equivalent of the full-screen chooser on a new computer. A blank
+/// answer leaves everything as it is, while EOF means the terminal closed without an answer.
 pub fn ask_safety_on_terminal(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -189,7 +194,7 @@ pub fn ask_safety_on_terminal(
     loop {
         write!(
             output,
-            "Choose a level [1-{}], ? <number> for details, or Enter to keep current settings: ",
+            "Choose a level [1-{}], ? <number> for details, or Enter to decide later: ",
             choices.len()
         )?;
         output.flush()?;

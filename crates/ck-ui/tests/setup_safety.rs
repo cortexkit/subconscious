@@ -130,11 +130,12 @@ fn safety_level_two_pane_and_fallback_golden_frames() {
 
 #[test]
 fn before_the_first_answer_nothing_is_called_the_persons_own_choice() {
-    let first = view(&choices(), SafetyStatus::Unanswered { nearest: Some(2) });
+    let first = view(&choices(), SafetyStatus::Unanswered);
     let screen = frame(&first, 120, 32, Theme::light());
     assert!(screen.contains("Nothing is chosen yet. You can change this later with ck safety."));
     assert!(!screen.contains("Custom"));
-    assert!(screen.contains("Careful  closest"));
+    assert!(!screen.contains("closest"));
+    assert!(screen.contains("esc/q decide later"));
 }
 
 #[test]

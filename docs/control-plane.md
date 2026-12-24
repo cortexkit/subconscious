@@ -1478,7 +1478,16 @@ The refusal checks are, in order: `app_open_not_used` (macOS),
 `app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
 `app_updating` (a new version is being put in place; the same call works a moment later), and
 `app_verification_failed`. The already-running success check precedes the
-installation check. The Rust client's `SubcConsumer::app_open` returns the open
+installation check.
+
+On Linux two refusals follow. `app_no_desktop`: this account has no desktop open on
+the computer, and nothing was started. At each start the service asks the person's
+systemd manager for the variables that lead to the screen, because its own can be
+older than the desktop. They count only when the display server behind them runs
+under this account, or as root for a session of this account. `app_ended_at_start`:
+the app ended with an error within a second after its start.
+
+The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
 daemon error frame; other failures are `AppOpenError::Call`. Future status
 strings and refusal codes are preserved. Handler-produced examples and the

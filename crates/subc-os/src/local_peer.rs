@@ -33,6 +33,8 @@ use std::path::PathBuf;
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::pidfd_alive;
+#[cfg(target_os = "linux")]
+pub use linux::socket_peer;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

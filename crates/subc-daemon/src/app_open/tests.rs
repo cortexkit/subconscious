@@ -70,6 +70,8 @@ async fn app_open_vectors_match_real_handler_bytes() {
     let mut sums = String::new();
     for case in [
         "already_running",
+        "app_ended_at_start",
+        "app_no_desktop",
         "app_not_installed",
         "app_open_disabled",
         "app_open_not_used",
@@ -94,7 +96,12 @@ async fn app_open_vectors_match_real_handler_bytes() {
         if case == "app_open_disabled" {
             policy.linux_enabled = false;
         }
-        if linux_reason.is_some() || matches!(case, "launched" | "app_verification_failed") {
+        if linux_reason.is_some()
+            || matches!(
+                case,
+                "launched" | "app_verification_failed" | "app_no_desktop" | "app_ended_at_start"
+            )
+        {
             // Only existence is checked before the injected launcher. The path
             // never reaches a frame, and no executable is run by this test.
             policy.linux_path = Some(std::env::current_exe().unwrap());
@@ -112,6 +119,8 @@ async fn app_open_vectors_match_real_handler_bytes() {
                     "installed app failed verification",
                 ))
             },
+            "app_no_desktop" => || Err(AppOpenRefusal::no_desktop()),
+            "app_ended_at_start" => || Err(AppOpenRefusal::ended_at_start("exit code 1")),
             "linux_asset_missing" => || Err(AssetMissing.refusal()),
             "linux_below_floor" => || Err(BelowFloor.refusal()),
             "linux_digest_mismatch" => || Err(DigestMismatch.refusal()),

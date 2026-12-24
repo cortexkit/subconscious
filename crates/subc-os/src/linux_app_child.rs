@@ -5,14 +5,16 @@ use std::{
     fs::File,
     io,
     mem::MaybeUninit,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
     ptr,
 };
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     io::Errno,
-    process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal},
+    process::{
+        pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions,
+    },
 };
 
 const RELEASE: u8 = 1;
@@ -45,6 +47,46 @@ impl AppChild {
                 Err(Errno::INTR) => continue,
                 _ => return false,
             }
+        }
+    }
+}
+
+/// Tells how a child ended without reaping it, also after the child's owner moved.
+pub struct EndWatch(OwnedFd);
+
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Code(i32),
+    Signal(i32),
+    /// It ended, and somebody already took its status.
+    Unknown,
+}
+
+impl PendingAppChild {
+    pub fn end_watch(&self) -> io::Result<EndWatch> {
+        let child = self.child.as_ref().expect("pending child");
+        Ok(EndWatch(rustix::io::fcntl_dupfd_cloexec(&child.pidfd, 3)?))
+    }
+}
+
+impl EndWatch {
+    /// `None` while the child runs.
+    pub fn ended(&self) -> Option<End> {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        loop {
+            return match waitid(WaitId::PidFd(self.0.as_fd()), options) {
+                Ok(None) => None,
+                Err(Errno::INTR) => continue,
+                Ok(Some(status)) => Some(
+                    status
+                        .exit_status()
+                        .map(End::Code)
+                        .or_else(|| status.terminating_signal().map(End::Signal))
+                        .unwrap_or(End::Unknown),
+                ),
+                Err(_) => Some(End::Unknown),
+            };
         }
     }
 }

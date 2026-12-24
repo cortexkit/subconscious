@@ -100,9 +100,9 @@ esac
             .0
             .root
             .join(format!("ckni{}", std::env::consts::EXE_SUFFIX));
-        fs::hard_link(CK, &path)
-            .or_else(|_| fs::copy(CK, &path).map(|_| ()))
-            .unwrap();
+        if fs::hard_link(CK, &path).is_err() {
+            common::copy_executable(Path::new(CK), &path);
+        }
         path
     }
 }

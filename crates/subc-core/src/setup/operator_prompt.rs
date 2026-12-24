@@ -182,10 +182,11 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
         if !work.rule && !work.app_protection {
             return Ok(());
         }
-        let rule = work
-            .rule
-            .then(|| subc_presence::polkit::action_xml(uid))
-            .unwrap_or_default();
+        let rule = if work.rule {
+            subc_presence::polkit::action_xml(uid)
+        } else {
+            String::new()
+        };
         let mut command = administrator.command();
         command
             .args(["/bin/sh", "-c", app_protection::SCRIPT, "sh"])

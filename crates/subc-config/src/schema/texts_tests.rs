@@ -353,27 +353,29 @@ fn texts_never_show_a_secret_in_either_direction_or_inside_a_map() {
 }
 
 #[test]
-fn texts_hide_a_plain_value_of_a_setting_that_became_a_key() {
-    let before = schema(json!({"key": leaf(json!({"type": "string"}))}));
-    let after = schema(json!({
+fn texts_hide_both_values_when_only_one_version_marks_the_setting_as_a_key() {
+    let plain = schema(json!({"key": leaf(json!({"type": "string"}))}));
+    let marked = schema(json!({
         "key": leaf(json!({"type": "object", "x-ck-kind": "credential_ref"}))
     }));
-    let mut field = change("/key", json!("hush"), Value::Null);
-    field.new = RecordedValue::redacted(&json!({"vault_ref": "x"})).unwrap();
-    let rows = field_texts(&[ChangedSetting {
-        field: &field,
-        module_name: "Example",
-        before: Some(SettingView {
-            schema: &before,
-            effective: &json!({"key": "hush"}),
-        }),
-        after: Some(SettingView {
-            schema: &after,
-            effective: &json!({"key": {"vault_ref": "x"}}),
-        }),
-    }]);
-    assert_eq!(rows[0].from, "a saved key");
-    assert_eq!(rows[0].to, "a saved key");
+    let effective = json!({});
+    let view = |schema| {
+        Some(SettingView {
+            schema,
+            effective: &effective,
+        })
+    };
+    // The value that a version without the mark wrote down is a key all the same.
+    for (before, after) in [(&plain, &marked), (&marked, &plain)] {
+        let rows = field_texts(&[ChangedSetting {
+            field: &change("/key", json!("hush"), json!("hush, too")),
+            module_name: "Example",
+            before: view(before),
+            after: view(after),
+        }]);
+        assert_eq!(rows[0].from, "a saved key");
+        assert_eq!(rows[0].to, "a saved key");
+    }
 }
 
 fn names_schema() -> Schema {

@@ -13,6 +13,7 @@
 - `ck upgrade --undo` goes the same way when it puts back only CortexKit's own programs.
 - The review of an update (`ck --json upgrade --dry-run`) has `in_place: true` when the service can do this, and the terminal says that chats go on.
 - Linux: when Setup needs the administrator's password, the system's window names CortexKit Setup and what the password is for. It showed a piece of shell code. Before polkit 123 (Debian 12, Ubuntu 22.04) the window still names only `/bin/sh`.
+- Windows: `ck upgrade` works after a fresh install. It refused with "ck setup did not install these … ckni.exe", because setup had recorded that file under the long spelling of its path (`\\?\C:\…`). An installation that has this row already is repaired by a newer `ck`: run the install line once, then `ck upgrade`.
 
 ## 0.25.34
 

@@ -415,6 +415,26 @@ pub(crate) fn prepare_environment(
 mod tests {
     use super::{with_bubblewrap, AccessReason::*};
 
+    #[cfg(unix)]
+    #[test]
+    fn every_reason_that_a_person_can_do_something_about_is_known() {
+        use cortexkit_sandbox::FailureReason;
+
+        for (code, reason) in [
+            (FailureReason::BubblewrapMissing, BubblewrapMissing),
+            (FailureReason::BubblewrapTooOld, BubblewrapTooOld),
+            (FailureReason::UserNamespacesBlocked, UserNamespacesBlocked),
+            (FailureReason::LandlockUnavailable, LandlockUnavailable),
+            (
+                FailureReason::NetworkOffUnenforceable,
+                NetworkOffUnenforceable,
+            ),
+        ] {
+            assert_eq!(super::known_reason(code.code()), Some(reason));
+        }
+        assert_eq!(super::known_reason("rule_rejected"), None);
+    }
+
     #[test]
     fn an_old_bubblewrap_is_named_for_both_choices() {
         // The probe only knows that bubblewrap is there and doesn't work.

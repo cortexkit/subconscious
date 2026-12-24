@@ -2,6 +2,7 @@
 
 ## 0.52.16
 
+- Add the `app.open` refusal codes `APP_NO_DESKTOP` (`app_no_desktop`) and `APP_ENDED_AT_START` (`app_ended_at_start`), both on Linux only.
 - `config.show` replies have the optional member `notes`, and `ConfigStatus` has `setting_notes` by module: what a module's update means for its settings. Each `ConfigSettingNote` has a code from `setting_note_codes` and a finished sentence. For a value that stays from an earlier version, `source` is `earlier_version` and `suggested` is the new built-in value; `sources` says `default` there, as before.
 - Add `config.program_check`: the request `ConfigControlRequest::ProgramCheck` names the new program files of modules, and the reply says for each module whether a start with them would be admitted, or gives the `StoppedReason` that the refused start would have.
 

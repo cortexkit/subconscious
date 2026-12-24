@@ -2,6 +2,8 @@
 
 ## 0.70.1
 
+- Linux: `app.open` takes the screen from the person's service manager at each start. The service often starts before the desktop, so after the computer's first restart Alfonso opened no window and nobody said why. A display counts only when its server runs under this account, or as root for a session of this account.
+- Linux: without a desktop `app.open` is refused with `app_no_desktop`, and an app that ends with an error within its first second with `app_ended_at_start`. Until now both were reported as launched.
 - With settings approval on, a release starts with its new settings at once, each with its built-in value. The module receives them together with its other settings at the start, so it starts once and not twice. The history names them ("New in version 1.4.0."), and so do the `notes` of `config.show`.
 - A release changes no value that was in force. When it has another built-in value for a setting nobody set, the one from before stays and `config.show` names the suggestion. A value it no longer accepts gives way to its built-in value, or the feature stays off. Lines of a settings file that only the new version understands, also in workspace and project files, wait for an approval. Settings that are gone are left out, and the file isn't changed.
 - Nothing gets wider by itself: a bounded setting whose refused value would become looser makes all new settings of that version wait for an approval, and new settings of Connected Devices start by themselves only with their strictest value.

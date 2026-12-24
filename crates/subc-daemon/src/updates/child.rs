@@ -14,16 +14,29 @@ use tracing::warn;
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(120);
 pub(super) const STDOUT_CAP: u64 = 1024 * 1024;
 
-/// A bundled daemon uses `bin` next to the bundle's parent directory. A flat
-/// daemon uses its own directory. Neither lookup consults the filesystem.
-pub(crate) fn resolve_ck_path(daemon: &Path) -> Option<PathBuf> {
+/// Where this install's `ck` can be, the current place first. The installer and
+/// setup put it in `cmd` beside `bin`; older installs have it in `bin`. A daemon
+/// outside an install's `bin` uses its own directory. This doesn't consult the
+/// filesystem.
+pub(crate) fn ck_places(daemon: &Path) -> Vec<PathBuf> {
     let bundle_executable = Path::new("Subconscious.app/Contents/MacOS/ck-subc");
-    let home = if daemon.ends_with(bundle_executable) {
-        daemon.ancestors().nth(5)?.join("bin")
+    let install = if daemon.ends_with(bundle_executable) {
+        daemon.ancestors().nth(5)
     } else {
-        daemon.parent()?.to_path_buf()
+        daemon
+            .parent()
+            .filter(|directory| directory.ends_with("bin"))
+            .and_then(Path::parent)
     };
-    Some(home.join(if cfg!(windows) { "ck.exe" } else { "ck" }))
+    let directories = match install {
+        Some(install) => vec![install.join("cmd"), install.join("bin")],
+        None => daemon.parent().map(Path::to_owned).into_iter().collect(),
+    };
+    let name = if cfg!(windows) { "ck.exe" } else { "ck" };
+    directories
+        .into_iter()
+        .map(|directory| directory.join(name))
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]

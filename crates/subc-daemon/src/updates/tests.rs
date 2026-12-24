@@ -34,12 +34,12 @@ fn resolves_standard_relocated_and_flat_layouts_without_path_lookup() {
     }
     for parent in ["apps", "other"] {
         assert_eq!(
-            resolve_ck_path(
+            ck_places(
                 &root
                     .join(parent)
                     .join("Subconscious.app/Contents/MacOS/ck-subc")
             ),
-            Some(root.join("bin").join(name))
+            [root.join("cmd").join(name), root.join("bin").join(name)]
         );
     }
     let flat = root.join("flat");
@@ -49,14 +49,30 @@ fn resolves_standard_relocated_and_flat_layouts_without_path_lookup() {
         "ck-subc"
     };
     assert_eq!(
-        resolve_ck_path(&flat.join(daemon_name)),
-        Some(flat.join(name))
+        ck_places(&root.join("bin").join(daemon_name)),
+        [root.join("cmd").join(name), root.join("bin").join(name)]
     );
+    assert_eq!(ck_places(&flat.join(daemon_name)), [flat.join(name)]);
     let different_bundle = root.join("apps/Other.app/Contents/MacOS");
     assert_eq!(
-        resolve_ck_path(&different_bundle.join("ck-subc")),
-        Some(different_bundle.join(name))
+        ck_places(&different_bundle.join("ck-subc")),
+        [different_bundle.join(name)]
     );
+}
+
+#[test]
+fn ck_is_looked_up_for_each_run_and_the_current_place_wins() {
+    let root = ScratchDir::new("updates-ck-places");
+    let [current, older] = ["cmd", "bin"].map(|directory| {
+        fs::create_dir(root.join(directory)).unwrap();
+        root.join(directory).join("ck")
+    });
+    let updates = Updates::new([current.clone(), older.clone()], None, || 12);
+    assert_eq!(updates.ck(), Some(current.as_path()));
+    fs::write(&older, "").unwrap();
+    assert_eq!(updates.ck(), Some(older.as_path()));
+    fs::write(&current, "").unwrap();
+    assert_eq!(updates.ck(), Some(current.as_path()));
 }
 
 #[test]

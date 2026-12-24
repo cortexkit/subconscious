@@ -51,7 +51,7 @@ impl App {
         };
         request.with_app = request.yes || {
             let open = backend.begin_question().map_err(CkError::Message)?;
-            let answer = ask_on_terminal(session, &presentation::app_question(bytes));
+            let answer = ask_on_terminal(Some(session), &presentation::app_question(bytes));
             backend
                 .end_question(open)
                 .map_err(|error| setup_preflight_error(None, error))?;

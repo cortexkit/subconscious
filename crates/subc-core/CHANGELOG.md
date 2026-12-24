@@ -3,6 +3,8 @@
 ## 0.25.36
 
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.
+- `ck upgrade` works when the home folder is a link to another place, as on some Linux systems. It refused with "ck setup did not install these … ckni", because setup had recorded the other path to the same folder.
+- When setup over an older CortexKit can't plan the update, its log says the technical cause.
 - Linux: setup and `ck setup operator-prompt` offer to install bubblewrap when Code Tools misses it. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files. On Ubuntu 24.04 and newer, setup also switches on the rule that bubblewrap needs there. It works on Ubuntu, Debian, Fedora, Red Hat and systems made from them, with the same administrator's password as the other things on that page. Afterwards setup asks Code Tools whether it really works, and says so if it doesn't. Removing CortexKit leaves bubblewrap in place and says so.
 - That page has new words. It names one, two or three things, only those that are missing, and says of each what doesn't work without it.
 - `ck setup operator-prompt` shows the same page in a terminal, with "Do it now" and "Not now".

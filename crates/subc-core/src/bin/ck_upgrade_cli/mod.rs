@@ -392,8 +392,10 @@ pub(super) async fn review(executable: &Path, subc: Option<&Path>) -> Result<Val
         }),
         Ok(Planning::Recovered { .. }) => unreachable!("a read-only plan recovers nothing"),
         Err(stopped) => {
-            tracing::debug!(detail = %stopped.detail, "no plan");
-            Err(plan_error(stopped.code, &stopped.detail))
+            let mut error = plan_error(stopped.code, &stopped.detail);
+            // The technical cause goes into setup's log.
+            error["detail"] = serde_json::json!(stopped.detail);
+            Err(error)
         }
     }
 }

@@ -334,6 +334,9 @@ fn turning_approval_on_names_every_program_with_its_origin() {
 
     let owner = computer.rig.owner("rows");
     computer.rig.declare(&owner, 10);
+    // The service asks macOS about signatures from inside its runtime.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
     let mut prepared = owner.prepare(PlanKind::Stamp).unwrap();
     let names = BTreeMap::from([("a".to_owned(), "Module A".to_owned())]);
     assert_eq!(
@@ -370,12 +373,19 @@ fn turning_approval_on_names_every_program_with_its_origin() {
     assert_eq!(placed.origin, expected);
     assert_eq!(placed.version, None);
     assert_eq!(placed.name, "b", "without a name, its id");
-    let unsigned = if cfg!(target_os = "macos") {
-        ConfigSignerState::Unsigned
+    // On a Mac the test program has a signature, and the bytes that tell its
+    // releases apart come after it, so it doesn't fit. The script has none.
+    let states = [BINARY, "helper", "other"].map(|file| rows[file].signer.state);
+    let expected = if cfg!(target_os = "macos") {
+        [
+            ConfigSignerState::Invalid,
+            ConfigSignerState::Unsigned,
+            ConfigSignerState::Invalid,
+        ]
     } else {
-        ConfigSignerState::NotChecked
+        [ConfigSignerState::NotChecked; 3]
     };
-    assert!(rows.values().all(|row| row.signer.state == unsigned));
+    assert_eq!(states, expected);
     assert!(
         !computer.rig.path.join("started").exists(),
         "a program was started before anybody approved it"
@@ -411,8 +421,13 @@ fn a_mac_names_the_signer_of_a_file_that_fits_its_signature() {
     ));
     std::fs::copy("/bin/ls", &two.other).unwrap();
     let mut spoiled = std::fs::read("/bin/ls").unwrap();
-    // Inside the first signed page, so that the signature doesn't fit.
-    let place = spoiled.len() / 4;
+    // A word of the program's own text, so the signature covers it. The first
+    // one is in the part for Intel Macs, which other Macs don't run.
+    let word = b"usage: ls";
+    let place = spoiled
+        .windows(word.len())
+        .position(|bytes| bytes == word)
+        .unwrap();
     spoiled[place] ^= 0xff;
     std::fs::write(&two.helper, spoiled).unwrap();
     let owner = two.computer.rig.owner("signers");
@@ -442,7 +457,7 @@ fn status_says_since_when_approval_is_on_or_off_also_after_a_restart() {
     let rig = &two.computer.rig;
     let approval = |owner: &RuntimeOwner| {
         let status = owner.status().unwrap();
-        // `ck` and the apps read the polled one.
+        // The apps and the `ck` command read the polled status.
         assert_eq!(owner.polled_status().unwrap().approval, status.approval);
         serde_json::to_value(status.approval).unwrap()
     };

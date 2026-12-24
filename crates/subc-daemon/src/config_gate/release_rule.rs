@@ -213,7 +213,8 @@ fn placement_record(
 }
 
 /// Where a program file comes from, for a page, and its version if it's a
-/// release. This admits nothing: an old or withdrawn release is one, too.
+/// release. This doesn't say that the file may start: an old or withdrawn
+/// release is still a release. [`judge`] decides about a start.
 pub(super) fn origin(
     lists: &KeptLists,
     #[cfg_attr(not(feature = "dev-placement"), allow(unused_variables))] module: &str,

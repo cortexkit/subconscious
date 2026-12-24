@@ -750,10 +750,11 @@ of the user settings of all modules in `setting_notes`, by module. The
 generation that an update records has them in
 `changeset.apply_plan.setting_notes`.
 
-A note `new` stays until the module's next update, also after a person has read
-it or changed the setting. A page can rely on that: it shows the note as often
-as it's opened, and needs no memory of its own. Turning settings approval off
-ends all notes.
+A note `new` stays until the module's next update that changes its settings.
+Reading it, changing the setting, approving and restarting don't end it, and
+neither does an update with the same settings. The note names its version, so it
+stays true. A page can rely on that: it shows the note as often as it's opened,
+and needs no memory of its own. Turning settings approval off ends all notes.
 
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the

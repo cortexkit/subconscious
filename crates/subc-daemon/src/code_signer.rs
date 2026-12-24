@@ -82,7 +82,10 @@ mod codesign {
             let signature = describe(path).await?;
             // 1 says that the signature doesn't fit. Any other end of codesign
             // says nothing about the file.
-            let fits = match ask(&["--verify", "--strict"], path).await?.status.code()? {
+            // Without `--all-architectures` it looks only at the part of the
+            // file that this Mac would run.
+            let check = ["--verify", "--strict", "--all-architectures"];
+            let fits = match ask(&check, path).await?.status.code()? {
                 0 => true,
                 1 => false,
                 _ => return None,

@@ -280,8 +280,8 @@ fn a_new_setting_starts_with_its_built_in_value() {
 /// A page shows what is new as often as it's opened, so the note may not
 /// depend on whether somebody has seen or changed the setting.
 #[test]
-fn a_note_about_a_new_setting_stays_until_the_next_update() {
-    let computer = computer!(a_note_about_a_new_setting_stays_until_the_next_update);
+fn a_note_about_a_new_setting_stays_until_an_update_changes_the_settings() {
+    let computer = computer!(a_note_about_a_new_setting_stays_until_an_update_changes_the_settings);
     let mut module = Module::new(computer, json!({"limit": number(1)}), None);
     let settings = json!({"limit": number(1), "added": setting("string", json!("fresh"))});
     module.update("1.4.0", settings.clone());
@@ -298,8 +298,13 @@ fn a_note_about_a_new_setting_stays_until_the_next_update() {
     module.restart_service();
     module.start().unwrap();
     is_new(&module);
+    module.update("1.4.1", settings.clone());
+    is_new(&module);
+    let mut settings = settings;
+    settings["later"] = number(3);
     module.update("1.5.0", settings);
     assert_eq!(module.note("/added"), None);
+    module.assert_note("/later", notes::NEW, "New in version 1.5.0.");
 }
 
 #[test]

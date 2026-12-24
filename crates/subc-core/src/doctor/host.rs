@@ -581,6 +581,28 @@ impl SystemDaemon {
         });
         receive_rpc(result, deadline)
     }
+
+    /// A call that reads settings. The service answers those only to the user
+    /// it runs as, and it knows a caller's user on the local socket or pipe,
+    /// not on doctor's usual TCP connection.
+    fn settings_read<T, F>(
+        &self,
+        deadline: Instant,
+        call: impl FnOnce(SubcConsumer) -> F + Send + 'static,
+    ) -> RpcResult<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let path = self.connection_file.clone();
+        let opts = self.consumer_options.clone();
+        self.request(deadline, move |_| async move {
+            let local = SubcConsumer::connect_local(&path, opts)
+                .await
+                .map_err(|error| error.to_string())?;
+            call(local).await
+        })
+    }
 }
 
 impl DoctorDaemon for SystemDaemon {
@@ -620,14 +642,7 @@ impl DoctorDaemon for SystemDaemon {
     }
 
     fn config_modules(&self, deadline: Instant) -> RpcResult<ConfigModulesResponse> {
-        // Settings reads check that the caller has the daemon owner's user ID.
-        // Only the local socket or pipe provides that identity, not TCP.
-        let path = self.connection_file.clone();
-        let opts = self.consumer_options.clone();
-        self.request(deadline, move |_| async move {
-            let local = SubcConsumer::connect_local(&path, opts)
-                .await
-                .map_err(|error| error.to_string())?;
+        self.settings_read(deadline, |local| async move {
             local
                 .config_modules()
                 .await
@@ -636,22 +651,17 @@ impl DoctorDaemon for SystemDaemon {
     }
 
     fn setting_notes(&self, deadline: Instant) -> RpcResult<SettingNotes> {
-        self.request(deadline, |consumer| async move {
-            consumer
+        self.settings_read(deadline, |local| async move {
+            local
                 .config_status()
                 .await
                 .map(|status| status.setting_notes)
+                .map_err(|error| error.to_string())
         })
     }
 
     fn safety_level(&self, deadline: Instant) -> RpcResult<SafetyLevelState> {
-        // On the local connection for the same reason as `config_modules`.
-        let path = self.connection_file.clone();
-        let opts = self.consumer_options.clone();
-        self.request(deadline, move |_| async move {
-            let local = SubcConsumer::connect_local(&path, opts)
-                .await
-                .map_err(|error| error.to_string())?;
+        self.settings_read(deadline, |local| async move {
             match local.config_safety_levels().await {
                 Ok(levels)
                     if levels.stamped || levels.matches.is_some() || levels.entries.is_empty() =>

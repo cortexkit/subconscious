@@ -20,7 +20,7 @@ fn reserve_unstamped(
     origin: CallerOrigin,
     active: bool,
 ) -> DeliverySpawn {
-    record.record_unstamped_origin(
+    record.record_launch_origin(
         &owner.origin_rechecks,
         None,
         true,
@@ -109,7 +109,7 @@ async fn origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire()
             network_primary_with_hello(&rig, id, false).await;
         let record = &registration.authority;
         let evidence = unstamped::derive_release(&root, &program).unwrap();
-        record.record_unstamped_origin(
+        record.record_launch_origin(
             &owner.origin_rechecks,
             Some(program),
             true,
@@ -124,7 +124,7 @@ async fn origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire()
         manifest.provider_declarations =
             Some(serde_json::from_value(json!({"survivor":{"items":["one"]}})).unwrap());
         hello(&mut primary, manifest).await;
-        owner.publish_unstamped_image_proof(&delivery, true);
+        owner.publish_image_proof(&delivery, true);
         owner.mark_ready(&delivery).unwrap();
         assert!(record.first_party());
         spawns.push((primary, registration, module));
@@ -251,7 +251,7 @@ async fn assert_unstamped_origin_wire(
         OriginFrom::ImageProof => reserve_unstamped(&owner, &registration.authority, origin, true),
         OriginFrom::FirstList => {
             let record = &registration.authority;
-            record.record_unstamped_origin(
+            record.record_launch_origin(
                 &owner.origin_rechecks,
                 None,
                 true,
@@ -262,7 +262,7 @@ async fn assert_unstamped_origin_wire(
             );
             record.await_first_release_list();
             let delivery = reserve_unstamped_delivery(&owner, record, true);
-            owner.publish_unstamped_image_proof(&delivery, true);
+            owner.publish_image_proof(&delivery, true);
             delivery
         }
     };
@@ -288,7 +288,7 @@ async fn assert_unstamped_origin_wire(
     if ready_first {
         owner.mark_ready(&delivery).unwrap();
     } else {
-        owner.publish_unstamped_image_proof(&delivery, proven);
+        owner.publish_image_proof(&delivery, proven);
         owner.mark_not_ready(&delivery).unwrap();
     }
     let empty = ApprovedDeclarations::none_approved().digest;
@@ -325,7 +325,7 @@ async fn assert_unstamped_origin_wire(
             matched: ReleaseMatch {
                 component: "widget".into(),
                 binary: module_id.into(),
-                version: "1.0.0".parse().unwrap(),
+                version: Some("1.0.0".parse().unwrap()),
             },
             current_generation: "gen-first".into(),
             current_pair_sha256: [0; 32],
@@ -333,7 +333,7 @@ async fn assert_unstamped_origin_wire(
         };
         owner.publish_first_list(&delivery, Some(release));
     } else if ready_first {
-        owner.publish_unstamped_image_proof(&delivery, proven);
+        owner.publish_image_proof(&delivery, proven);
     } else {
         owner.mark_ready(&delivery).unwrap();
     }
@@ -507,7 +507,7 @@ async fn first_party_mark_unstamped_requires_non_hosting_hello_from_each_spawn()
         assert_eq!(catalog_entry(&rig, module_id).await["origin"], "other");
         let mut revision = rig.handler.registry.subscribe_catalog_changes().unwrap();
         revision.borrow_and_update();
-        owner.publish_unstamped_image_proof(&delivery, true);
+        owner.publish_image_proof(&delivery, true);
         owner.mark_ready(&delivery).unwrap();
         tokio::time::timeout(Duration::from_secs(5), revision.changed())
             .await
@@ -533,7 +533,7 @@ async fn first_party_mark_unstamped_requires_non_hosting_hello_from_each_spawn()
     manifest.hosts_third_party_code = Some(false);
     hello(&mut net, manifest).await;
     let delivery = reserve_unstamped(&owner, &spawn.authority, CallerOrigin::Release, true);
-    owner.publish_unstamped_image_proof(&delivery, true);
+    owner.publish_image_proof(&delivery, true);
     owner.mark_ready(&delivery).unwrap();
     assert!(spawn.authority.first_party());
 
@@ -541,7 +541,7 @@ async fn first_party_mark_unstamped_requires_non_hosting_hello_from_each_spawn()
     let candidate = register_candidate(&rig, module_id, &module, &spawn).await;
     let delivery = reserve_unstamped(&owner, &candidate.record, CallerOrigin::Release, false);
     owner.mark_ready(&delivery).unwrap();
-    owner.publish_unstamped_image_proof(&delivery, true);
+    owner.publish_image_proof(&delivery, true);
     assert_eq!(
         candidate.record.capture().unwrap().origin,
         CallerOrigin::Release
@@ -575,12 +575,9 @@ async fn first_party_mark_unstamped_legacy_nonce_never_marks_even_after_reconnec
         .await;
         assert_eq!(reply.header.ty, FrameType::HelloAck, "{}", text(&reply));
         owner.mark_ready(&delivery).unwrap();
-        owner.publish_unstamped_image_proof(&delivery, true);
+        owner.publish_image_proof(&delivery, true);
         assert_eq!(
-            spawn
-                .authority
-                .unstamped_launch_evidence()
-                .verified_origin(),
+            spawn.authority.launch_evidence().verified_origin(),
             CallerOrigin::Release
         );
         let catalog = catalog_entry(&rig, module_id).await;

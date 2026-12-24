@@ -1,8 +1,14 @@
 use super::*;
-use crate::program_origin::unstamped::tests::{component, publish, release_test_sandbox};
+use crate::program_origin::{
+    kept_lists::ReleaseRule,
+    unstamped::tests::{component, publish, release_test_sandbox},
+};
 use serde_json::json;
 use std::fs;
 use subc_protocol::peer::CallerOrigin;
+
+#[path = "release_mark_tests.rs"]
+mod release_mark;
 
 fn launch_rig() -> (impl Drop, Arc<RuntimeOwner>, Supervisor) {
     let (rig, owner) = RuntimeOwner::unstamped_for_test();
@@ -129,7 +135,7 @@ async fn carried_launch_evidence(
         child
     };
     let authority = mark_image_for_recheck(&owner, &child).await;
-    let evidence = authority.carried_unstamped_origin().unwrap();
+    let evidence = authority.carried_launch_origin().unwrap();
     (rig, child, evidence)
 }
 
@@ -143,7 +149,9 @@ async fn carried_origin_rejects_mismatched_pid_start_time_and_loader_check() {
     };
     let (_rig, mut child, evidence) = carried_launch_evidence(&sandbox).await;
     let birth = child.process_identity.unwrap();
-    let derive = |evidence| running_image::derive_resumed("release-image", birth, evidence);
+    let derive = |evidence| {
+        running_image::derive_resumed("release-image", birth, evidence, ReleaseRule::Pointer)
+    };
     assert_eq!(
         derive(evidence.clone()).unwrap().candidate,
         Some(CallerOrigin::Release)
@@ -178,7 +186,9 @@ async fn carried_origin_rejects_mismatched_running_image() {
     };
     let (_rig, mut child, evidence) = carried_launch_evidence(&sandbox).await;
     let birth = child.process_identity.unwrap();
-    let derive = |evidence| running_image::derive_resumed("release-image", birth, evidence);
+    let derive = |evidence| {
+        running_image::derive_resumed("release-image", birth, evidence, ReleaseRule::Pointer)
+    };
     let replacement = sandbox.join("replacement");
     fs::copy(sandbox.join("program"), &replacement).unwrap();
     fs::rename(replacement, sandbox.join("program")).unwrap();
@@ -256,9 +266,9 @@ async fn a_program_that_hides_its_file_is_marked_at_its_start_and_after_an_upgra
         }
     }
 
-    let evidence = authority.carried_unstamped_origin().unwrap();
+    let evidence = authority.carried_launch_origin().unwrap();
     assert_eq!(
-        running_image::derive_resumed("release-image", birth, evidence)
+        running_image::derive_resumed("release-image", birth, evidence, ReleaseRule::Pointer)
             .unwrap()
             .candidate,
         Some(CallerOrigin::Release)

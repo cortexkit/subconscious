@@ -1274,7 +1274,7 @@ impl ConfigStore {
         }
         // Development generations describe program placement, not a new active
         // configuration vector. Their tuple pointers remain untouched.
-        if kind == CommitKind::DeclarationApproval {
+        if kind == CommitKind::DeclarationApproval && !entry.is_release() {
             let approval: crate::program_origin::DevelopmentApproval = serde_json::from_value(
                 entry.generation.changeset.apply_plan["review"]["development_widening"].clone(),
             )
@@ -1321,9 +1321,9 @@ impl ConfigStore {
             }
         }
         if let Some((module, mut records)) = admitted {
-            // A development generation keeps the record of an earlier release,
-            // with the number it has.
-            if kind != CommitKind::Development {
+            // Any other generation keeps the record of an earlier release, with
+            // the number it has.
+            if kind == CommitKind::Approved {
                 if let Some(admitted) = records
                     .modules
                     .get_mut(module)

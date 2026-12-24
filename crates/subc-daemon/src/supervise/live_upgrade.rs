@@ -1129,7 +1129,7 @@ mod unix {
         {
             return None;
         }
-        let unstamped_origin = registration.authority.carried_unstamped_origin();
+        let unstamped_origin = registration.authority.carried_launch_origin();
         let witnesses = registration.resume_witnesses.lock().ok()?;
         let witnesses = witnesses.as_ref().filter(|witnesses| witnesses.opted_in)?;
         let start_time = child.process_start_time?;

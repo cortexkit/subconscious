@@ -494,6 +494,8 @@ mod admission_tests;
 mod authority_tests;
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
+#[cfg(all(unix, feature = "test-support"))]
+pub(crate) use delivery_tests::SupervisedRelease;
 
 fn desktop_plan() -> (Rig, RuntimeOwner, ConfigPlanView) {
     let rig = Rig::new();

@@ -1,14 +1,22 @@
 //! Every release list that `ck` keeps on this computer, read for one check of
-//! a program file. Unlike the evidence for a running spawn in
-//! [`super::unstamped`], this says only what our signed lists name; the caller
-//! decides what may start.
+//! a program file. With settings approval on, these lists decide both what may
+//! start (`config_gate/release_rule.rs`) and which spawns run a release
+//! ([`KeptLists::release`]).
 
 use std::path::Path;
 
-use cortexkit_release_index::{current_target, kept, ReleaseIndex};
+use cortexkit_release_index::{
+    current_target,
+    kept::{self, ReadError},
+    ReleaseIndex,
+};
 use semver::Version;
 
-use super::unstamped::{before_evidence_read, listed_component, Listed};
+use super::unstamped::{
+    self, before_evidence_read, listed_component, Listed, ReleaseEvidence, ReleaseLookup,
+    ReleaseMatch,
+};
+use crate::spawn_authority::CapturedProgram;
 
 /// How far after this computer's clock a list may be dated before its date
 /// stops counting.
@@ -22,6 +30,10 @@ pub(crate) struct KeptLists {
     /// or the `current` pointer can be changed without our key; that time
     /// can't.
     lists: Vec<ReleaseIndex>,
+    /// The folder and the digest of the newest list.
+    newest: Option<(std::path::PathBuf, [u8; 32])>,
+    /// The first list that couldn't be read just now. It may be a good one.
+    unread: Option<ReadError>,
     /// How many of them, from the start, are dated further ahead than
     /// [`CLOCK_TOLERANCE_MS`]. Either we signed them with a wrong clock, or
     /// this computer's clock is behind. They can be used, but their date says
@@ -70,20 +82,39 @@ impl CurrentLists<'_> {
 
 impl KeptLists {
     pub(crate) fn read(root: &Path) -> Self {
-        Self::of(
-            kept::generation_names(root)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|name| {
-                    before_evidence_read(&root.join(name), "a kept release index pair read");
-                    kept::read_generation(root, name).ok()
-                })
-                .map(|pair| pair.index)
-                .collect(),
-        )
+        let mut unread = None;
+        let mut note_failure = |error| {
+            if matches!(error, ReadError::Transient(_)) {
+                unread.get_or_insert(error);
+            }
+        };
+        let names = kept::generation_names(root).unwrap_or_else(|error| {
+            note_failure(error);
+            Vec::new()
+        });
+        let mut pairs: Vec<_> = names
+            .iter()
+            .filter_map(|name| {
+                before_evidence_read(&root.join(name), "a kept release index pair read");
+                kept::read_generation(root, name)
+                    .map_err(&mut note_failure)
+                    .ok()
+            })
+            .collect();
+        pairs.sort_by_key(|pair| std::cmp::Reverse(pair.index.generated_at_ms));
+        let newest = pairs.first().map(|pair| {
+            let digest = kept::pair_digest(&pair.bytes, pair.signature.as_bytes());
+            (pair.generation.clone(), digest)
+        });
+        Self {
+            newest,
+            unread,
+            ..Self::of(pairs.into_iter().map(|pair| pair.index).collect())
+        }
     }
 
-    /// These lists and `list`, whose signature the caller has checked.
+    /// These lists and `list`, whose signature the caller has checked. Only for
+    /// a question about what may start, because `list` lies in no folder yet.
     pub(crate) fn with(self, list: ReleaseIndex) -> Self {
         let mut lists = self.lists;
         lists.push(list);
@@ -99,7 +130,12 @@ impl KeptLists {
             .iter()
             .take_while(|index| index.generated_at_ms > now.saturating_add(CLOCK_TOLERANCE_MS))
             .count();
-        Self { lists, ahead }
+        Self {
+            lists,
+            newest: None,
+            unread: None,
+            ahead,
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -167,5 +203,78 @@ impl KeptLists {
             }
         }
         found
+    }
+    /// The release that the file at `path` with this SHA-256 is, if the current
+    /// lists allow it. `seen_ms` is the newest date this computer has seen.
+    /// An older version counts too, as long as it isn't withdrawn.
+    pub(crate) fn release(&self, seen_ms: u64, path: &Path, sha256: &str) -> Option<ListedProgram> {
+        let current = self.current(seen_ms)?;
+        let listed = self.find(path, sha256)?;
+        match &listed.version {
+            Some(version) => current.admit(&listed.component, version),
+            None => current.name(&listed),
+        }
+        .then_some(listed)
+    }
+
+    /// Whether a running program is still the release that `matched` described
+    /// at its start. An error means that a list that couldn't be read just now
+    /// may say so.
+    pub(crate) fn still_qualifies(
+        &self,
+        seen_ms: u64,
+        program: &CapturedProgram,
+        matched: &ReleaseMatch,
+    ) -> Result<bool, &ReadError> {
+        let qualifies = self
+            .release(seen_ms, &program.resolved, &program.hex_digest())
+            .is_some_and(|listed| listed.component == matched.component);
+        match &self.unread {
+            Some(error) if !qualifies => Err(error),
+            _ => Ok(qualifies),
+        }
+    }
+}
+
+/// Which rule decides whether a running program is a CortexKit release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReleaseRule {
+    /// Without settings approval, the list that `current` points to.
+    Pointer,
+    /// With settings approval, every kept list, unless all of them are older
+    /// than `seen_ms`, the newest date the approved store remembers.
+    Lists { seen_ms: u64 },
+}
+
+/// What the kept lists say about the program of a launch.
+pub(crate) fn look_up(rule: ReleaseRule, root: &Path, program: &CapturedProgram) -> ReleaseLookup {
+    let ReleaseRule::Lists { seen_ms } = rule else {
+        return unstamped::look_up_release(root, program);
+    };
+    let Some(binary) = unstamped::binary_name(&program.resolved) else {
+        return ReleaseLookup::NoMatch;
+    };
+    // Lists that appear while these are read must count as newer.
+    let read_sequence = unstamped::next_origin_read_sequence();
+    let lists = KeptLists::read(root);
+    let listed = lists.release(seen_ms, &program.resolved, &program.hex_digest());
+    match (listed, lists.newest) {
+        (Some(listed), Some((current_generation, current_pair_sha256))) => {
+            ReleaseLookup::Match(ReleaseEvidence {
+                matched: ReleaseMatch {
+                    component: listed.component,
+                    binary: binary.to_owned(),
+                    version: listed.version,
+                },
+                current_generation,
+                current_pair_sha256,
+                read_sequence,
+            })
+        }
+        (_, None) => match unstamped::look_up_release(root, program) {
+            ReleaseLookup::NoList => ReleaseLookup::NoList,
+            _ => ReleaseLookup::NoMatch,
+        },
+        _ => ReleaseLookup::NoMatch,
     }
 }

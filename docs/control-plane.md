@@ -1545,13 +1545,14 @@ does not fall back to history. `app.open` also applies its own platform
 policy and version floor; sharing the index does not grant an `operator_app`
 stamp.
 
-On an unstamped store, the module mark `first_party: true` means that the
+The module mark `first_party: true` means that the
 daemon verified the running image of a ready, supervised spawn as an admitted
 release or, on a development daemon, as a verified development placement. The
-[first-party launch eligibility rules](operating-the-daemon.md#first-party-mark-on-an-unstamped-install)
+[first-party launch eligibility rules](operating-the-daemon.md#first-party-mark)
 apply, and the spawn's own HELLO must say `hosts_third_party_code: false`. On activation the
-spawn's own HELLO-requested declarations become its approved set for either
-origin. Stamped stores keep their existing approval rule. A lowered unstamped
+spawn's own HELLO-requested declarations become its approved set. On a stamped
+store that is so for a release only; there, a person approves the declarations
+of a development build. A lowered
 spawn shows `origin: other` and `first_party: false`, with no approved
 declarations.
 

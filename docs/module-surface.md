@@ -535,7 +535,7 @@ person to set a password first. The error's text says how.
 Nothing but the daemon's own `confirmed` confirms. Never ask for a typed "yes" when
 the daemon answers that it couldn't ask.
 
-### First-party mark on an unstamped install
+### First-party mark
 
 `first_party: true` identifies a ready, supervised spawn whose running image
 the daemon verified as an admitted release (`origin: release`) or a verified
@@ -545,15 +545,14 @@ establish the mark. The mark appears in `catalog.list` and on binds for the
 spawn as an own caller or as a spawn target, not for brokered or relay callers
 or `prefix` targets.
 
-On activation, the approved declarations for either unstamped origin are
-exactly the spawn's HELLO-requested entries. `approved_declarations_digest`
+On activation, the approved declarations are exactly the spawn's
+HELLO-requested entries, except for a development build on a stamped store: a
+person approves those. `approved_declarations_digest`
 is the digest of that set. An own-caller bind to a provider in the set
 includes the provider's entry in `caller.declaration` and its digest in
 `caller.declaration_digest`. Before activation and after lowering, the
 approved set and its digest are empty, and the bind omits the entry and its
-digest. Requested and effective declarations do not change. Stamped stores
-keep their existing rule, including development declarations from placement
-evidence.
+digest. Requested and effective declarations do not change.
 
 The daemon publishes the mark before draining and closing any route that the
 spawn opened as its own caller to a provider in its approved declarations
@@ -563,7 +562,7 @@ to reopen each affected route once, with the mark and the provider's entry.
 
 A lowered spawn shows `origin: other` and `first_party: false` in the catalog
 and on subsequent own-caller binds. Lowering closes that spawn's routes. See
-[the operating limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
+[the operating limits](operating-the-daemon.md#first-party-mark).
 
 ### Linux operator-app trust and limits
 
@@ -835,8 +834,7 @@ launch nonce to attest `route.open`, even if the primary originally registered
 over its inherited registration channel. This does not allow the launch nonce
 to replace the resume token in HELLO.
 
-On an unstamped install, a carried module can regain its first-party mark after
-the resume ACK if its launch evidence matches the adopted process and still
+A carried module can regain its first-party mark after the resume ACK if its launch evidence matches the adopted process and still
 qualifies under the new daemon's release index or development placement record.
 
 While the switch is in progress, the daemon refuses new requests with

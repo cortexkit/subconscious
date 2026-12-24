@@ -271,21 +271,19 @@ An old `ck`, such as the public 0.24.99, keeps no list, and it runs the whole
 update to a newer version. The service's own check for updates therefore keeps the first list; see
 [update checks](#update-checks-that-the-service-runs).
 
-Setup and upgrade do not stamp the configuration store. On an unstamped
-install, the first-party mark means the running image of a ready, supervised
+Setup and upgrade do not stamp the configuration store. With and without a
+stamped store, the first-party mark means the running image of a ready, supervised
 spawn was verified as a release admitted by the kept index, or as a verified
 placement on a development daemon, and the spawn's own HELLO says it does
 not host third-party code. Activation approves exactly that HELLO's
-requested declarations for either origin; stamped stores keep their existing
-rule. If a recheck lowers the spawn's first-party mark, the spawn shows
+requested declarations; on a stamped store, a person approves those of a
+development build. If a recheck lowers the spawn's first-party mark, the spawn shows
 `origin: other` and has no approved declarations.
 
-The install does not restart an unchanged module just to get the mark. A
-module left running from before the first publication stays unmarked until
-restarted. A spawn lowered against a generation whose swap is later undone
+The install does not restart an unchanged module just to get the mark. A spawn lowered against a generation whose swap is later undone
 also stays lowered until restarted. A publisher's revocations reach the
 machine only through setup or upgrade. See the daemon's
-[first-party mark and launch limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
+[first-party mark and launch limits](operating-the-daemon.md#first-party-mark).
 
 ### Bootstrap installers
 

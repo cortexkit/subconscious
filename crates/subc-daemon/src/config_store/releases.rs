@@ -53,6 +53,12 @@ pub struct ModuleReleases {
     pub settings_before: Option<ReleaseSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_due: Option<DueSettings>,
+    /// The digest of each provider declaration that counted as approved with
+    /// the last release that ran, by provider. A program that isn't a release
+    /// gets nothing from them; those that a person approved are kept apart, in
+    /// [`StoreBody::approved_declarations`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub declarations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,10 +186,9 @@ impl ConfigStore {
     }
 
     /// Commit a generation that the daemon admitted without a person: a
-    /// genuine release or its settings, or on a development daemon a placed
-    /// build. `records`
-    /// are the release records after it. The commit fills in the number of a
-    /// release generation of `module`.
+    /// genuine release, its settings or its declarations, or on a development
+    /// daemon a placed build. `records` are the release records after it. The
+    /// commit fills in the number of a release generation of `module`.
     pub(crate) fn commit_admitted_programs(
         &mut self,
         entry: super::HistoryEntry,

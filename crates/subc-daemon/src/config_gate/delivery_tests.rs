@@ -4,6 +4,8 @@ use super::*;
 mod audit_generation;
 #[path = "mark_tests.rs"]
 mod mark_tests;
+#[cfg(all(unix, feature = "test-support"))]
+pub(crate) use mark_tests::SupervisedRelease;
 #[cfg(unix)]
 #[path = "module_project_work_tests.rs"]
 mod module_project_work;
@@ -176,7 +178,7 @@ fn config_delivery_unstamped_witness_uses_loaded_store_at_admission() {
             record.mark_facts().unmarked,
             "sweep permanently lowered a pending resume"
         );
-        assert!(!record.mark_facts().unstamped_origin_qualifies);
+        assert!(!record.mark_facts().launch_origin_qualifies);
     }
 
     // Both reservations use the same ungated preparation. Only the first
@@ -203,10 +205,10 @@ fn config_delivery_unstamped_witness_uses_loaded_store_at_admission() {
 
     assert!(!unstamped.stamped());
     assert!(unstamped.admitted_unstamped());
-    assert!(first.unstamped_launch_evidence().admitted_unstamped);
+    assert!(first.launch_evidence().admitted_unstamped);
     assert!(!stamped_ungated.stamped());
     assert!(!stamped_ungated.admitted_unstamped());
-    assert!(!second.unstamped_launch_evidence().admitted_unstamped);
+    assert!(!second.launch_evidence().admitted_unstamped);
 }
 
 #[tokio::test]

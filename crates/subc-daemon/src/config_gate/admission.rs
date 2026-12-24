@@ -382,6 +382,16 @@ impl AdmissionCache {
             .unwrap_or_default()
     }
 
+    pub(super) fn release_rule(&self) -> crate::program_origin::kept_lists::ReleaseRule {
+        use crate::program_origin::kept_lists::ReleaseRule;
+        match self.state {
+            StoreState::Unstamped => ReleaseRule::Pointer,
+            _ => ReleaseRule::Lists {
+                seen_ms: self.releases.newest_list_ms,
+            },
+        }
+    }
+
     pub(super) fn releases(&self) -> &crate::config_store::ReleaseRecords {
         &self.releases
     }
@@ -568,7 +578,8 @@ mod script_origin_tests {
 }
 
 impl SpawnAdmission {
-    /// Ungated admissions have no stamped origin or declarations to initialize.
+    /// A development origin from the stored evidence. Ungated admissions have
+    /// none, and a release is proven at the launch instead.
     pub(crate) fn initialize_origin(
         &self,
         record: &crate::spawn_authority::SpawnAuthorityRecord,
@@ -614,10 +625,28 @@ impl SpawnAdmission {
     pub(crate) fn gated(&self) -> bool {
         self.authority.is_some()
     }
-    /// A hint to collect program evidence off-lock. Delivery independently
-    /// checks the loaded store to witness admission.
+    /// Whether the launch collects evidence of the program's origin, off-lock.
+    /// Delivery independently checks the loaded store to witness admission.
+    pub(crate) fn collects_origin(&self) -> bool {
+        self.unstamped_at_prepare || self.gated()
+    }
+    #[cfg(test)]
     pub(crate) fn unstamped_at_prepare(&self) -> bool {
         self.unstamped_at_prepare
+    }
+    /// Whether `program` is the file this admission checked. Without settings
+    /// approval any file may start, so there is none to compare with.
+    pub(crate) fn admits(&self, program: &crate::spawn_authority::CapturedProgram) -> bool {
+        self.authority.is_none()
+            || self.launch.as_ref().is_some_and(|launch| {
+                launch.image == program.identity
+                    && launch.executable_value().is_ok_and(|value| {
+                        value["raw"]
+                            .as_str()
+                            .and_then(|raw| raw.strip_prefix("sha256:"))
+                            == Some(&program.hex_digest())
+                    })
+            })
     }
     pub(crate) fn registration_declaration(&self, module: &str) -> Option<String> {
         self.authority.as_ref().map(|authority| {

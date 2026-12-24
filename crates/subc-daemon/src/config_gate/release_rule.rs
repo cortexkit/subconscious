@@ -169,6 +169,7 @@ fn judge_release(
                 generation: 0,
                 programs: actual,
             }),
+            declarations: releases.declarations.clone(),
         },
         source,
         development: false,

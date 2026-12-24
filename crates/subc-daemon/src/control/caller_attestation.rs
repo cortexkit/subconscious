@@ -143,7 +143,7 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
 
     fn lower(&self, record: &Arc<SpawnAuthorityRecord>) {
         let key = record.key();
-        let origin_was_visible = record.unstamped_origin_is_visible();
+        let origin_was_visible = record.launch_origin_is_visible();
         let Some(published) = record.lower(|change, approved| {
             self.0
                 .forwarding

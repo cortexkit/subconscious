@@ -675,6 +675,41 @@ impl Rig {
         reply
     }
 
+    /// Whose program the service says that a module runs, as the vault and
+    /// others read it.
+    async fn recognition(&self, module: &str) -> (Value, Value) {
+        let published = read_with_local_endpoint(self.connection()).unwrap();
+        let Some(LocalEndpoint::Unix { path }) = published.local_endpoint else {
+            panic!("the service has no local socket")
+        };
+        let mut stream = UnixStream::connect(path).await.unwrap();
+        authenticate_client_with_role(&mut stream, &published.info, LIMIT, "client")
+            .await
+            .unwrap();
+        let request = json!({"op": "catalog.list", "module_id": module});
+        let entry = send(&mut stream, &request).await["modules"][0].take();
+        (entry["origin"].clone(), entry["first_party"].clone())
+    }
+
+    /// Every stand-in is recognised as CortexKit's own once it is ready. The
+    /// MCP gateway runs programs of others, so it never is.
+    async fn wait_recognised(&self) {
+        let deadline = Instant::now() + LIMIT;
+        for (module, ..) in MODULES.iter().filter(|(id, ..)| *id != "subc-mcp") {
+            loop {
+                let found = self.recognition(module).await;
+                if found == (json!("release"), json!(true)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{module}: {found:?}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let gateway = self.recognition("subc-mcp").await;
+        assert_eq!(gateway, (json!("other"), json!(false)));
+        println!("[CortexKit's own: every module but the MCP gateway]");
+    }
+
     async fn stamp(&self) {
         let reply = self.desktop(json!({"op": "config.stamp"})).await;
         assert_eq!(reply["generation"], 1, "{reply}");
@@ -1110,7 +1145,9 @@ fn assert_says_why(rig: &Rig, module: &str, why: &str) {
 async fn a_module_update_and_its_undo() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
+    rig.wait_recognised().await;
     rig.stamp().await;
+    rig.wait_recognised().await;
     let ok = |args: &[&str]| {
         let (exit, text) = rig.ck(args);
         assert_eq!(exit, 0, "{text}");
@@ -1124,6 +1161,7 @@ async fn a_module_update_and_its_undo() {
     look(&rig);
     let (_, status) = rig.ck(&["config", "status"]);
     assert!(status.contains("Nothing waits for an approval"), "{status}");
+    rig.wait_recognised().await;
     rig.ck(&["doctor"]);
     step("the undo");
     ok(&["upgrade", "--undo", "--list"]);
@@ -1131,6 +1169,7 @@ async fn a_module_update_and_its_undo() {
     assert_serves(&rig.facts("aft").await, "1.0.0");
     let (_, status) = rig.ck(&["config", "status"]);
     assert!(status.contains("Nothing waits for an approval"), "{status}");
+    rig.wait_recognised().await;
     step("the same update again");
     ok(&["upgrade"]);
     assert_serves(&rig.facts("aft").await, "1.1.0");
@@ -1222,6 +1261,9 @@ async fn an_update_that_the_service_cant_check() {
     rig.desktop(json!({"op": "config.plan"})).await;
     rig.ck(&["module", "start", "aft"]);
     rig.wait_serving("aft", "1.1.0").await;
+    // Approved, but not CortexKit's own.
+    let found = rig.recognition("aft").await;
+    assert_eq!(found, (json!("other"), json!(false)));
     look(&rig);
 }
 
@@ -1362,6 +1404,8 @@ async fn a_module_update_that_adds_a_setting() {
     assert_eq!(facts["answer"]["settings"], after);
     // The first values were complete, so nothing had to restart it again.
     assert_eq!(facts["answer"]["first_settings"], after);
+    // The new settings count as taken before the module is recognised.
+    rig.wait_recognised().await;
     assert_eq!(
         fs::read(&user_file).unwrap(),
         file,
@@ -1500,6 +1544,7 @@ async fn an_update_of_the_service_alone() {
     for (module, ..) in MODULES {
         assert_serves(&rig.facts(module).await, installed(module));
     }
+    rig.wait_recognised().await;
 
     step("in place again, after aft's program was replaced on disk");
     let next = rig.bin("ck-aft.new");

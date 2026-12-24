@@ -648,7 +648,11 @@ impl PersistedHelloToken<'_> {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(((slot, spawn), pending)) = hello
                     .resumed_origin
-                    .zip(delivery.as_ref().filter(|spawn| spawn.admitted_unstamped()))
+                    .zip(
+                        delivery
+                            .as_ref()
+                            .filter(|spawn| spawn.admitted_unstamped() || spawn.stamped()),
+                    )
                     .zip(entry.delivery.as_ref())
                 {
                     let _ = slot.set(ResumedOrigin {
@@ -1513,19 +1517,14 @@ mod tests {
         assert_eq!(delivery.module(), "sample");
         assert!(Arc::ptr_eq(delivery.authority().unwrap(), &spawn.authority));
         assert!(delivery.admitted_unstamped());
-        assert!(
-            !spawn
-                .authority
-                .unstamped_launch_evidence()
-                .admitted_unstamped
-        );
+        assert!(!spawn.authority.launch_evidence().admitted_unstamped);
         let authority = spawn.authority.capture().unwrap();
         assert_eq!(authority.origin, subc_protocol::peer::CallerOrigin::Other);
         assert!(!authority.first_party);
         if let Some(unrelated) = unrelated {
             let record = unrelated.authority().unwrap();
             assert!(record.alive());
-            assert!(record.unstamped_launch_evidence().admitted_unstamped);
+            assert!(record.launch_evidence().admitted_unstamped);
         }
         let sync = exchange_frame(
             &mut resumed,

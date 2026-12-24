@@ -967,6 +967,8 @@ mod tests;
 pub(crate) use tests::capture_plan::show_map_keys_sample;
 #[cfg(all(test, unix, feature = "test-support"))]
 pub(crate) use tests::capture_plan::RouteSettingsRig;
+#[cfg(all(test, unix, feature = "test-support"))]
+pub(crate) use tests::SupervisedRelease;
 
 #[cfg(test)]
 #[path = "commit_pause.rs"]
@@ -1013,6 +1015,8 @@ mod widening;
 pub(crate) use published::Published;
 #[path = "refused_programs.rs"]
 mod refused_programs;
+#[path = "release_declarations.rs"]
+mod release_declarations;
 #[path = "release_rule.rs"]
 mod release_rule;
 pub use release_rule::refused_after_restore;

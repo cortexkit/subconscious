@@ -63,6 +63,9 @@ mod key_list_off;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[cfg(unix)]
+#[path = "ck_cli/setup_app_offer.rs"]
+mod setup_app_offer;
 #[path = "ck_cli/setup_desktop_app.rs"]
 mod setup_desktop_app;
 #[path = "ck_cli/setup_desktop_bootstrap.rs"]

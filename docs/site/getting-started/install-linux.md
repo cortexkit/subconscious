@@ -38,7 +38,7 @@ The script:
 3. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 4. Places `ck` at `~/.local/share/cortexkit/cmd/ck`. If you set `XDG_DATA_HOME`, it uses `$XDG_DATA_HOME/cortexkit/cmd/ck` instead.
 5. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.bashrc` for bash, `~/.zshrc` for zsh, `config.fish` for fish).
-6. Runs `ck setup` in your terminal. Setup shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+6. Runs `ck setup` in your terminal. On a computer with a desktop, setup asks whether to install the Alfonso app, too. It shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
 
 When it finishes, the script prints how to load `ck` in the terminal you're using:
 
@@ -50,6 +50,12 @@ New terminals find ck on PATH. To load it in this terminal, run:
 Run that `source` command, or open a new terminal.
 
 If the install stops, it prints one line starting with `refusal:` that says why. For example, `refusal: systemd-unavailable` means the system has no systemd. If setup itself didn't finish, run `ck setup` again.
+
+## The Alfonso app on Linux
+
+`ck setup` offers the app when you're logged in with a desktop, or when the computer starts into one. That also works over SSH. On a server without a desktop, setup doesn't mention the app.
+
+The app can need a newer Linux than CortexKit itself does. Setup finds that out with the download. It then says which version of glibc the app needs, installs everything else, and doesn't ask again until the system is updated.
 
 ## Approval prompts on Linux
 
@@ -120,6 +126,15 @@ Choose a long one: if the server allows logins with a password, it works there, 
 The [Credential Vault](../how-it-works/vault.md) locks your sign-ins and keys with a key of its own. On a computer with a desktop, your keyring keeps that key. On a server, the system encrypts it for this computer, if it has systemd 256 or newer. You don't have to do anything then.
 
 On an older system, a password does it. `ck setup` asks you to choose one, with at least 12 characters. Run it yourself in a terminal the first time, because `ck setup --yes` can't ask.
+
+If you want to keep the vault's key in a file instead, make the file first and name it:
+
+```sh
+(umask 077; openssl rand -hex 32 > ~/ck-vault-key)
+ck setup --key-path ~/ck-vault-key
+```
+
+The file has to hold 64 hexadecimal characters, and only your account may read it. Keep a copy in a safe place: without the file, only your recovery key opens the vault.
 
 After every restart of the computer, and after your last logout unless you [keep CortexKit running](#keep-it-running-on-a-server), enter the password once:
 

@@ -1,0 +1,8 @@
+Install the Alfonso app, too?
+
+In Alfonso you talk to your Fonsos and answer their questions.
+The download is about 95 MB.
+
+  1. Yes
+  2. No
+Choose an answer [1]: 

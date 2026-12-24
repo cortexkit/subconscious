@@ -176,8 +176,12 @@ pub mod script_pipe;
 pub mod socket_peer;
 #[cfg(windows)]
 pub mod user_path;
+#[cfg(windows)]
+mod visible_desktop;
 #[cfg_attr(not(windows), path = "windows_acl_noop.rs")]
 pub mod windows_acl;
+#[cfg(windows)]
+pub use visible_desktop::runs_on_visible_desktop;
 #[cfg(all(windows, feature = "test-support"))]
 pub mod windows_console_test;
 #[cfg(windows)]

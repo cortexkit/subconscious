@@ -5,7 +5,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 #[path = "../fixtures/elf_needing.rs"]
-mod elf_needing;
+pub(super) mod elf_needing;
 #[path = "first_app.rs"]
 mod first_app;
 #[path = "waiting_app.rs"]

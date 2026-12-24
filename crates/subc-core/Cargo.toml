@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.35"
+version = "0.25.36"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -170,7 +170,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.72.0", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.25.35", features = ["test-support"] }
+subc-core = { path = ".", version = "0.25.36", features = ["test-support"] }
 vt100 = "0.15"
 
 [lints.rust]

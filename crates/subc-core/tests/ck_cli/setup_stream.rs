@@ -836,7 +836,7 @@ fn safety_plan(module: &str, path: &str, old: Value, new: Value) -> Value {
 
 // Some setup operations must use the owner-local endpoint even though the
 // same daemon serves module calls over its scripted TCP endpoint.
-async fn script_local(
+pub(super) async fn script_local(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<(Value, Value)>>,
 ) -> tokio::task::JoinHandle<()> {
@@ -1101,7 +1101,7 @@ async fn setup_stream_pending_recovery_import_reports_the_unfinished_change() {
     recovery_word_fixture(false, true).await;
 }
 
-fn no_module_approval() -> (Value, Value) {
+pub(super) fn no_module_approval() -> (Value, Value) {
     (
         json!({"op":"supervisor.authorize_module_control"}),
         json!({"op":"supervisor.authorize_module_control","required":false}),

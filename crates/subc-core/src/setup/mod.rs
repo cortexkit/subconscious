@@ -19,6 +19,7 @@ mod conversion;
 mod daemon_bundle;
 mod definition;
 mod desktop;
+mod desktop_computer;
 mod desktop_session;
 pub(crate) mod file_modes;
 #[doc(hidden)]
@@ -108,12 +109,15 @@ mod upgrade_executor;
 pub mod upgrade_preview;
 mod upgrade_verification;
 mod validation;
+mod vault_key_file;
 #[doc(hidden)]
 pub mod vault_password;
 #[doc(hidden)]
 pub mod waiting_app;
 pub mod wizard;
 
+#[doc(hidden)]
+pub use apply::app_offer::AppOffer;
 pub use apply::data_directory;
 #[doc(hidden)]
 pub use apply::share_keys::share_keys;
@@ -131,6 +135,8 @@ pub use bootstrap_error::{BootstrapError, BootstrapErrorClass, SETUP_RUNNING};
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
+#[doc(hidden)]
+pub use conversion::is_bare_setup;
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};
 #[doc(hidden)]

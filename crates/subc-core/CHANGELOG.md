@@ -6,6 +6,9 @@
 - That page has new words. It names one, two or three things, only those that are missing, and says of each what doesn't work without it.
 - `ck setup operator-prompt` shows the same page in a terminal, with "Do it now" and "Not now".
 - `ck doctor` names `ck setup operator-prompt` when setup can solve what a module found.
+- `ck setup` in the terminal offers the Alfonso app on a computer with a desktop, with the size of the download. With a yes, or with `--yes`, the app is part of the same run. After a No, setup doesn't ask again. Where Linux is too old for the app, setup finds that out with the download once and then says it instead of asking.
+- Setup's last page names `ck setup alfonso-desktop` when Alfonso isn't installed and this computer can have it, and `ck safety set balanced` when nobody was asked for a safety level yet.
+- When the vault can't use the file of `--key-path`, setup says what is wrong with that file and how to make a right one. On Linux it spoke of the computer's keyring instead.
 
 ## 0.25.35
 

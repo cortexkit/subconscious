@@ -57,6 +57,12 @@ pub fn main() {
         }
         Some("bootstrap") => {
             if let Some(path) = flag("--key-path") {
+                let key = fs::read_to_string(path).unwrap_or_default();
+                if key == "no key\n" {
+                    // The vault's own words for a file that holds something else.
+                    eprintln!("error: master key: stored key material is invalid: expected 64 hex chars, got {}", key.trim().len());
+                    std::process::exit(4);
+                }
                 fs::write(path, b"fixture vault key").unwrap();
             }
         }

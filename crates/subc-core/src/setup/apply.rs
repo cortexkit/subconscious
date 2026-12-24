@@ -30,6 +30,7 @@ use super::{
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
 
+pub(super) mod app_offer;
 mod bootstrap_expectation;
 mod broca;
 pub(in crate::setup) mod extension;
@@ -1916,6 +1917,7 @@ impl SetupBackend {
         key_path: Option<&Path>,
     ) -> Result<(), (Option<i32>, String)> {
         let mut code = None;
+        let mut said = String::new();
         run_auth_bootstrap(auth, key_path, &self.paths.data_dir, |mut command| {
             // The vault creates its key in the system key store without asking
             // on the terminal, so the bootstrap's own lines go to the setup log
@@ -1930,6 +1932,7 @@ impl SetupBackend {
                     &["bootstrap".into()],
                     &output,
                 );
+                said = String::from_utf8_lossy(&output.stderr).into_owned();
                 output.status
             } else {
                 command
@@ -1939,7 +1942,13 @@ impl SetupBackend {
             code = status.code();
             bootstrap_result(status)
         })
-        .map_err(|error| (code, error))
+        .map_err(|error| match key_path {
+            Some(key_path) => (
+                code,
+                super::vault_key_file::refusal(key_path, code, &said, error),
+            ),
+            None => (code, error),
+        })
     }
 
     /// Lets the person choose the vault's password and creates the vault with it.

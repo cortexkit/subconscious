@@ -89,17 +89,31 @@ impl SetupBackend {
         plan: &SetupPlan,
         request: &SetupRequest,
     ) -> Result<crate::setup::prompt::PromptSnapshot, String> {
-        let snapshot = crate::setup::prompt::PromptSnapshot::capture(
+        let snapshot = self.prompt_snapshot()?;
+        self.print_dry_run(plan)?;
+        self.print_proposed_diffs(plan, request)?;
+        self.inventory.release_lock();
+        Ok(snapshot)
+    }
+
+    /// The files that must stay the same while a question is open.
+    pub(super) fn prompt_snapshot(&self) -> Result<crate::setup::prompt::PromptSnapshot, String> {
+        crate::setup::prompt::PromptSnapshot::capture(
             self.inventory.manifest(),
             [
                 self.paths.config_path.clone(),
                 self.paths.runtime_paths.definition.clone(),
             ],
-        )?;
-        self.print_dry_run(plan)?;
-        self.print_proposed_diffs(plan, request)?;
-        self.inventory.release_lock();
-        Ok(snapshot)
+        )
+    }
+
+    /// Take the install lock again after [`begin_question`](Self::begin_question).
+    #[doc(hidden)]
+    pub fn end_question(
+        &mut self,
+        snapshot: crate::setup::prompt::PromptSnapshot,
+    ) -> Result<(), String> {
+        self.retake_confirmation_lock(Some(snapshot))
     }
 
     #[doc(hidden)]

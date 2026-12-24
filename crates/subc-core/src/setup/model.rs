@@ -551,6 +551,8 @@ pub struct SetupRequest {
     /// The small downloaded Alfonso started this first install, so a bare
     /// request also installs the regular app.
     pub first_install: bool,
+    /// The person wants the Alfonso app from a bare request, too.
+    pub with_app: bool,
     /// The positional `ck setup <module>` form without another setup mode.
     pub check_installed_program_files: bool,
     pub choose: bool,
@@ -591,6 +593,7 @@ impl SetupRequest {
         Self {
             optional_components,
             first_install: false,
+            with_app: false,
             check_installed_program_files: false,
             choose: false,
             uninstall: false,

@@ -420,3 +420,45 @@ fn the_confirmation_is_a_choice_between_doing_it_and_cancelling() {
     assert_eq!(confirm_question(true).choices, ["Remove", "Cancel"]);
     assert_eq!(confirm_question(false).selected, 0);
 }
+
+/// The question comes before the plan, so the screen has nothing else yet.
+#[test]
+fn the_app_question_fits_80_columns_and_starts_on_yes() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let question = app_question(94_300_000);
+    assert_eq!(question.choices[question.selected], "Yes");
+    let view = SetupView {
+        question: Some(question.clone()),
+        ..Default::default()
+    };
+    let mut frame = Buffer::empty(Rect::new(0, 0, 80, 24));
+    ck_ui::screens::setup::render(&mut frame, &view, ck_ui::Theme::dark());
+    let screen: String = frame
+        .content
+        .as_chunks::<80>()
+        .0
+        .iter()
+        .map(|row| {
+            let row: String = row.iter().map(|cell| cell.symbol()).collect();
+            format!("{}\n", row.trim_end())
+        })
+        .collect();
+
+    let mut plain = Vec::new();
+    let answer = crate::setup::presentation::ask_paragraph_question(
+        &question,
+        80,
+        &mut b"\n".as_slice(),
+        &mut plain,
+    );
+    assert_eq!(answer.unwrap(), Some(0));
+    let plain = format!("{}\n", String::from_utf8(plain).unwrap());
+
+    for (name, actual) in [("screen-80x24", screen), ("plain-80", plain)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/golden/setup/app-question-{name}.txt"));
+        let expected = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(actual, expected, "{name}:\n{actual}");
+    }
+}

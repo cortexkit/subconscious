@@ -25,7 +25,7 @@ The script:
 2. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 3. Places `ck.exe` at `%LOCALAPPDATA%\cortexkit\cmd\ck.exe`.
 4. Adds that folder to your user `PATH`.
-5. Runs `ck setup` in your terminal. Setup shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
 6. Checks that a new terminal finds this `ck.exe` before any other `ck` on your `PATH`.
 
 When it finishes, open a new PowerShell or terminal window so the new `PATH` applies.
@@ -44,6 +44,8 @@ ck health
 `ck --version` prints the installed version. `ck health` prints one line per module. See [Check the stack](../using-ck/check-the-stack.md) for what the lines mean.
 
 On Windows, CortexKit runs as the Task Scheduler task `\CortexKit\subc-daemon`. If another account on the computer already has that task, yours has your account's SID at the end of its name. It starts when you log on.
+
+Over SSH, and on Windows Server without a desktop, setup doesn't ask about the Alfonso app. On a computer with a desktop, `ck setup alfonso-desktop` installs it from there, too.
 
 Not every module runs on Windows yet. Setup leaves out Context and Memory Manager and Agent Coordination, and says so in its plan. It marks Model Catalog, AI Model Routing, and Model Runner as Windows previews.
 

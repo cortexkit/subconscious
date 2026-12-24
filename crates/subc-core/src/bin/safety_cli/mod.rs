@@ -380,15 +380,41 @@ pub(super) fn interactive(ckni: bool, json: bool) -> bool {
     !ckni && !json && io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// Whether no safety level is in force and nobody was asked for one yet. False
+/// when the service can't tell.
+pub(super) async fn nobody_was_asked(connection: Option<&Path>) -> bool {
+    let look = async {
+        let mut client = connect(connection).await?;
+        let (status, _) = read(&mut client).await?;
+        if subc_core::doctor::safety_level_is_in_force(&status) {
+            return Ok(false);
+        }
+        let question = read_question(&mut client).await?;
+        Ok::<_, CkError>(!was_asked(question.as_ref(), &setup::data_directory()))
+    };
+    look.await.unwrap_or(false)
+}
+
+/// A service that doesn't keep the answer itself leaves it in a file.
+fn was_asked(question: Option<&QuestionCopy>, data_directory: &Result<PathBuf, String>) -> bool {
+    match question {
+        Some(question) => question.asked,
+        None => data_directory
+            .as_ref()
+            .is_ok_and(|directory| safety_asked_path(directory).exists()),
+    }
+}
+
+/// Returns whether this run said what became of the safety level.
 pub(super) async fn after_setup(
     connection: Option<&Path>,
     request: &setup::SetupRequest,
     explicit: Option<SafetyLevel>,
     interactive: bool,
     session: &SetupSession,
-) {
+) -> bool {
     if request.dry_run || request.uninstall {
-        return;
+        return false;
     }
     use setup::presentation::{emit, log, SetupEvent};
     // The app shows every notice in a box of its own, so the stream gets one closing
@@ -426,7 +452,9 @@ pub(super) async fn after_setup(
         },
     )
     .await;
-    let Some(outcome) = outcome else { return };
+    let Some(outcome) = outcome else {
+        return false;
+    };
     if stream.is_some() {
         outcome.finish(&|line| log(line));
         emit(outcome.app_note(nutshell.into_inner()));
@@ -436,6 +464,7 @@ pub(super) async fn after_setup(
             emit(SetupEvent::Unfinished);
         }
     }
+    true
 }
 
 pub(super) async fn before_app(connection: Option<&Path>) {
@@ -569,14 +598,7 @@ async fn offer_with(
     };
     let use_daemon = question.is_some();
     if explicit.is_none() {
-        let asked = if let Some(question) = &question {
-            question.asked
-        } else {
-            data_directory
-                .as_ref()
-                .is_ok_and(|directory| safety_asked_path(directory).exists())
-        };
-        if asked {
+        if was_asked(question.as_ref(), data_directory) {
             return None;
         }
         if status.matches.is_some() {

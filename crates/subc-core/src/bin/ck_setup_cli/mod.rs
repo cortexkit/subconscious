@@ -17,6 +17,7 @@ use super::{
     CkArgs, CkClient, CkError, Command,
 };
 
+mod app_offer;
 pub(super) mod interaction;
 mod invocation;
 mod operator_prompt;
@@ -42,14 +43,18 @@ usage:
 
   Components: aft, mc, insula, claustrum, account, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
-  callosum, thalamus, prefrontal, occipital, colliculus, engram.
+  callosum, thalamus, prefrontal, occipital, colliculus, engram, alfonso-desktop.
 
   Bare setup installs CortexKit and all available components. The plan says why
   a component was left out and marks fusiform, striatum and broca as Windows
   previews. Explicit picks also install their needs: for example,
   ck setup --with basal adds cingulate and entorhinal (and their needs).
   Setup always includes Credential Vault and CortexKit account.
+  On a computer with a desktop, bare setup also asks whether to install the
+  Alfonso app. --yes includes it; without a terminal it's left out. After a No,
+  bare setup leaves it out; ck setup alfonso-desktop installs it at any time.
   --key-path is valid whenever claustrum is selected, directly or as a need.
+  The file holds 64 hexadecimal characters: openssl rand -hex 32
   share-keys exchanges Broca deployment keys. Run it on both computers after pairing.
   join signs in, pairs with your other computers and joins their message hub.
   Module settings live in per-module JSONC files. On macOS the Cerebellum
@@ -284,16 +289,31 @@ async fn run_setup(
         backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
     }
     if request.choose {
-        return run_choice_setup(backend, request, session).await;
+        return run_choice_setup(backend, request, session, connection).await;
     }
-    let observed = backend.observe(request).map_err(CkError::Message)?;
-    let plan = setup::plan_setup(&observed, request);
+    let mut observed = backend.observe(request).map_err(CkError::Message)?;
+    let mut plan = setup::plan_setup(&observed, request);
     if let Some(stream) = stream {
         stream.start(observed.available_core_version.as_deref());
     }
 
     if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, request) {
         return refusal;
+    }
+    let mut request = request.clone();
+    let app = app_offer::App::offer(
+        session,
+        &mut backend,
+        &mut request,
+        &mut observed,
+        may_ask && !json,
+    )?;
+    let request = &request;
+    if request.with_app {
+        plan = setup::plan_setup(&observed, request);
+        if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, request) {
+            return refusal;
+        }
     }
 
     let mut recovery = recovery::Offer::new(
@@ -366,6 +386,7 @@ async fn run_setup(
                 presentation::working(part.component, "checking program files");
                 presentation::done(part.component, "matches the installed release");
             }
+            app_offer::say_what_is_missing(session, connection, request, &app, false).await;
             presentation::emit(SetupEvent::Summary { settings_path });
             return session
                 .check()
@@ -395,6 +416,7 @@ async fn run_setup(
             backend
                 .finish_unchanged_install(false)
                 .map_err(CkError::Message)?;
+            app.note_answer(&mut backend);
         }
         for part in parts {
             presentation::working(part.component, "checking");
@@ -436,8 +458,10 @@ async fn run_setup(
         if let Some(check) = synapse {
             synapse::offer(session, may_offer_model, check).await?;
         }
-        safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+        let safety_was_told =
+            safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
+        app_offer::say_what_is_missing(session, connection, request, &app, safety_was_told).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -522,6 +546,7 @@ async fn run_setup(
         });
     }
     if checks_program_files {
+        app_offer::say_what_is_missing(session, connection, request, &app, false).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -531,6 +556,7 @@ async fn run_setup(
     if let Some(stream) = stream {
         stream.set_installed_app(backend.installed_app());
     }
+    app.note_answer(&mut backend);
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
@@ -572,8 +598,10 @@ async fn run_setup(
     if let Some(check) = synapse {
         synapse::offer(session, may_offer_model, check).await?;
     }
-    safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
+    let safety_was_told =
+        safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
+    app_offer::say_what_is_missing(session, connection, request, &app, safety_was_told).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()
@@ -613,6 +641,7 @@ async fn run_choice_setup(
     mut backend: setup::SetupBackend,
     initial_request: &setup::SetupRequest,
     session: &setup::presentation::SetupSession,
+    connection: Option<&Path>,
 ) -> Result<SetupCompletion, CkError> {
     use setup::presentation::{self, SetupEvent};
     use setup::{SetupApplyError, SetupChoiceError};
@@ -632,6 +661,7 @@ async fn run_choice_setup(
     if let Some(stream) = stream {
         stream.start(initial.available_core_version.as_deref());
     }
+    let app = app_offer::App::look(session, &mut backend);
     let checklist = setup::SetupChecklist::from_observed(&initial);
     let sizes: std::collections::BTreeMap<_, _> = checklist
         .rows()
@@ -755,6 +785,7 @@ async fn run_choice_setup(
     if stopping() {
         return Err(stopped());
     }
+    app_offer::say_what_is_missing(session, connection, &request, &app, false).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
     Ok(SetupCompletion::Completed)

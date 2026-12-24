@@ -122,6 +122,13 @@ pub(crate) enum RpcError {
     ConnectionLost,
 }
 
+/// Whether the settings match a safety level, or the person has approved values
+/// of their own.
+#[doc(hidden)]
+pub fn safety_level_is_in_force(levels: &subc_client_rs::ConfigSafetyLevelsResponse) -> bool {
+    levels.stamped || levels.matches.is_some() || levels.entries.is_empty()
+}
+
 /// What the service says about its safety level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SafetyLevelState {
@@ -663,11 +670,7 @@ impl DoctorDaemon for SystemDaemon {
     fn safety_level(&self, deadline: Instant) -> RpcResult<SafetyLevelState> {
         self.settings_read(deadline, |local| async move {
             match local.config_safety_levels().await {
-                Ok(levels)
-                    if levels.stamped || levels.matches.is_some() || levels.entries.is_empty() =>
-                {
-                    Ok(SafetyLevelState::InForce)
-                }
+                Ok(levels) if safety_level_is_in_force(&levels) => Ok(SafetyLevelState::InForce),
                 Ok(_) => Ok(SafetyLevelState::NeverSet),
                 Err(subc_client_rs::CallError::Module(body)) if body.code == "owner_required" => {
                     Ok(SafetyLevelState::Refused)

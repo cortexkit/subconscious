@@ -54,6 +54,19 @@ pub fn confirm_question(removing: bool) -> Question {
     }
 }
 
+/// Asked before the plan in a setup that didn't name the app.
+#[doc(hidden)]
+pub fn app_question(download_bytes: u64) -> Question {
+    Question::new(
+        "Install the Alfonso app, too?",
+        &[
+            "In Alfonso you talk to your Fonsos and answer their questions.",
+            &format!("The download is about {}.", rough_size(download_bytes)),
+        ],
+        &["Yes", "No"],
+    )
+}
+
 fn confirm_choice_question(parts: &[SetupPart]) -> (Question, bool) {
     let removing = parts.iter().any(|part| part.action == "remove");
     let mut question = Question::new("Change modules?", &[], &["Apply", "Cancel"]);

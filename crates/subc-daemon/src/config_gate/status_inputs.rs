@@ -164,6 +164,9 @@ mod tests {
         let mut found = BTreeMap::new();
         inventory(&root, &root, &mut found);
         let expected = BTreeMap::from([
+            // `SUBC_TEST_NO_PEER_PIDFD` plays an older Linux kernel, compiled only
+            // with `test-support`.
+            ("accept_fence.rs", 1),
             // `test-support` fixtures that pause or rewrite a launch.
             ("app_open.rs", 2),
             // Resource-accounting helper inputs, never daemon startup overrides.

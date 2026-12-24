@@ -315,6 +315,32 @@ fn a_first_placement_is_taken_back_to_nothing() {
 }
 
 #[test]
+fn a_program_that_somebody_changed_meanwhile_is_not_overwritten_when_taking_back() {
+    let rig = Rig::new();
+    let _hold = InstallHold::take(&rig.manifest(), "test", Duration::ZERO).unwrap();
+    rig.install("1.0.0", None);
+    let candidate = rig.candidate("2.0.0", Some(FIRST));
+    let mut journal = Journal::create(&rig.manifest()).unwrap();
+    let placement = prepare(&mut journal, &rig.launch(), &candidate, &mut MacTools)
+        .unwrap()
+        .unwrap();
+    act_until(&mut journal, &placement, 2, true, &rig);
+    drop(journal);
+    fs::remove_file(rig.launch()).unwrap();
+    fs::write(rig.launch(), "somebody else's program").unwrap();
+
+    let error = rig.recover(&mut Steps::all()).unwrap_err();
+    assert!(
+        error.contains("no longer matches the recorded replacement"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.launch()).unwrap(),
+        "somebody else's program"
+    );
+}
+
+#[test]
 fn a_link_that_setup_did_not_make_is_never_replaced() {
     let rig = Rig::new();
     let _hold = InstallHold::take(&rig.manifest(), "test", Duration::ZERO).unwrap();

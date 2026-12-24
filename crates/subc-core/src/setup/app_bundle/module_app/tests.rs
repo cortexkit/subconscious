@@ -94,6 +94,13 @@ fn a_package_with_anything_else_is_refused_in_words() {
             "leads out",
         ),
         (
+            // Counting the steps finds this one inside. Where ".." leads after a
+            // name depends on what that name is.
+            "a link that goes down and up again",
+            with(&[(&in_app("up"), "->Resources/../Info.plist")]),
+            "leads out",
+        ),
+        (
             "a file behind a link",
             with(&[
                 (&in_app("Self"), "->."),
@@ -428,6 +435,16 @@ fn a_helpers_app_beside_the_modules_is_known_by_the_program_in_it() {
     };
     assert_eq!(program(&main), Some("ck-cerebellum"));
     assert_eq!(program(&helper), Some(HELPER));
+
+    // The module can't take the helper's place, also when the link that led to the
+    // helper is gone.
+    let taken = ModuleApp::new(
+        "Calendar Access.app".into(),
+        module_program("ck-cerebellum").unwrap(),
+    );
+    let launch = root.join("bin/ck-cerebellum");
+    assert_eq!(neighbour(&taken, &launch, &helper), Some(HELPER));
+    assert_eq!(neighbour(&taken, &launch, &main), None);
 
     // Without its program an app belongs to nobody, whatever its name is.
     fs::remove_file(helper.join("Contents/MacOS").join(HELPER)).unwrap();

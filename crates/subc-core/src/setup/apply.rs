@@ -1523,7 +1523,7 @@ impl SetupBackend {
     fn observed_synapse_backend(&self) -> Option<super::SynapseBackendCheck> {
         self.component_steps
             .get(&Component::Synapse)
-            .and_then(|steps| steps.synapse_backend)
+            .and_then(|steps| steps.synapse_backend.clone())
     }
 
     #[doc(hidden)]

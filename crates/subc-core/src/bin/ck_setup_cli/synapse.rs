@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use ck_ui::setup::Question;
 use serde_json::{json, Value};
@@ -31,8 +31,8 @@ pub(super) async fn offer(
     may_ask: bool,
     check: SynapseBackendCheck,
 ) -> Result<(), CkError> {
-    if let Some(reason) = unavailable_reason(check) {
-        show_unavailable(session, may_ask, reason);
+    if let Some(reason) = unavailable_reason(&check) {
+        show_unavailable(session, may_ask, &reason);
         return Ok(());
     }
     if let Some(notice) = check.experimental_notice() {
@@ -116,11 +116,15 @@ async fn ctrl_c() {
     }
 }
 
-fn unavailable_reason(check: SynapseBackendCheck) -> Option<&'static str> {
+fn unavailable_reason(check: &SynapseBackendCheck) -> Option<Cow<'static, str>> {
     match check {
         SynapseBackendCheck::Usable | SynapseBackendCheck::UsableExperimental => None,
-        SynapseBackendCheck::Unsupported => Some(UNSUPPORTED),
-        SynapseBackendCheck::Uncertain => Some(UNCERTAIN),
+        SynapseBackendCheck::Unsupported => Some(UNSUPPORTED.into()),
+        SynapseBackendCheck::Blocked(reason) => Some(
+            format!("{reason} Until then, search works by exact words. Setup will check again next time.")
+                .into(),
+        ),
+        SynapseBackendCheck::Uncertain => Some(UNCERTAIN.into()),
     }
 }
 

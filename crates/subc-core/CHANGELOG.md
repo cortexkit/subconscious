@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.31
+
+- When Local AI Engine can't run yet for a reason that a person can change, Setup says it in the engine's own words, for example that the computer has to be restarted after a driver update. It said "This computer has no graphics hardware Local AI Engine can use".
+
 ## 0.25.30
 
 - macOS: `ck upgrade` updates the CortexKit service again. After placing the new one and restarting, it tried to remove the program it had just placed, because it mistook it for the single file that the service was in early versions. With a backup, the update stopped there with "overlaps earlier bundle target"; without one, the service would have been gone. No released version had this.

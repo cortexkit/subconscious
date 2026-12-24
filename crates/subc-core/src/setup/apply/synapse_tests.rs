@@ -147,8 +147,12 @@ fn synapse_backend_notice_requires_all_runnable_backends_to_be_experimental() {
 }
 
 fn assert_skipped(exit: i32, check: super::super::SynapseBackendCheck) {
+    assert_skipped_with(exit, "", check);
+}
+
+fn assert_skipped_with(exit: i32, stdout: &str, check: super::super::SynapseBackendCheck) {
     let root = ScratchDir::new("setup-synapse-skipped");
-    let mut backend = backend(&root, exit);
+    let mut backend = backend_with_probe(&root, exit, stdout);
     apply(&mut backend, true);
     assert!(backend.synapse_backend_skipped());
     assert_eq!(backend.synapse_backend_check(), check);
@@ -171,6 +175,27 @@ fn assert_skipped(exit: i32, check: super::super::SynapseBackendCheck) {
 #[test]
 fn synapse_backend_unsupported_undoes_only_its_install() {
     assert_skipped(2, super::super::SynapseBackendCheck::Unsupported);
+}
+
+#[test]
+fn synapse_backend_says_in_its_own_words_what_a_person_can_change() {
+    use super::super::SynapseBackendCheck::{Blocked, Unsupported};
+    let row = |details: &str| {
+        format!(
+            r#"{{"usable":false,"backends":[{{"backend":"vulkan","runnable":false,"reason":"no device"}},{{"backend":"cuda","runnable":false,"reason":"driver mismatch","reason_details":{details}}}]}}"#
+        )
+    };
+    let sentence = "The NVIDIA driver was updated but this computer was not restarted since then.";
+    assert_skipped_with(
+        2,
+        &row(&format!("\"{sentence}\"")),
+        Blocked(sentence.into()),
+    );
+    let too_long = format!("\"{}\"", "a".repeat(301));
+    for unusable in ["null", r#""""#, r#""two\nlines""#, &too_long] {
+        assert_skipped_with(2, &row(unusable), Unsupported);
+    }
+    assert_skipped_with(2, "not JSON", Unsupported);
 }
 
 #[test]

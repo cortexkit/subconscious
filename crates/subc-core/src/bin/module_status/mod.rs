@@ -25,7 +25,7 @@ pub(super) fn update_hold_until_ms(module: &Value) -> Option<u64> {
 
 /// Why the service says the module isn't running. Absent for a running module,
 /// for one stopped by an update (its status text says until when) and on
-/// services before 0.69.5.
+/// services before 0.70.0.
 pub(super) fn stopped_reason(module: &Value) -> Option<subc_control::StoppedReason> {
     if update_hold_until_ms(module).is_some() {
         return None;

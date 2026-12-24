@@ -621,15 +621,13 @@ fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
             module: "aft".into(),
             path: path.to_string_lossy().into_owned(),
         };
-        let body = StoreBody {
-            stamped,
-            approved: GateSnapshot {
-                inputs: [(key, input)].into(),
-            }
-            .to_store()
-            .unwrap(),
-            ..StoreBody::default()
-        };
+        let mut body = StoreBody::default();
+        body.stamped = stamped;
+        body.approved = GateSnapshot {
+            inputs: [(key, input)].into(),
+        }
+        .to_store()
+        .unwrap();
         let store = rig.windows.root().join("config-store/approved.json");
         fs::create_dir(store.parent().unwrap()).unwrap();
         fs::write(&store, json!({"body": body}).to_string()).unwrap();

@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.69.5
+## 0.70.0
 
+- **Breaking:** `config_store::StoreBody` has the new member `releases` and is `#[non_exhaustive]`, so the next member breaks nobody. Start from `StoreBody::default()` and set members.
 - Takes any `cortexkit-project-identity` from 0.1.7 on, so a module can use a newer one beside this crate. It was fixed to exactly one version.
 - "Verify it's you" names the asking program as "process 4121" and no longer as "pid 4121".
 - When Alfonso or a phone shows a question of the service in full, "Who asked" says "A program on this computer" with its path and process number, instead of "pid 11099 (…)".
@@ -11,7 +12,7 @@
 - A refused module has the state `failed` in `supervisor.list`, which every client knows, instead of `stopped`.
 - With settings approval on, a genuine CortexKit release starts without an approval of its own. The service records it as a generation with the source `release`. All of this must be true: only the content of program files changed, each changed file stands in a signed release list for this program and this kind of computer, the version isn't older than the highest one approved for the module, and the newest list the service ever read hasn't withdrawn it. Arguments, environment, folder and settings always stay the approved ones.
 - The version that the last update replaced may come back once, so an update can be undone. A component without a version in our lists passes only with the program that the newest list names.
-- The approved store keeps the highest version of each module, the replaced version, and how new the newest release list was. A restart or an older list put back on disk lowers none of them. A store with such a generation needs service 0.69.5 or later.
+- The approved store keeps the highest version of each module, the replaced version, and how new the newest release list was. A restart or an older list put back on disk lowers none of them. A store with such a generation needs service 0.70.0 or later.
 - On a development service, a build with a matching placement record starts too, as a development generation. Released services have no code for that.
 - `config.status` names each program file that waits for an approval in `waiting_programs`, also while the old program still runs, and counts them in `pending_proposals`.
 

@@ -308,6 +308,7 @@ pub struct DaemonPointers {
 /// All authority state shares one atomic publication boundary. Tuple pointers
 /// use a list because JSON object keys cannot represent structured tuples.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StoreBody {
     /// Last person-approved provider-entry digests, retained across development placements.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -112,7 +112,7 @@ fn external_domain_lookup_in(
                 // A missing folder is the normal state before anything runs;
                 // only a folder that exists but cannot be listed explains a
                 // binary away.
-                if is_data_home_bin && error.kind() != io::ErrorKind::NotFound {
+                if is_data_home_bin && error.kind() != std::io::ErrorKind::NotFound {
                     lookup.diagnostics.data_home_read_error = Some(error.to_string());
                 }
                 continue;
@@ -191,7 +191,7 @@ impl ExternalDomainLookup {
             Err(error) => {
                 // A missing file is no news, but a link that leads nowhere is.
                 if is_data_home_bin
-                    && (error.kind() != io::ErrorKind::NotFound
+                    && (error.kind() != std::io::ErrorKind::NotFound
                         || fs::symlink_metadata(&path).is_ok())
                 {
                     self.diagnostics

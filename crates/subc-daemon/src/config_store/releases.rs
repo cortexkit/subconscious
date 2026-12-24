@@ -13,7 +13,7 @@ use crate::config_gate::InputKey;
 
 /// Earlier daemons refuse the programs that a release generation admitted and
 /// would drop these records on their next write.
-pub(super) const FIRST_RELEASE_READING_RELEASES: &str = "0.69.5";
+pub(super) const FIRST_RELEASE_READING_RELEASES: &str = "0.70.0";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseRecords {

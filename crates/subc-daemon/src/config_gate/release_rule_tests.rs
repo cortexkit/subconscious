@@ -159,7 +159,7 @@ fn a_listed_release_starts_and_is_recorded_as_one() {
         serde_json::to_value(&before.versions).unwrap(),
         "the settings in force stay as they are"
     );
-    assert_eq!(after.min_daemon_version.as_deref(), Some("0.69.5"));
+    assert_eq!(after.min_daemon_version.as_deref(), Some("0.70.0"));
 
     // It is the approved program from now on, also without any list.
     std::fs::remove_dir_all(&computer.lists).unwrap();

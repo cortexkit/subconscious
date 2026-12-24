@@ -14,8 +14,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
         FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -29,8 +29,9 @@ use windows_sys::Win32::{
         },
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::{
-            GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess,
+            WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
         },
     },
 };
@@ -727,6 +728,48 @@ impl std::os::windows::io::AsRawHandle for Process {
     fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
         self.handle.as_raw_handle()
     }
+}
+
+/// Whether the process with this pid has ended or is ending. A process that this
+/// account may not look at counts as running.
+pub(crate) fn has_ended(pid: u32) -> bool {
+    // SAFETY: OpenProcess accepts a numeric pid and returns an owned handle.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        // The error for a pid that no process has.
+        return io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    // SAFETY: successful OpenProcess transfers ownership of this handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut code = 0;
+    // SAFETY: the handle is live and `code` is a valid output pointer.
+    let known = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0;
+    // The exit code is there as soon as the process begins to end, the signal
+    // only at the end. The signal also covers a program that ended with 259.
+    // SAFETY: the owned process handle stays live throughout the call.
+    known && code != STILL_ACTIVE as u32
+        || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0
+}
+
+#[test]
+fn an_ended_process_is_told_from_a_running_one() {
+    let mut child = std::process::Command::new("ping")
+        .args(["-n", "600", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(!has_ended(child.id()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // `child` still holds its handle, so the pid belongs to nobody else.
+    assert!(has_ended(child.id()));
+    assert!(!has_ended(std::process::id()));
 }
 
 pub(crate) fn parent_pid(pid: u32) -> Option<u32> {

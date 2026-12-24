@@ -362,6 +362,8 @@ struct PendingPlan {
     restored_paths: BTreeSet<std::path::PathBuf>,
     user_restore: BTreeMap<std::path::PathBuf, restore::UserRestoreMetadata>,
     settings_users: Option<BTreeSet<String>>,
+    /// Set for a plan that approves only the program files of this module.
+    program_module: Option<String>,
     settings_file_witness: Option<Digest>,
     creation_sequence: u64,
     edits: Option<runtime::edits::EditPlan>,
@@ -410,6 +412,7 @@ impl ConfigGate {
             .values()
             .filter(|plan| {
                 plan.edits.is_none()
+                    && plan.program_module.is_none()
                     && plan.modules.contains(module)
                     && plan.targets().is_ok_and(|targets| {
                         targets
@@ -926,6 +929,7 @@ impl ConfigGate {
                 restored_paths: BTreeSet::new(),
                 user_restore: BTreeMap::new(),
                 settings_users: None,
+                program_module: None,
                 settings_file_witness,
                 creation_sequence: self.next_plan_sequence,
                 edits,
@@ -1150,6 +1154,7 @@ impl ConfigGate {
             let previous = body.observed.as_ref().unwrap_or(&body.approved);
             let previous = GateSnapshot::from_store(previous)?;
             if plan.settings_users.is_some()
+                || plan.program_module.is_some()
                 || plan
                     .edits
                     .as_ref()

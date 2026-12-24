@@ -139,10 +139,18 @@ mod platform {
     pub(super) fn list() -> io::Result<Vec<RunningProgram>> {
         Ok(crate::windows::process_entries()?
             .into_iter()
-            .map(|(pid, _, name, _)| RunningProgram {
-                pid,
-                path: crate::socket_peer::program_path(pid),
-                names: vec![name],
+            .filter_map(|(pid, _, name, _)| {
+                let path = crate::socket_peer::program_path(pid);
+                // A program that is just ending is still listed, but its path is
+                // gone. It would count by its name alone, wherever its file is.
+                if path.is_none() && crate::windows::has_ended(pid) {
+                    return None;
+                }
+                Some(RunningProgram {
+                    pid,
+                    path,
+                    names: vec![name],
+                })
             })
             .collect())
     }

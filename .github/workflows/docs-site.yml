@@ -30,7 +30,7 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
       - &rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
       - &build
         name: Build static export
         env:

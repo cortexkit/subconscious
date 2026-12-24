@@ -1,0 +1,51 @@
+---
+title: Company networks and antivirus programs
+description: What happens when a program inspects your encrypted connections, and what it can read of CortexKit.
+---
+
+Some antivirus programs, and many companies, open every encrypted connection, look inside, and close it again with a certificate of their own. CortexKit works there, as your browser does, when that certificate is on your computer's own list. The administrator or the antivirus program puts it there.
+
+**Whoever runs such an inspection can read what CortexKit sends to the internet, and that includes your sign-ins.** With a sign-in or an API key, somebody can use the service it belongs to in your name. A company does this knowingly. At home it's usually an antivirus program that never said so, and there it's better to [exclude CortexKit](#exclude-cortexkit-from-the-inspection).
+
+`ck setup` and `ck doctor` tell you when they notice an inspection.
+
+## What can be read
+
+These parts connect to the internet:
+
+| Part | What an inspection can read |
+|---|---|
+| Model Runner | Everything your Fonsos send to a model and get back: your messages, files, pictures, the results of their tools, their answers and their thinking, and the sign-in or key you use at that model's provider. A model on your own computer isn't affected. |
+| Third-Party Harnesses | The same for chats in Claude Code, Antigravity, OpenCode and Pi. When CortexKit downloads one of these programs, it can be read which one and which version. A changed download is refused. |
+| Service Connections | Everything your Fonsos exchange with the services you connected, for example emails, calendar entries, issues, documents and search questions, with the key or sign-in that goes with each request. GitHub notices that come through CortexKit's server can be read, too. |
+| Agent Foundational Toolkit | The web pages that your Fonsos read and what they download for it, for example language servers and the search model. If you set up an online service for the search in your code: the pieces of code that are sent there, each search question, and the key for that service. When a command uses one of your saved keys: its requests, with the key. |
+| Credential Vault | The keys to your sign-ins. The vault renews them at each provider by itself, and in that connection the long-lived key of a sign-in can be read, and the new ones that come back. A new API key can be read once, when the vault checks it while you save it. Secrets for your Fonsos' programs aren't sent. |
+| Browser and Computer Use | Every page that a Fonso opens in its own browser, and everything it types and sends there, sign-ins included, as with your own browser. |
+| Voice and Media | Your voice messages and dictation, with the names sent along as spelling hints; the words of a call and the summary of your Fonso's recent work that goes to the voice; your requests for pictures, video and speech and what comes back; and the key you use there. The sound and camera of a call from your phone go straight from it to the provider. |
+| Automations | The web pages that an automation asks for and the answers it gets, with the key it sends, if you've allowed it one. |
+| Agent Coordination | Which skills you install from GitHub, and their content. If you set up an online service for the search in skills: the texts of your skills, each search question, and the key for that service. |
+| Usage Limits | Your limits, balances and plan at each provider, your email address there, and the sign-in or key they're read with. Also a saved reset, when one is used. |
+| Context and Memory Manager | Nothing with the settings of a new computer. If you set up an online service for search by meaning: the texts that are indexed, each search question, and the key for that service. |
+| Connected Devices | The names and addresses of your devices, and this computer's sign-in to the account service. Never what two of your devices say to each other. |
+| Backup and Restore | How large your backups are and when they're made, and this computer's sign-in to the backup service. Never what's in them. |
+| CortexKit account | Your account's email address, the names of your computers, and the short-lived sign-in to your account. Never the key that proves this computer's identity. |
+| Model Catalog | Only that this computer asks CortexKit for its public list of models and prices. |
+
+What stays closed in every case is encrypted on your computer before it leaves, with keys that only your own devices have.
+
+## If the certificate can't be found
+
+If CortexKit says that the certificate can't be found on your computer's list, ask the administrator to add it there. It must be on the list of the system itself. A certificate that only your browser knows, or a variable such as `CURL_CA_BUNDLE`, isn't enough.
+
+On Linux, the Fonsos' browser is Google Chrome, and Chrome has a list of its own there, in `~/.pki/nssdb`. For websites, the certificate has to be on that list, too.
+
+You don't need to restart anything: a certificate that's added while CortexKit runs counts within about a minute. When a certificate is taken off the list, run `ck stack restart`, so that no part accepts it any longer.
+
+## Exclude CortexKit from the inspection
+
+Most antivirus programs can leave programs out of the inspection. The setting is often called "HTTPS scanning" or "encrypted connections scanning". Add CortexKit's programs there. They are in this folder:
+
+- macOS and Linux: `~/.local/share/cortexkit/bin`
+- Windows: `%LOCALAPPDATA%\cortexkit\bin`
+
+Then run `ck doctor`. It shouldn't mention an inspection any longer.

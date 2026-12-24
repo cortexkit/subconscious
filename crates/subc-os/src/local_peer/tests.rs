@@ -404,8 +404,32 @@ mod unix {
         assert_eq!(credentials.pid(), connection.child.0.id());
         assert_eq!(credentials.uid(), rustix::process::getuid().as_raw());
         assert!(credentials.pidfd().is_none());
+        assert!(credentials.handle_unsupported());
         assert_eq!(diagnostic_pid, Some(credentials.pid()));
         assert_eq!(*captured.observation(), ObservedPeer::Unobserved);
+    }
+
+    /// The credentials may stand in for a handle that the kernel doesn't have,
+    /// but never for one that it has and couldn't give out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_missing_option_counts_as_an_unsupported_handle() {
+        use crate::local_peer::{capture_unix_peer, peer_handle_unsupported};
+        assert_eq!(peer_handle_unsupported(), !kernel_has_peer_pidfd());
+        let connection = connect_fixture();
+        let captured = capture_unix_peer(&connection.stream);
+        assert_eq!(
+            captured.linux_socket_peer().unwrap().handle_unsupported(),
+            !kernel_has_peer_pidfd()
+        );
+        // This socket has no peer to name: the option exists and refuses.
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        if kernel_has_peer_pidfd() {
+            let peer = capture_unix_peer(&nobody);
+            let peer = peer.linux_socket_peer().unwrap();
+            assert!(peer.pidfd().is_none());
+            assert!(!peer.handle_unsupported());
+        }
     }
 
     #[cfg(target_os = "linux")]

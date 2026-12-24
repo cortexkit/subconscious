@@ -87,7 +87,7 @@ async fn handler(
     handler.record_local_connection(connection);
     handler.record_captured_peer(
         connection,
-        subc_os::local_peer::ObservedPeer::Unobserved.into(),
+        subc_os::local_peer::CapturedPeer::from(subc_os::local_peer::ObservedPeer::Unobserved),
     );
     #[cfg(unix)]
     let user = subc_os::local_peer::PeerUser::Uid(subc_os::effective_uid());

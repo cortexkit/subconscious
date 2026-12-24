@@ -25,8 +25,19 @@ struct Facts<'a> {
     polkit: bool,
     rule: crate::polkit::RuleState,
     graphical: bool,
-    /// What `passwd -S` printed, if it worked.
-    account: Option<&'a str>,
+    password: &'a Password,
+}
+
+/// What the system tells an account about its own password, without rights.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Password {
+    Present,
+    /// Nobody can log in with one: there is none, or it is locked.
+    Missing {
+        account: String,
+    },
+    Unknown,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -39,8 +50,10 @@ fn decide(facts: &Facts<'_>) -> Readiness {
         return Readiness::NoPolkit;
     }
     // Before the rule: without a password, installing the rule changes nothing.
-    if let Some(account) = facts.account.and_then(account_without_password) {
-        return Readiness::PasswordMissing { account };
+    if let Password::Missing { account } = facts.password {
+        return Readiness::PasswordMissing {
+            account: account.clone(),
+        };
     }
     match facts.rule {
         RuleState::Missing => Readiness::RuleMissing,
@@ -49,20 +62,59 @@ fn decide(facts: &Facts<'_>) -> Readiness {
     }
 }
 
-/// The account's name if `passwd -S` says that nobody can log in with a
-/// password: `ada L 2026-01-31 0 99999 7 -1`. `L` or `LK` is a locked password
-/// and `NP` none. Everything else, also a word nobody knows, leaves the answer to
-/// polkit, which asks and then refuses.
+/// What `passwd -S` says: `ada L 2026-01-31 0 99999 7 -1`. `L` or `LK` is a locked
+/// password, `NP` none, and `P` or `PS` one that works.
 #[cfg(any(target_os = "linux", test))]
-fn account_without_password(status: &str) -> Option<String> {
-    let mut words = status.lines().next()?.split_whitespace();
-    let (account, state) = (words.next()?, words.next()?);
-    // The name becomes part of a command that the person types.
+fn password_in_status(status: &str) -> Password {
+    let mut words = status.lines().next().unwrap_or("").split_whitespace();
+    match (words.next(), words.next()) {
+        (Some(_), Some("P" | "PS")) => Password::Present,
+        (Some(account), Some("L" | "LK" | "NP")) => without_password(account),
+        _ => Password::Unknown,
+    }
+}
+
+/// The name becomes part of a command that the person types.
+#[cfg(any(target_os = "linux", test))]
+fn without_password(account: &str) -> Password {
     let plain = account
         .chars()
         .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '$' | '\\'))
-        && !account.starts_with('-');
-    (matches!(state, "L" | "LK" | "NP") && plain).then(|| account.to_owned())
+        && !account.starts_with('-')
+        && !account.is_empty();
+    if plain {
+        Password::Missing {
+            account: account.to_owned(),
+        }
+    } else {
+        Password::Unknown
+    }
+}
+
+/// `passwd -S` first. Red Hat's and Fedora's answers an ordinary account "Only
+/// root can do that.", even about itself. There, the accounts service of the
+/// desktop tells it: the login screen reads the same from it. If neither knows,
+/// polkit asks and then refuses.
+#[cfg(target_os = "linux")]
+fn own_password(uid: u32) -> Password {
+    match own_password_status().map_or(Password::Unknown, |status| password_in_status(&status)) {
+        Password::Unknown => match crate::linux::account_on_the_bus(uid) {
+            Some(account) if account.has_password => Password::Present,
+            Some(account) => without_password(&account.name),
+            None => Password::Unknown,
+        },
+        known => known,
+    }
+}
+
+/// Whether nothing on this computer tells this account if it has a password.
+/// Setup then says what an account without one has to do. This can take up to
+/// three seconds.
+pub fn password_is_unknown() -> bool {
+    #[cfg(target_os = "linux")]
+    return own_password(rustix::process::geteuid().as_raw()) == Password::Unknown;
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// Read it now. `graphical` is whether the account has a graphical session here.
@@ -71,13 +123,13 @@ pub fn readiness(graphical: bool) -> Readiness {
     #[cfg(target_os = "linux")]
     {
         let uid = rustix::process::geteuid().as_raw();
-        let account = own_password_status();
+        let password = own_password(uid);
         decide(&Facts {
             root: uid == 0,
             polkit: crate::linux::polkit_available(),
             rule: crate::polkit::rule_state(uid),
             graphical,
-            account: account.as_deref(),
+            password: &password,
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -87,8 +139,7 @@ pub fn readiness(graphical: bool) -> Readiness {
     }
 }
 
-/// `passwd -S` may show an account its own state without any rights. Fedora
-/// refuses even that; then nothing is known.
+/// What `passwd -S` prints about this account, if it does.
 #[cfg(target_os = "linux")]
 fn own_password_status() -> Option<String> {
     use std::{
@@ -134,29 +185,28 @@ mod tests {
     use super::*;
     use crate::polkit::RuleState;
 
-    const HAS_ONE: &str = "ada P 2026-01-31 0 99999 7 -1\n";
-    const LOCKED: &str = "ada L 2026-01-31 0 99999 7 -1\n";
+    const HAS_ONE: Password = Password::Present;
 
-    fn facts(rule: RuleState, graphical: bool, account: Option<&str>) -> Facts<'_> {
+    fn facts(rule: RuleState, graphical: bool, password: &Password) -> Facts<'_> {
         Facts {
             root: false,
             polkit: true,
             rule,
             graphical,
-            account,
+            password,
         }
     }
 
     #[test]
     fn a_rule_and_a_password_are_ready() {
-        for account in [Some(HAS_ONE), None] {
+        for password in [HAS_ONE, Password::Unknown] {
             assert_eq!(
-                decide(&facts(RuleState::Current, false, account)),
+                decide(&facts(RuleState::Current, false, &password)),
                 Readiness::Ready
             );
         }
         assert_eq!(
-            decide(&facts(RuleState::Missing, true, Some(HAS_ONE))),
+            decide(&facts(RuleState::Missing, true, &HAS_ONE)),
             Readiness::RuleMissing
         );
     }
@@ -164,52 +214,52 @@ mod tests {
     #[test]
     fn an_old_rule_is_enough_only_with_a_graphical_session() {
         assert_eq!(
-            decide(&facts(RuleState::Outdated, true, Some(HAS_ONE))),
+            decide(&facts(RuleState::Outdated, true, &HAS_ONE)),
             Readiness::Ready
         );
         assert_eq!(
-            decide(&facts(RuleState::Outdated, false, Some(HAS_ONE))),
+            decide(&facts(RuleState::Outdated, false, &HAS_ONE)),
             Readiness::RuleOutdated
         );
     }
 
     #[test]
     fn root_and_a_missing_polkit_are_never_ready() {
-        let mut root = facts(RuleState::Current, true, Some(HAS_ONE));
+        let mut root = facts(RuleState::Current, true, &HAS_ONE);
         root.root = true;
         assert_eq!(decide(&root), Readiness::RootUser);
-        let mut bare = facts(RuleState::Current, true, Some(HAS_ONE));
+        let mut bare = facts(RuleState::Current, true, &HAS_ONE);
         bare.polkit = false;
         assert_eq!(decide(&bare), Readiness::NoPolkit);
     }
 
     #[test]
     fn an_account_without_a_password_is_named() {
+        let missing = without_password("ada");
         for rule in [RuleState::Missing, RuleState::Current] {
             assert_eq!(
-                decide(&facts(rule, false, Some(LOCKED))),
+                decide(&facts(rule, false, &missing)),
                 Readiness::PasswordMissing {
                     account: "ada".into()
                 }
             );
         }
         for (status, expected) in [
-            ("ada NP 2026-01-31", Some("ada")),
-            ("ada LK 2026-01-31 0 99999 7 -1 (Locked.)", Some("ada")),
-            ("ada PS 2026-01-31", None),
+            ("ada L 2026-01-31 0 99999 7 -1\n", missing.clone()),
+            ("ada NP 2026-01-31", missing.clone()),
+            ("ada LK 2026-01-31 0 99999 7 -1 (Locked.)", missing.clone()),
+            ("ada P 2026-01-31 0 99999 7 -1\n", Password::Present),
+            ("ada PS 2026-01-31", Password::Present),
             // Unknown words, other lines and a name that isn't one: say nothing.
-            ("ada X 2026-01-31", None),
-            ("Only root can do that.", None),
-            ("ada;reboot L 2026-01-31", None),
-            ("-x L 2026-01-31", None),
-            ("ada", None),
-            ("", None),
+            ("ada X 2026-01-31", Password::Unknown),
+            ("Only root can do that.", Password::Unknown),
+            ("ada;reboot L 2026-01-31", Password::Unknown),
+            ("-x L 2026-01-31", Password::Unknown),
+            ("ada", Password::Unknown),
+            ("", Password::Unknown),
         ] {
-            assert_eq!(
-                account_without_password(status).as_deref(),
-                expected,
-                "{status}"
-            );
+            assert_eq!(password_in_status(status), expected, "{status}");
         }
+        assert_eq!(without_password(""), Password::Unknown);
     }
 }

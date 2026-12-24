@@ -305,6 +305,13 @@ pub struct DaemonPointers {
     pub restart: Option<RestartIntent>,
 }
 
+/// When settings approval was turned on or off, and how a person confirmed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalSwitch {
+    pub since_ms: u64,
+    pub channel: subc_config::ApprovalChannel,
+}
+
 /// All authority state shares one atomic publication boundary. Tuple pointers
 /// use a list because JSON object keys cannot represent structured tuples.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -316,6 +323,11 @@ pub struct StoreBody {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_refusals: Vec<ProgramRefusal>,
     pub stamped: bool,
+    /// The last switch of `stamped`. Earlier daemons ignore this member and
+    /// drop it when they write the store, so it never describes a switch that
+    /// they made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_switch: Option<ApprovalSwitch>,
     pub base_revision: u64,
     pub last_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,6 +413,23 @@ fn bootable(entry: &HistoryEntry) -> bool {
 }
 
 impl StoreBody {
+    /// Turn settings approval on or off. Approving everything again while it's
+    /// on doesn't switch anything.
+    pub(super) fn switch_approval(
+        &mut self,
+        on: bool,
+        channel: subc_config::ApprovalChannel,
+        now_ms: u64,
+    ) {
+        if self.stamped != on {
+            self.stamped = on;
+            self.approval_switch = Some(ApprovalSwitch {
+                since_ms: now_ms,
+                channel,
+            });
+        }
+    }
+
     /// Whether changed settings wait for an approval. Changed program files
     /// don't count here: `ConfigStatus::waiting_programs` names them.
     pub(crate) fn settings_wait_for_approval(&self) -> bool {

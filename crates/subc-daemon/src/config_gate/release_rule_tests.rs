@@ -36,6 +36,8 @@ macro_rules! computer {
 // After the macro that it uses.
 #[path = "program_check_tests.rs"]
 mod program_check;
+#[path = "program_plan_tests.rs"]
+mod program_plan;
 
 impl Computer {
     fn new(sandbox: PathBuf) -> Self {

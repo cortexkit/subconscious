@@ -10,6 +10,10 @@ const CLIENT: ConnectionId = ConnectionId::new(73);
 const PROJECT: &str = "project-one";
 const SAVED_KEY: &str = "example-saved-key";
 
+#[cfg(feature = "test-support")]
+#[path = "program_vectors_tests.rs"]
+mod programs;
+
 struct Presence(AtomicBool);
 
 impl Presence {
@@ -46,6 +50,8 @@ impl OperatorProvider for Presence {
 
 struct VectorRig {
     capture: CaptureRig,
+    #[cfg(feature = "test-support")]
+    registry: Arc<crate::Registry>,
     handler: ControlHandler,
     ctx: RouteCtx,
     presence: Arc<Presence>,
@@ -58,12 +64,17 @@ impl VectorRig {
     }
 
     fn with_desktop(desktop: bool) -> Self {
-        let capture = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
         // Settings declarations do not need launch entries. Keeping the launch
         // set empty makes the supervisor reconciliation in apply a no-op.
+        Self::with_modules(desktop, |_| json!({}))
+    }
+
+    /// `modules` gets the home folder and gives the launch entries.
+    fn with_modules(desktop: bool, modules: impl FnOnce(&Path) -> Value) -> Self {
+        let capture = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
         std::fs::write(
             capture.rig.path.join("subc.jsonc"),
-            br#"{"version":1,"modules":{}}"#,
+            json!({"version":1,"modules":modules(&capture.rig.path)}).to_string(),
         )
         .unwrap();
         std::fs::write(&capture.rig.declaration.user_file, br#"{"limit":2}"#).unwrap();
@@ -113,7 +124,7 @@ impl VectorRig {
             crate::supervise::RestartPolicy::default(),
         )
         .with_handle(handle.clone());
-        let mut handler = ControlHandler::new(registry)
+        let mut handler = ControlHandler::new(registry.clone())
             .with_supervisor(handle)
             .with_supervisor_rescan(supervisor, capture.rig.path.join("subc.jsonc"), None)
             .with_config_runtime(capture.owner.clone());
@@ -134,6 +145,8 @@ impl VectorRig {
         };
         Self {
             capture,
+            #[cfg(feature = "test-support")]
+            registry,
             handler,
             ctx,
             presence,
@@ -329,6 +342,14 @@ fn status_exchange(capture: &CaptureRig, reply: &Value) -> Value {
     json!({"request":{"op":"config.status"},"reply":reply})
 }
 
+/// These samples are older than `approval`, so they show the reply of a
+/// service without it. The `status.approval-*` samples have it.
+fn without_approval(mut reply: Value) -> Value {
+    let status = reply["status"].as_object_mut().unwrap();
+    assert!(status.remove("approval").is_some());
+    reply
+}
+
 fn replace_digest(value: &mut Value, raw: &str, normalized: &str) {
     match value {
         Value::Object(fields) => {
@@ -380,7 +401,7 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     assert_clean_status(&status, "unstamped");
     samples.insert(
         "status-unstamped.json".into(),
-        status_exchange(&main.capture, &status),
+        status_exchange(&main.capture, &without_approval(status)),
     );
 
     // Establish the unstamped project view before stamping. Project tuples have
@@ -449,7 +470,7 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     assert_eq!(status["status"]["pending_proposals"], 0, "{status}");
     samples.insert(
         "status-stamped.json".into(),
-        status_exchange(&main.capture, &status),
+        status_exchange(&main.capture, &without_approval(status)),
     );
 
     std::fs::write(main.user_file("a"), br#"{"limit":5}"#).unwrap();
@@ -458,7 +479,7 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     assert_eq!(status["status"]["pending_proposals"], 1, "{status}");
     samples.insert(
         "status-hand-edited.json".into(),
-        status_exchange(&main.capture, &status),
+        status_exchange(&main.capture, &without_approval(status)),
     );
     let shown = main
         .response(json!({"op":"config.show","module_id":"a"}))
@@ -538,7 +559,7 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     replace_digest(&mut status, raw_digest, normalized_digest);
     samples.insert(
         "status-after-unstamp.json".into(),
-        status_exchange(&main.capture, &status),
+        status_exchange(&main.capture, &without_approval(status)),
     );
 
     let stale = VectorRig::new();
@@ -617,17 +638,26 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
 }
 
 fn write_samples(samples: BTreeMap<String, Value>) {
+    write_samples_in("config-stamp-v1", samples);
+}
+
+/// Compare the samples with those in this folder of `vectors`, or write them
+/// with UPDATE_GOLDEN=1. Other tests' samples in the folder stay as they are.
+fn write_samples_in(folder: &str, samples: BTreeMap<String, Value>) {
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
-    let directory = if update {
-        std::env::var_os("CONFIG_STAMP_VECTOR_OUTPUT").map(PathBuf::from)
-    } else {
-        None
-    }
-    .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-stamp-v1"));
-    if update {
-        std::fs::create_dir_all(&directory).unwrap();
-    }
-    let mut sums = String::new();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vectors")
+        .join(folder);
+    let sums_file = directory.join("SHA256SUMS");
+    let read_sums = || -> BTreeMap<String, String> {
+        std::fs::read_to_string(&sums_file)
+            .unwrap()
+            .lines()
+            .map(|row| row.split_once("  ").unwrap())
+            .map(|(sum, name)| (name.to_owned(), sum.to_owned()))
+            .collect()
+    };
+    let mut sums = read_sums();
     for (name, sample) in samples {
         let canonical = subc_config::canonical_json(&sample).unwrap();
         let value: Value = serde_json::from_slice(&canonical).unwrap();
@@ -645,13 +675,14 @@ fn write_samples(samples: BTreeMap<String, Value>) {
             bytes,
             "{name}; regenerate with UPDATE_GOLDEN=1"
         );
-        sums.push_str(&format!("{:x}  {name}\n", Sha256::digest(&bytes)));
+        sums.insert(name, format!("{:x}", Sha256::digest(&bytes)));
     }
     if update {
-        std::fs::write(directory.join("SHA256SUMS"), &sums).unwrap();
+        let rows: Vec<_> = sums
+            .iter()
+            .map(|(name, sum)| format!("{sum}  {name}\n"))
+            .collect();
+        std::fs::write(&sums_file, rows.concat()).unwrap();
     }
-    assert_eq!(
-        std::fs::read_to_string(directory.join("SHA256SUMS")).unwrap(),
-        sums
-    );
+    assert_eq!(read_sums(), sums);
 }

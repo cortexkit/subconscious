@@ -193,6 +193,7 @@ impl RuntimeOwner {
             }
         }
         status.anchor_pending = store.anchor_pending;
+        status.approval = status_inputs::approval(&state.store);
         status.ungated_inputs = self.startup_overrides.clone();
         status.warnings = store.warnings;
         if state.recovery_exit_hold {

@@ -1,0 +1,71 @@
+{
+  "reply": {
+    "op": "config.status",
+    "status": {
+      "anchor_pending": false,
+      "approval": {
+        "channel": "os_prompt",
+        "on": false,
+        "since_ms": 1798099343400
+      },
+      "approval_channels": [
+        {
+          "channel": "os_prompt",
+          "generation": 1
+        }
+      ],
+      "approved_but_inactive": [
+        {
+          "digest": "sha256:e639113caa69d49e5e5dede54ae11f77257257bdad98c6e9821fefa0c747b80b",
+          "generation": 1,
+          "module_id": "a",
+          "project_id": null,
+          "waiting_for": "delivery"
+        },
+        {
+          "digest": "sha256:e639113caa69d49e5e5dede54ae11f77257257bdad98c6e9821fefa0c747b80b",
+          "generation": 1,
+          "module_id": "b",
+          "project_id": null,
+          "waiting_for": "delivery"
+        },
+        {
+          "digest": "sha256:e639113caa69d49e5e5dede54ae11f77257257bdad98c6e9821fefa0c747b80b",
+          "generation": 1,
+          "module_id": "c",
+          "project_id": null,
+          "waiting_for": "delivery"
+        },
+        {
+          "digest": "sha256:e639113caa69d49e5e5dede54ae11f77257257bdad98c6e9821fefa0c747b80b",
+          "generation": 1,
+          "module_id": "d",
+          "project_id": null,
+          "waiting_for": "delivery"
+        }
+      ],
+      "base_revision": 1,
+      "development_switches": [],
+      "gated_modules": [],
+      "integrity": "digest_only",
+      "interpreter_only_covered": [],
+      "missing_approval_surfaces": [
+        "desktop (required for stamp)",
+        "phone"
+      ],
+      "pending_proposals": 0,
+      "revision": 1,
+      "state": "unstamped",
+      "ungated_inputs": [],
+      "ungated_modules": [],
+      "warnings": [
+        "Recovery reset history and generation ids; continuity is not guaranteed",
+        "Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",
+        "Deleting the sealed key and rewriting the store as digest-only bypasses sealing; pre-gate binaries ignore the store"
+      ]
+    }
+  },
+  "request": {
+    "op": "config.status"
+  }
+}

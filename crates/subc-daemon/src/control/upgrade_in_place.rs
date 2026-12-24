@@ -557,7 +557,7 @@ impl ControlHandler {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use unix::bounded_output;
+pub(crate) use unix::bounded_output;
 #[cfg(all(
     feature = "test-support",
     any(target_os = "linux", target_os = "macos")
@@ -1753,7 +1753,9 @@ mod unix {
                 });
             }
             #[cfg(target_os = "macos")]
-            let team = team_identifier(&path).await;
+            let team = crate::code_signer::describe(&path)
+                .await
+                .and_then(|signature| signature.team);
             Self {
                 path,
                 sha256,
@@ -1973,9 +1975,7 @@ mod unix {
         assert_eq!(file.stream_position().unwrap(), 0, "candidate was read");
     }
 
-    pub(in crate::control) async fn bounded_output(
-        mut command: tokio::process::Command,
-    ) -> io::Result<Output> {
+    pub(crate) async fn bounded_output(mut command: tokio::process::Command) -> io::Result<Output> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2019,22 +2019,6 @@ mod unix {
                 })
             }
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    async fn team_identifier(path: &Path) -> Option<String> {
-        let mut command = tokio::process::Command::new("/usr/bin/codesign");
-        command.args(["-d", "--verbose=4", "--"]).arg(path);
-        let output = bounded_output(command).await.ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let info = std::str::from_utf8(&output.stderr).ok()?;
-        let team = info
-            .lines()
-            .find_map(|line| line.strip_prefix("TeamIdentifier="))?;
-        (!team.is_empty() && team.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .then(|| team.to_owned())
     }
 
     #[cfg(target_os = "macos")]

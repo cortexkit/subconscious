@@ -105,6 +105,9 @@ pub(super) trait Host {
     }
 }
 
+/// Makes Node accept the certificates on the computer's own list, too.
+const NODE_COMPUTER_LIST: &str = "NODE_USE_SYSTEM_CA";
+
 pub(super) struct System;
 
 impl Host for System {
@@ -268,7 +271,18 @@ impl Children {
         });
         base.push(("PI_CODING_AGENT_DIR".into(), profile.as_os_str().into()));
         base.push(("CK_RESCUE_SESSION".into(), "1".into()));
-        Self { base, platform }
+        let mut children = Self { base, platform };
+        // An antivirus program or a company network that inspects encrypted
+        // connections has its certificate only on the computer's own list, which
+        // Node doesn't read by itself.
+        if !children
+            .base
+            .iter()
+            .any(|(key, _)| children.matches(key, NODE_COMPUTER_LIST))
+        {
+            children.base.push((NODE_COMPUTER_LIST.into(), "1".into()));
+        }
+        children
     }
 
     pub fn command(

@@ -3,6 +3,7 @@
   "pages": [
     "index",
     "doctor-findings",
+    "inspected-connections",
     "send-a-report",
     "logs"
   ]

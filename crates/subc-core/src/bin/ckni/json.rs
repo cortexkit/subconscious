@@ -607,6 +607,7 @@ mod tests {
             "SafetyAsked",
             "PlanLevel",
             "ProgramCheck",
+            "PlanProgram",
             "FleetStatus",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");

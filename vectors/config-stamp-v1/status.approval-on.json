@@ -1,0 +1,49 @@
+{
+  "reply": {
+    "op": "config.status",
+    "status": {
+      "anchor_pending": false,
+      "approval": {
+        "channel": "attested_desktop",
+        "on": true,
+        "since_ms": 1798099343400
+      },
+      "approval_channels": [
+        {
+          "channel": "attested_desktop",
+          "generation": 1
+        }
+      ],
+      "approved_but_inactive": [],
+      "base_revision": 1,
+      "development_switches": [],
+      "gated_modules": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      "integrity": "digest_only",
+      "interpreter_only_covered": [],
+      "missing_approval_surfaces": [
+        "phone"
+      ],
+      "pending_proposals": 0,
+      "revision": 8,
+      "state": "stamped",
+      "ungated_inputs": [],
+      "ungated_modules": [
+        "aft",
+        "basal",
+        "notes"
+      ],
+      "warnings": [
+        "Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",
+        "Deleting the sealed key and rewriting the store as digest-only bypasses sealing; pre-gate binaries ignore the store"
+      ]
+    }
+  },
+  "request": {
+    "op": "config.status"
+  }
+}

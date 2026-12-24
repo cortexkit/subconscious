@@ -32,6 +32,8 @@ mod local_mcp;
 mod messages;
 pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
 pub(crate) mod inspected_network;
+#[doc(hidden)]
+pub mod internet;
 mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, CutOff, Unfinished};

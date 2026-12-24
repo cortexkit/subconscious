@@ -21,6 +21,9 @@ mod linux_stamp;
 #[derive(Debug)]
 pub(super) struct PeerCapture {
     peer: CapturedPeer,
+    /// The connection's place among the local socket's connections.
+    #[cfg(target_os = "linux")]
+    number: Option<crate::accept_fence::FenceNumber>,
     #[cfg(target_os = "linux")]
     linux_launch: Option<LinuxConnectionLaunch>,
     #[cfg(windows)]
@@ -264,6 +267,8 @@ impl From<CapturedPeer> for PeerCapture {
         Self {
             peer,
             #[cfg(target_os = "linux")]
+            number: None,
+            #[cfg(target_os = "linux")]
             linux_launch: None,
             #[cfg(windows)]
             windows_pending: None,
@@ -305,7 +310,14 @@ impl ControlHandler {
         Some((capture.observed_pid()?, capture.peer.windows_start_time()?))
     }
 
-    pub(crate) fn record_captured_peer(&self, connection: ConnectionId, peer: CapturedPeer) {
+    pub(crate) fn record_captured_peer(
+        &self,
+        connection: ConnectionId,
+        peer: impl Into<crate::accept_fence::AcceptedPeer>,
+    ) {
+        let peer = peer.into();
+        #[cfg(target_os = "linux")]
+        let crate::accept_fence::AcceptedPeer { peer, number } = peer;
         self.record_observed_peer(connection, peer.observation().clone());
         self.forwarding.operator_confirms().record_program(
             connection,
@@ -316,6 +328,7 @@ impl ControlHandler {
         let mut capture = capture;
         #[cfg(target_os = "linux")]
         {
+            capture.number = number;
             capture.linux_launch = self.operator_app_policy.app_id().and_then(|app| {
                 let pid = capture.peer.linux_socket_peer()?.pid();
                 self.launch_table.linux_connection_launch(app, pid)
@@ -352,6 +365,32 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(connection, Arc::new(capture));
+    }
+
+    /// The account that opened a local connection, from the socket's own
+    /// credentials, on a kernel without `SO_PEERPIDFD`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn peer_uid_without_handle(&self, connection: ConnectionId) -> Option<u32> {
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let peer = captures.get(&connection)?.peer.linux_socket_peer()?;
+        peer.handle_unsupported().then(|| peer.uid())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn accepted_numbers(
+        &self,
+    ) -> Vec<(ConnectionId, Option<crate::accept_fence::FenceNumber>)> {
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        captures
+            .iter()
+            .map(|(connection, capture)| (*connection, capture.number))
+            .collect()
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -740,10 +779,16 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         for (connection, capture) in captures.iter() {
-            if !capture
-                .observed_pid()
-                .is_some_and(|pid| pids.contains(&pid))
-            {
+            // A Linux kernel without `SO_PEERPIDFD` observes no peer, but the
+            // connection still has the PID it was made with.
+            #[cfg(target_os = "linux")]
+            let pid = match capture.peer.linux_socket_peer() {
+                Some(peer) => Some(peer.pid()),
+                None => capture.observed_pid(),
+            };
+            #[cfg(windows)]
+            let pid = capture.observed_pid();
+            if !pid.is_some_and(|pid| pids.contains(&pid)) {
                 continue;
             }
             self.revoke_review_watch(*connection);
@@ -1079,7 +1124,15 @@ impl ControlHandler {
         if !admission.allows_mark().await {
             return StampDecision::Unstamped(linux_stamp::StampRefusal::NotTrusted);
         }
-        match linux_stamp::stamp_peer(&self.launch_table, app, peer, phase.clone(), deadline).await
+        match linux_stamp::stamp_peer(
+            &self.launch_table,
+            app,
+            peer,
+            capture.number,
+            phase.clone(),
+            deadline,
+        )
+        .await
         {
             StampDecision::Stamped(stamp) if !stamp.delivery_enabled(&self.operator_app_policy) => {
                 StampDecision::NotCandidate

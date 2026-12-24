@@ -1,12 +1,10 @@
-//! Setup where only the system's `curl` accepts the network's certificates.
+//! Setup where a program inspects encrypted connections.
 
 use super::*;
+use inspecting_program::{Server, AUTHORITY_FILE, VALID};
 
-#[path = "../../common/inspecting_program/mod.rs"]
-mod inspecting_program;
-use inspecting_program::{Server, VALID};
-
-const NOTE: &str = "A program on this computer or in its network inspects encrypted connections. CortexKit doesn't support that yet, so signing in and answers from AI providers fail. Exclude CortexKit's programs from the inspection (antivirus programs call it \"HTTPS scanning\"), or ask your company's IT for an exception.";
+const ACCEPTED: &str = "A program on this computer or in its network inspects encrypted connections, and CortexKit accepts it because its certificate is on this computer's list. Whoever runs that program can read what CortexKit sends to the internet, as with your browser.";
+const UNKNOWN: &str = "A program on this computer or in its network inspects encrypted connections, but CortexKit can't find that program's certificate on this computer's list, so it can't connect to the internet. Ask the administrator to add the certificate to this computer's list, then try again.";
 
 struct Network(Server);
 
@@ -18,19 +16,20 @@ impl Network {
         ))
     }
 
-    /// `curl` trusts the authority of this network's certificates only when
-    /// `CURL_CA_BUNDLE` names it, as if it were on the computer's list.
-    fn surround(&self, command: &mut Command, inspected: bool) {
-        command.env("CK_TEST_INSPECTED_NETWORK_URL", &self.0.url);
-        if inspected {
-            command.env(
-                "CURL_CA_BUNDLE",
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/common/inspecting_program/ca.pem"
-                ),
-            );
-        }
+    /// `SSL_CERT_FILE` stands in for the computer's own list. It either has the
+    /// authority of this network's certificates or no certificate at all.
+    fn surround(&self, command: &mut Command, accepted: bool) {
+        command
+            .env("CK_TEST_INSPECTED_NETWORK_URL", &self.0.url)
+            .env(
+                "SSL_CERT_FILE",
+                if accepted {
+                    AUTHORITY_FILE
+                } else {
+                    "/dev/null"
+                },
+            )
+            .env_remove("SSL_CERT_DIR");
         for proxy in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
             command.env_remove(proxy);
         }
@@ -38,9 +37,9 @@ impl Network {
 }
 
 #[test]
-fn setup_ends_well_and_says_once_that_the_network_is_inspected() {
+fn setup_ends_well_and_says_once_what_the_inspected_network_means() {
     let network = Network::start();
-    for inspected in [false, true] {
+    for (accepted, note) in [(true, ACCEPTED), (false, UNKNOWN)] {
         let fixture = installed("setup-network-inspected");
         let index = mc_index(&fixture);
         let mut command = stream_command(
@@ -48,14 +47,15 @@ fn setup_ends_well_and_says_once_that_the_network_is_inspected() {
             &index,
             &["setup", "mc", "--yes", "--first-computer"],
         );
-        network.surround(&mut command, inspected);
+        network.surround(&mut command, accepted);
         let output = command.output().unwrap();
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert_eq!(stdout.matches(note).count(), 1, "{stdout}");
         assert_eq!(
-            stdout.matches(NOTE).count(),
-            usize::from(inspected),
+            stdout.matches("inspects encrypted connections").count(),
+            1,
             "{stdout}"
         );
         assert!(!stdout.contains("UnknownIssuer"), "{stdout}");
@@ -63,9 +63,9 @@ fn setup_ends_well_and_says_once_that_the_network_is_inspected() {
 }
 
 #[test]
-fn setup_stream_ends_well_and_says_once_that_the_network_is_inspected() {
+fn setup_stream_ends_well_and_says_once_what_the_inspected_network_means() {
     let network = Network::start();
-    for inspected in [false, true] {
+    for (accepted, note) in [(true, ACCEPTED), (false, UNKNOWN)] {
         let fixture = installed("setup-stream-network-inspected");
         let index = mc_index(&fixture);
         let mut command = stream_command(
@@ -73,7 +73,7 @@ fn setup_stream_ends_well_and_says_once_that_the_network_is_inspected() {
             &index,
             &["setup", "mc", "--stream", "--first-computer"],
         );
-        network.surround(&mut command, inspected);
+        network.surround(&mut command, accepted);
         let mut run = SetupRun::new(&mut command);
         let start = run.next();
         let question = run.question("confirm_plan");
@@ -84,15 +84,15 @@ fn setup_stream_ends_well_and_says_once_that_the_network_is_inspected() {
             .iter()
             .filter(|event| event.to_string().contains("inspects encrypted connections"))
             .collect::<Vec<_>>();
-        assert_eq!(notes.len(), usize::from(inspected), "{lines:?}");
-        for note in notes {
-            assert_eq!(
-                (&note["type"], &note["kind"], &note["text"]),
-                (&json!("summary_note"), &json!("text"), &json!(NOTE))
-            );
-        }
+        let [found] = notes[..] else {
+            panic!("{lines:?}");
+        };
+        assert_eq!(
+            (&found["type"], &found["kind"], &found["text"]),
+            (&json!("summary_note"), &json!("text"), &json!(note))
+        );
         let log = fs::read_to_string(start["log_path"].as_str().unwrap()).unwrap();
-        assert_eq!(log.contains("UnknownIssuer"), inspected, "{log}");
+        assert!(log.contains("UnknownIssuer"), "{log}");
     }
 }
 
@@ -115,4 +115,29 @@ fn setup_that_changes_nothing_does_not_ask_about_the_network() {
         asked.push(network.0.connections());
     }
     assert_eq!(asked[0], asked[1]);
+}
+
+/// Neither the system's `curl` nor the computer's list accepts the server that
+/// has the release list.
+#[test]
+fn setup_that_cannot_download_names_the_administrator() {
+    let network = Network::start();
+    let fixture = installed("setup-network-unknown-certificate");
+    let mut index = mc_index(&fixture);
+    index.url = network.0.url.clone();
+    let mut command = stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--yes", "--first-computer"],
+    );
+    network.surround(&mut command, false);
+    let output = command.output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains(UNKNOWN), "{said}");
 }

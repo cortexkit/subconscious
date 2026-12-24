@@ -97,12 +97,17 @@ pub(super) fn new_file(
     file: &Path,
     path: &str,
 ) -> std::result::Result<CapturedInput, StoppedReason> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if cfg!(target_os = "macos") && macos_would_ask(file, home.as_deref()) || on_a_share(file) {
+    if cfg!(target_os = "macos") && macos_guards(file) || on_a_share(file) {
         return Err(needs_approval());
     }
     let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
     Ok(captured.with_program_path(path))
+}
+
+/// [`macos_would_ask`] for this service's own user.
+pub(super) fn macos_guards(file: &Path) -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    macos_would_ask(file, home.as_deref())
 }
 
 /// Whether macOS might ask the person before this service may read `file`. Any

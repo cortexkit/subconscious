@@ -15,7 +15,7 @@ mod macos;
 pub mod polkit;
 mod quick_decline;
 mod readiness;
-pub use readiness::{readiness, Readiness};
+pub use readiness::{password_is_unknown, readiness, Readiness};
 #[cfg(windows)]
 mod windows;
 

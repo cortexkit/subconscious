@@ -61,6 +61,7 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.rollback"
             | "config.place_program"
             | "config.program_check"
+            | "config.plan_program"
     )
 }
 
@@ -919,6 +920,7 @@ impl ControlHandler {
                 matches!(
                     probe.op.as_str(),
                     "config.plan"
+                        | "config.plan_program"
                         | "config.plan_level"
                         | "config.stamp"
                         | "config.unstamp"
@@ -939,6 +941,7 @@ impl ControlHandler {
         if !matches!(
             probe.op.as_str(),
             "config.plan"
+                | "config.plan_program"
                 | "config.plan_level"
                 | "config.plan_get"
                 | "config.stamp"
@@ -950,6 +953,7 @@ impl ControlHandler {
         }
         match serde_json::from_slice::<ConfigControlResponse>(&response.body).ok()? {
             ConfigControlResponse::Plan { view }
+            | ConfigControlResponse::PlanProgram { view }
             | ConfigControlResponse::PlanGet { view }
             | ConfigControlResponse::Stamp { view }
             | ConfigControlResponse::Unstamp { view }
@@ -1079,6 +1083,12 @@ impl ControlHandler {
     }
 
     pub(super) fn config_owner_connection(&self, connection: ConnectionId) -> bool {
+        // Before Linux 6.5, the kernel gives no handle for the peer, so its
+        // program stays unobserved. Its account doesn't depend on a PID.
+        #[cfg(target_os = "linux")]
+        if self.peer_uid_without_handle(connection) == Some(subc_os::effective_uid()) {
+            return true;
+        }
         let peers = self
             .observed_peers
             .lock()
@@ -1500,6 +1510,30 @@ impl ControlHandler {
                     .await
                 }
             }
+            ConfigControlRequest::PlanProgram { module_id } => {
+                if self.speaks_for_a_module(ctx.connection_id)? {
+                    return Err(GateError::new(
+                        "unsupported_control_frame",
+                        "A module can't ask for the approval of a program file.",
+                    ));
+                }
+                let plan = async {
+                    let prepared = runtime
+                        .on_blocking(move |owner| owner.prepare_program_plan(&module_id))
+                        .await?;
+                    let prepared = self.describe_plan_programs(&runtime, prepared).await?;
+                    let view = self.review_config_plan(runtime, prepared).await?;
+                    Ok(ConfigControlResponse::PlanProgram { view })
+                };
+                tokio::time::timeout(CONFIG_PLAN_TIMEOUT, plan)
+                    .await
+                    .map_err(|_| {
+                        GateError::new(
+                            "config_review_timeout",
+                            "Reading the module's program files took too long. Nothing was approved. Try again.",
+                        )
+                    })?
+            }
             request @ ConfigControlRequest::Plan { .. } => tokio::time::timeout(
                 CONFIG_PLAN_TIMEOUT,
                 self.execute_config_plan(runtime, request),
@@ -1663,7 +1697,11 @@ impl ControlHandler {
                 let prepared = runtime.prepare_capture(kind).await?;
                 // Preparing a plan can record observations that delivery reads.
                 runtime.notify_delivery_changed();
-                prepared
+                if kind == PlanKind::Stamp {
+                    self.describe_plan_programs(&runtime, prepared).await?
+                } else {
+                    prepared
+                }
             }
         };
         let view = self.review_config_plan(runtime, prepared).await?;
@@ -1673,6 +1711,55 @@ impl ControlHandler {
             PlanKind::Unstamp => ConfigControlResponse::Unstamp { view },
             PlanKind::Rollback(_) => ConfigControlResponse::Rollback { view },
         })
+    }
+
+    /// Whether a module is at the other end: its own registration, or any
+    /// connection opened with a claim that a module handed out.
+    fn speaks_for_a_module(&self, connection: ConnectionId) -> Result<bool, GateError> {
+        let registered = self
+            .registry
+            .get_module_by_connection(connection)
+            .map_err(|error| GateError::new("config_unavailable", error))?
+            .is_some();
+        Ok(registered
+            || self.claims.binding(connection).is_some()
+            || self.supervisor.registration_spawn(connection).is_some())
+    }
+
+    /// Fill in the program rows of a plan's view.
+    async fn describe_plan_programs(
+        &self,
+        runtime: &Arc<crate::config_gate::runtime::RuntimeOwner>,
+        mut prepared: crate::config_gate::runtime::PreparedPlan,
+    ) -> Result<crate::config_gate::runtime::PreparedPlan, GateError> {
+        let names = prepared
+            .program_modules()
+            .into_iter()
+            .map(|module| {
+                let name = self.module_name_for_a_person(&module);
+                (module, name)
+            })
+            .collect();
+        runtime
+            .on_blocking(move |_| {
+                prepared.describe_programs(&names);
+                Ok(prepared)
+            })
+            .await
+    }
+
+    /// Our own name for a CortexKit module, then the one the running module
+    /// gives itself, then its id.
+    fn module_name_for_a_person(&self, module: &str) -> String {
+        use crate::cortexkit_modules::{display_name, presented_name};
+        if let Some(name) = display_name(module) {
+            return name.to_owned();
+        }
+        let registration = self.registry.get_module(module).ok().flatten();
+        let own = registration
+            .as_ref()
+            .and_then(|running| running.manifest.display_name.as_deref());
+        presented_name(module, own).unwrap_or(module).to_owned()
     }
 
     async fn review_config_plan(

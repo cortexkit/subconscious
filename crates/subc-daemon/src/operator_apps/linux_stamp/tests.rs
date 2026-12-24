@@ -7,10 +7,12 @@ const LAUNCH: LiveLaunch = LiveLaunch {
     test_build: false,
     pid: 4242,
     incarnation: 7,
+    fence: None,
 };
 
 struct Observations {
     pidfd: Option<i32>,
+    credentials: bool,
     yama: Option<u32>,
     owner: Result<u32, ErrorKind>,
     tracer: Option<u32>,
@@ -22,6 +24,7 @@ impl Default for Observations {
     fn default() -> Self {
         Self {
             pidfd: Some(LAUNCH.pid as i32),
+            credentials: false,
             yama: Some(1),
             owner: Ok(0),
             tracer: Some(0),
@@ -35,6 +38,12 @@ impl StampObservations for Observations {
     fn peer_pidfd_pid(&self) -> Option<i32> {
         self.reads.lock().unwrap().push("pidfd");
         self.pidfd
+    }
+
+    fn credentials_name_launch(&self, launch: LiveLaunch) -> bool {
+        assert_eq!(launch, LAUNCH);
+        self.reads.lock().unwrap().push("credentials");
+        self.credentials
     }
 
     fn ptrace_scope(&self) -> Option<u32> {
@@ -70,6 +79,40 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
             UID,
             Observations {
                 pidfd: None,
+                ..Observations::default()
+            },
+            Err(PeerIdentityUnverified),
+            2,
+        ),
+        (
+            "credentials instead of a pidfd",
+            UID,
+            Observations {
+                pidfd: None,
+                credentials: true,
+                ..Observations::default()
+            },
+            Ok(LAUNCH),
+            6,
+        ),
+        (
+            "credentials without the ptrace restriction",
+            UID,
+            Observations {
+                pidfd: None,
+                credentials: true,
+                yama: Some(0),
+                ..Observations::default()
+            },
+            Err(PtraceUnrestricted),
+            3,
+        ),
+        (
+            "credentials against a pidfd that names another process",
+            UID,
+            Observations {
+                pidfd: Some(9),
+                credentials: true,
                 ..Observations::default()
             },
             Err(PeerIdentityUnverified),
@@ -209,12 +252,59 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
             result,
             "{name}"
         );
-        assert_eq!(
-            *obs.reads.lock().unwrap(),
-            ["pidfd", "yama", "status", "tracer", "live"][..reads],
-            "{name}"
-        );
+        let order: &[_] = if obs.pidfd.is_some() {
+            &["pidfd", "yama", "status", "tracer", "live"]
+        } else {
+            &["pidfd", "credentials", "yama", "status", "tracer", "live"]
+        };
+        assert_eq!(*obs.reads.lock().unwrap(), order[..reads], "{name}");
     }
+}
+
+/// Each condition under which a connection's PID stands for the launched app on
+/// a kernel that has no handle for it.
+#[tokio::test]
+async fn credentials_name_the_launch_only_with_every_condition() {
+    use crate::accept_fence::AcceptFence;
+
+    let fence = AcceptFence::on_kernel(true);
+    let accepting = fence.start_accepting().unwrap();
+    let raise = async || {
+        let answer = async { accepting.raise_to(accepting.wanted().await) };
+        tokio::join!(fence.raise(), answer).0.unwrap()
+    };
+    let numbers = [raise().await, raise().await, raise().await];
+    let launch = LiveLaunch {
+        fence: Some(numbers[1]),
+        ..LAUNCH
+    };
+    let named = |unsupported, pid, uid, number| {
+        PeerCredentials {
+            handle_unsupported: unsupported,
+            pid,
+            uid,
+            number,
+        }
+        .name(launch, UID)
+    };
+    assert!(named(true, LAUNCH.pid, UID, Some(numbers[1])));
+    assert!(named(true, LAUNCH.pid, UID, Some(numbers[2])));
+
+    assert!(!named(true, LAUNCH.pid, UID, Some(numbers[0])), "older");
+    assert!(!named(true, LAUNCH.pid, UID, None), "not numbered");
+    assert!(!named(true, LAUNCH.pid + 1, UID, Some(numbers[2])), "PID");
+    assert!(!named(true, LAUNCH.pid, UID + 1, Some(numbers[2])), "uid");
+    assert!(
+        !named(false, LAUNCH.pid, UID, Some(numbers[2])),
+        "supported"
+    );
+    let unnumbered = PeerCredentials {
+        handle_unsupported: true,
+        pid: LAUNCH.pid,
+        uid: UID,
+        number: Some(numbers[2]),
+    };
+    assert!(!unnumbered.name(LAUNCH, UID), "a launch without a number");
 }
 
 #[tokio::test(start_paused = true)]

@@ -12,6 +12,8 @@ mod fleet;
 pub use fleet::*;
 mod program_check;
 pub use program_check::*;
+mod programs;
+pub use programs::*;
 mod setting_notes;
 pub use setting_notes::*;
 
@@ -163,6 +165,10 @@ pub enum ConfigControlRequest {
     /// nothing. With an empty list it only tells whether settings approval is on.
     #[serde(rename = "config.program_check")]
     ProgramCheck { modules: Vec<ConfigProgramCheck> },
+    /// Prepare a plan that approves the program files of one module as they
+    /// are now, and nothing else.
+    #[serde(rename = "config.plan_program")]
+    PlanProgram { module_id: String },
     /// What this computer did with the fleet setting records it holds, for
     /// one module or all modules.
     #[serde(rename = "config.fleet_status")]
@@ -195,6 +201,7 @@ impl ConfigControlRequest {
             Self::Rollback { .. } => "config.rollback",
             Self::PlaceProgram { .. } => "config.place_program",
             Self::ProgramCheck { .. } => "config.program_check",
+            Self::PlanProgram { .. } => "config.plan_program",
             Self::FleetStatus { .. } => "config.fleet_status",
         }
     }
@@ -406,6 +413,14 @@ pub struct ConfigPlanView {
     /// the labels were not computed. Not part of the approval digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_directions: Vec<ConfigFieldDirection>,
+    /// Every program file that turning settings approval on with this plan
+    /// approves. For display only, and not part of the approval digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<ConfigProgram>,
+    /// The program files that a `config.plan_program` plan replaces. For
+    /// display only, and not part of the approval digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program_changes: Vec<ConfigProgramChange>,
     pub base_revision: u64,
     pub plan: Plan,
     /// Every entry prevents applying the plan.
@@ -474,6 +489,8 @@ impl ConfigPlanView {
             unstamped: false,
             tightening_only: false,
             field_directions: Vec::new(),
+            programs: Vec::new(),
+            program_changes: Vec::new(),
         })
     }
 }
@@ -506,6 +523,10 @@ pub struct ConfigStatus {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declaration_pending: BTreeMap<String, ConfigDeclarationPending>,
     pub approval_channels: Vec<ConfigApprovalRecord>,
+    /// Whether settings approval is on, and since when. Absent from an older
+    /// service, and while the service can't read its approved settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ConfigApproval>,
     pub state: String,
     pub integrity: String,
     pub revision: u64,
@@ -785,6 +806,8 @@ pub enum ConfigControlResponse {
     },
     #[serde(rename = "config.plan")]
     Plan { view: ConfigPlanView },
+    #[serde(rename = "config.plan_program")]
+    PlanProgram { view: ConfigPlanView },
     #[serde(rename = "config.plan_get")]
     PlanGet { view: ConfigPlanView },
     #[serde(rename = "config.plan_level")]
@@ -933,6 +956,7 @@ mod tests {
             r#"{"op":"config.history"}"#,
             r#"{"op":"config.rollback","generation":3}"#,
             r#"{"op":"config.program_check","modules":[]}"#,
+            r#"{"op":"config.plan_program","module_id":"demo"}"#,
             r#"{"op":"config.program_check","modules":[{"module_id":"demo","programs":[{"path":"/bin/demo","file":"/tmp/new/demo"}]}]}"#,
         ] {
             assert_wire_bytes::<ConfigControlRequest>(wire);
@@ -968,6 +992,7 @@ mod tests {
         let plan = r#"{"base_revision":7,"base_generation":3,"active_generations":{},"daemon_incarnation":"daemon","input_vector":{"inputs":{}},"changeset":{"fields":[],"affected_projects":[],"policy_changes":[],"launch_manifests":{},"apply_plan":null}}"#;
         for op in [
             "config.plan",
+            "config.plan_program",
             "config.plan_get",
             "config.stamp",
             "config.unstamp",
@@ -1090,6 +1115,26 @@ mod tests {
         assert_eq!(view.plan.digest().unwrap(), digest);
         assert_eq!(legacy.digest, digest);
         assert_eq!(view.digest, digest);
+    }
+
+    #[test]
+    fn config_wire_program_rows_stand_outside_the_plan_and_its_digest() {
+        let plan = Plan::new(7, 3, "daemon", Default::default(), Default::default());
+        let mut view = ConfigPlanView::new(plan).unwrap();
+        let without = serde_json::to_value(&view).unwrap();
+        assert!(without.get("programs").is_none() && without.get("program_changes").is_none());
+        let row = ConfigProgram::new("demo", "Demo", "/bin/demo", 3, "ab");
+        view.programs.push(row.clone());
+        view.program_changes
+            .push(ConfigProgramChange::new("/bin/demo", None, Some(row)));
+        let wire = serde_json::to_value(&view).unwrap();
+        assert_eq!(wire["plan"], without["plan"]);
+        assert_eq!(wire["digest"], without["digest"]);
+        assert_eq!(view.plan.digest().unwrap(), view.digest);
+        assert_eq!(
+            serde_json::from_value::<ConfigPlanView>(wire).unwrap(),
+            view
+        );
     }
 
     #[test]

@@ -75,9 +75,10 @@ mod filing {
     use subc_control::ModuleProtocol;
     use subc_core::{
         doctor::{self, run_program_pool, DoctorOptions, Programs, Prompter},
-        setup,
+        setup::{self, internet},
     };
     use subc_daemon::daemon_config;
+    use ureq::http::header;
 
     use super::super::super::utc_parts_from_epoch_secs;
     use super::super::{interrupt, invocation, presence, response_budget, stream, LocalLogs};
@@ -775,21 +776,12 @@ mod filing {
     }
 
     fn public_check_agent() -> ureq::Agent {
-        use ureq::tls::{TlsConfig, TlsProvider};
-
         ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .max_redirects(0)
                 .proxy(None)
                 .timeout_global(Some(PUBLIC_CHECK_LIMIT))
-                .tls_config(
-                    TlsConfig::builder()
-                        .provider(TlsProvider::Rustls)
-                        .unversioned_rustls_crypto_provider(Arc::new(
-                            rustls::crypto::aws_lc_rs::default_provider(),
-                        ))
-                        .build(),
-                )
+                .tls_config(internet::tls_config(ureq::tls::RootCerts::WebPki))
                 .build(),
         )
     }
@@ -804,10 +796,12 @@ mod filing {
             .and_then(OsStr::to_str)
             .unwrap_or("https://api.github.com");
         let url = format!("{}/repos/{repository}", base.trim_end_matches('/'));
-        let Ok(mut response) = public_check_agent()
-            .get(&url)
-            .header("User-Agent", concat!("ck/", env!("CARGO_PKG_VERSION")))
-            .call()
+        let Ok(url) = url.parse() else {
+            return false;
+        };
+        let agent = concat!("ck/", env!("CARGO_PKG_VERSION"));
+        let Ok(mut response) =
+            internet::get(&public_check_agent(), &url, (header::USER_AGENT, agent))
         else {
             return false;
         };

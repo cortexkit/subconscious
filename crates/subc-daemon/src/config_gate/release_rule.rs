@@ -14,7 +14,7 @@ use crate::config_store::{
 use crate::program_origin::{kept_lists::KeptLists, unstamped::release_index_root};
 use semver::Version;
 use std::path::Path;
-use subc_control::{stopped_codes as codes, StoppedReason};
+use subc_control::{config::ConfigProgramOrigin, stopped_codes as codes, StoppedReason};
 
 pub(super) type Programs = BTreeMap<InputKey, CapturedInput>;
 
@@ -191,15 +191,45 @@ fn module_version(mut versions: BTreeMap<String, Option<String>>) -> Option<Stri
 #[cfg(feature = "dev-placement")]
 fn placed_build(module: &str, changed: &[ChangedFile<'_>]) -> Option<String> {
     let [file] = changed else { return None };
-    let mut hash = [0; 32];
-    for (byte, digits) in hash.iter_mut().zip(file.sha256.as_bytes().chunks(2)) {
-        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
-    }
-    let placed = crate::program_origin::dev_placement::derive_development(module, hash)?;
+    let placed = placement_record(module, file.sha256)?;
     Some(format!(
         "development placement record of {}",
         placed.record.published_commit
     ))
+}
+
+/// The placement record of this module, if it names a file with this SHA-256
+/// (in hexadecimal).
+#[cfg(feature = "dev-placement")]
+fn placement_record(
+    module: &str,
+    sha256: &str,
+) -> Option<crate::program_origin::dev_placement::DevelopmentEvidence> {
+    let mut hash = [0; 32];
+    for (byte, digits) in hash.iter_mut().zip(sha256.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+    }
+    crate::program_origin::dev_placement::derive_development(module, hash)
+}
+
+/// Where a program file comes from, for a page, and its version if it's a
+/// release. This doesn't say that the file may start: an old or withdrawn
+/// release is still a release. [`judge`] decides about a start.
+pub(super) fn origin(
+    lists: &KeptLists,
+    #[cfg_attr(not(feature = "dev-placement"), allow(unused_variables))] module: &str,
+    path: &str,
+    sha256: &str,
+) -> (ConfigProgramOrigin, Option<String>) {
+    if let Some(listed) = lists.find(Path::new(path), sha256) {
+        let version = listed.version.map(|version| version.to_string());
+        return (ConfigProgramOrigin::Release, version);
+    }
+    #[cfg(feature = "dev-placement")]
+    if placement_record(module, sha256).is_some() {
+        return (ConfigProgramOrigin::Development, None);
+    }
+    (ConfigProgramOrigin::Other, None)
 }
 
 struct ChangedFile<'a> {

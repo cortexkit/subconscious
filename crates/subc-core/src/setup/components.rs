@@ -16,6 +16,7 @@ use super::{
     config,
     desktop_session::{self, DesktopSession},
     file_modes,
+    inspected_network::{self, Inspected},
     inventory::Inventory,
     local_mcp,
     model::{
@@ -116,6 +117,8 @@ pub struct ReleaseArtifactSource {
     target: AlphaTarget,
     index_url: String,
     index: Option<Result<SignedIndex, IndexRefusal>>,
+    /// Looked for only after the index couldn't be downloaded.
+    inspected: Option<Inspected>,
     expected_bootstrap_archive: Option<String>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
@@ -135,6 +138,7 @@ impl ReleaseArtifactSource {
             target: host_alpha_target(),
             index_url: release_index::index_url(),
             index: None,
+            inspected: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -153,6 +157,7 @@ impl ReleaseArtifactSource {
             target,
             index_url: String::new(),
             index: Some(Ok(index)),
+            inspected: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -301,10 +306,12 @@ impl ReleaseArtifactSource {
 
     pub(super) fn loaded_index(&mut self) -> Result<&SignedIndex, String> {
         if self.index.is_none() {
-            self.index = Some(release_index::fetch_index(
-                &self.index_url,
-                release_index::INSTALL_INDEX_DEADLINE,
-            ));
+            let index =
+                release_index::fetch_index(&self.index_url, release_index::INSTALL_INDEX_DEADLINE);
+            if matches!(index, Err(IndexRefusal::Unreachable { .. })) {
+                self.inspected = inspected_network::find();
+            }
+            self.index = Some(index);
         }
         match self.index.as_ref() {
             Some(Ok(index)) => Ok(index),
@@ -322,8 +329,15 @@ impl ReleaseArtifactSource {
 
     fn network_index_error(&self, raw: &str) -> String {
         let retry = self.retry_component.label();
+        let cause = match &self.inspected {
+            Some(inspected) if !inspected.accepted => {
+                let (sentence, hint) = inspected.message();
+                format!("{sentence} {hint} ")
+            }
+            _ => String::new(),
+        };
         let message = format!(
-            "could not reach CortexKit to download the release index (network error); nothing was installed. Retry: ck setup {retry}"
+            "could not reach CortexKit to download the release index (network error); nothing was installed. {cause}Retry: ck setup {retry}"
         );
         if self.verbose {
             format!("{message}\n{raw}")
@@ -518,18 +532,28 @@ impl ReleaseArtifactSource {
                 redraw_terminal: false,
             });
         };
-        if show_progress {
-            progress(0);
-        }
-        release_index::download(&asset.url, &archive)
-            .map_err(|raw| self.network_download_error(binary, &raw))?;
-        file_modes::set_new_file_mode(&archive, 0o600)?;
         let expected = asset.sha256.to_ascii_lowercase();
-        let actual = digest_file(&archive)?;
-        if actual != expected {
-            return Err(format!(
-                "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
-            ));
+        let download = || -> Result<Option<String>, String> {
+            if show_progress {
+                progress(0);
+            }
+            release_index::download(&asset.url, &archive)
+                .map_err(|raw| self.network_download_error(binary, &raw))?;
+            file_modes::set_new_file_mode(&archive, 0o600)?;
+            let actual = digest_file(&archive)?;
+            Ok((actual != expected).then(|| {
+                format!(
+                    "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
+                )
+            }))
+        };
+        // A download can arrive damaged. One more try then saves the person a
+        // whole new run; a file that is wrong at its source fails again.
+        if let Some(damaged) = download()? {
+            super::presentation::log(format!("{damaged}. Downloading it again."));
+            if let Some(damaged) = download()? {
+                return Err(damaged);
+            }
         }
         let archive_bytes = fs::metadata(&archive)
             .map_err(|error| format!("could not inspect {archive_name}: {error}"))?
@@ -3660,6 +3684,28 @@ mod tests {
         assert!(source
             .network_index_error("curl: (7) connection refused")
             .contains("curl: (7) connection refused"));
+    }
+
+    #[test]
+    fn a_failed_index_download_names_an_inspecting_program_only_if_it_is_the_cause() {
+        let mut source =
+            ReleaseArtifactSource::from_index(index_with_core_linux(), AlphaTarget::LinuxX64);
+        source.set_download_context(Component::Mc, false);
+        let plain = source.network_index_error("");
+        for accepted in [true, false] {
+            source.inspected = Some(Inspected {
+                accepted,
+                reason: String::new(),
+            });
+            let message = source.network_index_error("");
+            assert_eq!(message == plain, accepted, "{message}");
+            assert_eq!(
+                message.contains("Ask the administrator to add the certificate"),
+                !accepted,
+                "{message}"
+            );
+            assert!(message.ends_with(" Retry: ck setup mc"), "{message}");
+        }
     }
 
     #[test]

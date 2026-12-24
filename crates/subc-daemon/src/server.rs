@@ -24,6 +24,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    accept_fence::AcceptedPeer,
     forwarding::{CloseReason, ConnectionCloseReceiver},
     observability::ConnectedClients,
     read_frame,
@@ -580,15 +581,43 @@ async fn serve_unix_local_with_start(
     let listener = tokio::net::UnixListener::from_std(listener)
         .map_err(|source| local_accept_error(&path, source))?;
     let mut admission = router.forwarding().upgrade_admission.subscribe();
+    #[cfg(target_os = "linux")]
+    let owner = Arc::clone(&router);
+    #[cfg(target_os = "linux")]
+    let numbering = owner.accept_fence().start_accepting();
+    #[cfg(target_os = "linux")]
+    let mut emptying = None;
     // A bound socket or a live TCP loop cannot accept a module's resume HELLO.
     // Record readiness here, after the Unix socket enters the async accept loop.
     if let Some(on_accepting) = on_accepting {
         on_accepting();
     }
     loop {
-        let (stream, _addr) = match accept_when_unpaused(&mut admission, || listener.accept()).await
-        {
-            Ok(accepted) => accepted,
+        #[cfg(not(target_os = "linux"))]
+        let arrival = accept_when_unpaused(&mut admission, || async {
+            let (stream, _addr) = listener.accept().await?;
+            Ok(LocalArrival::Connection(stream))
+        })
+        .await;
+        #[cfg(target_os = "linux")]
+        let arrival = accept_when_unpaused(&mut admission, || {
+            next_local_arrival(&listener, numbering.as_ref(), emptying.is_some())
+        })
+        .await;
+        let stream = match arrival {
+            Ok(LocalArrival::Connection(stream)) => stream,
+            #[cfg(target_os = "linux")]
+            Ok(LocalArrival::NumberWanted(number)) => {
+                emptying = Some(number);
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            Ok(LocalArrival::NoneWaits) => {
+                if let Some((numbering, number)) = numbering.as_ref().zip(emptying.take()) {
+                    numbering.raise_to(number);
+                }
+                continue;
+            }
             Err(source) if temporary_accept_failure(&source) => {
                 warn!(error = %source, "temporary local-socket accept failure");
                 if accept_resource_exhausted(&source) {
@@ -598,14 +627,60 @@ async fn serve_unix_local_with_start(
             }
             Err(source) => return Err(local_accept_error(&path, source)),
         };
+        #[cfg(not(target_os = "linux"))]
         let (peer, diagnostic_pid) =
             subc_os::local_peer::capture_unix_peer_with_diagnostic_pid(&stream);
+        #[cfg(target_os = "linux")]
+        let (peer, diagnostic_pid) = owner.accept_fence().capture(numbering.as_ref(), &stream);
         let opener = diagnostic_pid.map(subc_os::local_peer::DiagnosticProcess::capture);
         let router = Arc::clone(&router);
         let auth = auth.clone();
         tokio::spawn(async move {
             let _ = handle_accepted_local_connection(stream, router, auth, peer, opener).await;
         });
+    }
+}
+
+/// What the local socket's accept loop does next.
+#[cfg(unix)]
+enum LocalArrival {
+    Connection(tokio::net::UnixStream),
+    /// An app launch wants to tell later connections from earlier ones; see
+    /// [`crate::accept_fence`].
+    #[cfg(target_os = "linux")]
+    NumberWanted(u64),
+    /// The kernel has no waiting connection.
+    #[cfg(target_os = "linux")]
+    NoneWaits,
+}
+
+/// While `emptying`, this asks the kernel and never waits. tokio's own accept
+/// can answer that nothing waits from what it noted earlier.
+#[cfg(target_os = "linux")]
+async fn next_local_arrival(
+    listener: &tokio::net::UnixListener,
+    numbering: Option<&crate::accept_fence::Numbering<'_>>,
+    emptying: bool,
+) -> io::Result<LocalArrival> {
+    use rustix::net::{accept_with, SocketFlags};
+    if emptying {
+        return match accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK) {
+            Ok(stream) => tokio::net::UnixStream::from_std(stream.into()),
+            Err(rustix::io::Errno::AGAIN) => return Ok(LocalArrival::NoneWaits),
+            Err(error) => Err(error.into()),
+        }
+        .map(LocalArrival::Connection);
+    }
+    let wanted = async {
+        match numbering {
+            Some(numbering) => numbering.wanted().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        number = wanted => Ok(LocalArrival::NumberWanted(number)),
+        accepted = listener.accept() => accepted.map(|(stream, _)| LocalArrival::Connection(stream)),
     }
 }
 
@@ -697,7 +772,7 @@ async fn handle_accepted_local_connection<S>(
     stream: S,
     router: Arc<Router>,
     auth: ServerAuth,
-    peer: subc_os::local_peer::CapturedPeer,
+    peer: impl Into<AcceptedPeer>,
     opener: Option<subc_os::local_peer::DiagnosticProcess>,
 ) -> Result<(), ConnectionError>
 where
@@ -705,9 +780,15 @@ where
 {
     let accepted_at = Instant::now();
     let reject_log = Arc::clone(&auth.local.reject_log);
-    let result =
-        handle_connection_with_peer(stream, router, auth, LocalOrigin::Local, Some(peer), opener)
-            .await;
+    let result = handle_connection_with_peer(
+        stream,
+        router,
+        auth,
+        LocalOrigin::Local,
+        Some(peer.into()),
+        opener,
+    )
+    .await;
     match &result {
         // Something of this account fills the local endpoint's slots, which a
         // person must be able to see at the default log level.
@@ -882,7 +963,7 @@ async fn handle_connection_with_peer<S>(
     router: Arc<Router>,
     auth: ServerAuth,
     origin: LocalOrigin,
-    peer: Option<subc_os::local_peer::CapturedPeer>,
+    peer: Option<AcceptedPeer>,
     opener: Option<subc_os::local_peer::DiagnosticProcess>,
 ) -> Result<(), ConnectionFailure>
 where

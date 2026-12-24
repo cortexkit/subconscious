@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.71.6
+
+- The changed program of one module can be approved by itself, with the new operation `config.plan_program`. Before, the only way was a plan that also approved everything else that waited. Changed settings files and other modules' programs keep waiting.
+- The plan that turns settings approval on says for every program file whether it's a CortexKit release, and which version, and on a Mac who signed it. The service never starts a program to find that out.
+- `config.status` says since when settings approval is on or off, and how a person confirmed that (`approval`). It's unknown for a change made by an earlier version.
+
+## 0.71.5
+
+- Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04. The service didn't recognise the app there, and its window stayed empty. On such a kernel, the service now proves by its own launch which connection is the app's, so another program can't take its place through a reused process number. Newer kernels work as before.
+- Linux before 6.5: changing settings, `ck app trust` and `ck app untrust` work. The service refused them with "configuration control requires a kernel-observed owner-user connection", although the kernel does tell it the account.
+- Red Hat and Fedora: the service notices an account without a password and says so, instead of asking a question that nobody can answer (`subc-presence` 0.2.10).
+
 ## 0.71.4
 
 - Only a test changed.

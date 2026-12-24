@@ -150,7 +150,7 @@ These are the places:
 - **Flows:** automations that run on a schedule or when something happens.
 - **Catalog:** plugins, skills, personas and other packages to install.
 - **Computers:** your account, computers and permissions.
-- **Backup & Restore:** your backups, and restoring from them.
+- **Backup & Restore:** your cloud backups, and restoring from them. Until you turn on cloud backup, nothing is backed up. Your chats are then kept on this computer alone.
 - **Sign-ins & keys:** the plans, keys and passwords your Fonsos can use.
 - **Projects & Workspaces:** the folders your Fonsos work in, and how they are grouped.
 - **Memories:** what your Fonsos remember about you and your projects.

@@ -91,6 +91,7 @@ exit: Some(0)
     "policy_root.set",
     "policy_root.recover",
     "config.revert",
+    "config.plan_program",
     "config.safety_question",
     "config.safety_asked",
     "app.confirm",

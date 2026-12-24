@@ -15,6 +15,8 @@ use super::{
     terminal_safe_string, CkClient, CkError, Command, JsonOutput, CONTROL_RESPONSE_TIMEOUT,
 };
 
+#[cfg(test)]
+pub(super) use status::SetupHubTarget;
 pub(super) use status::{setup_hub, SetupHub};
 
 mod join;

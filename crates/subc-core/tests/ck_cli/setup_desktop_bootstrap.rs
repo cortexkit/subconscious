@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "setup_desktop_bootstrap/handoff.rs"]
 mod handoff;
+#[path = "setup_desktop_bootstrap/inspected_network.rs"]
+mod inspected_network;
 
 const ENTRY: [&str; 3] = ["setup", "--stream", "--bootstrap-desktop"];
 

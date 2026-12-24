@@ -35,7 +35,7 @@
     "id": "engram",
     "repository": "cortexkit/engram",
     "name": "Backup and Restore",
-    "description": "Keeps an encrypted backup of your CortexKit data and helps you get it back."
+    "description": "Backs up your CortexKit data to the cloud, encrypted on your computer, once you turn it on. It also moves Fonsos between your computers."
   },
   {
     "id": "synapse",

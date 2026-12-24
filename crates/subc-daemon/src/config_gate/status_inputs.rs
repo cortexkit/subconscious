@@ -1,4 +1,18 @@
 use super::super::{GateSnapshot, InputKey};
+use crate::config_store::{ConfigStore, StoreState};
+use subc_control::config::ConfigApproval;
+
+/// Whether settings approval is on, and since when. `None` while the approved
+/// settings can't be read, because then nothing here knows.
+pub(super) fn approval(store: &ConfigStore) -> Option<ConfigApproval> {
+    let (state, body) = store.loaded_admission_state();
+    matches!(state, StoreState::Stamped | StoreState::Unstamped).then(|| {
+        let switched = body
+            .approval_switch
+            .map(|switch| (switch.since_ms, switch.channel));
+        ConfigApproval::new(body.stamped, switched)
+    })
+}
 
 /// Environment overrides are not among the configuration-file bytes a person
 /// approves. Retain their names as diagnostics, never potentially secret values.
@@ -150,6 +164,9 @@ mod tests {
         let mut found = BTreeMap::new();
         inventory(&root, &root, &mut found);
         let expected = BTreeMap::from([
+            // `SUBC_TEST_NO_PEER_PIDFD` plays an older Linux kernel, compiled only
+            // with `test-support`.
+            ("accept_fence.rs", 1),
             // `test-support` fixtures that pause or rewrite a launch.
             ("app_open.rs", 2),
             // Resource-accounting helper inputs, never daemon startup overrides.

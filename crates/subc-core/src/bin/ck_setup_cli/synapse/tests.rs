@@ -155,17 +155,22 @@ fn deferred_model_download_shows_one_plain_command_per_missing_model() {
 
 #[test]
 fn model_backend_check_distinguishes_unsupported_and_uncertain() {
-    assert!(unavailable_reason(SynapseBackendCheck::Usable).is_none());
-    assert!(unavailable_reason(SynapseBackendCheck::UsableExperimental).is_none());
+    assert!(unavailable_reason(&SynapseBackendCheck::Usable).is_none());
+    assert!(unavailable_reason(&SynapseBackendCheck::UsableExperimental).is_none());
     for (check, exact_words, checks_again) in [
         (
             SynapseBackendCheck::Unsupported,
             "no graphics hardware",
             false,
         ),
+        (
+            SynapseBackendCheck::Blocked("Restart the computer.".into()),
+            "Restart the computer. Until then,",
+            true,
+        ),
         (SynapseBackendCheck::Uncertain, "couldn't decide", true),
     ] {
-        let panel = presentation::search_unavailable_question(unavailable_reason(check).unwrap());
+        let panel = presentation::search_unavailable_question(&unavailable_reason(&check).unwrap());
         assert_eq!(panel.choices, ["Continue"]);
         assert_eq!(panel.selected, 0);
         assert!(panel.body[0].contains(exact_words));

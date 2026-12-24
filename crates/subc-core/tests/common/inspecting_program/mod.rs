@@ -24,6 +24,11 @@ use rustls::{
 
 #[allow(dead_code, reason = "each user needs other certificates")]
 pub const AUTHORITY: &[u8] = include_bytes!("ca.der");
+#[allow(dead_code, reason = "each user needs other certificates")]
+pub const AUTHORITY_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/common/inspecting_program/ca.pem"
+);
 pub const VALID: &[u8] = include_bytes!("server.der");
 #[allow(dead_code, reason = "each user needs other certificates")]
 pub const EXPIRED: &[u8] = include_bytes!("expired.der");

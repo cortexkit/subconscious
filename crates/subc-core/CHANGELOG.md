@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.25.33
+
+- CortexKit works in networks and beside antivirus programs that inspect encrypted connections. When nobody on the built-in list signed a server's certificate, `ck` now also accepts this computer's own certificate list, where the administrator put the inspecting program's certificate. This is for the first download of Alfonso Setup and for the check whether a problem report goes to a public repository; the other downloads of `ck` use the system's download program, which knows that list already. A wrong name, or an expired or damaged certificate, is still refused, and an ordinary computer's list isn't read.
+- `ck setup` and `ck doctor` say in such a network that CortexKit accepts the inspecting program, and that whoever runs it can read what CortexKit sends to the internet. When its certificate isn't on this computer's list, both say so, and to ask the administrator to add it. Setup says this also when it can't download anything for that reason.
+- The rescue agent of `ck doctor` downloads and signs in in such a network, too.
+- On a new Mac, Login Items shows the service as "CortexKit". It showed the name of the person who signed the program, because macOS didn't know the CortexKit app yet when the service was first started.
+
+## 0.25.32
+
+- Linux: Alfonso works on kernels before 6.5, such as those of Debian 12, Red Hat Enterprise Linux 9 and Ubuntu 22.04 (`subc-daemon` 0.71.5). `ck doctor` no longer asks for Linux 6.5; opening Alfonso needs 5.9.
+- Linux: `ck doctor` first names what can't be changed on this computer, such as a kernel that is too old for Alfonso or was built without Yama, and only then a setting.
+- Red Hat and Fedora: setup and `ck setup operator-prompt` notice an account without a password, which can't answer "Verify it's you" (`subc-presence` 0.2.10). Where the computer doesn't tell, they say "If your account has no password, set one first with `sudo passwd $USER`."
+
+## 0.25.31
+
+- When Local AI Engine can't run yet for a reason that a person can change, Setup says it in the engine's own words, for example that the computer has to be restarted after a driver update. It said "This computer has no graphics hardware Local AI Engine can use".
+- A further computer that has only a terminal can be paired inside Setup. On Linux, pairing needs a rule that lets CortexKit ask whether it's you, and Setup offered that rule only at its end, so every pairing before it was refused. It comes first now, also in `ck setup join`. Where nobody can confirm anything, Setup says why and doesn't offer the pairing.
+- Setup shows your other computers in one list, those that are connected first, and says when the others were last there, if Connected Devices knows it. It asked about each one separately. A computer that you don't choose no longer counts as unfinished.
+- `ck setup join` says at its end whose message hub this computer is on.
+- When a step in the terminal fails during Setup, its reason stays on the screen until you press Enter.
+- A part that arrives damaged is downloaded once more before Setup or an update gives up.
+
 ## 0.25.30
 
 - macOS: `ck upgrade` updates the CortexKit service again. After placing the new one and restarting, it tried to remove the program it had just placed, because it mistook it for the single file that the service was in early versions. With a backup, the update stopped there with "overlaps earlier bundle target"; without one, the service would have been gone. No released version had this.

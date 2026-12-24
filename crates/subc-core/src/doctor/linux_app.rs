@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use cortexkit_release_index::linux::{
@@ -9,7 +8,7 @@ use cortexkit_release_index::linux::{
 use cortexkit_release_index::{kept, verify_and_parse};
 use rustix::fs::{open, Mode, OFlags};
 use sha2::{Digest, Sha256};
-use subc_os::local_peer::{observe_unix_peer, ObservedPeer};
+use subc_os::linux_app_child::kernel_can_launch;
 
 use crate::setup::AlphaTarget;
 
@@ -18,7 +17,9 @@ const REPLACED_APP: &str =
 const OLD_APP: &str =
     "the installed app is an older release that is no longer accepted; run `ck upgrade`.";
 const YAMA_OPEN: &str = "set `kernel.yama.ptrace_scope=1` with sysctl.";
-const OLD_KERNEL: &str = "app verification needs Linux 6.5 or later (SO_PEERPIDFD).";
+const NO_YAMA: &str =
+    "this kernel has no `kernel.yama.ptrace_scope`, so other programs may change a running app.";
+const OLD_KERNEL: &str = "opening the app needs Linux 5.9 or later (close_range).";
 
 /// Report what this build can check locally without launching the app or asking
 /// the daemon, which may be running a different build.
@@ -43,7 +44,10 @@ fn advice(status: &str) -> Option<&'static str> {
         YAMA_OPEN => Some(
             "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: sudo sysctl kernel.yama.ptrace_scope=1",
         ),
-        OLD_KERNEL => Some("CortexKit can check Alfonso only on Linux 6.5 or later."),
+        NO_YAMA => Some(
+            "CortexKit can't recognize Alfonso on this computer, because its Linux kernel can't keep other programs from changing a running one (it is built without Yama).",
+        ),
+        OLD_KERNEL => Some("CortexKit can open Alfonso only on Linux 5.9 or later."),
         _ => None,
     }
 }
@@ -54,8 +58,8 @@ fn current_status() -> &'static str {
             &paths.release_index_dir(),
             &paths.app_install_path(),
             AlphaTarget::from_parts("linux", std::env::consts::ARCH).map(AlphaTarget::label),
-            yama_restricted,
-            peer_pidfd_available,
+            kernel_can_launch,
+            ptrace_scope,
         ),
         Err(_) => "could not locate the local data directory.",
     }
@@ -65,8 +69,8 @@ fn host_status(
     index_root: &Path,
     install_path: &Path,
     target: Option<&str>,
-    yama_restricted: impl FnOnce() -> bool,
-    peer_pidfd_available: impl FnOnce() -> bool,
+    kernel_can_launch: impl FnOnce() -> bool,
+    ptrace_scope: impl FnOnce() -> Option<u32>,
 ) -> &'static str {
     let pair = match read_kept_pair(index_root) {
         Ok(pair) => pair,
@@ -119,11 +123,15 @@ fn host_status(
             return OLD_APP;
         }
     }
-    if !yama_restricted() {
-        return YAMA_OPEN;
-    }
-    if !peer_pidfd_available() {
+    // First what nobody can change on this computer, then the setting: changing
+    // it would be in vain otherwise.
+    if !kernel_can_launch() {
         return OLD_KERNEL;
+    }
+    match ptrace_scope() {
+        None => return NO_YAMA,
+        Some(0) => return YAMA_OPEN,
+        Some(_) => {}
     }
     "the app is ready to be verified at launch."
 }
@@ -158,19 +166,10 @@ fn executable_digest(mut file: File) -> io::Result<String> {
     Ok(format!("{:x}", sha.finalize()))
 }
 
-fn yama_restricted() -> bool {
-    fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .is_some_and(|scope| scope >= 1)
-}
-
-fn peer_pidfd_available() -> bool {
-    // Both ends have a live peer (this process), so observation tests the
-    // socket option itself rather than guessing from the kernel version.
-    UnixStream::pair().is_ok_and(|(socket, _peer)| {
-        matches!(observe_unix_peer(&socket), ObservedPeer::Observed(_))
-    })
+/// `None` when the kernel has no such setting.
+fn ptrace_scope() -> Option<u32> {
+    let value = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").ok()?;
+    value.trim().parse().ok()
 }
 
 #[cfg(all(test, feature = "test-support"))]

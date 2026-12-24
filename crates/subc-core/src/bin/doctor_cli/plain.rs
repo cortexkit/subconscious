@@ -77,7 +77,7 @@ pub(super) fn write_summary(
         if options.verbose
             || matches!(
                 note.id.as_str(),
-                "window.closed_low_space" | "window.low_space_blocked"
+                "network.inspected" | "window.closed_low_space" | "window.low_space_blocked"
             )
         {
             write_finding(out, report, note, "  ", options.verbose)?;

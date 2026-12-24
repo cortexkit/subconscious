@@ -9,6 +9,13 @@
 /// Version of the daemon library linked into the executable.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(target_os = "linux")]
+mod accept_fence;
+/// Only Linux numbers the connections it accepts.
+#[cfg(not(target_os = "linux"))]
+mod accept_fence {
+    pub(crate) type AcceptedPeer = subc_os::local_peer::CapturedPeer;
+}
 mod activity;
 /// `app.open` starts a known operator app from its installed location. See
 /// the module for the ordered decision, the launch table, and the platform
@@ -25,6 +32,8 @@ mod child_output;
 mod child_resources;
 mod child_roster;
 mod clock;
+#[cfg(any(test, target_os = "macos"))]
+mod code_signer;
 pub mod config_gate;
 pub mod config_store;
 pub mod control;

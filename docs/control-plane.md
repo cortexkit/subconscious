@@ -750,6 +750,12 @@ of the user settings of all modules in `setting_notes`, by module. The
 generation that an update records has them in
 `changeset.apply_plan.setting_notes`.
 
+A note `new` stays until the module's next update that changes its settings.
+Reading it, changing the setting, approving and restarting don't end it, and
+neither does an update with the same settings. The note names its version, so it
+stays true. A page can rely on that: it shows the note as often as it's opened,
+and needs no memory of its own. Turning settings approval off ends all notes.
+
 An unstamped `config.show` has no approved view to fall back to: if its live file
 cannot be parsed, the call keeps the file's own refusal code and message, the
 same pair a watch reports in `file_error`. Watch rows contain metadata, not
@@ -791,12 +797,13 @@ not new variants of the legacy exhaustive client control enums:
 
 | Op | Result |
 | --- | --- |
-| `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. |
+| `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. [`approval`](#since-when-settings-approval-is-on-or-off) says since when settings approval is on or off. |
 | `config.program_check` | Whether modules could start with new program files, asked before anything stops for them. See [below](#checking-new-program-files). |
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
 | `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. |
+| `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
 | `config.history` | Retained generations and summaries of pruned history. |
@@ -846,6 +853,107 @@ Samples are in
 check for the installed file before anything stops. If the start would be
 refused, they answer `config_gated` with the reason, and the module keeps
 running.
+
+#### Which programs a plan approves
+
+Turning settings approval on also approves the programs that are on the computer
+at that moment, and `config.plan_program` approves a changed one. For both, the
+plan's view has rows that say what these files are:
+
+```json
+{"module_id": "basal", "name": "Automations", "path": "/home/example/bin/ck-basal",
+ "bytes": 39744976, "sha256": "8de0…", "version": "0.1.12", "origin": "release",
+ "signer": {"state": "signed", "name": "Developer ID Application: …", "team": "5R5846NBPW"}}
+```
+
+- `path` is where the file is, with links followed.
+- `origin` is `release` when a signed release list that this computer keeps names
+  exactly this file. It is `development` when a development record on this
+  computer names it; only our own test builds of the service know such records.
+  Everything else is `other`, also when the service can't tell. A reader treats a
+  word that it doesn't know as `other`.
+- `version` comes from the signed list, so only a release has one, and it's `null`
+  otherwise. The service never starts a program to ask for its version.
+- `signer.state` is `signed`, `unsigned`, `invalid` (the signature doesn't fit the
+  file) or `not_checked`. Only a signed file has a `name`, and a `team` if its
+  certificate has one. A signature that names nobody, as the tools on a Mac give
+  every program they build, counts as `unsigned`. On Linux and Windows the state
+  is always `not_checked`, and on a Mac it can be, for example when macOS answers
+  too late, or for a file that is no longer there. A page then says nothing about
+  a signer, and it treats a word that it doesn't know the same way.
+
+The rows are for display. They stand in the view beside `plan`, never in
+`plan.changeset.apply_plan`, and the digest doesn't cover them. It covers the path,
+size and checksum of each program, as before.
+
+`programs` in the view of `config.stamp` has one row for every program file of
+every configured module. A page counts the releases and names the others. An
+absent `programs` means that there are none, or that the service is older.
+
+#### Approving one module's changed program
+
+```json
+{"op": "config.plan_program", "module_id": "aft"}
+```
+
+The answer is a plan `view` like that of `config.plan`, and `config.apply` asks the
+person in the same way. The view has every changed program file of the module:
+
+```json
+"program_changes": [{"path": "/home/example/bin/ck-aft", "old": {…}, "new": {…}}]
+```
+
+`path` is the path the module starts the file by, and `old` and `new` are rows as
+above. `old` is `null` for a file that is new, and `new` for one that is gone.
+Unchanged files aren't listed.
+
+- The plan approves the bytes that are there when it is made. If one of the
+  module's program files changes before the approval, `config.apply` refuses with
+  `plan_stale`.
+- The start command, the arguments and all settings stay the approved ones.
+  Changed settings files, also of the same module, and changed programs of other
+  modules keep waiting.
+- `pending_plan` never names such a plan, and `config.revert` refuses it with
+  `revert_not_capture`.
+
+| Refusal | Meaning |
+| --- | --- |
+| `unknown_module` | No module with this id is approved here. A module that was added to `subc.jsonc` and not approved yet is unknown, too: its start command is a setting, and `config.plan` approves it. |
+| `not_stamped` | Settings approval is off, so there is nothing to approve. |
+| `nothing_to_approve` | The files are the approved ones, or a release that starts without a question. |
+
+If a file can't be read, the code is that of the failed read, for example
+`program_missing` or `program_refused`. The same clients may call this
+operation as `config.plan`, but a connection of a module gets `unsupported_control_frame`. An older service
+answers `unknown_control_op`, and its `subc_ops` doesn't list the operation.
+
+Samples are `plan-program.*.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md) and
+`stamp-plan.programs.json` in
+[`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
+
+#### Since when settings approval is on or off
+
+```json
+"approval": {"on": true, "since_ms": 1798099343400, "channel": "attested_desktop"}
+```
+
+`config.status` has this member while the service can read its approved settings.
+`since_ms` is when approval was last turned on or off, in milliseconds since 1970,
+and `channel` says how a person confirmed it, with the words of
+`approval_channels`. The service writes both together with the change itself.
+Approving everything again while approval is on changes neither.
+
+Both are `null` when the service doesn't know: approval was turned on or off by a
+version without this member, such a version has rewritten the store since, or
+approval was never on. A page then says that approval is on or off, and nothing
+about since when. It doesn't use the time at which it learned that, or the time of
+an entry in `config.history`.
+
+A page can tell the person that somebody turned approval off elsewhere: it
+remembers `since_ms` for each computer, and a newer one with `on: false` and
+another channel than its own is news. The first reading, and one without
+`since_ms`, isn't.
 
 Every returned plan view includes `unstamped`, a boolean that is true exactly
 when the store was unstamped at plan creation. `config.plan_get` returns the
@@ -1634,7 +1742,7 @@ the message starts with `<reason>: `. A missing install still answers
 | The version does not meet the Linux release floor or the current index's version policy. | `below_floor` |
 | The install is not a regular file, or cannot be opened or read. | `install_unreadable` |
 | The sealed copy's hash differs from the signed digest. | `digest_mismatch` |
-| The in-memory file cannot be created, sealed or executed, or the launch handoff fails. | `memfd_exec_denied` |
+| The in-memory file cannot be created, sealed or executed, or the launch handoff fails. Before Linux 6.5, the handoff also fails when the local socket's accept loop does not answer within 3 seconds, because the app could then not be recognised. | `memfd_exec_denied` |
 
 A local socket peer is a candidate only if its socket peer PID matches a
 pending or live app launch entry. Both `connection.describe` and eligible
@@ -1645,7 +1753,7 @@ recognised.
 | Stamp condition (in order) | Reason when it fails |
 | --- | --- |
 | The launch entry is live after waiting for any pending exec. | `launch_pending` |
-| The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. | `peer_identity_unverified` |
+| The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. On a kernel without that option (before Linux 6.5), [the connection's credentials](module-surface.md#recognising-the-app-before-linux-65) name the launched process instead. | `peer_identity_unverified` |
 | `/proc/sys/kernel/yama/ptrace_scope` is readable and at least 1. | `ptrace_unrestricted` |
 | The peer is non-root and `/proc/<pid>/status` is owned by uid 0 because the app made itself non-dumpable. | `dumpable` if the non-root peer owns the file; `dumpable_unknown` if stat fails, the process has vanished, the peer is root, or another uid owns it. |
 | `/proc/<pid>/status` reports `TracerPid: 0`. | `traced` if another process traces the app or the field cannot be read. |

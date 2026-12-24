@@ -624,14 +624,52 @@ already running in the app can make it `execve`, and an outside same-user
 program cannot get code in while ptrace is refused, so that comparison would
 add nothing here. The app's daemon socket must be close-on-exec and never
 passed to another process. The kernel identifies the process that connected,
-not who uses the socket later. Without `SO_PEERPIDFD` (before Linux 6.5), the
-daemon never stamps the app.
+not who uses the socket later.
+
+Starting and tracking the app needs `pidfd_open` (Linux 5.3), `waitid` on a
+pidfd (5.4) and `close_range` (5.9), so Linux 5.9 is the oldest kernel on which
+`app.open` works.
 
 Launch entries are kept only in daemon memory. On restart, service cleanup
 can stop an app launched directly. An app in its own scope can keep running,
 but it is never a candidate for the new daemon. With no entry for it,
 `app.open` can start a second instance. To regain the stamp, reopen through
 `ck app open alfonso-desktop`.
+
+#### Recognising the app before Linux 6.5
+
+`SO_PEERPIDFD` gives the daemon a handle for the process that opened a
+connection. Older kernels have only `SO_PEERCRED`: the PID and the uid that the
+process had when it connected. A PID alone proves nothing, because the kernel
+gives it to another process after the first one ended. The daemon accepts it for
+the app only when `SO_PEERPIDFD` answers `ENOPROTOOPT`, and only with all of
+this:
+
+- The PID is that of the app the daemon launched, and the uid is the daemon's.
+- The app is still alive by the daemon's own pidfd for its child. The daemon is
+  the parent and hasn't reaped it, so no other process has had this PID since
+  the launch.
+- The connection was made after the app's process existed. Otherwise a program
+  that had the same PID before could have connected, handed the open connection
+  to another program and ended.
+
+For the last condition, the local socket's accept loop gives every connection a
+number. A launch asks for a new number when the app's process exists but is
+still held before its `execve`. The accept loop then accepts until the kernel
+answers `EAGAIN`, and only then raises the number and lets the launch go on. The
+kernel records the PID and queues the connection before `connect` returns, so
+every connection made before the process existed has a lower number than the
+launch and is never the app's. No clock is involved.
+
+On these kernels the daemon also takes the account of a local connection from
+`SO_PEERCRED`, for operations that only the owner may ask for (settings, the
+vault's policy key, trusted app builds). `observed_peer` in a bind stays
+`unobserved`. Modules can't resume over an in-place upgrade of the daemon there,
+because that needs the pinned process; they start again instead.
+
+All other stamp conditions are the same on every kernel. The numbers live in
+daemon memory like the launch entries. An in-place upgrade closes every local
+connection and drops both; the new daemon counts anew for its own launches.
 
 ### Windows operator-app trust and limits
 

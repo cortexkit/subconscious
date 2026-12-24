@@ -477,6 +477,12 @@ async fn config_plan_vectors_match_real_handler_bytes() {
             // A `dev-desktop-approval` build lists that switch; the sample
             // shows a release daemon either way.
             status["status"]["development_switches"] = json!([]);
+            // The sample is older than this member and keeps its bytes.
+            assert!(status["status"]
+                .as_object_mut()
+                .unwrap()
+                .remove("approval")
+                .is_some());
             let stamp_digest = normalized_view(stamp.clone(), root.to_str().unwrap()).digest;
             for pending in status["status"]["approved_but_inactive"]
                 .as_array_mut()
@@ -1134,7 +1140,11 @@ async fn tightening_map_entry_edit() -> Value {
 /// Samples this test writes. `plan-level-*` samples share the prefix but are
 /// written and checked by the safety-level tests in `settings_safety_tests.rs`.
 fn plan_vector(name: &str) -> bool {
-    (name.starts_with("plan-") && !name.starts_with("plan-level-"))
+    // Other tests record the samples of `config.plan_level` and
+    // `config.plan_program`.
+    (name.starts_with("plan-")
+        && !name.starts_with("plan-level-")
+        && !name.starts_with("plan-program."))
         || name.starts_with("apply-")
         || name.starts_with("revert-")
         || name.starts_with("settings-card-")

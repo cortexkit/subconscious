@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.17
+
+- Add `config.plan_program` (`ConfigControlRequest::PlanProgram`, `ConfigControlResponse::PlanProgram`): a plan that approves the program files of one module as they are now, and nothing else.
+- `ConfigPlanView` has `programs`, a `ConfigProgram` for every program file that turning settings approval on approves, and `program_changes`, the files that a `config.plan_program` plan replaces. A row has the file's path, size and checksum, its `origin` (a release, a development build or other), the version of a release, and who signed it. Both members are for display and outside the digest.
+- `ConfigStatus` has `approval` (`ConfigApproval`): whether settings approval is on, since when, and how a person confirmed that.
+
 ## 0.52.16
 
 - Add the `app.open` refusal codes `APP_NO_DESKTOP` (`app_no_desktop`) and `APP_ENDED_AT_START` (`app_ended_at_start`), both on Linux only.

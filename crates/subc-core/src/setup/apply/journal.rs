@@ -472,9 +472,9 @@ impl SetupBackend {
                     self.component_steps
                         .entry(component)
                         .or_default()
-                        .synapse_backend = Some(check);
+                        .synapse_backend = Some(check.clone());
                     if let Some(reason) = check.skip_reason() {
-                        return Ok(Some(reason));
+                        return Ok(Some(reason.to_owned()));
                     }
                     remaining = SetupPlan {
                         operations: subplan.operations[1..].to_vec(),
@@ -525,7 +525,7 @@ impl SetupBackend {
                 super::super::presentation::log("Local AI Engine: rolled back staged files");
                 self.active_part = None;
                 check_stop(stopping)?;
-                super::super::presentation::skipped(component, *reason);
+                super::super::presentation::skipped(component, reason.as_str());
                 continue;
             }
             if let Err(error) = applied {

@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "fence_tests.rs"]
+mod fence_tests;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "presence_tests.rs"]
 mod presence_tests;
@@ -635,6 +638,7 @@ mod linux_tests {
             trust: LaunchTrust::Release,
             incarnation: 1,
             pid,
+            fence: None,
             process: LaunchProcess::Platform {
                 start_time: subc_os::start_time(pid),
                 process,
@@ -675,7 +679,7 @@ mod linux_tests {
         }
     }
 
-    fn launched_pid(frame: &Frame) -> u32 {
+    pub(super) fn launched_pid(frame: &Frame) -> u32 {
         let body = response_body(frame);
         assert_eq!(
             body["status"].as_str(),
@@ -691,26 +695,30 @@ mod linux_tests {
         }
     }
 
+    /// Compile a C program for a test.
+    pub(super) fn compile(source: &str, out: &Path) {
+        let mut cc = std::process::Command::new("cc")
+            .args(["-x", "c", "-pthread", "-o"])
+            .arg(out)
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = cc.stdin.take().unwrap();
+        stdin.write_all(source.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(cc.wait().unwrap().success());
+    }
+
     pub(super) fn sleeper(dir: &ScratchDir) -> PathBuf {
         static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
         let image = IMAGE.get_or_init(|| {
             let temp = ScratchDir::new("app-open-sleeper-build");
             let out = temp.join("sleeper");
-            let mut cc = std::process::Command::new("cc")
-                .args(["-x", "c", "-o"])
-                .arg(&out)
-                .arg("-")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            cc.stdin
-                .take()
-                .unwrap()
-                .write_all(
-                    b"#include <unistd.h>\nint main(void) { alarm(30); for (;;) pause(); }\n",
-                )
-                .unwrap();
-            assert!(cc.wait().unwrap().success());
+            compile(
+                "#include <unistd.h>\nint main(void) { alarm(30); for (;;) pause(); }\n",
+                &out,
+            );
             fs::read(out).unwrap()
         });
         let path = dir.join("sleeper");

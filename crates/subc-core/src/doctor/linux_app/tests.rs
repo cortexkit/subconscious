@@ -70,8 +70,8 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     let target = AlphaTarget::from_parts("linux", std::env::consts::ARCH)
         .unwrap()
         .label();
-    let status = |yama: fn() -> bool, peer_pidfd: fn() -> bool| {
-        host_status(&root, &app, Some(target), yama, peer_pidfd)
+    let status = |kernel: fn() -> bool, scope: fn() -> Option<u32>| {
+        host_status(&root, &app, Some(target), kernel, scope)
     };
     let line = |message| format!("Alfonso Desktop (local Linux host): {message}");
     assert_eq!(
@@ -137,22 +137,25 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
         .ends_with("Run: ck setup alfonso-desktop"));
     fs::write(&app, b"abc").unwrap();
     assert_eq!(
-        status(|| false, || panic!("kernel check before yama")),
-        "set `kernel.yama.ptrace_scope=1` with sysctl."
+        status(|| false, || panic!("the setting before the kernel")),
+        "opening the app needs Linux 5.9 or later (close_range)."
     );
     assert_eq!(
-        status(|| true, || false),
-        "app verification needs Linux 6.5 or later (SO_PEERPIDFD)."
+        status(|| true, || Some(0)),
+        "set `kernel.yama.ptrace_scope=1` with sysctl."
     );
-    let ready = status(|| true, || true);
+    let ready = status(|| true, || Some(1));
     assert_eq!(ready, "the app is ready to be verified at launch.");
     assert_eq!(advice(ready), None);
-    assert!(advice(status(|| false, || true))
+    assert!(advice(status(|| true, || Some(0)))
         .unwrap()
         .ends_with("sudo sysctl kernel.yama.ptrace_scope=1"));
-    assert!(advice(status(|| true, || false))
+    assert!(advice(status(|| false, || Some(0)))
         .unwrap()
-        .contains("Linux 6.5"));
+        .contains("Linux 5.9"));
+    // No command can help without the setting, so none is named.
+    let without = advice(status(|| true, || None)).unwrap();
+    assert!(without.contains("can't recognize Alfonso") && !without.contains("Run"));
 
     // A newer version was downloaded and waits until the app is closed. The
     // installed one is in an older list and wasn't changed.
@@ -160,7 +163,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     current["version"] = json!("3.0.0");
     current["assets"][target]["alfonso-desktop"]["executable_sha256"] = json!("0".repeat(64));
     publish(&root, &index, false);
-    let ready = status(|| true, || true);
+    let ready = status(|| true, || Some(1));
     assert_eq!(ready, "the app is ready to be verified at launch.");
     assert_eq!(advice(ready), None);
 

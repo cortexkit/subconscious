@@ -14,6 +14,7 @@ struct Fake<'a> {
     exits: VecDeque<i32>,
     commands: Vec<Vec<String>>,
     notices: Vec<String>,
+    cannot_confirm: Option<&'static str>,
 }
 
 impl<'a> Fake<'a> {
@@ -35,6 +36,7 @@ impl<'a> Fake<'a> {
             exits: exits.iter().copied().collect(),
             commands: Vec::new(),
             notices: Vec::new(),
+            cannot_confirm: None,
         }
     }
 }
@@ -67,6 +69,10 @@ impl Join for Fake<'_> {
 
     fn notice(&mut self, line: &str) {
         self.notices.push(line.to_owned());
+    }
+
+    fn cannot_confirm(&mut self) -> Option<String> {
+        self.cannot_confirm.map(str::to_owned)
     }
 }
 
@@ -144,7 +150,10 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
         assert!(flow.questions[0].body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
         if code == 0 {
             assert_eq!(flow.commands[1], ["hub", "join", BOX]);
-            assert_eq!(line, DONE);
+            assert_eq!(
+                line,
+                "Joined your other computers. This computer is on Build box's message hub."
+            );
         } else {
             assert_eq!(flow.questions.len(), 1);
             assert_eq!(flow.commands.len(), 1);
@@ -154,18 +163,33 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
 }
 
 #[tokio::test]
-async fn join_offers_two_candidates_and_retries_only_the_hub_or_skipped_pair() {
-    let mut flow = Fake::new("connected", 2, &[1, 0, 0], &[0, 1]);
+async fn join_offers_one_list_and_ends_when_the_person_goes_on() {
+    // The second computer, yes; then "No, go on"; then its hub, which fails.
+    let mut flow = Fake::new("connected", 2, &[1, 0, 1, 0], &[0, 1]);
     let line = join(&mut flow).await;
-    assert_eq!(flow.questions.len(), 3);
+    assert_eq!(
+        flow.questions[0].choices,
+        ["Build box (Linux)", "Studio PC (Windows)", "None now"]
+    );
+    assert_eq!(flow.questions[0].selected, 0);
     assert_eq!(
         flow.questions[1].body[0],
         "Pair with Studio PC (Windows) now?"
     );
     assert_eq!(
-        flow.questions[2].body[0],
+        flow.questions[1].choices,
+        ["Pair now", "Choose another computer"]
+    );
+    assert_eq!(
+        flow.questions[2].choices,
+        ["Build box (Linux)", "No, go on"]
+    );
+    assert_eq!(flow.questions[2].selected, 1);
+    assert_eq!(
+        flow.questions[3].body[0],
         "Use Studio PC's message hub for this computer?"
     );
+    assert_eq!(flow.questions.len(), 4);
     assert_eq!(
         flow.commands,
         [
@@ -173,7 +197,130 @@ async fn join_offers_two_candidates_and_retries_only_the_hub_or_skipped_pair() {
             vec!["hub", "join", PC]
         ]
     );
-    assert_eq!(line, "Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.");
+    // A computer that the person didn't choose isn't unfinished.
+    assert_eq!(
+        line,
+        "Join your other computers: join the hub. Run `ck setup join` to finish."
+    );
+}
+
+#[tokio::test]
+async fn join_with_none_chosen_leaves_one_line_and_not_one_for_each_computer() {
+    for answers in [&[2][..], &[][..]] {
+        let mut flow = Fake::new("connected", 2, answers, &[]);
+        let line = join(&mut flow).await;
+        assert_eq!(flow.questions.len(), 1);
+        assert!(flow.commands.is_empty());
+        assert_eq!(line, "Join your other computers: pair with your other computers / join the hub. Run `ck setup join` to finish.");
+    }
+}
+
+#[tokio::test]
+async fn join_goes_back_to_the_list_after_a_change_of_mind_and_after_a_failed_pairing() {
+    let mut flow = Fake::new("connected", 2, &[0, 1, 1, 0, 1, 0, 1], &[2, 0]);
+    let line = join(&mut flow).await;
+    let titles: Vec<_> = flow.questions.iter().map(|q| q.body[0].as_str()).collect();
+    let list = "Which of your computers do you want to pair with? Choose one that you can use now.";
+    assert_eq!(titles[0], list);
+    assert_eq!(titles[1], "Pair with Build box (Linux) now?");
+    assert_eq!(titles[2], list);
+    assert_eq!(titles[3], "Pair with Studio PC (Windows) now?");
+    // The pairing failed, and the same computer can be chosen again.
+    assert_eq!(titles[4], list);
+    assert_eq!(titles[5], "Pair with Studio PC (Windows) now?");
+    assert_eq!(titles[6], "Do you want to pair with another computer?");
+    assert_eq!(
+        flow.notices,
+        ["Not paired with Studio PC. Run `ck setup join` to try again."]
+    );
+    // It worked in the end, so its failure isn't left in the summary.
+    assert!(!line.contains("pair with"), "{line}");
+}
+
+#[tokio::test]
+async fn join_shows_connected_computers_first_and_the_rest_in_steps() {
+    let mut flow = Fake::new("connected", 0, &[LISTED, LISTED, 0, 1, LISTED + 1], &[]);
+    let rows: Vec<Value> = (0..8)
+        .map(|n| {
+            let mut row = json!({
+                "fingerprint": format!("{n:032x}"), "name": format!("Box {n}"),
+                "platform": "linux", "state": "available",
+            });
+            match n {
+                7 => row["online"] = json!(true),
+                5 => (row["online"], row["last_seen_ms"]) = (json!(false), json!(1)),
+                _ => row["online"] = json!(false),
+            }
+            row
+        })
+        .collect();
+    flow.candidates["devices"] = json!(rows);
+    join(&mut flow).await;
+    let choices = &flow.questions[0].choices;
+    assert_eq!(choices.len(), LISTED + 2);
+    assert_eq!(choices[0], "Box 7 (Linux), connected now");
+    assert!(choices[1].starts_with("Box 5 (Linux), last seen "));
+    assert_eq!(choices[2], "Box 0 (Linux), not connected");
+    assert_eq!(choices[LISTED], "Show more computers");
+    assert_eq!(
+        flow.questions[1].choices,
+        [
+            "Box 4 (Linux), not connected",
+            "Box 6 (Linux), not connected",
+            "Show more computers",
+            "None now"
+        ]
+    );
+}
+
+#[test]
+fn join_says_when_a_computer_was_last_there_only_if_that_is_known() {
+    let row = |online, last_seen_ms| Candidate {
+        fingerprint: BOX.into(),
+        name: "Build box".into(),
+        platform: "linux".into(),
+        state: "available".into(),
+        online,
+        last_seen_ms,
+    };
+    let now = 100 * DAY_MS;
+    for (online, at, text) in [
+        (None, None, ""),
+        (Some(true), None, ", connected now"),
+        (Some(false), None, ", not connected"),
+        (Some(false), Some(now - 1), ", last seen today"),
+        (Some(false), Some(now - DAY_MS), ", last seen yesterday"),
+        (
+            Some(false),
+            Some(now - 9 * DAY_MS),
+            ", last seen 9 days ago",
+        ),
+        // The other computer's clock is ahead.
+        (Some(false), Some(now + DAY_MS), ", last seen today"),
+    ] {
+        assert_eq!(seen(&row(online, at), now), text);
+    }
+}
+
+/// Without "Verify it's you", every pairing ends as refused.
+#[tokio::test]
+async fn join_offers_no_pairing_where_nobody_can_confirm_it() {
+    let mut flow = Fake::new("connected", 2, &[], &[]);
+    flow.cannot_confirm = Some("CortexKit can't ask whether it's you.");
+    let line = join(&mut flow).await;
+    assert!(flow.questions.is_empty());
+    assert!(flow.commands.is_empty());
+    assert_eq!(
+        flow.notices,
+        ["You can't pair this computer yet. CortexKit can't ask whether it's you."]
+    );
+    assert!(line.contains("pair with your other computers"), "{line}");
+
+    // Nothing to pair with, nothing to say.
+    let mut flow = Fake::new("connected", 0, &[], &[]);
+    flow.cannot_confirm = Some("CortexKit can't ask whether it's you.");
+    join(&mut flow).await;
+    assert!(flow.notices.is_empty());
 }
 
 /// A computer that was set up again has a second entry with the same name.
@@ -182,24 +329,29 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
     let mut flow = Fake::new("connected", 2, &[1, 0], &[2]);
     flow.candidates["devices"][1]["name"] = json!("Build box");
     let line = join(&mut flow).await;
-    for (question, fingerprint) in flow.questions.iter().zip([BOX, PC]) {
-        assert!(
-            question.body[0].ends_with(&format!("this one's fingerprint is {fingerprint}.")),
-            "{}",
-            question.body[0]
-        );
-        // This computer's own name is there only once.
-        assert!(question.body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
-    }
+    assert_eq!(
+        flow.questions[0].choices[..2],
+        [
+            "Build box (Linux) · 02d449a3…",
+            "Build box (Windows) · 84126d0d…"
+        ]
+    );
+    let body = &flow.questions[1].body;
+    assert!(
+        body[0].ends_with(&format!("this one's fingerprint is {PC}.")),
+        "{}",
+        body[0]
+    );
+    // This computer's own name is there only once.
+    assert!(body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
     assert_eq!(
         flow.notices,
         [format!(
             "Not paired with Build box ({PC}). Run `ck setup join` to try again."
         )]
     );
-    assert!(line.contains(&format!(
-        "pair with Build box ({BOX}) / pair with Build box ({PC})"
-    )));
+    assert!(line.contains(&format!("pair with Build box ({PC})")));
+    assert!(!line.contains(BOX), "{line}");
 
     // An old entry of this computer itself: the command names it by fingerprint.
     let mut flow = Fake::new("connected", 1, &[1], &[]);
@@ -217,21 +369,34 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
         (PC.into(), "Studio PC".into()),
     ];
     let mut flow = Fake::new("connected", 0, &[], &[]);
-    flow.hub = Some(ck_hub::SetupHub {
+    let on_hub = |paired: &Vec<(String, String)>| ck_hub::SetupHub {
         paired: paired.clone(),
+        target: Some(ck_hub::SetupHubTarget {
+            fingerprint: PC.into(),
+            via: BOX.into(),
+        }),
         joined: true,
-        ..Default::default()
-    });
-    assert_eq!(join(&mut flow).await, DONE);
+    };
+    flow.hub = Some(on_hub(&paired));
+    let done = "Joined your other computers. This computer is on Studio PC's message hub.";
+    assert_eq!(join(&mut flow).await, done);
     assert!(flow.questions.is_empty());
     assert!(flow.commands.is_empty());
+
+    // It's on the hub, and a pairing is still open.
+    let mut flow = Fake::new("connected", 1, &[0], &[2]);
+    flow.hub = Some(on_hub(&paired));
+    assert_eq!(
+        join(&mut flow).await,
+        "This computer is on Studio PC's message hub. Join your other computers: pair with Build box. Run `ck setup join` to finish."
+    );
 
     let mut flow = Fake::new("connected", 0, &[1, 0], &[0]);
     flow.hub = Some(ck_hub::SetupHub {
         paired,
         ..Default::default()
     });
-    assert_eq!(join(&mut flow).await, DONE);
+    assert_eq!(join(&mut flow).await, done);
     assert_eq!(
         flow.questions[0].choices,
         ["Build box", "Studio PC", "Skip"]
@@ -267,7 +432,7 @@ fn join_foreground_program_preserves_each_owners_exit_codes() {
 fn join_plain_questions_match_the_terminal_prompts() {
     for (question, expected) in [
         (sign_in_question(), "Sign in to your CortexKit account now to join your other computers?\n  1. Sign in now\n  2. Skip for now\nChoose an answer [1]: "),
-        (pair_question("Build box", "Linux", None, "\"New Mac\""), "Pair with Build box (Linux) now?\nOn Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers.\n  1. Pair now\n  2. Skip\nChoose an answer [1]: "),
+        (pair_question("Build box", "Linux", None, "\"New Mac\"", "Skip"), "Pair with Build box (Linux) now?\nOn Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers.\n  1. Pair now\n  2. Skip\nChoose an answer [1]: "),
         (choose_hub_question(&BTreeMap::from([(BOX.into(), "Build box".into()), (PC.into(), "Studio PC".into())])), "Which paired computer holds your message hub?\n  1. Build box\n  2. Studio PC\n  3. Skip\nChoose an answer [1]: "),
         (hub_question("Build box"), "Use Build box's message hub for this computer?\n  1. Join the hub\n  2. Skip\nChoose an answer [1]: "),
     ] {

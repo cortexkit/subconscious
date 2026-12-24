@@ -1617,12 +1617,55 @@ fn windows_task_with_enabled(xml: &str, enabled: bool) -> Result<String, String>
     Ok(result)
 }
 
+/// macOS looks up the app that the start file names (`MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS`)
+/// once, when it loads the file, and only among the apps it knows. It doesn't
+/// look for apps below hidden folders such as `~/.local`, so on a new computer
+/// Login Items showed the certificate holder's personal name.
+///
+/// Only for the account's own installation: a test's home must not make its app
+/// known to the whole computer.
+#[cfg(target_os = "macos")]
+fn make_menu_app_known<R: CommandRunner>(
+    paths: &RuntimePaths,
+    account_home: Option<&Path>,
+    runner: &mut R,
+) {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    let own = account_home
+        .is_some_and(|home| paths.definition.parent() == Some(&home.join("Library/LaunchAgents")));
+    // <data>/apps/Subconscious.app/Contents/MacOS/ck-subc
+    let Some(data) = paths.daemon.ancestors().nth(5).filter(|_| own) else {
+        return;
+    };
+    let app = data
+        .join("bin")
+        .join(super::app_bundle::AppBundle::Menu.name());
+    if !app.is_dir() {
+        return;
+    }
+    let args = ["-f".to_string(), app.to_string_lossy().into_owned()];
+    // The service runs without it, only its name in Login Items is another one.
+    let failed = match runner.run(LSREGISTER, &args) {
+        Ok(result) if result.success => return,
+        Ok(result) => result.explanation(),
+        Err(error) => error,
+    };
+    super::presentation::log(format!(
+        "macOS could not take in {}: {failed}",
+        app.display()
+    ));
+}
+
 fn register_with_start<R: CommandRunner>(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
     runner: &mut R,
     start: bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if platform == RuntimePlatform::Macos {
+        make_menu_app_known(paths, subc_os::real_user_home_dir().ok().as_deref(), runner);
+    }
     let (program, args) = match platform {
         RuntimePlatform::Macos => (
             "launchctl",
@@ -2806,6 +2849,33 @@ mod tests {
         );
         // (The -k check that stood here was vacuous: on this path `start`
         // never runs. The verb is pinned where it fires, below.)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_app_is_known_to_macos_only_from_the_persons_own_installation() {
+        let home = ScratchDir::new("menu-app-known");
+        let data = home.path().join(".local/share/cortexkit");
+        let app = data.join("bin/CortexKit.app");
+        let paths = RuntimePaths {
+            definition: home
+                .path()
+                .join("Library/LaunchAgents/cortexkit.subc.plist"),
+            daemon: data.join("apps/Subconscious.app/Contents/MacOS/ck-subc"),
+            config_store_root: data.join("config-store"),
+        };
+        let calls = |account_home: &Path| {
+            let mut runner = RecordingRunner::default();
+            make_menu_app_known(&paths, Some(account_home), &mut runner);
+            runner.calls
+        };
+        assert!(calls(home.path()).is_empty(), "the app isn't there yet");
+        fs::create_dir_all(&app).unwrap();
+        assert!(calls(Path::new("/Users/ada")).is_empty());
+        let calls = calls(home.path());
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/lsregister"), "{}", calls[0].0);
+        assert_eq!(calls[0].1, ["-f", app.to_str().unwrap()]);
     }
 
     /// The start verb itself, on the one path that reaches it: registration

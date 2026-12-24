@@ -617,6 +617,50 @@ async fn config_settings_handler_refusals_and_capability_gate() {
     }
 }
 
+/// On a kernel without `SO_PEERPIDFD`, the socket's credentials tell whose
+/// connection it is: for settings, the vault's policy key and app trust.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_the_owners_credentials_count_without_a_peer_handle() {
+    use subc_os::local_peer::CapturedPeer;
+
+    let rig = SettingsRig::new();
+    let handler = handler(&rig);
+    let own = subc_os::effective_uid();
+    let own_pid = std::process::id();
+    for (connection, uid, handle_unsupported, permitted) in [
+        (80, own, true, true),
+        // Another account, even with a PID of this one.
+        (81, own + 1, true, false),
+        (82, 0, true, own == 0),
+        // The kernel has handles, and couldn't give one out for this peer.
+        (83, own, false, false),
+    ] {
+        let (mut ctx, _rx) = context();
+        ctx.connection_id = ConnectionId::new(connection);
+        handler.record_local_connection(ctx.connection_id);
+        let peer = CapturedPeer::with_linux_credentials(own_pid, uid, handle_unsupported);
+        handler.record_captured_peer(ctx.connection_id, peer);
+        for (op, refusal) in [
+            ("config.modules", "owner_required"),
+            ("policy_root.get", "policy_root_caller_not_permitted"),
+            ("app.trusted", "caller_not_authorized"),
+        ] {
+            let reply = handler
+                .handle_control_frame_ingress(&ctx, request(json!({"op": op})), None, false)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&reply[0].body).unwrap();
+            let expected = if permitted {
+                Value::Null
+            } else {
+                json!(refusal)
+            };
+            assert_eq!(body["code"], expected, "connection {connection}: {body}");
+        }
+    }
+}
+
 #[test]
 fn config_settings_watch_resync_replaces_added_removed_and_stamp_state() {
     let mut row = ConfigModule::default();

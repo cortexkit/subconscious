@@ -1560,3 +1560,67 @@ fn config_store_fleet_share_counts_and_drops_pruned_fleet_summaries() {
     assert!(body.pruned.contains_key(&50));
     assert!(body.pruned.contains_key(&51));
 }
+
+/// A page says since when settings approval is on or off, and how a person
+/// confirmed that. Another write must not be needed for it, because a service
+/// that stops in between would then tell something wrong.
+#[test]
+fn a_switch_of_settings_approval_is_written_together_with_its_time_and_channel() {
+    use subc_config::ApprovalChannel;
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        let switch = |store: &mut ConfigStore, kind, channel, now_ms| {
+            let before = store.publication_sequence();
+            let mut approved = entry(kind);
+            approved.generation.approval_channel = channel;
+            store
+                .commit_generation(approved, snapshot(1, 1), snapshot(1, 1), now_ms)
+                .unwrap();
+            assert_eq!(store.publication_sequence(), before + 1);
+            // What the next start of the service reads after exactly that write.
+            let reopened = rig.open(sealed);
+            let body = reopened.loaded_admission_state().1;
+            (
+                body.stamped,
+                body.approval_switch
+                    .map(|switch| (switch.since_ms, switch.channel)),
+            )
+        };
+        let desktop = ApprovalChannel::AttestedDesktop;
+        let phone = ApprovalChannel::PhoneCard;
+        let on = (true, Some((100, desktop)));
+        assert_eq!(switch(&mut store, CommitKind::Stamp, desktop, 100), on);
+        assert_eq!(switch(&mut store, CommitKind::Approved, phone, 200), on);
+        assert_eq!(
+            switch(&mut store, CommitKind::Stamp, phone, 300),
+            on,
+            "approving everything again switches nothing"
+        );
+        assert_eq!(
+            switch(&mut store, CommitKind::Unstamp, phone, 400),
+            (false, Some((400, phone)))
+        );
+        assert_eq!(
+            switch(&mut store, CommitKind::Stamp, desktop, 500),
+            (true, Some((500, desktop)))
+        );
+
+        rig.replace(b"tampered");
+        assert!(store.check().is_err());
+        store
+            .recovery_exit(entry(CommitKind::Unstamp), snapshot(1, 1), 600)
+            .unwrap();
+        drop(store);
+        let reopened = rig.open(sealed);
+        let body = reopened.loaded_admission_state().1;
+        assert!(!body.stamped);
+        assert_eq!(
+            body.approval_switch,
+            Some(ApprovalSwitch {
+                since_ms: 600,
+                channel: ApprovalChannel::OsPrompt
+            })
+        );
+    }
+}

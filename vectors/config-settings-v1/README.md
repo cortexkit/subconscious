@@ -107,6 +107,23 @@ before. Regenerate with:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- samples_of_an_updates_settings_match
 ```
 
+## Approving one module's changed program
+
+Each file has a `request` and its `reply`. All programs, names and paths are
+invented.
+
+| File | Body |
+| --- | --- |
+| `plan-program.changed.json` | `config.plan_program` for a module with two programs. One was replaced by a file that isn't a release, so `program_changes` has one row, with the release that was approved in `old` |
+| `plan-program.new-file.json` | The module now starts a file in another folder: one row has no `old`, the other no `new` |
+| `plan-program.nothing-to-approve.error.json` | The files are the approved ones |
+
+Regenerate with:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match_real_handler_bytes
+```
+
 ## Safety level reads and plans
 
 | File | Body |

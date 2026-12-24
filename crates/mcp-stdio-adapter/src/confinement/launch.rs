@@ -168,6 +168,7 @@ fn refusal_for(answer: &[u8]) -> Refusal {
     let is = |known: &str| code == known.as_bytes();
     for known in [
         "bubblewrap_missing",
+        "bubblewrap_too_old",
         "user_namespaces_blocked",
         "landlock_unavailable",
         "network_off_unenforceable",

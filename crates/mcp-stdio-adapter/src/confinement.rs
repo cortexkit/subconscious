@@ -139,6 +139,8 @@ pub struct AccessChoice {
 pub enum AccessReason {
     WindowsRunsAsYou,
     BubblewrapMissing,
+    /// Before 0.8.0, which can't keep the server from making namespaces of its own.
+    BubblewrapTooOld,
     UserNamespacesBlocked,
     LandlockUnavailable,
     LauncherMissing,
@@ -323,7 +325,7 @@ fn probe_limited(launcher: &Path) -> Limited {
     };
     let (internet, offline) = (reason(probed.network_on), reason(probed.network_off));
     #[cfg(target_os = "linux")]
-    let internet = bubblewrap_works().and(internet);
+    let internet = with_bubblewrap(bubblewrap_works(), internet, offline);
     (internet, offline)
 }
 
@@ -331,11 +333,29 @@ fn probe_limited(launcher: &Path) -> Limited {
 fn known_reason(code: &str) -> Option<AccessReason> {
     Some(match code {
         "bubblewrap_missing" => AccessReason::BubblewrapMissing,
+        "bubblewrap_too_old" => AccessReason::BubblewrapTooOld,
         "user_namespaces_blocked" => AccessReason::UserNamespacesBlocked,
         "landlock_unavailable" => AccessReason::LandlockUnavailable,
         "network_off_unenforceable" => AccessReason::NetworkOffUnenforceable,
         _ => return None,
     })
+}
+
+/// The choice with internet needs bubblewrap, too. Why it doesn't work is known
+/// best from the offline probe: nothing but bubblewrap can turn the network off,
+/// so that probe never falls back and names a bubblewrap that is too old.
+#[cfg(any(target_os = "linux", test))]
+fn with_bubblewrap(
+    bubblewrap: Result<(), Option<AccessReason>>,
+    internet: Result<(), Option<AccessReason>>,
+    offline: Result<(), Option<AccessReason>>,
+) -> Result<(), Option<AccessReason>> {
+    match (bubblewrap, offline) {
+        (Err(_), Err(Some(AccessReason::BubblewrapTooOld))) => {
+            Err(Some(AccessReason::BubblewrapTooOld))
+        }
+        (bubblewrap, _) => bubblewrap.and(internet),
+    }
 }
 
 /// The crate's launch probe also accepts Landlock without bubblewrap. That is
@@ -389,4 +409,32 @@ pub(crate) fn prepare_environment(
         return Err(Refusal::SandboxFailed("loader_environment"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_bubblewrap, AccessReason::*};
+
+    #[test]
+    fn an_old_bubblewrap_is_named_for_both_choices() {
+        // The probe only knows that bubblewrap is there and doesn't work.
+        assert_eq!(
+            with_bubblewrap(
+                Err(Some(UserNamespacesBlocked)),
+                Ok(()),
+                Err(Some(BubblewrapTooOld))
+            ),
+            Err(Some(BubblewrapTooOld))
+        );
+        // Without bubblewrap, Landlock alone isn't enough.
+        assert_eq!(
+            with_bubblewrap(
+                Err(Some(BubblewrapMissing)),
+                Ok(()),
+                Err(Some(BubblewrapMissing))
+            ),
+            Err(Some(BubblewrapMissing))
+        );
+        assert_eq!(with_bubblewrap(Ok(()), Ok(()), Ok(())), Ok(()));
+    }
 }

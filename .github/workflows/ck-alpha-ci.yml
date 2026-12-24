@@ -132,6 +132,9 @@ jobs:
         include:
           - platform: macos
             runner: macos-latest
+          # The oldest macOS that CortexKit supports.
+          - platform: macos 15
+            runner: macos-15
           - platform: linux
             runner: ubuntu-latest
           - platform: windows
@@ -179,6 +182,9 @@ jobs:
         include:
           - platform: macos
             runner: macos-latest
+          # The oldest macOS that CortexKit supports.
+          - platform: macos 15
+            runner: macos-15
           - platform: linux
             runner: ubuntu-latest
     steps:

@@ -771,8 +771,13 @@ jobs:
   # fail there every time without anyone noticing, so its library tests run here.
   # The script also builds the helper programs these tests start.
   test-macos-daemon-lib:
-    name: Test (macos daemon library)
-    runs-on: macos-latest
+    name: Test (${{ matrix.os }} daemon library)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 15 is the oldest one that CortexKit supports.
+        os: [macos-latest, macos-15]
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'

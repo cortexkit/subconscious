@@ -47,7 +47,12 @@ pub(super) fn settings_view_problems(
         for problem in row.problems.view_problems {
             // Inherited problems can repeat across many project views.
             if let Some(file) = &problem.file {
-                if !sources.insert((file.clone(), problem.pointer.clone(), problem.code.clone())) {
+                if !sources.insert((
+                    file.clone(),
+                    problem.pointer.clone(),
+                    problem.code.clone(),
+                    problem.detail.clone(),
+                )) {
                     continue;
                 }
             }
@@ -62,20 +67,27 @@ pub(super) fn settings_view_problems(
                 (None, Some(project)) => format!("the saved settings in project {project}"),
                 (None, None) => "the saved settings".to_owned(),
             };
-            let summary = match (problem.pointer.as_deref(), problem.file.as_deref()) {
-                (Some(key), Some(file)) => format!(
-                    "{name}: the saved {scope} setting `{key}` {reason}. Remove or rename `{key}` in `{file}`."
-                ),
-                (Some(key), None) => format!(
-                    "{name}: the saved {scope} setting `{key}` {reason}. Check {location}."
-                ),
-                (None, _) => {
-                    let what = match problem.code.as_str() {
-                        "value_invalid" => "a value this version refuses".to_owned(),
-                        "unknown_key" => "a setting this version doesn't have".to_owned(),
-                        code => format!("something this version doesn't accept ({code})"),
-                    };
-                    format!("{name}: the saved {scope} settings were refused because they contain {what}. Check {location}.")
+            let summary = if let Some(detail) = problem.detail.as_deref() {
+                match problem.file.as_deref() {
+                    Some(file) => format!("{name}: in `{file}`, {detail}."),
+                    None => format!("{name}: {detail}."),
+                }
+            } else {
+                match (problem.pointer.as_deref(), problem.file.as_deref()) {
+                    (Some(key), Some(file)) => format!(
+                        "{name}: the saved {scope} setting `{key}` {reason}. Remove or rename `{key}` in `{file}`."
+                    ),
+                    (Some(key), None) => format!(
+                        "{name}: the saved {scope} setting `{key}` {reason}. Check {location}."
+                    ),
+                    (None, _) => {
+                        let what = match problem.code.as_str() {
+                            "value_invalid" => "a value this version refuses".to_owned(),
+                            "unknown_key" => "a setting this version doesn't have".to_owned(),
+                            code => format!("something this version doesn't accept ({code})"),
+                        };
+                        format!("{name}: the saved {scope} settings were refused because they contain {what}. Check {location}.")
+                    }
                 }
             };
             findings.push(

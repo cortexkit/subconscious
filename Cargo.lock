@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "regex",
  "ryu",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.71.6"
+version = "0.71.7"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "subc-jsonc"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cortexkit-test-support",
  "serde_json",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.12"
+version = "0.40.13"
 dependencies = [
  "base64 0.22.1",
  "serde",

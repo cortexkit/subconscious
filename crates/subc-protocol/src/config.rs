@@ -600,6 +600,11 @@ pub struct ConfigViewProblem {
     /// Absolute path of the saved settings file, when the source is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Plain-text explanation for a refusal that `pointer` and `rule` don't
+    /// describe on their own, such as keys written twice in one file. Never
+    /// contains setting values. Omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 impl ConfigViewProblem {
     pub fn new(project_id: Option<String>, code: impl Into<String>) -> Self {
@@ -614,6 +619,7 @@ impl ConfigViewProblem {
             pointer: None,
             rule: None,
             file: None,
+            detail: None,
         }
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.71.7
+
+- Settings files with repeated keys now refuse with a message naming the repeated JSON Pointers (first five in file order), the line of each second occurrence in the file as written, and what to keep, without values. The machine-readable code stays `value_invalid`. The text reaches `file_error` and `file_errors` `message`, `view_problems[].detail` and the module's `config.get` `ErrorBody.message`. Raised `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
+
 ## 0.71.6
 
 - The changed program of one module can be approved by itself, with the new operation `config.plan_program`. Before, the only way was a plan that also approved everything else that waited. Changed settings files and other modules' programs keep waiting.

@@ -712,7 +712,10 @@ absolute settings path. Project and workspace files also include `layer`
 user settings file; without either field, the error concerns the combined
 settings. `pointer` is the JSON pointer of the setting at fault, omitted for
 errors that do not single out a setting, such as a whole-file parse error.
-Apps should use `code` and `pointer` to interpret a diagnostic and display
+For a file with repeated keys, `code` stays `value_invalid` and `message`
+names the repeated JSON Pointers in file order (at most five, then how many
+more there are), the line of each second occurrence and what to keep, never a
+setting value. Apps should use `code` and `pointer` to interpret a diagnostic and display
 `message` as human-readable text, never parse it. A shared workspace file can
 produce a row for each project that reads it, with the same layer and path.
 A file that fails validation for one module and project marks only that

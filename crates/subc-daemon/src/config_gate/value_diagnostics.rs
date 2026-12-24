@@ -12,6 +12,9 @@ pub(super) fn layer_error(
 ) -> GateError {
     match error {
         LayerParseError::InvalidUtf8(_) | LayerParseError::InvalidJsonc(_) => input_error(error),
+        LayerParseError::DuplicateKeys(message) => {
+            GateError::invalid(&message).with_view_problem_detail(message)
+        }
         LayerParseError::NonCanonical { number_pointer, .. } => {
             with_canonical_context(invalid_value(number_pointer.as_deref(), ""))
         }
@@ -42,6 +45,7 @@ fn invalid_value(number_pointer: Option<&str>, prefix: &str) -> GateError {
 #[cfg(test)]
 mod tests {
     use super::super::capture::parse_layer as daemon_parse_layer;
+    use super::{layer_error, LayerParseError};
 
     #[test]
     fn config_layer_parser_matches_daemon() {
@@ -77,5 +81,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "value_invalid");
         assert!(error.detail.contains("JSON pointer \"/a~1b/1/~0\""));
+    }
+
+    #[test]
+    fn config_layer_repeated_keys_keep_code_and_carry_detail_for_views() {
+        let message = "/providers/google stands twice; keep one of the two (second on line 7)";
+        let gate = layer_error(
+            LayerParseError::DuplicateKeys(message.into()),
+            |_| panic!("repeated keys are not an input-capture error"),
+            |error| error,
+        )
+        .at_user_file(std::path::Path::new("/tmp/sample.jsonc"), Some(b"{}"));
+        assert_eq!(gate.code, "value_invalid");
+        assert_eq!(gate.detail, message);
+        assert!(gate.settings_pointer().is_none());
+        assert!(gate.wire_detail.is_none());
+
+        let view = gate.clone().view_problem(None);
+        assert_eq!(view.code, "value_invalid");
+        assert_eq!(view.detail.as_deref(), Some(message));
+        assert!(view.pointer.is_none());
+        assert!(view.rule.is_none());
+
+        let file_error = gate.into_settings_file_error();
+        assert_eq!(file_error.code, "value_invalid");
+        assert_eq!(file_error.message, message);
+        assert!(file_error.pointer.is_none());
+
+        // Through the real layer reader on JSONC text with a comment and a secret value.
+        let parsed = daemon_parse_layer(
+            b"{\n  // comment\n  \"google\": \"secret-ref\",\n  \"google\": \"secret-other\"\n}",
+        )
+        .unwrap_err();
+        assert_eq!(parsed.code, "value_invalid");
+        assert_eq!(
+            parsed.detail,
+            "/google stands twice; keep one of the two (second on line 4)"
+        );
+        assert!(!parsed.detail.contains("secret"));
+        assert_eq!(
+            parsed.view_problem(None).detail.as_deref(),
+            Some(parsed.detail.as_str())
+        );
     }
 }

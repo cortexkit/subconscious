@@ -1279,3 +1279,65 @@ async fn config_gate_unstamped_user_file_unchanged_tick_takes_no_owner_guard() {
     live.expect_edit();
     assert!(live.owner.owner_guards.load(SeqCst) > guards);
 }
+
+#[test]
+fn config_gate_repeated_keys_reach_status_doctor_problems_and_module_refusal() {
+    const SECRET: &str = "value-secret-marker-91c2";
+    let layer = br#"{
+  // user settings with comments
+  "limit": 1,
+  "providers": {
+    "google": "value-secret-marker-91c2",
+    "google": "value-secret-marker-91c2"
+  },
+  "limit": 2
+}"#;
+    // Second "google" is on line 6, second "limit" on line 8 in the file as written.
+    let expected = "/providers/google (line 6), /limit (line 8) stand twice; keep one of each";
+
+    let rig = Rig::new();
+    std::fs::write(&rig.declaration.user_file, layer).unwrap();
+    let owner = rig.owner("repeated-keys-refusal");
+    rig.declare(&owner, INCUMBENT.get());
+
+    // A module's config.get refusal carries GateError fields onto ErrorBody
+    // (code and message) without changing the refusal code.
+    let refusal = ask(&owner, INCUMBENT).unwrap_err();
+    assert_eq!(refusal.code, "value_invalid");
+    assert_eq!(refusal.detail, expected);
+    assert!(!refusal.detail.contains(SECRET));
+
+    // ck config status reads status.file_errors from the polled status.
+    let status = owner.polled_status().unwrap();
+    assert_eq!(status.file_errors.len(), 1, "{status:?}");
+    let file_error = &status.file_errors[0].error;
+    assert_eq!(file_error.code, "value_invalid");
+    assert_eq!(file_error.message, expected);
+    assert_eq!(
+        file_error.path.as_deref(),
+        Some(rig.declaration.user_file.as_str())
+    );
+    assert!(file_error.pointer.is_none());
+    assert!(!serde_json::to_string(&status.file_errors)
+        .unwrap()
+        .contains(SECRET));
+
+    // ck doctor reads view_problems from the module list (config.modules).
+    let subc_control::config::ConfigControlResponse::Modules { modules, .. } = owner
+        .settings_modules(std::collections::BTreeSet::new())
+        .unwrap()
+    else {
+        panic!("expected module rows");
+    };
+    let row = modules
+        .iter()
+        .find(|row| row.module_id == "a" && row.project_id.is_none())
+        .expect("user module row present");
+    let problems = &row.problems.view_problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].code, "value_invalid");
+    assert_eq!(problems[0].detail.as_deref(), Some(expected));
+    assert!(problems[0].pointer.is_none());
+    assert!(problems[0].rule.is_none());
+    assert!(!serde_json::to_string(&problems).unwrap().contains(SECRET));
+}

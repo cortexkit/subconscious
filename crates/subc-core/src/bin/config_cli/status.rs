@@ -161,6 +161,27 @@ mod tests {
     }
 
     #[test]
+    fn config_status_shows_repeated_key_file_error_message() {
+        let shown = text(&reply(|status| {
+            status["file_errors"] = json!([{
+                "module_id": "demo-module-xy",
+                "code": "value_invalid",
+                "message": "/providers/google stands twice; keep one of the two (second on line 7)",
+                "path": "/config/cortexkit/demo-module-xy.jsonc"
+            }]);
+        }))
+        .unwrap();
+        assert!(shown.contains("Settings files with a problem:"), "{shown}");
+        assert!(
+            shown.contains(
+                "demo-module-xy: /providers/google stands twice; keep one of the two (second on line 7)"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("unique keys and lossless"), "{shown}");
+    }
+
+    #[test]
     fn config_status_names_what_an_update_suggests() {
         let shown = text(&reply(|status| {
             status["setting_notes"] = json!({"aft": [{"path":"/limit", "code":"kept",

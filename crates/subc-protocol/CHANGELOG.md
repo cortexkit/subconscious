@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.13
+
+- `ConfigViewProblem` has an optional `detail` string member, omitted from JSON when absent. It holds a plain-text explanation for a refusal that `pointer` and `rule` don't describe on their own (such as keys written twice in a settings file). `code`, `pointer` and `rule` are unchanged and `detail` never carries setting values.
+
 ## 0.40.12
 
 - No change in behaviour: its dependencies are newer.

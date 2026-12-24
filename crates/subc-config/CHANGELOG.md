@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17
+
+- `parse_layer` now returns `LayerParseError::DuplicateKeys` when a file has repeated keys instead of `InvalidJson`. Its display message names the first five repeated keys' JSON Pointers in the order they repeat with the line of each second occurrence in the file, says how many more there are, and says to keep one. It never includes setting values; valid files, `InvalidJson` for non-duplicate syntax errors and `NonCanonical` are unchanged.
+
 ## 0.2.16
 
 - Add `Schema::carrying` and `CarriedSettings`: a new schema that keeps built-in values from before an update and leaves out lines of settings files that it refuses. `Schema::changes_since` says which settings are new and which have another built-in value, `Schema::setting_places` and `setting_path` map settings to their place in the schema, and `Schema::without_ignored` returns a file without the lines left out.

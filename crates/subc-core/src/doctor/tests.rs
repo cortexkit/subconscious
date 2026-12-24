@@ -705,6 +705,52 @@ fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
 }
 
 #[test]
+fn doctor_repeated_key_view_problem_shows_detail_file_and_machine_fields() {
+    let first = "/providers/google stands twice; keep one of the two (second on line 7)";
+    let second = "/limit (line 3), /model (line 5) stand twice; keep one of each";
+    let rows = vec![serde_json::from_value(json!({
+        "module_id":"sample", "gated":true, "status":"active",
+        "view_problems":[
+            {"scope":"user", "code":"value_invalid", "file":"/config/cortexkit/sample.jsonc",
+             "detail": first},
+            {"scope":"user", "code":"value_invalid", "file":"/config/cortexkit/sample.jsonc",
+             "detail": second}
+        ]
+    }))
+    .unwrap()];
+    let findings = module_checks::settings_view_problems(rows);
+    assert_eq!(
+        findings.len(),
+        2,
+        "both detailed problems are reported: {findings:?}"
+    );
+    assert_eq!(
+        findings[0].summary,
+        format!("sample: in `/config/cortexkit/sample.jsonc`, {first}.")
+    );
+    assert_eq!(
+        findings[1].summary,
+        format!("sample: in `/config/cortexkit/sample.jsonc`, {second}.")
+    );
+    assert_eq!(findings[0].evidence["code"], "value_invalid");
+    assert_eq!(findings[0].evidence["detail"], first);
+    assert_eq!(
+        findings[0].evidence["file"],
+        "/config/cortexkit/sample.jsonc"
+    );
+    assert!(findings[0].evidence.get("pointer").is_none());
+    assert!(findings[0].evidence.get("rule").is_none());
+
+    let without_file = vec![serde_json::from_value(json!({
+        "module_id":"sample", "gated":true, "status":"active",
+        "view_problems":[{"scope":"user", "code":"value_invalid", "detail": first}]
+    }))
+    .unwrap()];
+    let findings = module_checks::settings_view_problems(without_file);
+    assert_eq!(findings[0].summary, format!("sample: {first}."));
+}
+
+#[test]
 fn doctor_says_once_that_project_settings_could_not_be_checked() {
     let row = |id: &str, extra: serde_json::Value| {
         let mut row = json!({"module_id":id, "gated":true, "status":"active"});

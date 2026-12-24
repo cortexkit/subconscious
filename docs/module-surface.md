@@ -177,7 +177,12 @@ of saved settings. Its optional `view_problems` array identifies settings views
 the new schema cannot use. Each problem has `scope` (`user` or `project`),
 `project_id` for a project, and the refusal `code`. When known, `pointer` names
 the key as a JSON pointer, `rule` names the failed validation rule, and `file`
-names the settings file to edit. No setting values or raw bytes are included.
+names the settings file to edit. When `pointer` and `rule` don't say what to
+fix on their own (for example, keys written twice in one settings file), the
+optional `detail` member holds a short explanation to show as text, such as
+which key paths stand twice, the line of each second occurrence and what to
+keep. `ck doctor` shows `detail` instead of its generic text when it is
+present. No setting values or raw bytes are included.
 
 The daemon checks the user view, then project views in project-id order, using
 live files on an unstamped install and immutable approved layers on a stamped

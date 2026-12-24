@@ -3,6 +3,7 @@
 ## 0.25.34
 
 - `ck upgrade` started from a copy of `ck`, such as the one that was downloaded first, names the installed one that can do the update. It asked to move the copy aside and to run setup again.
+- When a settings file fails because keys repeat, `ck config status` and `ck doctor` now say which key paths stand twice, the line of each second occurrence and to keep one (or how many more repeat beyond the first five), instead of a generic unique-keys or refused-value text. The refusal code stays `value_invalid`. Raised `subc-daemon`, `subc-config`, `subc-jsonc` and `subc-protocol` requirements.
 
 ## 0.25.33
 

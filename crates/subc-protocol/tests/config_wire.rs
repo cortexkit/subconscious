@@ -376,6 +376,29 @@ fn config_wire_declare_receipt_keeps_exact_legacy_bytes_without_diagnostics() {
 }
 
 #[test]
+fn config_wire_view_problem_detail_is_optional_and_absent_by_default() {
+    let mut problem = ConfigViewProblem::new(None, "value_invalid");
+    problem.file = Some("/config/cortexkit/sample.jsonc".into());
+    let plain = serde_json::to_value(&problem).unwrap();
+    assert!(plain.get("detail").is_none());
+    assert_eq!(
+        serde_json::from_value::<ConfigViewProblem>(plain).unwrap(),
+        problem
+    );
+
+    problem.detail = Some("/a stands twice; keep one of the two (second on line 3)".into());
+    let detailed = serde_json::to_value(&problem).unwrap();
+    assert_eq!(
+        detailed["detail"],
+        "/a stands twice; keep one of the two (second on line 3)"
+    );
+    assert_eq!(
+        serde_json::from_value::<ConfigViewProblem>(detailed).unwrap(),
+        problem
+    );
+}
+
+#[test]
 fn config_wire_readers_ignore_extensions_but_require_operation_tags() {
     extensible_fixed_tag::<ConfigReviewRequest>("config_review_request", "op");
     extensible_fixed_tag::<ConfigReviewReply>("config_review_reply", "op");

@@ -81,6 +81,7 @@ struct SettingsFile {
 struct SettingsField {
     pointer: Option<String>,
     rule: Option<&'static str>,
+    detail: Option<String>,
 }
 type Result<T> = std::result::Result<T, GateError>;
 
@@ -177,6 +178,13 @@ impl GateError {
         self
     }
 
+    pub(crate) fn with_view_problem_detail(mut self, detail: String) -> Self {
+        self.settings_field
+            .get_or_insert_with(Default::default)
+            .detail = Some(detail);
+        self
+    }
+
     fn settings_pointer(&self) -> Option<&str> {
         self.settings_field.as_ref()?.pointer.as_deref()
     }
@@ -234,6 +242,10 @@ impl GateError {
             .settings_file
             .as_ref()
             .and_then(|file| file.path.clone());
+        problem.detail = self
+            .settings_field
+            .as_ref()
+            .and_then(|field| field.detail.clone());
         problem
     }
 

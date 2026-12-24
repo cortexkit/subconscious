@@ -234,6 +234,22 @@ impl CapturedPeer {
         self.linux_peer.as_deref()
     }
 
+    /// A Linux peer with these credentials and no handle, for tests about
+    /// accounts that the test can't become.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    pub fn with_linux_credentials(pid: u32, uid: u32, handle_unsupported: bool) -> Self {
+        Self {
+            linux_peer: Some(std::sync::Arc::new(LinuxSocketPeer {
+                pid,
+                uid,
+                pidfd: None,
+                handle_unsupported,
+                opened_at_accept: None,
+            })),
+            ..ObservedPeer::Unobserved.into()
+        }
+    }
+
     /// Whether this capture can be submitted for macOS code verification.
     pub fn has_audit_token(&self) -> bool {
         #[cfg(target_os = "macos")]

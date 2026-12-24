@@ -86,6 +86,8 @@ If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, whic
 
 **A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
 
+**Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
+
 ## Ask a person
 
 If nothing here helps, write to [help@cortexkit.io](mailto:help@cortexkit.io). Say which system your computer runs, what you did, and what you saw, word for word if you can. You don't need an account for it.

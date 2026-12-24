@@ -661,6 +661,12 @@ kernel records the PID and queues the connection before `connect` returns, so
 every connection made before the process existed has a lower number than the
 launch and is never the app's. No clock is involved.
 
+On these kernels the daemon also takes the account of a local connection from
+`SO_PEERCRED`, for operations that only the owner may ask for (settings, the
+vault's policy key, trusted app builds). `observed_peer` in a bind stays
+`unobserved`. Modules can't resume over an in-place upgrade of the daemon there,
+because that needs the pinned process; they start again instead.
+
 All other stamp conditions are the same on every kernel. The numbers live in
 daemon memory like the launch entries. An in-place upgrade closes every local
 connection and drops both; the new daemon counts anew for its own launches.

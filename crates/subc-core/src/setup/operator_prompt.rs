@@ -50,7 +50,7 @@ fn administrator_script(uid: u32, uninstall: bool) -> String {
         );
     }
     format!(
-        "policy=$(mktemp) || exit 1\ncat >\"$policy\" <<'CORTEXKIT_POLICY'\n{}CORTEXKIT_POLICY\nsudo install -m 0644 -o root -g root \"$policy\" '{destination}'\nstatus=$?\nrm -f -- \"$policy\"\n(exit \"$status\")\n",
+        "sudo /bin/sh -c 'umask 022; cat >\"$1.new\" && mv -f \"$1.new\" \"$1\"' sh '{destination}' <<'CORTEXKIT_POLICY'\n{}CORTEXKIT_POLICY\n",
         subc_presence::polkit::action_xml(uid)
     )
 }
@@ -178,37 +178,21 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
     }
     #[cfg(target_os = "linux")]
     {
-        use std::io::Write;
-        let failed = |error: io::Error| InstallError::Failed(error.to_string());
         let uid = rustix::process::getuid().as_raw();
-        // Keep the private temporary file until the copy has finished.
-        let source = work
+        if !work.rule && !work.app_protection {
+            return Ok(());
+        }
+        let rule = work
             .rule
-            .then(|| {
-                let mut source = tempfile::NamedTempFile::new()?;
-                source.write_all(subc_presence::polkit::action_xml(uid).as_bytes())?;
-                source.flush()?;
-                Ok(source)
-            })
-            .transpose()
-            .map_err(failed)?;
-        let destination = subc_presence::polkit::action_path(uid);
+            .then(|| subc_presence::polkit::action_xml(uid))
+            .unwrap_or_default();
         let mut command = administrator.command();
-        match (&source, work.app_protection) {
-            (Some(source), false) => {
-                command
-                    .args(["install", "-m", "0644", "-o", "root", "-g", "root"])
-                    .arg(source.path())
-                    .arg(destination);
-            }
-            (source, true) => {
-                command
-                    .args(["/bin/sh", "-c", app_protection::SCRIPT, "sh"])
-                    .arg(source.as_ref().map_or("".as_ref(), |file| file.path()))
-                    .arg(destination)
-                    .args(app_protection::script("/".as_ref()));
-            }
-            (None, false) => return Ok(()),
+        command
+            .args(["/bin/sh", "-c", app_protection::SCRIPT, "sh"])
+            .arg(rule)
+            .arg(subc_presence::polkit::action_path(uid));
+        if work.app_protection {
+            command.args(app_protection::script("/".as_ref()));
         }
         administrator.run(command)
     }
@@ -541,9 +525,10 @@ mod tests {
     #[test]
     fn administrator_commands_touch_only_the_current_users_action() {
         let install = administrator_script(1234, false);
-        assert!(install.contains("sudo install -m 0644 -o root -g root \"$policy\" '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy'"));
+        assert!(install.contains(
+            "' sh '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy' <<"
+        ));
         assert!(install.contains(&subc_presence::polkit::action_xml(1234)));
-        assert!(install.contains("policy=$(mktemp) || exit 1"));
         assert_eq!(
             administrator_script(1234, true),
             "sudo rm -f -- '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy' '/etc/sysctl.d/60-cortexkit.conf'\n"

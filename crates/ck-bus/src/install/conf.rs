@@ -4,10 +4,11 @@
 //! - `listen` binds the IPv4 loopback address. Stock nats-server has a single client
 //!   listener, so `::1` cannot be bound alongside it, and a wildcard address is never
 //!   written: the listener has no TLS and relies on loopback plus the JWT nonce challenge.
-//! - `http` binds the same IPv4 loopback host for the daemon's plain `/healthz` probe.
-//!   NATS monitoring has no authentication: any local process can read health, server,
-//!   connection, account and JetStream statistics under the existing local trust model.
-//!   It must never be exposed on a wildcard or non-loopback interface.
+//! - `http` binds the same IPv4 loopback host for the daemon's plain `/healthz` probe of
+//!   a stock nats-server. `ck-nats-engine` reports its health itself and ignores the
+//!   line: NATS monitoring has no authentication, so every account of the computer could
+//!   read connection, account and JetStream statistics. It must never be exposed on a
+//!   wildcard or non-loopback interface.
 //! - `max_control_line` is 64 KiB: a CONNECT carrying ck-bus's box grant is longer than
 //!   the server's 4 KiB default, which the server refuses as "maximum control line
 //!   exceeded".

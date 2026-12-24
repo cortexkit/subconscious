@@ -169,8 +169,9 @@ in `server.conf`.
   IPv4 loopback, never a wildcard or IPv6 host; the two ports must differ. There is no
   local TLS block (see 6.10).
   NATS monitoring exposes server, connection, account and JetStream statistics
-  without authentication: any local process can read them under the existing
-  local trust model. A hand-made install that supervises the stock server with
+  without authentication, so every account of the computer could read them.
+  `ck-nats-engine` ignores the line and opens no such page; it reports its health
+  itself. A hand-made install that supervises the stock server with
   `protocol: "none"` can use the `health_url` printed by `install-apply` (for
   example, `http://127.0.0.1:18222/healthz`) as `health.http` in `subc.jsonc`.
 - `<nats dir>/jwt/`: created empty. The server stores the preload there at start (N4),

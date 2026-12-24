@@ -42,7 +42,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.4\n" {
+	if string(output) != "ck-nats-engine 0.1.5\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }
@@ -163,6 +163,19 @@ func (c engineChild) wait(t *testing.T, code int) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("engine did not exit within 5 seconds")
+	}
+}
+
+func TestNoStatusPage(t *testing.T) {
+	for _, line := range []string{"http: \"127.0.0.1:18222\"", "http_port: 18222"} {
+		config := filepath.Join(t.TempDir(), "server.conf")
+		if err := os.WriteFile(config, []byte("listen: \"127.0.0.1:14222\"\n"+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts, err := loadOptions(config)
+		if err != nil || opts.Port != 14222 || opts.HTTPPort != 0 || opts.HTTPSPort != 0 {
+			t.Fatalf("%s: %v, %+v", line, err, opts)
+		}
 	}
 }
 

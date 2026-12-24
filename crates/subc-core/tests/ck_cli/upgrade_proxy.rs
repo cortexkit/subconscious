@@ -92,9 +92,15 @@ fn a_review_names_the_proxy_that_keeps_the_list_away() {
     assert_exit(&output, 1);
     let review: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(review["error"]["code"], "offline", "{review}");
+    // Windows doesn't tell the two spellings of a variable apart.
+    let variable = if cfg!(windows) {
+        "HTTPS_PROXY"
+    } else {
+        "https_proxy"
+    };
     assert_eq!(
         review["error"]["sentence"],
-        json!(format!("The list of updates couldn't be downloaded. The proxy http://{place} from https_proxy didn't answer. Check the proxy or ask your network's administrator, then try again."))
+        json!(format!("The list of updates couldn't be downloaded. The proxy http://{place} from {variable} didn't answer. Check the proxy or ask your network's administrator, then try again."))
     );
     let all = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert!(!all.contains(PASSWORD), "{all}");

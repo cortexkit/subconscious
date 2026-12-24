@@ -755,9 +755,15 @@ fn ordinary_drive_path(path: &str) -> Option<&str> {
 /// Ordinary Windows paths accept either separator. Do not rewrite recorded
 /// strings, fold case, resolve symlinks or normalize device paths.
 fn entry_has_path(entry: &Value, path: &str, windows_separators: bool) -> bool {
-    let Some(recorded) = entry.get("path").and_then(Value::as_str) else {
-        return false;
-    };
+    entry
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|recorded| same_path(recorded, path, windows_separators))
+}
+
+/// Whether both texts name one path. The service names a program on Windows by
+/// its verbatim path, and setup by the ordinary one.
+pub(super) fn same_path(recorded: &str, path: &str, windows_separators: bool) -> bool {
     if !windows_separators {
         return recorded == path;
     }

@@ -221,7 +221,10 @@ impl Migration {
                         && m["registration_declaration"] == "declared"
                         && m["daemon_observed"]["spawned_from"]
                             .as_str()
-                            .is_some_and(|p| Path::new(p) == self.program)
+                            .is_some_and(|spawned| {
+                                let program = self.program.to_string_lossy();
+                                super::inventory::same_path(spawned, &program, cfg!(windows))
+                            })
                         && m["daemon_observed"]["running_image"]["status"] == "match"
                 }) {
                     return Ok(());
@@ -282,6 +285,17 @@ mod tests {
         migration
             .verify(Path::new("ck"), &mut runner, Duration::ZERO)
             .unwrap();
+        // As the service on Windows names it.
+        #[cfg(windows)]
+        {
+            let observed = &mut runner.provenance["modules"][0]["daemon_observed"];
+            let program = observed["spawned_from"].as_str().unwrap();
+            assert!(!program.starts_with(r"\\?\"), "{program}");
+            observed["spawned_from"] = json!(format!(r"\\?\{program}"));
+            migration
+                .verify(Path::new("ck"), &mut runner, Duration::ZERO)
+                .unwrap();
+        }
         runner.provenance["modules"][0]["registration"] = json!("nonce");
         assert!(
             migration

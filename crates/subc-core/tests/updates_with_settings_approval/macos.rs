@@ -21,17 +21,8 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) {
     assert!(output.status.success(), "{program} {args:?}: {output:?}");
 }
 
-/// A folder of its own for each caller, because tests run at the same time.
-fn scratch(name: &str) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let folder = std::env::temp_dir().join(format!("upd-{name}-{}-{number}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
 pub(super) fn module_release(release: &Value) -> Vec<u8> {
-    let folder = scratch("module");
+    let folder = cortexkit_test_support::ScratchDir::new("upd-module");
     let path = folder.join("program");
     fs::copy(env!("CARGO_BIN_EXE_updates-module-fixture"), &path).unwrap();
     let hex: String = release
@@ -51,7 +42,6 @@ pub(super) fn module_release(release: &Value) -> Vec<u8> {
         ],
     );
     let bytes = fs::read(&path).unwrap();
-    fs::remove_dir_all(folder).unwrap();
     bytes
 }
 
@@ -124,7 +114,7 @@ pub(super) fn write_service(root: &Path, data: &Path) {
 fn profile() -> &'static [u8] {
     static PROFILE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     PROFILE.get_or_init(|| {
-        let folder = scratch("profile");
+        let folder = cortexkit_test_support::ScratchDir::new("upd-profile");
         let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
         fs::write(
             path("profile.plist"),
@@ -151,7 +141,6 @@ fn profile() -> &'static [u8] {
             run("/usr/bin/openssl", &args);
         }
         let bytes = fs::read(path("profile")).unwrap();
-        fs::remove_dir_all(&folder).unwrap();
         bytes
     })
 }

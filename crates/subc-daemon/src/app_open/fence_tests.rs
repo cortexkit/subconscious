@@ -411,19 +411,23 @@ async fn a_handed_over_connection_is_not_the_app_that_got_its_openers_pid() {
     let first = *handed.keys().min().unwrap();
     let last = *handed.keys().max().unwrap();
 
+    // Leave a processor to this test, which has to notice in time that the
+    // count comes near.
+    let programs = std::thread::available_parallelism().unwrap().get() - 1;
     let using_up = UsingUpPids(
-        (0..std::thread::available_parallelism().unwrap().get())
+        (0..programs.max(1))
             .map(|_| Command::new(&program).arg("use-up-pids").spawn().unwrap())
             .collect(),
     );
     let give_up = Instant::now() + Duration::from_secs(180);
-    while pids_until(first) > 10_000 {
+    let near = (pid_max() / 4).min(200_000);
+    while pids_until(first) > near {
         assert!(Instant::now() < give_up, "the PIDs did not come round");
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(using_up);
     // The last ones one by one, until the count has passed `first`.
-    while pids_until(first) < 15_000 {
+    while pids_until(first) <= near {
         std::thread::spawn(|| {}).join().unwrap();
     }
 

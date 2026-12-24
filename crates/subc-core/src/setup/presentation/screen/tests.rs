@@ -234,6 +234,30 @@ fn notices_go_to_the_messages_and_log_lines_only_to_the_log() {
 }
 
 #[test]
+fn a_failed_step_outside_the_plan_is_not_finished_either() {
+    let scratch = ScratchDir::new("setup-screen-unfinished");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    for component in [Component::Core, Component::Broca, Component::Cerebellum] {
+        let state = PartState::Done {
+            result: "installed, running".into(),
+        };
+        renderer.handle(SetupEvent::Part { component, state });
+    }
+    renderer.handle(SetupEvent::SummaryNote {
+        line: "Safety level Balanced: failed".into(),
+    });
+    renderer.handle(SetupEvent::Unfinished);
+    renderer.handle(SetupEvent::Summary {
+        settings_path: PathBuf::from("/settings/subc.jsonc"),
+    });
+    let first = "Not finished: 3 of 3 parts are installed and healthy.";
+    let summary = view(&renderer).summary.unwrap();
+    assert_eq!(summary[0], (first.to_string(), Tone::Bad));
+    assert_eq!(renderer.closing_lines(true)[0], first);
+}
+
+#[test]
 fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     let scratch = ScratchDir::new("setup-screen-summary");
     let mut renderer = renderer(&scratch, false);

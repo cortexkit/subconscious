@@ -368,7 +368,8 @@ impl ControlHandler {
     }
 
     /// The account that opened a local connection, from the socket's own
-    /// credentials, on a kernel without `SO_PEERPIDFD`.
+    /// credentials (`SO_PEERCRED`). Only on a kernel that can't give out a handle
+    /// for the peer's process (`SO_PEERPIDFD`), where no other observation exists.
     #[cfg(target_os = "linux")]
     pub(super) fn peer_uid_without_handle(&self, connection: ConnectionId) -> Option<u32> {
         let captures = self

@@ -1,4 +1,6 @@
-//! Installation of the one per-user Linux authentication policy.
+//! What an administrator has to allow once on Linux: the per-user rule for
+//! "Verify it's you", and the setting without which Alfonso isn't recognized
+//! ([`super::app_protection`]). One password is enough for both.
 
 use std::io;
 
@@ -10,10 +12,42 @@ use subc_control::operator_prompt::OperatorPromptState;
 use subc_presence::polkit::RuleState;
 
 #[cfg(target_os = "linux")]
+use super::app_protection::{self, Changed, Protection};
+
+/// CortexKit's two files outside the person's own folders.
+#[cfg(target_os = "linux")]
+fn ours(uid: u32) -> [String; 2] {
+    [
+        subc_presence::polkit::action_path(uid),
+        app_protection::FILE.to_owned(),
+    ]
+}
+
+/// What stays behind when CortexKit is removed, and how an administrator removes
+/// it. `None` when there is nothing.
+#[cfg(target_os = "linux")]
+pub(super) fn left_behind() -> Option<String> {
+    let files: Vec<_> = ours(subc_os::effective_uid())
+        .into_iter()
+        .filter(|file| app_protection::is_there(file))
+        .collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "Kept for an administrator to remove: {}. Run: sudo rm {}",
+            files.join(" and "),
+            files.join(" ")
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn administrator_script(uid: u32, uninstall: bool) -> String {
     let destination = subc_presence::polkit::action_path(uid);
     if uninstall {
-        return format!("sudo rm -f -- '{destination}'\n");
+        return format!(
+            "sudo rm -f -- {}\n",
+            ours(uid).map(|file| format!("'{file}'")).join(" ")
+        );
     }
     format!(
         "policy=$(mktemp) || exit 1\ncat >\"$policy\" <<'CORTEXKIT_POLICY'\n{}CORTEXKIT_POLICY\nsudo install -m 0644 -o root -g root \"$policy\" '{destination}'\nstatus=$?\nrm -f -- \"$policy\"\n(exit \"$status\")\n",
@@ -36,8 +70,7 @@ pub struct Missing {
     pub prompt: OperatorPrompt,
 }
 
-/// For a terminal. Without a password nobody can answer the check, and `sudo`
-/// couldn't tell this account so either.
+/// For a terminal. Without a password nobody can answer the check.
 pub const PASSWORD_CONDITION: &str =
     "If your account has no password, set one first with `sudo passwd $USER`.";
 
@@ -105,16 +138,38 @@ impl std::fmt::Display for InstallError {
     }
 }
 
-/// Install the rule for this account, or replace the one that is there.
-pub fn install(administrator: Administrator) -> Result<(), InstallError> {
+/// What the administrator's password is needed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    /// Install the rule for this account, or replace the one that is there.
+    pub rule: bool,
+    /// Keep other programs from changing a running one, now and after a restart.
+    pub app_protection: bool,
+}
+
+/// Do it with one question for the password. Success says only that Linux let
+/// it happen: look again with [`missing`] and `app_protection::after_change`.
+pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallError> {
     #[cfg(feature = "test-support")]
     if let Ok(result) = std::env::var("CK_TEST_OPERATOR_PROMPT_INSTALL") {
         return match result.as_str() {
-            "ok" => {
+            "ok" | "setting-has-no-effect" => {
                 // The next look must see the new rule.
                 *INSTALLED_FOR_TEST
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) |= work.rule;
+                #[cfg(target_os = "linux")]
+                if work.app_protection && result == "ok" {
+                    // The real script, in the folder that the test gave.
+                    let root = std::env::var_os("CK_TEST_SYSTEM_ROOT")
+                        .expect("the setting is off only in a test's own folder");
+                    let status = std::process::Command::new("/bin/sh")
+                        .args(["-c", app_protection::SCRIPT, "sh", "", ""])
+                        .args(app_protection::script(root.as_ref()))
+                        .status()
+                        .expect("sh runs");
+                    assert!(status.success());
+                }
                 Ok(())
             }
             "closed" => Err(InstallError::Closed),
@@ -127,21 +182,39 @@ pub fn install(administrator: Administrator) -> Result<(), InstallError> {
         let failed = |error: io::Error| InstallError::Failed(error.to_string());
         let uid = rustix::process::getuid().as_raw();
         // Keep the private temporary file until the copy has finished.
-        let mut source = tempfile::NamedTempFile::new().map_err(failed)?;
-        source
-            .write_all(subc_presence::polkit::action_xml(uid).as_bytes())
-            .and_then(|()| source.flush())
+        let source = work
+            .rule
+            .then(|| {
+                let mut source = tempfile::NamedTempFile::new()?;
+                source.write_all(subc_presence::polkit::action_xml(uid).as_bytes())?;
+                source.flush()?;
+                Ok(source)
+            })
+            .transpose()
             .map_err(failed)?;
+        let destination = subc_presence::polkit::action_path(uid);
         let mut command = administrator.command();
-        command
-            .args(["install", "-m", "0644", "-o", "root", "-g", "root"])
-            .arg(source.path())
-            .arg(subc_presence::polkit::action_path(uid));
+        match (&source, work.app_protection) {
+            (Some(source), false) => {
+                command
+                    .args(["install", "-m", "0644", "-o", "root", "-g", "root"])
+                    .arg(source.path())
+                    .arg(destination);
+            }
+            (source, true) => {
+                command
+                    .args(["/bin/sh", "-c", app_protection::SCRIPT, "sh"])
+                    .arg(source.as_ref().map_or("".as_ref(), |file| file.path()))
+                    .arg(destination)
+                    .args(app_protection::script("/".as_ref()));
+            }
+            (None, false) => return Ok(()),
+        }
         administrator.run(command)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = administrator;
+        let _ = (administrator, work);
         Ok(())
     }
 }
@@ -233,6 +306,25 @@ fn scripted(state: &str) -> Option<Missing> {
 #[cfg(target_os = "linux")]
 const NOT_RUN: &str = "nothing has changed yet. Without a terminal, this command only prints what an administrator has to run. In a terminal, it asks for the administrator's password and does it.";
 
+/// What Alfonso needs, and what changes besides. Every way to set it up says it.
+pub const APP_PROTECTION_WHY: &str = "Other programs on this computer may change a running one. Alfonso only works when that's off. Without it, its window stays empty.";
+/// For a terminal.
+pub const APP_PROTECTION_EFFECT: &str =
+    "Afterwards a debugger needs `sudo` to look into a running program.";
+
+/// What a person reads in a terminal after the setting was changed.
+pub fn app_protection_result(changed: &super::app_protection::Changed) -> String {
+    use super::app_protection::{Changed, FILE};
+    match changed {
+        Changed::Lasting => format!("other programs can't change it any more ({FILE})"),
+        Changed::StillOff => "Linux didn't keep the setting `kernel.yama.ptrace_scope`, so Alfonso won't work on this computer".into(),
+        Changed::UntilRestart(file) => format!(
+            "it works until the next restart, because {} turns the setting off again. Remove `kernel.yama.ptrace_scope` from that file",
+            file.display()
+        ),
+    }
+}
+
 /// `ck setup operator-prompt`. Interactive sudo inherits the terminal. Scripts
 /// get the complete policy and command instead, and an error, so that nobody takes
 /// the printed commands for done; no password prompt or privileged mutation happens
@@ -241,42 +333,57 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let uid = rustix::process::getuid().as_raw();
+        if uninstall {
+            return remove(uid, interactive);
+        }
         let destination = subc_presence::polkit::action_path(uid);
         let before = subc_presence::polkit::rule_state(uid);
-        let wanted = if uninstall {
-            RuleState::Missing
+        let protection = if app_protection::app_is_installed() {
+            app_protection::read()
         } else {
-            RuleState::Current
+            Protection::On
         };
-        if !interactive && before != wanted {
+        let mut work = Work {
+            rule: before != RuleState::Current,
+            app_protection: protection == Protection::Off,
+        };
+        if !interactive && (work.rule || work.app_protection) {
             println!(
                 "# Run these commands as this user. sudo asks for the administrator's password."
             );
-            if !uninstall && subc_presence::password_is_unknown() {
-                println!("# {PASSWORD_CONDITION}");
+            if work.rule {
+                if subc_presence::password_is_unknown() {
+                    println!("# {PASSWORD_CONDITION}");
+                }
+                print!("{}", administrator_script(uid, false));
             }
-            print!("{}", administrator_script(uid, uninstall));
+            if work.app_protection {
+                println!("# {APP_PROTECTION_WHY}\n# {APP_PROTECTION_EFFECT}");
+                println!("{}", app_protection::administrator_command());
+            }
             return Err(io::Error::other(NOT_RUN));
         }
-        if uninstall {
-            println!("Removing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
-            let mut command = Administrator::Terminal.command();
-            command.args(["rm", "-f", "--", &destination]);
-            Administrator::Terminal
-                .run(command)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            println!("Verify it's you policy removed: {destination}");
-            return Ok(());
+        if work.app_protection {
+            println!("{APP_PROTECTION_WHY}\n{APP_PROTECTION_EFFECT}");
+            work.app_protection = wants_it(&mut io::stdin().lock(), &mut io::stdout().lock())?;
+            if !work.app_protection {
+                println!("Alfonso won't work on this computer until you change that.");
+            }
         }
-        if before == RuleState::Current {
-            println!("Verify it's you is already set up: {destination}");
-        } else {
+        if work.rule {
             println!("Installing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
             if subc_presence::password_is_unknown() {
                 println!("{PASSWORD_CONDITION}");
             }
-            install(Administrator::Terminal)
-                .map_err(|error| io::Error::other(error.to_string()))?;
+        } else {
+            println!("Verify it's you is already set up: {destination}");
+            if work.app_protection {
+                println!("Changing the setting needs administrator rights once. sudo may ask for your password.");
+            }
+        }
+        install(Administrator::Terminal, work)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if work.rule {
             println!(
                 "Verify it's you policy {}: {destination}",
                 if before == RuleState::Outdated {
@@ -290,6 +397,17 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
         if let Some(missing) = missing() {
             println!("{}", missing.prompt.message);
         }
+        if protection == Protection::Unavailable {
+            println!("{NO_APP_PROTECTION}");
+        }
+        if work.app_protection {
+            let changed = app_protection::after_change();
+            let result = format!("Alfonso: {}.", app_protection_result(&changed));
+            if changed != Changed::Lasting {
+                return Err(io::Error::other(result));
+            }
+            println!("{result}");
+        }
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
@@ -298,6 +416,51 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
         println!("Verify it's you needs no setup on this platform.");
         Ok(())
     }
+}
+
+/// Alfonso is there, and nothing on this computer can make the service
+/// recognize it.
+pub const NO_APP_PROTECTION: &str = "CortexKit can't recognize Alfonso on this computer, because its Linux kernel can't keep other programs from changing a running one.";
+
+/// Enter means yes: the person typed the command that does it.
+#[cfg(target_os = "linux")]
+fn wants_it(input: &mut impl io::BufRead, output: &mut impl io::Write) -> io::Result<bool> {
+    write!(output, "Do it now? [Y/n] ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        return Ok(false);
+    }
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn remove(uid: u32, interactive: bool) -> io::Result<()> {
+    let setting = app_protection::is_there(app_protection::FILE);
+    let rule = subc_presence::polkit::rule_state(uid) != RuleState::Missing;
+    if !interactive && (rule || setting) {
+        println!("# Run these commands as this user. sudo asks for the administrator's password.");
+        print!("{}", administrator_script(uid, true));
+        return Err(io::Error::other(NOT_RUN));
+    }
+    println!("Removing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
+    let files = ours(uid);
+    let mut command = Administrator::Terminal.command();
+    command.args(["rm", "-f", "--"]).args(&files);
+    Administrator::Terminal
+        .run(command)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    println!("Verify it's you policy removed: {}", files[0]);
+    if setting {
+        println!(
+            "The setting for Alfonso is removed, too: {}. It ends with the next restart.",
+            files[1]
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -350,6 +513,32 @@ mod tests {
     }
 
     #[test]
+    fn enter_means_yes_and_everything_unclear_means_no() {
+        for (typed, expected) in [
+            ("\n", true),
+            ("y\n", true),
+            ("Yes\n", true),
+            ("n\n", false),
+            ("maybe\n", false),
+            ("", false),
+        ] {
+            let answer = wants_it(&mut typed.as_bytes(), &mut Vec::new()).unwrap();
+            assert_eq!(answer, expected, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_lasting_change_reads_as_done() {
+        assert!(app_protection_result(&Changed::Lasting).contains(app_protection::FILE));
+        assert!(app_protection_result(&Changed::StillOff).contains("won't work"));
+        let later = Changed::UntilRestart("/etc/sysctl.d/99-debug.conf".into());
+        let text = app_protection_result(&later);
+        assert!(
+            text.contains("until the next restart") && text.contains("/etc/sysctl.d/99-debug.conf")
+        );
+    }
+
+    #[test]
     fn administrator_commands_touch_only_the_current_users_action() {
         let install = administrator_script(1234, false);
         assert!(install.contains("sudo install -m 0644 -o root -g root \"$policy\" '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy'"));
@@ -357,7 +546,7 @@ mod tests {
         assert!(install.contains("policy=$(mktemp) || exit 1"));
         assert_eq!(
             administrator_script(1234, true),
-            "sudo rm -f -- '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy'\n"
+            "sudo rm -f -- '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy' '/etc/sysctl.d/60-cortexkit.conf'\n"
         );
     }
 }

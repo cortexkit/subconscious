@@ -142,14 +142,14 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     );
     assert_eq!(
         status(|| true, || Some(0)),
-        "set `kernel.yama.ptrace_scope=1` with sysctl."
+        "`kernel.yama.ptrace_scope` is 0; run `ck setup operator-prompt`."
     );
     let ready = status(|| true, || Some(1));
     assert_eq!(ready, "the app is ready to be verified at launch.");
     assert_eq!(advice(ready), None);
     assert!(advice(status(|| true, || Some(0)))
         .unwrap()
-        .ends_with("sudo sysctl kernel.yama.ptrace_scope=1"));
+        .ends_with("Run: ck setup operator-prompt"));
     assert!(advice(status(|| false, || Some(0)))
         .unwrap()
         .contains("Linux 5.9"));

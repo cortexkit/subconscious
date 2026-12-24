@@ -838,6 +838,43 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
     assert!(!root.join("data/safety-level-asked").exists());
 }
 
+/// Nobody named a level, so other failures to read stay quiet. This one means
+/// that no level can ever be set here: setup says it, each start of `ck` doesn't.
+#[tokio::test]
+async fn safety_setup_names_a_refusal_for_good_also_without_an_explicit_level() {
+    let root = ScratchDir::new("safety-refused");
+    let data = Ok(root.join("data"));
+    let refusal = || vec![refuse(read_request(), "owner_required")];
+    let (path, task) = script(
+        &root,
+        vec![
+            refusal(),
+            refusal(),
+            vec![refuse(read_request(), "config_busy")],
+        ],
+    );
+    let no_pick = |_: &[SafetyChoice], _, _| panic!("there is nothing to choose");
+    for expected in [Some(Reason::Refused), None, None] {
+        let outcome = if expected.is_some() {
+            offer_with(
+                Some(&path),
+                &data,
+                None,
+                true,
+                false,
+                no_pick,
+                &|_| {},
+                &|_, _| {},
+            )
+            .await
+        } else {
+            offer(Some(&path), &data, None, true, false, no_pick, &|_| {}).await
+        };
+        assert_eq!(outcome.and_then(|outcome| outcome.reason), expected);
+    }
+    task.await.unwrap();
+}
+
 #[tokio::test]
 async fn safety_setup_yes_defaults_to_balanced_but_explicit_level_ignores_marker() {
     let root = ScratchDir::new("safety-yes");

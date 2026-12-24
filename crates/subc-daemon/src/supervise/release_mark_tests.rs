@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     config_gate::runtime::{DeliverySpawn, SupervisedRelease},
     program_origin::{kept_lists::KeptLists, unstamped::release_index_root},
-    spawn_authority::{MarkStatus, SpawnAuthorityRecord},
+    spawn_authority::{CapturedProgram, MarkStatus, SpawnAuthorityRecord},
 };
 use cortexkit_release_index::kept;
 use subc_protocol::provider_declarations::ProviderDeclarations;
@@ -447,6 +447,65 @@ async fn turning_approval_on_or_off_keeps_the_mark_of_a_running_release() {
         running.is_nobody();
         running.stop().await;
     }
+}
+
+/// The service works with the newest approved settings as soon as one process of
+/// the module took them. An older process that never did loses the mark.
+#[tokio::test]
+async fn a_release_that_never_took_the_newest_settings_loses_the_mark() {
+    let computer = computer!(a_release_that_never_took_the_newest_settings_loses_the_mark);
+    computer.install("1.0.0");
+    computer.keep(10, json!({"widget": computer.entry(json!("1.0.0"))}));
+    computer.release.approve_program();
+    let old = computer.start_ready(40).await;
+    old.is_marked();
+    computer.release.approve_setting(2);
+    old.is_marked();
+    let new = computer.start_ready(41).await;
+    new.is_marked();
+    old.is_nobody();
+    new.stop().await;
+    old.stop().await;
+}
+
+/// The file is replaced after the service decided about it and before it starts.
+#[test]
+fn an_admission_covers_only_the_program_it_checked() {
+    let computer = computer!(an_admission_covers_only_the_program_it_checked);
+    computer.install("1.0.0");
+    computer.release.approve_program();
+    let admission = computer.owner().prepare_spawn(&computer.release.spec);
+    let admission = admission.unwrap();
+    let installed = || {
+        let path = &computer.release.spec.program;
+        let file = fs::File::open(path).unwrap();
+        let identity = subc_os::file_identity(path).unwrap();
+        CapturedProgram::read(path, path, &file, identity).unwrap()
+    };
+    assert!(admission.admits(&installed()));
+    computer.install("1.1.0");
+    assert!(!admission.admits(&installed()));
+}
+
+/// A module that the person took out of the settings still runs for a moment.
+/// Nothing that was approved names it any more.
+#[tokio::test]
+async fn a_release_that_the_approved_settings_dont_name_loses_the_mark() {
+    let mut computer = computer!(a_release_that_the_approved_settings_dont_name_loses_the_mark);
+    computer.install("1.0.0");
+    computer.keep(10, json!({"widget": computer.entry(json!("1.0.0"))}));
+    computer.release.approve_program();
+    // A module without settings of its own, so only its entry names it.
+    computer.release.spec = computer.release.spec_of("b");
+    let running = computer.start().await;
+    running.hello(Some(false));
+    computer.owner().mark_ready(&running.spawn).unwrap();
+    running.is_marked();
+    computer.release.turn_approval_off();
+    running.is_marked();
+    computer.release.turn_approval_on_without("b");
+    running.is_nobody();
+    running.stop().await;
 }
 
 /// The approved store remembers a newer list than the ones that are left.

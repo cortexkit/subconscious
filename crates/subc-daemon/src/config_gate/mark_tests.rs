@@ -26,7 +26,24 @@ pub(crate) struct SupervisedRelease {
 }
 
 #[cfg(all(unix, feature = "test-support"))]
+fn configured(rig: &Rig, module: &str) -> crate::supervise::ModuleSpec {
+    let config = crate::daemon_config::load(rig.path.join("subc.jsonc"))
+        .unwrap()
+        .unwrap();
+    let entry = config
+        .modules
+        .into_iter()
+        .find(|entry| entry.module_id == module);
+    entry.unwrap().module_spec()
+}
+
+#[cfg(all(unix, feature = "test-support"))]
 impl SupervisedRelease {
+    /// How the service starts `module` by its settings now.
+    pub(crate) fn spec_of(&self, module: &str) -> crate::supervise::ModuleSpec {
+        configured(&self.rig, module)
+    }
+
     /// Make `connection` the module's own and acknowledge the settings that
     /// `spawn` is offered. Returns their generation.
     pub(crate) fn acknowledge(&self, connection: ConnectionId, spawn: &DeliverySpawn) -> u64 {
@@ -44,6 +61,23 @@ impl SupervisedRelease {
     /// acknowledgement.
     pub(crate) fn turn_approval_on(&self, connection: ConnectionId) {
         self.rig.declare(&self.owner, connection.get());
+        self.rig.stamp(&self.owner);
+    }
+
+    /// The person approves another value of the module's setting.
+    pub(crate) fn approve_setting(&self, value: u64) {
+        approve(&self.rig, &self.owner, value);
+    }
+
+    /// Settings approval is turned on with a configuration that no longer has
+    /// `module`, although its process still runs.
+    pub(crate) fn turn_approval_on_without(&self, module: &str) {
+        let path = self.rig.path.join("subc.jsonc");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let modules = config["modules"].as_object_mut().unwrap();
+        assert!(modules.remove(module).is_some());
+        std::fs::write(&path, config.to_string()).unwrap();
         self.rig.stamp(&self.owner);
     }
 
@@ -84,18 +118,7 @@ impl RuntimeOwner {
             supervised_fixture_with_program(false, false, "sleep");
         applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
         owner.disconnected(INCUMBENT);
-        let path = rig.path.join("subc.jsonc");
-        let (config, _) = crate::daemon_config::parse_with_activity(
-            &std::fs::read_to_string(&path).unwrap(),
-            &path,
-        )
-        .unwrap();
-        let spec = config
-            .modules
-            .into_iter()
-            .find(|entry| entry.module_id == "a")
-            .unwrap()
-            .module_spec();
+        let spec = configured(&rig, "a");
         SupervisedRelease {
             rig,
             owner,

@@ -6,6 +6,7 @@
 - One setting in a project's file (`.cortexkit/<module>.jsonc`) that this computer's version of the module doesn't accept no longer costs the project all of its settings here. Only the smallest piece that doesn't fit is left out, for example a setting that only a newer version knows. Modules, `config.show` and `config.status` name each piece with a sentence, and a limit that doesn't count is a warning. The settings files of the person and of a workspace are checked as before, and so is an edit of a project's file in the app.
 - A line that a project's approved file has but that wasn't used stays unused when an update of the module brings the setting. It counts after somebody changes the line and the change is approved.
 - A project's file of one MiB with many entries is checked in about a second or less. It could need minutes.
+- Serve `module.restart_self {reason}`: a supervised module asks for one planned restart of itself, for example because it has new settings to declare. The daemon answers `scheduled` at once and does it when no update, rescan, stop or other restart is under way, at most once in ten minutes for each module. It spends no crash budget and gives none back. A module with `overlap: "safe"` is swapped, so callers see no gap. A person's stop forgets a waiting request, a newer process fulfils it, and an in-place upgrade restarts a module that has one.
 
 ## 0.71.6
 

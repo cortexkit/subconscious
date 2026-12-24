@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use subc_control::{
-    UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UpgradeCheckApp, UpgradeCheckIndex,
-    UpgradeCheckIndexState, UpgradeCheckReport, UpgradeCheckSchema, UpgradeCheckUnmanaged,
+    UpdateRunState, UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UpgradeCheckApp,
+    UpgradeCheckIndex, UpgradeCheckIndexState, UpgradeCheckReport, UpgradeCheckSchema,
+    UpgradeCheckUnmanaged,
 };
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
@@ -103,6 +104,26 @@ impl Updates {
     /// Set where `ck` keeps its records. Only the first call counts.
     pub(crate) fn read_app_records_in(&self, install: PathBuf) {
         let _ = self.install.set(install);
+    }
+
+    /// Whether `ck upgrade` or `ck setup` is changing this install right now,
+    /// also while it waits for the person. Without an install, or when its
+    /// records can't be read, the answer is no.
+    pub(crate) async fn run_in_progress(&self) -> bool {
+        let Some(install) = self.install.get().cloned() else {
+            return false;
+        };
+        let newest = tokio::task::spawn_blocking(move || update_runs::newest(&install))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|newest| newest);
+        match newest {
+            Ok(seen) => seen.is_some_and(|seen| seen.run.state == UpdateRunState::Running),
+            Err(error) => {
+                warn!(%error, "could not read whether an update is running");
+                false
+            }
+        }
     }
 
     /// The installed `ck`, if the daemon knows where it is. Ask for each run:

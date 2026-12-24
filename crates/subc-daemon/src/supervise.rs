@@ -117,10 +117,10 @@ pub(crate) mod handover;
 pub(crate) mod live_upgrade;
 mod restart;
 pub(crate) mod restart_intent;
+pub(crate) mod self_restart;
 mod update_hold;
 use restart::finish_reload_child;
 use restart::reload_child;
-use restart::restart_child;
 use restart::restart_child_with_budget_policy;
 use restart::set_child_enabled;
 use restart::set_child_enabled_with_budget_policy;
@@ -875,6 +875,11 @@ struct SupervisorRuntimeConfig {
     recovery_is_daemon: bool,
     start_requester: Option<Principal>,
     pending_activity_restart: bool,
+    /// The restart this module asked for itself, shared with its handle.
+    self_restart: Arc<self_restart::Slot>,
+    /// Set only in a swap's own copy: the module's words for the swap it
+    /// asked for.
+    self_restart_reason: Option<String>,
     provenance_probe: ExecutableIdentityProbe,
     /// Restart operations hand their backoff to the loop, which keeps serving commands.
     scheduled_respawn: Arc<Mutex<Option<PendingRespawn>>>,
@@ -1046,6 +1051,12 @@ impl SupervisorHandle {
         let now = intent.now();
         let window = intent.announce(now);
         unix_ms_now().saturating_add(window.as_millis() as u64)
+    }
+
+    /// Whether somebody announced that the service will be restarted.
+    pub(crate) fn restart_announced(&self) -> bool {
+        let intent = self.restart_intent();
+        intent.active(intent.now())
     }
 
     fn restart_intent(&self) -> std::sync::MutexGuard<'_, restart_intent::DaemonRestartIntent> {
@@ -1277,6 +1288,7 @@ struct SupervisedModuleInner {
     shared_drain_limit: Arc<Mutex<DrainLimit>>,
     provenance_probe: ExecutableIdentityProbe,
     update_hold: update_hold::UpdateHoldSlot,
+    self_restart: Arc<self_restart::Slot>,
 }
 
 impl fmt::Debug for SupervisedModule {

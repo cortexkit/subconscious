@@ -7,6 +7,11 @@
   `ConfigLeftOut` with path, code and a finished sentence. When one of them is
   present, the project layer's `bytes` and `digest` are those of the rest of the
   file, and not of the file on disk.
+- Add `SubcProvider.restartSelf(reason)`. A module whose settings declaration
+  changed while it runs, for example because a person installed an add-on
+  package, asks the daemon for a planned restart with `declaration_changed`.
+  `true` means that it is scheduled, `false` that the daemon is too old. Don't
+  use it to get rid of a fault: exit instead, so that the daemon counts it.
 
 ## 0.30.0
 

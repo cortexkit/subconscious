@@ -109,6 +109,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     MODULE_TO_SUBC_OP_CATALOG_UPDATE,
     MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
+    subc_protocol::session::MODULE_RESTART_SELF_OP,
     "supervisor.live_roots",
     "supervisor.agent_commands",
     SCOPE_SYNC_OP,

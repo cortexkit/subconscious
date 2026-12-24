@@ -17,6 +17,15 @@ impl SupervisedModule {
         drain_timeout_ms: Option<u64>,
         requester: Option<Principal>,
     ) -> Result<(), SuperviseError> {
+        self.send_restart(drain_timeout_ms, requester, None).await
+    }
+
+    pub(super) async fn send_restart(
+        &self,
+        drain_timeout_ms: Option<u64>,
+        requester: Option<Principal>,
+        module_reason: Option<String>,
+    ) -> Result<(), SuperviseError> {
         let queued_at = Instant::now();
         let received_at_generation = lock_snapshot(&self.inner.snapshot)?.spawn_generation;
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -27,6 +36,7 @@ impl SupervisedModule {
                 drain_timeout_ms,
                 received_at_generation,
                 queued_at,
+                module_reason,
                 reply: reply_tx,
             })
             .await
@@ -105,6 +115,9 @@ impl SupervisedModule {
         requester: Option<Principal>,
         reset_budget: bool,
     ) -> Result<bool, SuperviseError> {
+        if !enabled {
+            self.inner.self_restart.forget();
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         self.inner
             .commands
@@ -124,28 +137,8 @@ impl SupervisedModule {
     }
 }
 
-pub(super) async fn restart_child(
-    spec: &ModuleSpec,
-    runtime: &SupervisorRuntimeConfig,
-    registry: &Registry,
-    process_liveness: &SupervisorProcessLiveness,
-    snapshot: &SharedSnapshot,
-    child: &mut Option<SupervisedChild>,
-    drain_limit: DrainLimit,
-) -> Result<(), SuperviseError> {
-    restart_child_with_budget_policy(
-        spec,
-        runtime,
-        registry,
-        process_liveness,
-        snapshot,
-        child,
-        drain_limit,
-        true,
-    )
-    .await
-}
-
+/// Stop the module and start it again. `reset_budget` gives it its crash budget
+/// back, as a person's restart does.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn restart_child_with_budget_policy(
     spec: &ModuleSpec,

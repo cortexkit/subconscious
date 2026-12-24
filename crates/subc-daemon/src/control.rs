@@ -197,6 +197,7 @@ mod agent_commands;
 pub(crate) mod catalog;
 mod policy_root;
 mod rescan_checked;
+mod self_restart;
 pub(crate) mod staged_upgrade;
 mod updates;
 pub(crate) mod upgrade_in_place;
@@ -1453,6 +1454,12 @@ impl ControlHandler {
                     probe.op == subc_protocol::fleet_settings::FLEET_DELIVER_OP
                 }) {
                     return self.handle_fleet_deliver(ctx, frame).await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == subc_protocol::session::MODULE_RESTART_SELF_OP)
+                {
+                    return self.handle_module_restart_self(ctx, frame).await;
                 }
                 if op
                     .as_ref()

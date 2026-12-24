@@ -549,6 +549,77 @@ pub enum ModuleDrainReady {
     Ready {},
 }
 
+/// Module-to-daemon channel-0 op with which a supervised module asks the daemon
+/// to restart it. See [`ModuleRestartSelf`].
+pub const MODULE_RESTART_SELF_OP: &str = "module.restart_self";
+
+/// The longest [`ModuleRestartSelf::reason`] the daemon accepts, in bytes.
+pub const RESTART_SELF_REASON_MAX_BYTES: usize = 64;
+
+/// The module would declare other settings now than it did at its start.
+pub const RESTART_SELF_DECLARATION_CHANGED: &str = "declaration_changed";
+
+/// The refusal code for a registered module that may not ask right now. The
+/// error's `detail.reason` is `candidate`, `draining` or `stopping`.
+pub const RESTART_SELF_REFUSED: &str = "restart_self_refused";
+
+/// Ask the daemon for one planned restart of the calling module. The daemon
+/// takes the module from the connection and decides when to restart it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ModuleRestartSelf {
+    op: ModuleRestartSelfOp,
+    /// Why, in the module's own words. An open string of at most
+    /// [`RESTART_SELF_REASON_MAX_BYTES`] bytes, such as
+    /// [`RESTART_SELF_DECLARATION_CHANGED`].
+    pub reason: String,
+}
+
+impl ModuleRestartSelf {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            op: ModuleRestartSelfOp::Op,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// The answer to a [`ModuleRestartSelf`] that the daemon accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ModuleRestartSelfReply {
+    op: ModuleRestartSelfOp,
+    pub state: ModuleRestartSelfState,
+}
+
+impl ModuleRestartSelfReply {
+    pub fn new(state: ModuleRestartSelfState) -> Self {
+        Self {
+            op: ModuleRestartSelfOp::Op,
+            state,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ModuleRestartSelfState {
+    /// The daemon restarts the module when nothing stands in the way. Until
+    /// then the module goes on working and must not exit by itself.
+    Scheduled,
+    /// A state from a newer daemon.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ModuleRestartSelfOp {
+    #[serde(rename = "module.restart_self")]
+    Op,
+}
+
 /// `module.draining` with the accepting-phase marker, sent only to opted-in modules.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op")]
@@ -1283,6 +1354,39 @@ mod tests {
         wire["any_device"] = true.into();
         wire["device"] = serde_json::Value::Null;
         assert!(serde_json::from_value::<AnyDevicePresenceRequest>(wire).is_err());
+    }
+
+    #[test]
+    fn restart_self_names_a_reason_and_never_a_module() {
+        let wire = r#"{"op":"module.restart_self","reason":"declaration_changed"}"#;
+        let request = ModuleRestartSelf::new(RESTART_SELF_DECLARATION_CHANGED);
+        assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_str::<ModuleRestartSelf>(wire).unwrap(),
+            request
+        );
+        for refused in [
+            r#"{"op":"module.restart_self"}"#,
+            r#"{"op":"module.restart_self","reason":"x","module_id":"other"}"#,
+            r#"{"op":"module.drain_ready","reason":"x"}"#,
+        ] {
+            assert!(serde_json::from_str::<ModuleRestartSelf>(refused).is_err());
+        }
+
+        let wire = r#"{"op":"module.restart_self","state":"scheduled"}"#;
+        let reply = ModuleRestartSelfReply::new(ModuleRestartSelfState::Scheduled);
+        assert_eq!(serde_json::to_string(&reply).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_str::<ModuleRestartSelfReply>(wire).unwrap(),
+            reply
+        );
+        let newer = r#"{"op":"module.restart_self","state":"later","at_ms":1}"#;
+        assert_eq!(
+            serde_json::from_str::<ModuleRestartSelfReply>(newer)
+                .unwrap()
+                .state,
+            ModuleRestartSelfState::Unknown
+        );
     }
 
     #[test]

@@ -1043,6 +1043,32 @@ export class SubcProvider {
     await this.controlCall({ op: "module.drain_ready" });
   }
 
+  /**
+   * Ask the daemon for one planned restart of this module, because what it
+   * declared at its start no longer fits: a person installed an add-on, and the
+   * module now has settings for it. The reason for that is
+   * `declaration_changed`; others are free text of at most 64 bytes. The
+   * restart's record keeps it as the module's own words.
+   *
+   * `true` means that the restart is scheduled. The module goes on working and
+   * must not exit by itself: the daemon drains and restarts it when nothing
+   * stands in the way, at most once in ten minutes. A later request waits, and
+   * several become one. `false` means that the daemon is too old to do this.
+   * Nothing was sent then, and the module goes on as before. A refusal throws
+   * with the daemon's code, such as `restart_self_refused`.
+   *
+   * Don't use this to get rid of a fault. Exit instead, so that the daemon
+   * counts it.
+   */
+  async restartSelf(reason: "declaration_changed" | (string & {})): Promise<boolean> {
+    this.checkControlSendAllowed();
+    const op = "module.restart_self";
+    if (!this.advertisesControlOp(op)) return false;
+    const reply = await this.controlCall({ op, reason }) as { state?: unknown };
+    if (typeof reply.state !== "string") throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    return true;
+  }
+
   private checkControlSendAllowed(): void {
     this.checkUpgradeFence();
     if (this.closedErr) throw this.closedErr;

@@ -119,6 +119,8 @@ use std::{
 
 pub use async_trait::async_trait;
 pub use subc_control::{CatalogEntry, CatalogState, ConsumerIdentity};
+mod restart_self;
+pub use restart_self::{RestartSelfError, RESTART_SELF_DECLARATION_CHANGED};
 mod scope_served_by;
 pub use scope_served_by::{ScopeServedByAnswer, ScopeServedByReply};
 pub mod registration;
@@ -731,6 +733,7 @@ struct ModuleHandleState {
     pending_config_calls: HashMap<u64, oneshot::Sender<Frame>>,
     pending_agent_commands: HashMap<u64, oneshot::Sender<Frame>>,
     pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
+    pending_restart_self: HashMap<u64, oneshot::Sender<Frame>>,
     pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
     #[cfg(feature = "key-list")]
     pending_trust_keys: HashMap<u64, oneshot::Sender<Frame>>,
@@ -871,6 +874,7 @@ impl ModuleHandleShared {
                 pending_config_calls: HashMap::new(),
                 pending_agent_commands: HashMap::new(),
                 pending_drain_ready: HashMap::new(),
+                pending_restart_self: HashMap::new(),
                 pending_permission_setup: HashMap::new(),
                 #[cfg(feature = "key-list")]
                 pending_trust_keys: HashMap::new(),
@@ -956,6 +960,24 @@ impl ModuleHandle {
     #[cfg(feature = "key-list")]
     pub async fn trust_keys_get(&self, refresh: bool) -> Result<TrustKeysReply, TrustKeysError> {
         trust_keys::get(self, refresh).await
+    }
+
+    /// Ask the daemon for one planned restart of this module, because what it
+    /// declared at its start no longer fits: a person installed an add-on, and
+    /// the module now has settings for it. The reason for that is
+    /// [`RESTART_SELF_DECLARATION_CHANGED`]; others are free text of at most 64
+    /// bytes. The restart's record keeps it as the module's own words.
+    ///
+    /// `true` means that the restart is scheduled. The module goes on working
+    /// and must not exit by itself: the daemon drains and restarts it when
+    /// nothing stands in the way, at most once in ten minutes. A later request
+    /// waits, and several become one. `false` means that the daemon is too old
+    /// to do this. Nothing was sent then, and the module goes on as before.
+    ///
+    /// Don't use this to get rid of a fault. Exit instead, so that the daemon
+    /// counts it.
+    pub async fn restart_self(&self, reason: &str) -> Result<bool, RestartSelfError> {
+        restart_self::ask(self, reason).await
     }
 
     /// Resolves once this module's connection to the daemon has closed: after a
@@ -1650,6 +1672,14 @@ impl ModuleHandle {
         }
         if let Some(reply) = shared
             .lock_inner()
+            .pending_restart_self
+            .remove(&frame.header.corr)
+        {
+            let _ = reply.send(frame);
+            return true;
+        }
+        if let Some(reply) = shared
+            .lock_inner()
             .pending_drain_ready
             .remove(&frame.header.corr)
         {
@@ -1889,6 +1919,7 @@ impl ModuleHandleShared {
             inner.pending_activity_records.clear();
             inner.pending_scope_served_by.clear();
             inner.pending_drain_ready.clear();
+            inner.pending_restart_self.clear();
             inner.pending_permission_setup.clear();
             #[cfg(feature = "key-list")]
             inner.pending_trust_keys.clear();

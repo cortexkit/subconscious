@@ -1000,6 +1000,35 @@ is listed under “No checks yet”.
   its ready budget, the old process keeps serving. See
   [`module-readiness-and-swap.md`](module-readiness-and-swap.md).
 
+### A restart the module asks for
+
+A module declares its settings once, at its start. If it learns while it runs
+that it would declare something else now, for example because a person installed
+an add-on package with its own settings, it asks for a restart. Until then the
+settings page doesn't show the new settings.
+
+```rust
+if handle.restart_self(RESTART_SELF_DECLARATION_CHANGED).await? {
+    // Scheduled. Go on working; the usual drain notice comes when it's time.
+}
+```
+
+TypeScript: `await provider.restartSelf("declaration_changed")`. The daemon
+decides when, at most once in ten minutes for each module, and restarts it as a
+person's `ck module restart` would. A module with `overlap: "safe"` is swapped
+instead, so its callers see no gap. Don't exit yourself after asking: an exit
+that the daemon didn't ask for counts as a crash. A `false` means that the
+daemon is too old for this. The module then goes on, and its new settings show
+after its next start.
+
+Ask only when a declaration changed. To get rid of a fault, such as a leak or a
+broken state, exit instead: the daemon counts that and tells the person when it
+happens too often. A restart you ask for would hide it.
+
+An in-place upgrade of the daemon restarts a module whose request still waits.
+The rules and refusals of the operation are in
+[`control-plane.md`](control-plane.md#5-module-requests-to-the-daemon).
+
 ## 8. On macOS
 
 Each supervised module, including `protocol: "none"` programs, is launched as

@@ -7,6 +7,7 @@
 - `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of a project's settings file that this computer doesn't use, each a `ConfigLeftOut` with path, code and a finished sentence. When one of them is present, the project layer's `bytes` and `digest` are those of the rest of the file, and not of the file on disk. The same holds for the project layer in `config.review`.
 
 - `ConfigViewProblem` has an optional `detail` string member, omitted from JSON when absent. It holds a plain-text explanation for a refusal that `pointer` and `rule` don't describe on their own (such as keys written twice in a settings file). `code`, `pointer` and `rule` are unchanged and `detail` never carries setting values.
+- Add the `module.restart_self` bodies `ModuleRestartSelf` and `ModuleRestartSelfReply`, with which a module asks the daemon for one planned restart of itself, the reason `declaration_changed` and the refusal code `restart_self_refused`.
 
 ## 0.40.12
 

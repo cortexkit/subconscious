@@ -2780,6 +2780,7 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
+| `module.restart_self` | Request | Ask for one planned restart of the calling module, because what it declared at its start has changed (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
@@ -2795,6 +2796,49 @@ They do not count other replies or timeouts as failures.
 | `permission.setup_show`, `permission.setup_withdraw` | Request | On macOS, ask an attached Alfonso Desktop to help the person give this module a macOS permission, or take the request back. Refused `desktop_unavailable` when no trusted Desktop is watching; a reply never says whether the permission was given. |
 | `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
 | `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
+
+**A restart that a module asks for.** A module declares its settings once, at
+its start. When a person adds something that needs new settings, such as an
+add-on package, the module sends
+`{"op":"module.restart_self","reason":"declaration_changed"}` and gets
+`{"op":"module.restart_self","state":"scheduled"}` at once. The daemon takes the
+module from the connection, so the request names none. `reason` is an open
+string of at most 64 bytes; `declaration_changed` is the only defined value. The
+old process's terminal record (`ck module status`, `supervisor.terminals`) keeps
+it as the module's own words. How a module uses this, and when it shouldn't, is
+in [`module-surface.md`](module-surface.md#a-restart-the-module-asks-for).
+
+The restart is the one that `supervisor.restart` does, with the same drain and
+the same `restart` reason on the routes, but it leaves the crash budget as it
+is: it neither spends from it nor gives it back. For a module configured with
+`overlap: "safe"` the daemon does a `supervisor.swap` instead, so callers see no
+gap. If the swap's candidate fails, the old process goes on and the request is
+over.
+
+The daemon waits with the restart while an update by `ck upgrade` or `ck setup`
+runs, a restart of the daemon is announced, a rescan, an approval or a person's
+command holds the supervisor, the module itself starts, drains or swaps, or an
+exclusive module isn't ready yet. It also waits until ten minutes have passed
+since the last restart or swap that this operation caused for the module.
+Several waiting requests become one, and any newer process of the module fulfils
+them, no matter who restarted it. A stop or disable forgets them. An in-place
+upgrade of the daemon restarts a module with a waiting request instead of
+carrying it over, and the ten minutes then start afresh.
+
+| Refusal | Cause |
+| --- | --- |
+| `invalid_control_body` | `reason` is missing or longer than 64 bytes, or the body has another member. |
+| `not_registered` | The connection has not registered a module. |
+| `not_supervised` | The daemon didn't start this process. |
+| `restart_self_refused` | `detail.reason` is `candidate` (a swap candidate before its cutover), `draining` or `stopping`. |
+| `busy` | The daemon can't confirm the module's current launch yet. Retry. |
+
+With settings approval on, the new process's `config.declare` is decided as after
+any restart. If its program file isn't approved, the old process keeps running
+and the request waits. Tests:
+`a_request_is_one_planned_restart_that_leaves_the_crash_budget` (`crates/subc-daemon/src/control/self_restart_tests.rs`),
+`the_ten_minutes_count_across_the_restart` (`crates/subc-daemon/src/control/self_restart_tests.rs`),
+`a_module_that_declares_more_after_its_restart` (`crates/subc-core/tests/restart_self.rs`).
 
 **Windows desktop app launches.** On Windows, a ready daemon advertises
 `app-launch-suspended/v1` in `HELLO_ACK.subc_capabilities` only for the current

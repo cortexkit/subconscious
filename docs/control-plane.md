@@ -2997,10 +2997,14 @@ image through `ProcessImageFileMapping` using its own executable handle with
 `FILE_EXECUTE | SYNCHRONIZE` access. Application policy remains with the
 module. The daemon refuses an image in the user's temp folder, CortexKit's data,
 config or staging folders, or the requesting module's data folder with
-`image_not_allowed` naming the matching rule. It also refuses files with more
-than one hard link: the held handle reports the opened name, not all its aliases.
-It checks final paths and confirms that the held executable is the image actually
-mapped into the suspended process.
+`image_not_allowed` naming the matching rule. A program file may have several
+names (hard links), as most programs that come with Windows do: one in
+`System32` and one below `WinSxS`. The daemon then reads all of them, and every
+name must lie outside those folders. It refuses the file if it has more than 64
+names, if a name can't be read, or if the names don't add up to the file's link
+count. It checks final paths, before the start and again once the suspended
+process exists, and confirms that the held executable is the image actually
+mapped into that process.
 
 The folder check is narrow, not a guarantee. On Windows, modules run with the
 person's own account rights, so a compromised Browser and Computer Use could save

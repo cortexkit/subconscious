@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.89
+
+- On Windows, add `HeldImage::open_with_any_names()` and `HeldImage::names()`: a program file with several names (hard links) can be held, and all its names compared with a folder. `HeldImage::open()` and `require_single_link()` still refuse such a file.
+
 ## 0.1.88
 
 - Tests: a test's signed program on macOS keeps every connection it opened, so a

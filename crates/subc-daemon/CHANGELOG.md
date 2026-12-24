@@ -2,6 +2,7 @@
 
 ## 0.72.0
 
+- Windows: Browser and Computer Use can open the programs that come with Windows, such as Notepad and Paint. The service refused every program file with more than one name, and those normally have two. Now it reads all names and refuses the program only if one of them lies in a refused folder, or if it can't read them all.
 - "Verify it's you" no longer shows checksums and process numbers, because almost nobody can check them. An update now reads "Update the CortexKit service without a restart — requested by ~/.local/bin/ck". This counts for the system's prompt, for the question in a Linux terminal and for the review in Alfonso and on a paired phone, also for service actions, settings changes and test builds of the app. The path of the asking program stays, with `~` for your home folder. A program that can't be named is called "a program that CortexKit can't identify". The fingerprint of a policy trust root and the check code of a review stay, because you compare them.
 - New setting `question_details` in `daemon.jsonc`, "Show technical details in questions", off by default. It shows checksum and process number again and takes effect without a restart. The audit and the logs always keep both. The service still starts only a program with exactly the requested checksum.
 - A question that also appears on your other devices names the computer it comes from: "Opened by a program on <computer name>". It said "a program on this computer" on every device.

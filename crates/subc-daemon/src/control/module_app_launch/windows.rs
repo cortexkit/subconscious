@@ -150,15 +150,19 @@ impl PendingLaunches {
         Ok(manager)
     }
 
+    /// Refuse an image if any of its names lies in a refused folder. Programs
+    /// that come with Windows normally have a second name below `WinSxS`, so
+    /// several names alone are no reason to refuse.
     fn check_floor(&self, image: &HeldImage) -> Result<(), LaunchError> {
-        image.require_single_link().map_err(|_| {
+        let names = image.names().map_err(|error| {
+            warn!(%error, "could not read every name of an app launch image");
             (
                 "image_not_allowed",
-                "could not verify the app image has only one link",
+                "could not verify every name of the app image",
             )
         })?;
         for (rule, root) in &self.roots {
-            if image.is_beneath(root).map_err(|error| {
+            if names.any_beneath(root).map_err(|error| {
                 warn!(%error, rule, "could not resolve an app launch floor rule");
                 (
                     "image_not_allowed",
@@ -178,7 +182,8 @@ impl PendingLaunches {
         caller: &RegistrationSpawn,
         still_registered: impl Fn() -> bool,
     ) -> Result<AppLaunchSuspendedReply, LaunchError> {
-        let image = HeldImage::open(Path::new(&request.image)).map_err(|error| {
+        // `check_floor` looks at all names, so an image may have several.
+        let image = HeldImage::open_with_any_names(Path::new(&request.image)).map_err(|error| {
             warn!(%error, "could not open app launch image");
             (
                 "image_not_allowed",
@@ -225,6 +230,8 @@ impl PendingLaunches {
             warn!(%error, "Windows app creation refused");
             (UNAVAILABLE.0, detail)
         })?;
+        // Holding the file doesn't stop anyone from giving it another name, and
+        // that name can lie in a refused folder.
         self.check_floor(&image)?;
         let birth = app.birth();
         let record = Record {

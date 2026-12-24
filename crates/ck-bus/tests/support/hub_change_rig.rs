@@ -1010,6 +1010,7 @@ async fn hub_change_module_reads_only_the_hub_that_its_credential_names() {
         }
         let mut linked = None;
         while module.now().public == before.public {
+            reads.assert_only_from_the_named_hub();
             if linked.is_none() && bus.leaf.hub_status().linked && start.elapsed().as_millis() > 20
             {
                 linked = Some(start.elapsed());

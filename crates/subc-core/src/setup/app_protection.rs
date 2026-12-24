@@ -159,11 +159,17 @@ mod linux {
     }
 
     /// Run by the administrator, so that one password is enough for the rule of
-    /// "Verify it's you" ($1, copied to $2, or empty) and the setting: the file
-    /// ($3) with its content ($5), and the value that counts now ($4).
+    /// "Verify it's you" ($1, written to $2, or empty) and the setting: the file
+    /// ($3) with its content ($5), and the value that counts now ($4). Without the
+    /// last three it does only the rule.
+    ///
+    /// The rule comes as text, not as a file to copy. Any program of this account
+    /// could exchange such a file while Linux waits for the password, and its
+    /// own rule would then count for the whole computer.
     pub(in crate::setup) const SCRIPT: &str = r#"set -e
-if [ -n "$1" ]; then install -m 0644 -o root -g root "$1" "$2"; fi
 umask 022
+if [ -n "$1" ]; then printf '%s' "$1" >"$2.new"; mv -f "$2.new" "$2"; fi
+if [ -z "$3" ]; then exit; fi
 mkdir -p "${3%/*}"
 printf '%s' "$5" >"$3"
 echo 1 >"$4"
@@ -250,6 +256,37 @@ echo 1 >"$4"
             assert_eq!(text("/etc/sysctl.d/50-other.conf"), foreign);
             let folder = fs::read_dir(under(computer.root(), "/etc/sysctl.d")).unwrap();
             assert_eq!(folder.count(), 2);
+        }
+
+        #[test]
+        fn the_rule_is_written_whole_and_everybody_can_read_it() {
+            use std::os::unix::fs::PermissionsExt;
+            let computer = Computer::with_value("0\n");
+            let rule = under(computer.root(), "/actions/io.cortexkit.test.policy");
+            computer.write("/actions/io.cortexkit.test.policy", "an older rule");
+            let text = "<policy>\n  %s \\n 'quoted' \"$HOME\"\n</policy>\n";
+            // polkit reads the file with an account of its own.
+            let status = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "umask 077; exec /bin/sh \"$@\"",
+                    "sh",
+                    "-c",
+                    SCRIPT,
+                    "sh",
+                ])
+                .arg(text)
+                .arg(&rule)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(&rule).unwrap(), text);
+            assert_eq!(
+                fs::metadata(&rule).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            assert_eq!(fs::read_dir(rule.parent().unwrap()).unwrap().count(), 1);
+            assert_eq!(read(computer.root()), Protection::Off);
         }
 
         #[test]

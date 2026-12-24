@@ -2,9 +2,10 @@
 //! checks.
 //!
 //! Checking a stamped macOS operator app validates the live process and then
-//! its whole sealed bundle on disk, hashing every resource. Route binds,
-//! `connection.describe`, operator shortcuts and settings review repeat that
-//! check, and for a large app the static part costs a large share of a core.
+//! its whole sealed bundle on disk, hashing every resource. The first look at
+//! a connection, route binds, `connection.describe`, operator shortcuts and
+//! settings review each need that check, and for a large app the static part
+//! costs a large share of a core.
 //! This cache keeps the static verdict of the last successful full check and
 //! lets `subc_os` reuse it while the bundle's fingerprint is unchanged.
 //!
@@ -43,22 +44,25 @@ pub(super) enum SealRule {
         requirement: &'static str,
         floor: Version,
     },
+    /// Not the build's cdhash: at the first look at a connection it isn't
+    /// known yet. `subc_os` reuses a verdict only for the running code it
+    /// describes, and every caller asks afterwards whether that build is
+    /// trusted.
     Dev {
         identifier: &'static str,
-        cdhash: [u8; 20],
         revocation_revision: u64,
     },
 }
 
 impl SealRule {
-    /// Whether the verdict passes this rule's own comparison, so only
-    /// verdicts that let a stamp check succeed are kept.
+    /// Whether the verdict passes this rule's own comparison. A release below
+    /// the floor never becomes a stamp, so its verdict isn't kept.
     fn admits(&self, verdict: &SignedAppBundle) -> bool {
         match self {
             Self::Release { floor, .. } => {
                 meets_release_floor(verdict.short_version.as_deref(), floor)
             }
-            Self::Dev { cdhash, .. } => verdict.cdhash == *cdhash,
+            Self::Dev { .. } => true,
         }
     }
 }
@@ -176,12 +180,11 @@ impl SealVerdicts for Lookup<'_> {
     }
 }
 
-/// The rule for a dev-build stamp. The revocation revision makes any untrust
-/// since the verdict was kept force a full check.
-pub(super) fn dev_rule(cdhash: [u8; 20], trusted_builds: &dev_builds::TrustedBuilds) -> SealRule {
+/// The rule for a dev build. The revocation revision makes any untrust since
+/// the verdict was kept force a full check.
+pub(super) fn dev_rule(trusted_builds: &dev_builds::TrustedBuilds) -> SealRule {
     SealRule::Dev {
         identifier: dev_builds::IDENTIFIER,
-        cdhash,
         revocation_revision: trusted_builds.revocation_revision(),
     }
 }

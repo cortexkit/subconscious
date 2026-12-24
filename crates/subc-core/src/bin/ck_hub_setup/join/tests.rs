@@ -176,6 +176,40 @@ async fn join_offers_two_candidates_and_retries_only_the_hub_or_skipped_pair() {
     assert_eq!(line, "Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.");
 }
 
+/// A computer that was set up again has a second entry with the same name.
+#[tokio::test]
+async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
+    let mut flow = Fake::new("connected", 2, &[1, 0], &[2]);
+    flow.candidates["devices"][1]["name"] = json!("Build box");
+    let line = join(&mut flow).await;
+    for (question, fingerprint) in flow.questions.iter().zip([BOX, PC]) {
+        assert!(
+            question.body[0].ends_with(&format!("this one's fingerprint is {fingerprint}.")),
+            "{}",
+            question.body[0]
+        );
+        // This computer's own name is there only once.
+        assert!(question.body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
+    }
+    assert_eq!(
+        flow.notices,
+        [format!(
+            "Not paired with Build box ({PC}). Run `ck setup join` to try again."
+        )]
+    );
+    assert!(line.contains(&format!(
+        "pair with Build box ({BOX}) / pair with Build box ({PC})"
+    )));
+
+    // An old entry of this computer itself: the command names it by fingerprint.
+    let mut flow = Fake::new("connected", 1, &[1], &[]);
+    flow.candidates["devices"][0]["name"] = json!("New Mac");
+    join(&mut flow).await;
+    let body = &flow.questions[0].body;
+    assert!(body[0].contains(BOX), "{}", body[0]);
+    assert!(body[1].contains("`ck callosum pair --computer fedcba9876543210fedcba9876543210`"));
+}
+
 #[tokio::test]
 async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
     let paired = vec![
@@ -233,7 +267,7 @@ fn join_foreground_program_preserves_each_owners_exit_codes() {
 fn join_plain_questions_match_the_terminal_prompts() {
     for (question, expected) in [
         (sign_in_question(), "Sign in to your CortexKit account now to join your other computers?\n  1. Sign in now\n  2. Skip for now\nChoose an answer [1]: "),
-        (pair_question("Build box", "Linux", "\"New Mac\""), "Pair with Build box (Linux) now?\nOn Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers.\n  1. Pair now\n  2. Skip\nChoose an answer [1]: "),
+        (pair_question("Build box", "Linux", None, "\"New Mac\""), "Pair with Build box (Linux) now?\nOn Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers.\n  1. Pair now\n  2. Skip\nChoose an answer [1]: "),
         (choose_hub_question(&BTreeMap::from([(BOX.into(), "Build box".into()), (PC.into(), "Studio PC".into())])), "Which paired computer holds your message hub?\n  1. Build box\n  2. Studio PC\n  3. Skip\nChoose an answer [1]: "),
         (hub_question("Build box"), "Use Build box's message hub for this computer?\n  1. Join the hub\n  2. Skip\nChoose an answer [1]: "),
     ] {

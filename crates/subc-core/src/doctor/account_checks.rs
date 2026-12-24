@@ -28,6 +28,8 @@ pub(super) const CANCEL_COMMAND: &str = "ck account delete --cancel";
 /// The other local checks have a 5-second budget; a hanging `ck-account` gets
 /// at most 4 seconds and runs beside them so it never adds to the pass's time.
 pub(super) const BUDGET: Duration = Duration::from_secs(4);
+/// The part of it in which a hanging program is ended.
+pub(super) const ENDING: Duration = Duration::from_millis(500);
 
 /// A status document is small. Anything past this is drained but discarded, so
 /// neither memory nor a full stdout pipe can stall the child or this pass.

@@ -167,20 +167,31 @@ fn sign_in_question() -> Question {
     )
 }
 
-fn pair_question(name: &str, platform: &str, own_name: &str) -> Question {
+fn pair_question(
+    name: &str,
+    platform: &str,
+    fingerprint: Option<&String>,
+    own_name: &str,
+) -> Question {
+    let which = fingerprint.map_or_else(String::new, |fingerprint| {
+        format!(" Another computer has the same name; this one's fingerprint is {fingerprint}.")
+    });
     Question::new(
         "Pair with a computer",
         &[
-            &format!("Pair with {name} ({platform}) now?"),
+            &format!("Pair with {name} ({platform}) now?{which}"),
             &format!("On {name}, open the Alfonso app's Computers screen or run `ck callosum pair --computer {own_name}`, then confirm the same 6-digit code on both computers."),
         ],
         &["Pair now", "Skip"],
     )
 }
 
-fn own_pair_target(row: &Value) -> Option<String> {
+/// What the other computer calls this one in a command. `repeated` tells
+/// whether another computer of the account has the same name.
+fn own_pair_target(row: &Value, repeated: impl Fn(&str) -> bool) -> Option<String> {
     if let Some(name) = row["account_name"].as_str().filter(|name| {
-        !name.trim().is_empty()
+        !repeated(name)
+            && !name.trim().is_empty()
             && !name.starts_with('-')
             && name
                 .chars()
@@ -193,7 +204,7 @@ fn own_pair_target(row: &Value) -> Option<String> {
         });
     }
     // The fingerprint is also accepted and stays safe to copy into a shell
-    // when an account name is missing or contains shell syntax.
+    // when an account name is missing, repeats or contains shell syntax.
     row["fingerprint"]
         .as_str()
         .filter(|value| is_fingerprint(value))
@@ -291,13 +302,33 @@ async fn join(flow: &mut impl Join) -> String {
 
     let rows = flow.read(CANDIDATES_READ).await.and_then(candidates);
     let own = devices.as_ref().map(|reply| &body(reply)["self"]);
-    let own_name = own.and_then(own_pair_target);
+    let own_name = own.and_then(|own| {
+        own_pair_target(own, |name| {
+            let mut others = rows.iter().flatten();
+            others.any(|row| row.name == name && own["fingerprint"] != row.fingerprint.as_str())
+        })
+    });
+    let own_account_name = own.and_then(|own| own["account_name"].as_str());
     let mut paired = BTreeMap::new();
     let mut left = Vec::new();
     let mut paired_now = false;
     let mut available = false;
     for row in rows.iter().flatten() {
         let name = terminal_safe_string(&row.name);
+        // A computer that was set up again stays in the account under its old
+        // entry, so a name alone can stand for several.
+        let repeated = own_account_name == Some(row.name.as_str())
+            || rows
+                .iter()
+                .flatten()
+                .filter(|other| other.name == row.name)
+                .count()
+                > 1;
+        let label = if repeated {
+            format!("{name} ({})", row.fingerprint)
+        } else {
+            name.clone()
+        };
         match row.state.as_str() {
             "paired" => {
                 paired.insert(row.fingerprint.clone(), name);
@@ -306,9 +337,15 @@ async fn join(flow: &mut impl Join) -> String {
                 available = true;
                 let platform = terminal_safe_string(ck_ui::computer::platform(&row.platform));
                 if let Some(own_name) = &own_name {
-                    if flow.ask(pair_question(&name, &platform, own_name)) == Some(0) {
+                    if flow.ask(pair_question(
+                        &name,
+                        &platform,
+                        repeated.then_some(&row.fingerprint),
+                        own_name,
+                    )) == Some(0)
+                    {
                         let code = flow.run(
-                            &format!("Starting pairing with {name}…"),
+                            &format!("Starting pairing with {label}…"),
                             &["callosum", "pair", "--computer", &row.fingerprint],
                         );
                         match code {
@@ -317,12 +354,12 @@ async fn join(flow: &mut impl Join) -> String {
                                 paired_now = true;
                                 continue;
                             }
-                            Some(2) => flow.notice(&format!("Not paired with {name}. Run `ck setup join` to try again.")),
-                            _ => flow.notice(&format!("Pairing with {name} isn't finished. Run `ck setup join` to finish it.")),
+                            Some(2) => flow.notice(&format!("Not paired with {label}. Run `ck setup join` to try again.")),
+                            _ => flow.notice(&format!("Pairing with {label} isn't finished. Run `ck setup join` to finish it.")),
                         }
                     }
                 }
-                left.push(name);
+                left.push(label);
             }
             _ => {}
         }

@@ -336,11 +336,33 @@ async fn join_refuses_an_already_selected_hub_without_a_join_to_resume() {
     }
 }
 
-#[tokio::test]
-async fn join_does_not_refuse_the_same_hub_while_it_is_still_connecting() {
+/// Connected Devices chooses the hub by itself after a pairing, and the message
+/// bus gets there up to a minute later.
+#[tokio::test(start_paused = true)]
+async fn join_waits_while_this_computer_connects_to_the_chosen_hub() {
     let mut calls = Calls::default();
     calls.roster(peer_hub(), "established");
-    calls.join_bus(bus(Some(NEW), "moving"));
+    for _ in 0..30 {
+        calls.join_bus(bus(Some(NEW), "moving"));
+    }
+    // A join of an earlier hub isn't this one.
+    calls.join_bus(bus(Some(NEW), "ok"));
+    calls.join_status("join_pending", Some(OLD), json!([]));
+    calls.join_bus(bus(Some(NEW), "ok"));
+    calls.join_status("none", None, json!([]));
+    calls.join_records(None);
+    calls.join_report(Err(refusal("no_join_pending", None)));
+    calls.join_records(Some(NEW));
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(out.contains("are here now."), "{out}");
+    assert_eq!(err, "Connecting to the hub on Studio…\n");
+
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "established");
+    for _ in 0..90 {
+        calls.join_bus(bus(Some(NEW), "moving"));
+    }
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -364,7 +386,7 @@ async fn join_switch_refusal_does_not_wait_for_a_link_or_request_a_report() {
 async fn join_times_out_waiting_for_the_report_and_can_resume() {
     let mut calls = Calls::default();
     calls.join_linked();
-    for index in 0..30 {
+    for index in 0..90 {
         calls.join_report(match index % 3 {
             0 => Err(refusal("join_keys_pending", None)),
             1 => Err(refusal("no_join_pending", None)),

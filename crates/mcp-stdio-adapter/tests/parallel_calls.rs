@@ -209,6 +209,14 @@ fn answer_of(outcome: HandlerOutcome) -> Value {
     }
 }
 
+/// `None` for a line that ends in the middle: its writer was killed while it wrote.
+fn whole(line: &str) -> Option<Value> {
+    match serde_json::from_str(line) {
+        Err(error) if error.is_eof() => None,
+        message => Some(message.unwrap()),
+    }
+}
+
 struct Child {
     server: String,
     lines: Lines<BufReader<OwnedReadHalf>>,
@@ -218,20 +226,29 @@ struct Child {
 impl Child {
     /// A started child first tells which server it plays.
     async fn greet(stream: TcpStream) -> Self {
+        let child = Self::try_greet(stream).await;
+        child.expect("the child is still there")
+    }
+
+    /// `None` if the child ended before it could tell.
+    async fn try_greet(stream: TcpStream) -> Option<Self> {
         let (lines, orders) = stream.into_split();
         let mut child = Self {
             server: String::new(),
             lines: BufReader::new(lines).lines(),
             orders,
         };
-        child.server = child.read().await["server"].as_str().unwrap().to_string();
-        child
+        child.server = child.try_read().await?["server"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        Some(child)
     }
 
     /// The next message the child was sent, or `None` once it is gone.
     async fn try_read(&mut self) -> Option<Value> {
         let line = soon("a message to the child", self.lines.next_line()).await;
-        Some(serde_json::from_str(&line.ok()??).unwrap())
+        whole(&line.ok()??)
     }
 
     async fn read(&mut self) -> Value {
@@ -710,7 +727,9 @@ async fn play(mut child: Child, mut dice: Dice) -> Vec<String> {
             }
         };
         let Ok(Some(line)) = line else { return seen };
-        let message: Value = serde_json::from_str(&line).unwrap();
+        let Some(message) = whole(&line) else {
+            return seen;
+        };
         let id = message["id"].as_u64();
         match message["method"].as_str().unwrap() {
             "initialize" => {
@@ -761,7 +780,13 @@ async fn many_calls_beside_starts_cancels_and_deaths_all_end_right() {
                 };
                 dice.roll(2);
                 let dice = dice.clone();
-                children.spawn(async move { play(Child::greet(stream).await, dice).await });
+                children.spawn(async move {
+                    match Child::try_greet(stream).await {
+                        Some(child) => play(child, dice).await,
+                        // A call was cancelled, or another child of the server started.
+                        None => Vec::new(),
+                    }
+                });
             }
             children.join_all().await.concat()
         })

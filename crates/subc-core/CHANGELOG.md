@@ -35,6 +35,7 @@
 - Setup and updates unpack a program while the next one downloads, so they are done a little sooner.
 - An update reads each program less often to see that nobody changed it in between, which helps most on older processors.
 - Linux: an update no longer cuts what your agents are doing. Until now the updated service could stop right after its start, and every part of CortexKit started anew with it; commands that were running were lost. If one part can't be kept running at an update, only that part starts again (`subc-daemon` 0.73.2).
+- `ck doctor` no longer keeps the service busy while it measures it. With Settings protection off, it asked for the same plan of all settings again and again, which took up to 13 seconds of processor time on Linux, and then it could warn that the service uses too much.
 
 ## 0.25.38
 

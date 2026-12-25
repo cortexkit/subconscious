@@ -213,14 +213,16 @@ impl Client {
         Some((protection(&status)?, status))
     }
 
-    async fn stamp_plan(&mut self) -> Result<Judgement, RpcError> {
+    /// Asks again for `patience` while the answer can still change by itself. Each plan
+    /// can cost the service seconds of processor time.
+    async fn stamp_plan(&mut self, patience: Duration) -> Result<Judgement, RpcError> {
         let started = Instant::now();
         loop {
             let reply = match self
                 .request(ConfigControlRequest::Stamp {}, PLAN_TIMEOUT)
                 .await
             {
-                Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
+                Err(error) if not_yet(code(&error)) && started.elapsed() < patience => {
                     time::sleep(PAUSE).await;
                     continue;
                 }
@@ -241,7 +243,7 @@ impl Client {
                 Some(_) => self.discard(&view["digest"]).await,
             }
             let rows = &view["not_standard"];
-            if !refused && only_not_checked_yet(rows) && started.elapsed() < SETTLE {
+            if !refused && only_not_checked_yet(rows) && started.elapsed() < patience {
                 time::sleep(PAUSE).await;
                 continue;
             }
@@ -543,7 +545,7 @@ impl Client {
             return TurnOn::NobodyToAsk(message);
         }
         for _ in 0..PLANS {
-            let digest = match self.stamp_plan().await {
+            let digest = match self.stamp_plan(SETTLE).await {
                 Ok(Judgement::Standard(digest)) => digest,
                 Ok(Judgement::AlreadyOn) => return TurnOn::AlreadyOn,
                 Ok(Judgement::TurnedOff) => return TurnOn::TurnedOff,
@@ -583,7 +585,8 @@ impl Client {
         if let Some(message) = nobody_to_ask {
             return Standing::NobodyToAsk(message);
         }
-        match self.stamp_plan().await {
+        // Nothing waits for this answer, and `ck doctor` measures the service meanwhile.
+        match self.stamp_plan(Duration::ZERO).await {
             Ok(Judgement::Standard(digest)) => {
                 self.discard(&digest).await;
                 Standing::Ready

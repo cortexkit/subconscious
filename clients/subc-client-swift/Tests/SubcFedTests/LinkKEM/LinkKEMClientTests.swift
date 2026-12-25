@@ -97,6 +97,40 @@ final class LinkKEMClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    /// Bytes that aren't a hello can come from a fault that passes, so the app may
+    /// connect again. That connection has the exchange like the first one.
+    func testTheNextDialAfterAnUnreadableHelloStillHasTheExchange() async throws {
+        let offer = try LinkTestOffer.make()
+        let (firstEnd, firstComputer) = LinkTestEnd.pair(), (secondEnd, secondComputer) = LinkTestEnd.pair()
+        let client = try makeClient(LinkTestSockets([firstEnd, secondEnd]))
+        let refused = Task {
+            let computer = try await LinkTestComputer.accept(on: FedTCPRecordCarrier(stream: firstComputer), offer: offer)
+            try await computer.sendBytes(LinkTestComputer.frameBytes(Data(#"{"type":"hello""#.utf8)))
+            return try await computer.next()
+        }
+        do {
+            try await client.connect()
+            XCTFail("a hello that can't be read must not lead to a session")
+        } catch {}
+        let bye = try await refused.value
+        XCTAssertEqual(bye.typeName, "bye")
+        XCTAssertEqual(bye.byeCode, "fed_protocol_violation")
+
+        let answered = Task {
+            let computer = try await LinkTestComputer.accept(on: FedTCPRecordCarrier(stream: secondComputer), offer: offer)
+            let hello = try await computer.exchangeHellos()
+            _ = try await computer.next()
+            try await computer.sendCatalog()
+            return hello
+        }
+        try await client.connect()
+        let hello = try await answered.value
+        XCTAssertNotNil(hello.header["link_kem"])
+        let protected = await client.hasQuantumSafeLink
+        XCTAssertTrue(protected)
+        await client.disconnect()
+    }
+
     /// A dial that ends in the middle of the hellos closes the connection. The
     /// computer gets no goodbye, because nobody knows which keys it would be under.
     func testADialThatEndsInTheMiddleOfTheHellos() async throws {
@@ -287,21 +321,75 @@ extension FedShareTests {
         }
     }
 
-    /// The computer's hello shows that it takes no shares. The phone has nothing
-    /// to say then, also not in answer to an offer.
-    func testAComputerWithoutSharesGetsNoHello() async throws {
-        let directory = try directory(), log = LinkTestLog()
-        let (phoneEnd, computerEnd) = LinkTestEnd.pair()
-        let offer = try LinkTestOffer.make()
-        let computer = Task {
-            let computer = try await LinkTestComputer.accept(on: FedTCPRecordCarrier(stream: computerEnd), offer: offer)
-            try await computer.sendBytes(computer.helloBytes(changes: ["features": .array([.string("mgmt-v1")])]))
+    /// The published shapes of an offer in front of a share session: it runs with
+    /// the exchange, or it ends with the goodbye and nothing is sent.
+    func testAShareSessionAndEveryPublishedOffer() async throws {
+        let sample = try LinkSample(), offers = try LinkSample.offers()
+        XCTAssertEqual(offers.count, 21)
+        for offer in offers {
+            let directory = try directory(), log = LinkTestLog()
+            let (phoneEnd, computerEnd) = LinkTestEnd.pair()
+            let (spare, _) = LinkTestEnd.pair()
+            let published = try sample.computer(for: offer)
+            let computer = Task {
+                let computer = try await LinkTestComputer.accept(on: FedTCPRecordCarrier(stream: computerEnd), offer: published)
+                try await computer.sendBytes(computer.helloBytes(link: offer.value))
+                let first = try await computer.next()
+                guard first.typeName == "hello" else { return [first] }
+                try await computer.takeAnswer(from: first)
+                try await computer.send(FedFrame(type: "share_ready"))
+                let call = try await computer.next()
+                try await computer.send(FedFrame(type: "share_result", fields: [
+                    "share_id": try XCTUnwrap(call.header["share_id"]), "k": .string("response"),
+                ]))
+                return [first, call, try await computer.next()]
+            }
+            let target = try await entry(at: directory, key: FedPublicTestSupport.responderPublicKey())
+            let report = try await shareClient(at: directory, sockets: [phoneEnd, spare], log: log).send([request()], to: target)
+            let frames = try await computer.value
+            switch offer.outcome {
+            case .accepted:
+                XCTAssertEqual(frames.map(\.typeName), ["hello", "share_call", "bye"], offer.name)
+                XCTAssertEqual(report.calls.map(\.outcome.disposition), [.sent], offer.name)
+                XCTAssertTrue(report.hasQuantumSafeLink, offer.name)
+            case .refused(let byeCode):
+                XCTAssertEqual(frames.map(\.typeName), ["bye"], offer.name)
+                XCTAssertEqual(frames.last?.byeCode, byeCode, offer.name)
+                XCTAssertEqual(report.calls.map(\.outcome.disposition), [.outbox], offer.name)
+                XCTAssertFalse(report.hasQuantumSafeLink, offer.name)
+                let written = await computerEnd.inbox.history.count
+                XCTAssertEqual(written, 2, "\(offer.name): the handshake's first message and the goodbye")
+            }
+            let secondAddress = await spare.outbox.history
+            XCTAssertEqual(secondAddress, [], offer.name)
         }
-        let target = try await entry(at: directory, key: FedPublicTestSupport.responderPublicKey())
-        let report = try await shareClient(at: directory, sockets: [phoneEnd], log: log).send([request()], to: target)
-        try await computer.value
-        XCTAssertEqual(report.calls.map(\.outcome.disposition), [.outbox])
-        let written = await computerEnd.inbox.history.count
-        XCTAssertEqual(written, 1, "only the handshake's first message")
+    }
+
+    /// The computer's hello shows that it takes no shares. The phone has nothing
+    /// to say then: no hello, and no goodbye either when something else in the
+    /// computer's hello is wrong.
+    func testAComputerWithoutSharesGetsNoFrame() async throws {
+        let others = FedJSONValue.array([.string("mgmt-v1")])
+        let cases: [(String, FedJSONValue?, FedJSONValue, Data)] = [
+            ("a good offer", nil, others, Data()),
+            ("a broken offer", .null, others, Data()),
+            ("bytes behind an offer", nil, others, Data([0])),
+            ("no list of features", nil, .null, Data()),
+        ]
+        for (name, link, features, behind) in cases {
+            let directory = try directory(), log = LinkTestLog()
+            let (phoneEnd, computerEnd) = LinkTestEnd.pair()
+            let offer = try LinkTestOffer.make()
+            let computer = Task {
+                let computer = try await LinkTestComputer.accept(on: FedTCPRecordCarrier(stream: computerEnd), offer: offer)
+                try await computer.sendBytes(computer.helloBytes(link: link, changes: ["features": features]) + behind)
+            }
+            let target = try await entry(at: directory, key: FedPublicTestSupport.responderPublicKey())
+            let report = try await shareClient(at: directory, sockets: [phoneEnd], log: log).send([request()], to: target)
+            try await computer.value
+            XCTAssertEqual(report.calls.map(\.outcome.disposition), [.outbox], name)
+            let written = await computerEnd.inbox.history.count
+            XCTAssertEqual(written, 1, "\(name): only the handshake's first message")
+        }
     }
 }

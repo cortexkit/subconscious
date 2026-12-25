@@ -7,6 +7,26 @@ contain HTTP replies or control payloads with their
 expected receipts. Tests sign the payloads with the rdv-wire fixture key to
 exercise pinned verification until the service publishes recorded samples.
 
+## Second key exchange (`link-kem-v1/`)
+
+Copied byte for byte from the federation module's `test-vectors/link-kem-v1/`,
+made by its production code and not generated here: a README, one complete
+exchange, the shapes of the hello member `link_kem`, and their `SHA256SUMS`.
+`SHA256SUMS` itself has SHA-256
+`b7d104003637fd8d5b8ba7b8cb0c5d23f0c75f987455bc45c3bc3bf25d7a7600`.
+`LinkKEM/LinkKEMValuesTests.swift` pins that digest and replays the exchange.
+The session and share tests in the same folder run every shape that a computer
+can send. The shapes from the dialing side aren't run, because nothing in
+SubcFed reads them.
+
+## QR pairing, version 1.2 (`fed-pairing-v1.2/`)
+
+Copied byte for byte from the same module's `test-vectors/fed-pairing-v1.2/`.
+Its one case replaces `pairing_result_on_plain_ik` of `fed-pairing-v1/`, which
+stays as it was published. `SHA256SUMS` itself has SHA-256
+`3525edd64619b1116c6974c1234ba444a9677fb07635455c06c663a676ac4f24`, pinned in
+`Pairing/PairingVectorTests.swift`.
+
 ## Batch remote pairing preview (`remote-pairing-batch-v1/`)
 
 Copied byte for byte from Callosum commit `bc3184d9` (unchanged since `c3e4047d`),

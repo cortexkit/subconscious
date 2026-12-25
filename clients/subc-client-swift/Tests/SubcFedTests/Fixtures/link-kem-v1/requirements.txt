@@ -1,2 +1,0 @@
-# X25519, ChaCha20-Poly1305 and HKDF. ML-KEM-768 is written out in generate.py.
-cryptography==46.0.5

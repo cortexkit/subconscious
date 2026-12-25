@@ -1,0 +1,61 @@
+{
+  "test_values_only": true,
+  "version": "fed-pairing-v1.2",
+  "each_case_starts_after_message2_with_fresh_split_nonces": true,
+  "encoding": {
+    "frame": "uint32le(header_length) || UTF-8 JSON || uint32le(body_length) || body",
+    "header_json": "compact, lexicographically sorted keys; duplicate keys only in the malformed case",
+    "record": "uint32le(ciphertext_length) || ciphertext_with_tag",
+    "max_ciphertext_bytes": 65535,
+    "max_plaintext_bytes": 65519,
+    "associated_data_hex": "",
+    "nonce": "00000000 || uint64le(counter); not transmitted"
+  },
+  "pairing_session": {
+    "computer_sends_hello": false,
+    "phone_while_pending": "send_nothing",
+    "computer_drops_stray_phone_frames": true,
+    "computer_closes_after_result": true
+  },
+  "cases": [
+    {
+      "id": "pairing_result_on_plain_ik",
+      "handshake_id": "plain_ik_control",
+      "session": "plain_ik",
+      "records": [
+        {
+          "direction": "computer_to_phone",
+          "split_key": "responder_to_initiator",
+          "nonce": 0,
+          "nonce_bytes_hex": "000000000000000000000000",
+          "header": {
+            "type": "pairing_result",
+            "outcome": "granted"
+          },
+          "body_hex": "",
+          "plaintext_frame_hex": "2d0000007b226f7574636f6d65223a226772616e746564222c2274797065223a2270616972696e675f726573756c74227d00000000",
+          "ciphertext_hex": "89dfabb5a7eb12335747ae180e1caade3e9d06edb2ab73e71cdc0e095ecffe2186e1d359b9fdda8271ebd6876fa690cb47ccac17599865c4579243ed87aa89318da81d450e",
+          "transport_record_hex": "4500000089dfabb5a7eb12335747ae180e1caade3e9d06edb2ab73e71cdc0e095ecffe2186e1d359b9fdda8271ebd6876fa690cb47ccac17599865c4579243ed87aa89318da81d450e"
+        },
+        {
+          "direction": "phone_to_computer",
+          "split_key": "initiator_to_responder",
+          "nonce": 0,
+          "nonce_bytes_hex": "000000000000000000000000",
+          "header": {
+            "type": "bye",
+            "code": "fed_protocol_violation"
+          },
+          "message_is_free_text": true,
+          "body_hex": ""
+        }
+      ],
+      "expected": {
+        "phone_outcome": "protocol_violation",
+        "dropped_phone_frames": 0,
+        "phone_sends_hello": false
+      },
+      "isolates": "normal_session_requires_hello_first"
+    }
+  ]
+}

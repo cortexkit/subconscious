@@ -44,6 +44,55 @@ final class PairingFrameVectorTests: XCTestCase {
     func testFrame_non_pairing_bye_code() async throws { try await check("non_pairing_bye_code") }
     func testFrame_pairing_result_duplicate_outcome() async throws { try await check("pairing_result_duplicate_outcome") }
 
+    /// The replaced case, in both directions and through the real Noise session:
+    /// the phone's one and only frame is the goodbye, with the first nonce.
+    func testFrame_pairing_result_on_plain_ik_v1_2() async throws {
+        let root = try PairingVectors.load("frames.json", version: "fed-pairing-v1.2")
+        XCTAssertEqual(root["version"] as? String, "fed-pairing-v1.2")
+        let cases = try PairingVectors.cases(root, "cases")
+        XCTAssertEqual(cases.compactMap { $0["id"] as? String }, ["pairing_result_on_plain_ik"])
+        let v = try XCTUnwrap(cases.first)
+        XCTAssertEqual(v["handshake_id"] as? String, "plain_ik_control")
+        let handshake = try PairingVectors.object(PairingVectors.load("handshakes.json")["plain_ik_control"])
+        let split = try PairingVectors.object(handshake["split"])
+        let keys = try FedNoiseTransportMaterial(sendKey: PairingVectors.hex(split["initiator_to_responder"]),
+                                                 receiveKey: PairingVectors.hex(split["responder_to_initiator"]))
+        let records = try PairingVectors.cases(v, "records")
+        XCTAssertEqual(records.compactMap { $0["direction"] as? String }, ["computer_to_phone", "phone_to_computer"])
+
+        let stream = FrameVectorStream(records: [try PairingVectors.hex(records[0]["transport_record_hex"])])
+        let session = try FedNoiseRecordSession(transportMaterial: keys, carrier: FedTCPRecordCarrier(stream: stream))
+        let engine = FedSessionEngine(deps: .init(
+            transport: FedNoiseSessionByteTransport(session: session), store: FedMemoryStateStore(),
+            clock: SystemFedMonotonicClock(),
+            localPublicKey: try PairingVectors.hex(PairingVectors.object(handshake["initiator_static"])["public"]),
+            responderStaticPublicKey: try PairingVectors.hex(PairingVectors.object(handshake["responder_static"])["public"]),
+            helloPolicy: try FedHelloPolicy(), connectionAttemptID: String(repeating: "a", count: 32)
+        ))
+        let expected = try PairingVectors.object(v["expected"])
+        XCTAssertEqual(expected["phone_sends_hello"] as? Bool, false)
+        do {
+            try await engine.establish()
+            XCTFail("an ordinary session accepted a pairing result in the place of the hello")
+        } catch { assertOutcome(error, equals: try XCTUnwrap(expected["phone_outcome"] as? String), id: "v1.2") }
+
+        let written = await stream.writes
+        XCTAssertEqual(written.count, 1)
+        var outer = FedTCPRecordDecoder()
+        let messages = try outer.append(XCTUnwrap(written.first))
+        XCTAssertEqual(messages.count, 1)
+        let plaintext = try FedNoiseChaChaPoly.open(XCTUnwrap(messages.first), key: keys.sendKey,
+                                                   nonce: XCTUnwrap(records[1]["nonce"] as? UInt64), authenticatedData: Data())
+        let bye = try FedFrameCodec.decode(plaintext)
+        // The computer's side may add a text for people; ours sends none.
+        XCTAssertEqual(records[1]["message_is_free_text"] as? Bool, true)
+        let recorded = try FedJSONObject(jsonData: JSONSerialization.data(withJSONObject: PairingVectors.object(records[1]["header"])))
+        XCTAssertEqual(bye.header, recorded)
+        XCTAssertEqual(bye.body, try PairingVectors.hex(records[1]["body_hex"]))
+        let closed = await stream.closed
+        XCTAssertTrue(closed)
+    }
+
     private func check(_ id: String) async throws {
         let root = try PairingVectors.load("frames.json")
         let v = try XCTUnwrap(PairingVectors.cases(root, "cases").first { $0["id"] as? String == id })

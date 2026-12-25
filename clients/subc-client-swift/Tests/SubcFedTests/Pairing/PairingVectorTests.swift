@@ -6,11 +6,13 @@ import XCTest
 enum PairingVectors {
     typealias Object = [String: Any]
     static let manifestSHA256 = "c158b9db12d39aab1ade7869774e430da8302feb3db2a7f70a0e41645c82889c"
-    static func url(_ name: String) throws -> URL {
-        try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "fed-pairing-v1"))
+    /// Version 1.2 holds one case that replaces the one in version 1.
+    static let manifestSHA256V12 = "3525edd64619b1116c6974c1234ba444a9677fb07635455c06c663a676ac4f24"
+    static func url(_ name: String, version: String = "fed-pairing-v1") throws -> URL {
+        try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: version))
     }
-    static func load(_ name: String) throws -> Object {
-        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url(name))) as? Object)
+    static func load(_ name: String, version: String = "fed-pairing-v1") throws -> Object {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url(name, version: version))) as? Object)
     }
     static func hex(_ text: Any?) throws -> Data {
         try Data(hex: XCTUnwrap(text as? String))
@@ -24,13 +26,16 @@ enum PairingVectors {
 
 final class PairingVectorTests: XCTestCase {
     func testVendoredFilesMatchTaggedSHA256SUMS() throws {
-        let manifest = try Data(contentsOf: PairingVectors.url("SHA256SUMS"))
-        XCTAssertEqual(Data(SHA256.hash(data: manifest)).lowercaseHex, PairingVectors.manifestSHA256)
-        for line in String(decoding: manifest, as: UTF8.self).split(separator: "\n") {
-            let fields = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            let name = fields[1].trimmingCharacters(in: .whitespaces)
-            let data = try Data(contentsOf: PairingVectors.url(name))
-            XCTAssertEqual(Data(SHA256.hash(data: data)).lowercaseHex, String(fields[0]), name)
+        for (version, digest) in [("fed-pairing-v1", PairingVectors.manifestSHA256),
+                                  ("fed-pairing-v1.2", PairingVectors.manifestSHA256V12)] {
+            let manifest = try Data(contentsOf: PairingVectors.url("SHA256SUMS", version: version))
+            XCTAssertEqual(Data(SHA256.hash(data: manifest)).lowercaseHex, digest)
+            for line in String(decoding: manifest, as: UTF8.self).split(separator: "\n") {
+                let fields = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                let name = fields[1].trimmingCharacters(in: .whitespaces)
+                let data = try Data(contentsOf: PairingVectors.url(name, version: version))
+                XCTAssertEqual(Data(SHA256.hash(data: data)).lowercaseHex, String(fields[0]), "\(version)/\(name)")
+            }
         }
     }
 

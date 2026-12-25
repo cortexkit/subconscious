@@ -396,13 +396,19 @@ actor FedShareConnection {
 
     /// Reads the computer's hello and works out our answer to its offer. A
     /// hello that can't be read, or whose offer is broken, gets a `bye` in the
-    /// place of our hello, still under the handshake's keys.
+    /// place of our hello, still under the handshake's keys. A computer that
+    /// takes no shares gets nothing at all.
     func receiveHello(link: FedLinkSupport, enabled: Bool) async throws
         -> (first: FedPeerFirstFrame, answer: FedLinkAnswer?, protection: FedLinkProtection) {
         do {
             let first = try await receiveFirstFrame()
             // The computer has ended the session, so it gets nothing more.
             guard first.frame.knownType == .hello else { throw ShareClose(code: first.frame.byeCode) }
+            // This comes before the offer is looked at: a computer that takes
+            // no shares isn't told either that its offer is broken.
+            guard case .array(let offered) = first.frame.header["features"],
+                  offered.contains(.string(FedShareCodec.feature))
+            else { throw ShareClose(code: nil) }
             let (answer, protection) = try await link.answer(to: first, enabled: enabled, on: transport)
             return (first, answer, protection)
         } catch let refused as FedHelloRefused {

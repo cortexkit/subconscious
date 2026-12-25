@@ -182,60 +182,42 @@ final class LinkKEMSessionTests: XCTestCase {
 
     // MARK: - When something is wrong
 
-    /// Every broken offer ends the session. The phone says why in the place of
-    /// its hello, under the handshake's key, and never goes on without the exchange.
-    func testEveryMalformedOffer() async throws {
-        let offer = try LinkTestOffer.make()
-        let key = offer.encapsulationKey, random = offer.random
-        let keyText = FedJSONValue.string(LinkTestOffer.text(key))
-        let randomText = LinkTestOffer.text(random)
-        // The key holds 768 numbers of 12 bits, all below 3329. These are 4095.
-        let outOfRange = Data([0xff, 0xff, 0xff]) + key.dropFirst(3)
-        // Two bits of the last character carry nothing and must be 0.
-        let lastBits = String(randomText.dropLast()) + String(try XCTUnwrap(
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".drop { $0 != randomText.last }.dropFirst().first))
-        let malformed: [(String, FedJSONValue)] = [
-            ("null", .null),
-            ("not an object", .string("offer")),
-            ("a list", .array([keyText, .string(randomText)])),
-            ("empty", .object([:])),
-            ("no key", .object(["r": .string(randomText)])),
-            ("no random value", .object(["ek": keyText])),
-            ("a key of null", .object(["ek": .null, "r": .string(randomText)])),
-            ("a random value of null", .object(["ek": keyText, "r": .null])),
-            ("a number", .object(["ek": keyText, "r": .integer(7)])),
-            ("a short key", LinkTestOffer.member(key: Data(key.dropLast()), random: random)),
-            ("a long key", LinkTestOffer.member(key: key + [0], random: random)),
-            ("a short random value", LinkTestOffer.member(key: key, random: Data(random.dropLast()))),
-            ("a long random value", LinkTestOffer.member(key: key, random: random + [0])),
-            ("padding", .object(["ek": keyText, "r": .string(randomText + "=")])),
-            ("ordinary base64", .object(["ek": keyText, "r": .string("+/" + String(randomText.dropFirst(2)))])),
-            ("a second spelling", .object(["ek": keyText, "r": .string(lastBits)])),
-            ("the dialer's member", .object(["ct": keyText, "r": .string(randomText)])),
-            ("the dialer's member as well", .object(["ek": keyText, "ct": keyText, "r": .string(randomText)])),
-            ("a key that isn't one", LinkTestOffer.member(key: outOfRange, random: random)),
-        ]
-        for (name, member) in malformed {
-            try await assertRefused("fed_limits_unsupported", name, offer: offer) {
-                try $0.sendingHello($0.helloBytes(link: member))
+    /// The published shapes of an offer. The phone takes the ones it has to
+    /// take, also with a member that belongs to a later version, and its answer
+    /// opens with the published private key. Every other one ends the session:
+    /// the phone says why in the place of its hello, under the handshake's key,
+    /// and never goes on without the exchange.
+    func testEveryPublishedOffer() async throws {
+        let sample = try LinkSample(), offers = try LinkSample.offers()
+        XCTAssertEqual(offers.filter { $0.outcome == .accepted }.count, 2)
+        XCTAssertEqual(offers.count, 21)
+        for offer in offers {
+            let published = try sample.computer(for: offer)
+            guard case .refused(let byeCode) = offer.outcome else {
+                let (phone, computer) = try await LinkTestPhone.connected(to: published)
+                let establishing = phone.establishing()
+                try await computer.sendBytes(computer.helloBytes(link: offer.value))
+                try await computer.takeAnswer(from: try await computer.next())
+                _ = try await computer.next()
+                try await computer.sendCatalog()
+                try await establishing.value
+                let protected = await phone.engine.hasQuantumSafeLink
+                XCTAssertTrue(protected, offer.name)
+                await phone.engine.disconnect()
+                continue
+            }
+            try await assertRefused(byeCode, offer.name, offer: published) {
+                try $0.sendingHello($0.helloBytes(link: offer.value))
             }
         }
     }
 
-    /// Members that we don't know inside the offer are for a later version.
-    func testUnknownMembersInTheOfferAreIgnored() async throws {
+    /// A shape that the published ones don't have.
+    func testARandomValueOfNull() async throws {
         let offer = try LinkTestOffer.make()
-        let (phone, computer) = try await LinkTestPhone.connected(to: offer)
-        guard case .object(let member) = offer.member else { return XCTFail("the offer is an object") }
-        let extended = FedJSONValue.object(FedJSONObject(member.dictionary.merging(["later": .integer(1)]) { $1 }))
-        let establishing = phone.establishing()
-        try await computer.sendBytes(computer.helloBytes(link: extended))
-        try await computer.takeAnswer(from: try await computer.next())
-        _ = try await computer.next()
-        try await computer.sendCatalog()
-        try await establishing.value
-        let protected = await phone.engine.hasQuantumSafeLink
-        XCTAssertTrue(protected)
+        try await assertRefused("fed_limits_unsupported", offer: offer) {
+            try $0.sendingHello($0.helloBytes(link: .object(["ek": .string(LinkTestOffer.text(offer.encapsulationKey)), "r": .null])))
+        }
     }
 
     func testAHelloThatCantBeRead() async throws {

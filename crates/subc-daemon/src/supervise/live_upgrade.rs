@@ -3557,6 +3557,13 @@ mod unix {
                         inode: identity.inode,
                     }
                 }),
+                #[cfg(target_os = "linux")]
+                image_at_start: recorded.child.executable.as_ref().map(|image| {
+                    subc_os::FileIdentity {
+                        device: image.device,
+                        inode: image.inode,
+                    }
+                }),
                 process_start_time: Some(start),
                 process_identity: Some(ProcessIdentity {
                     pid,

@@ -2,6 +2,7 @@
 
 ## 0.74.1
 
+- On Linux, the Credential Vault starts where Settings protection is on. The vault tells Linux that nobody may look into its process. The service wanted to look at its program before each sign-in, couldn't, and closed the connection without a word. It now counts what it saw when it started the program: the very file it had checked. Any other program that hides itself in the same way starts, too.
 - Changed settings can be approved on this computer while another module is off. Until now, one module that was off, stopped or failed, and whose settings file had changed, made every `config.plan` fail with `module_review_unavailable`. The plan now goes on without that module's files, also when such a file has a mistake. They stay as they were approved last, and the change can be approved once the module runs. `waiting_modules` in the answer names each of these modules with its files and a sentence. If nothing else changed, the answer has `nothing_to_approve`, and nobody is asked. A module that runs and refuses its settings still stops the plan.
 
 ## 0.74.0

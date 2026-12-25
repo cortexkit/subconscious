@@ -1584,10 +1584,11 @@ pub(super) struct PreparedChild {
     delivery_registration: Option<config_delivery::RegistrationGuard>,
     #[cfg(not(windows))]
     program_binding: Option<SpawnProgramBinding>,
+    /// The open file to run, and its stamp if the launch has to prove its origin.
     #[cfg(target_os = "linux")]
     descriptor_exec: Option<(
         subc_os::child_spawn::DescriptorExecutable,
-        running_image::FileStamp,
+        Option<running_image::FileStamp>,
     )>,
     #[cfg(windows)]
     origin_file_identity: Option<subc_os::RetainedFileIdentity>,
@@ -1975,7 +1976,7 @@ pub(super) fn prepare_child_in_slot(
     let spawn_admission = config_delivery
         .map(|delivery| delivery.prepare(spec))
         .transpose()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let gated = spawn_admission
         .as_ref()
         .is_some_and(|admission| admission.approved_base().is_some());
@@ -2178,11 +2179,21 @@ pub(super) fn prepare_child_in_slot(
             .as_ref()
             .is_some_and(running_image::OriginDerivation::needs_image_proof)
     });
+    // A gated start always runs the very file that was hashed. A program that
+    // hides its file at once, as the credential vault does, is known only by
+    // the file it was started from.
     #[cfg(target_os = "linux")]
-    let descriptor_exec = proof_file.and_then(|(stamp, binding)| {
-        let exec = subc_os::child_spawn::DescriptorExecutable::new(&binding._file).ok()?;
-        (subc_os::file_identity(exec.path()) == Some(stamp.identity)).then_some((exec, stamp))
-    });
+    let descriptor_exec = program_binding
+        .as_ref()
+        .filter(|binding| {
+            proof_file.is_some()
+                || (gated && spec.script.is_none() && running_image::native_image(&binding._file))
+        })
+        .and_then(|binding| {
+            let exec = subc_os::child_spawn::DescriptorExecutable::new(&binding._file).ok()?;
+            (subc_os::file_identity(exec.path()) == Some(binding.identity))
+                .then_some((exec, proof_file.map(|(stamp, _)| stamp)))
+        });
     #[cfg(target_os = "linux")]
     if let Some((exec, _)) = &descriptor_exec {
         let mut bound = Command::new(exec.path());
@@ -2738,10 +2749,12 @@ pub(super) fn launch_child_in_slot(
     let program_binding = prepared.program_binding;
     #[cfg(target_os = "linux")]
     let descriptor_exec = prepared.descriptor_exec.map(|(exec, stamp)| {
-        let unchanged_path = program_binding
-            .as_ref()
-            .is_some_and(|binding| stamp.path_agrees(&binding.path));
-        (exec, stamp, unchanged_path)
+        let unchanged = stamp.filter(|stamp| {
+            program_binding
+                .as_ref()
+                .is_some_and(|binding| stamp.path_agrees(&binding.path))
+        });
+        (exec, unchanged)
     });
     #[cfg(target_os = "macos")]
     if let Some(pending) = &mut privacy_exec {
@@ -2986,6 +2999,14 @@ pub(super) fn launch_child_in_slot(
         None
     };
     #[cfg(target_os = "linux")]
+    let recorded_image = recorded_image
+        .filter(|image| image.executable.is_some())
+        .or_else(|| {
+            let (exec, _) = descriptor_exec.as_ref()?;
+            hidden_at_start(process_identity?, exec.file())
+        })
+        .or(recorded_image);
+    #[cfg(target_os = "linux")]
     // An exited child cannot receive HELLO service and has no readable /proc/exe.
     // Keep its real exit for the supervisor instead of turning a crash into a hold.
     let exited_before_binding = expected_image.is_some()
@@ -3015,14 +3036,6 @@ pub(super) fn launch_child_in_slot(
             ),
         });
     }
-    #[cfg(target_os = "linux")]
-    let recorded_image = recorded_image
-        .filter(|image| image.executable.is_some())
-        .or_else(|| {
-            let (exec, _, _) = descriptor_exec.as_ref()?;
-            hidden_at_start(process_identity?, exec.file())
-        })
-        .or(recorded_image);
     #[cfg(not(target_os = "linux"))]
     let _ = expected_image;
     #[cfg(target_os = "macos")]
@@ -3273,6 +3286,8 @@ pub(super) fn launch_child_in_slot(
         launch_spec_digest: LaunchSpecDigest::from_spec(spec),
         start_digest,
         spawned_file_identity,
+        #[cfg(target_os = "linux")]
+        image_at_start: recorded_image.and_then(|image| image.executable),
         process_start_time,
         process_identity,
         pid,
@@ -3450,7 +3465,7 @@ pub(super) fn launch_child_in_slot(
     pending_registration.0.take();
     if let Some(publication) = proof_publication {
         #[cfg(target_os = "linux")]
-        if let Some(((exec, stamp, true), birth)) = descriptor_exec.zip(process_identity) {
+        if let Some(((exec, Some(stamp)), birth)) = descriptor_exec.zip(process_identity) {
             let seen_at_start =
                 roster
                     .retained_view()

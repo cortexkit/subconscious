@@ -194,11 +194,24 @@ async fn config_recovery_allowlist_precedes_probed_and_legacy_ops() {
         let body: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
         assert_eq!(body["code"], "config_gated", "{op}: {body}");
         assert_eq!(
-            body["message"], "configuration store is in recovery",
+            body["message"], subc_control::StoppedReason::store_unreadable().message,
             "{op}: {body}"
         );
         assert_eq!(std::fs::read(&store).unwrap(), b"tampered", "{op}");
     }
+    // `ck` and `ck doctor` look at the modules' health to say what is wrong.
+    let frame = subc_protocol::Frame::build(
+        subc_protocol::FrameType::Request,
+        subc_protocol::Flags::new(false, subc_protocol::Priority::Passive, false),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&json!({"op":"supervisor.health"})).unwrap(),
+    )
+    .unwrap();
+    let reply = handler.handle_control_frame(&ctx, frame).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_ne!(body["code"], "config_gated", "{body}");
     assert_eq!(owner.status().unwrap().state, "store_unverified");
     assert_eq!(std::fs::read(store).unwrap(), b"tampered");
 }

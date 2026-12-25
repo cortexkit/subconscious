@@ -8,6 +8,7 @@ use super::report::{Finding, Layer, Severity};
 
 pub(super) const OFF: &str = "service.settings_protection_off";
 pub(super) const WAITING: &str = "service.settings_waiting";
+pub(super) const UNREADABLE: &str = "service.approved_settings_unreadable";
 
 /// `None` when there is nothing to say: protection works, the person turned it
 /// off, or the service is too old to tell.
@@ -27,6 +28,13 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
                 if waiting == 1 { "it" } else { "them" },
             ),
             None,
+            Vec::new(),
+        ),
+        Standing::Unreadable => (
+            UNREADABLE,
+            Severity::Error,
+            subc_control::StoppedReason::store_unreadable().message,
+            Some("ck config protect off".to_owned()),
             Vec::new(),
         ),
         Standing::Ready => (
@@ -108,6 +116,13 @@ mod tests {
             "1 change to CortexKit's settings waits for your approval. Approve or undo it in Alfonso: Settings, Settings protection."
         );
         assert!(summary(Standing::On { waiting: 3 }).starts_with("3 changes"));
+    }
+
+    #[test]
+    fn doctor_says_why_no_module_runs() {
+        let finding = finding(Standing::Unreadable).unwrap();
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(finding.summary.contains("so it starts no modules"));
     }
 
     #[test]

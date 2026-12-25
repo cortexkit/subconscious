@@ -327,10 +327,7 @@ impl AdmissionCache {
     /// Why the approved store doesn't let `module` start, for a person.
     pub(crate) fn stopped_reason(&self, module: &str) -> Option<StoppedReason> {
         if self.is_recovering() {
-            return Some(StoppedReason::new(
-                codes::STORE_UNREADABLE,
-                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.",
-            ));
+            return Some(StoppedReason::store_unreadable());
         }
         if self.state != StoreState::Stamped {
             return None;

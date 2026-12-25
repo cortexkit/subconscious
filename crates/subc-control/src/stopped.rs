@@ -19,6 +19,15 @@ impl StoppedReason {
         }
     }
 
+    /// The service can't read its approved settings, so no module starts. `ck`
+    /// says the same sentence about the service as a whole.
+    pub fn store_unreadable() -> Self {
+        Self::new(
+            codes::STORE_UNREADABLE,
+            "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.",
+        )
+    }
+
     /// Whether the module can start only after something about its program or
     /// its settings changes, not by starting it again.
     pub fn is_refusal(&self) -> bool {

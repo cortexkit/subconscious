@@ -27,8 +27,10 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             false
         }
         _ => {
-            text.push_str(
-                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.\n",
+            let _ = writeln!(
+                text,
+                "{}",
+                subc_control::StoppedReason::store_unreadable().message
             );
             false
         }

@@ -841,6 +841,9 @@ fn print_dashboard(
         "ck {} · service running (pid {pid}, up {uptime}, {clients} clients)",
         env!("CARGO_PKG_VERSION")
     );
+    if let Some(why) = nothing_starts(&snapshot.modules) {
+        println!("{why}");
+    }
     print_dashboard_module_summary(&snapshot.modules, &snapshot.health);
     if let Some(alerts) = dashboard_alerts_line(&snapshot.describe) {
         println!("{alerts}");
@@ -866,6 +869,15 @@ fn print_dashboard(
 
     print_static_domains();
     println!("run `ck <command>` for its verbs, `ck --help` for everything");
+}
+
+/// Why the service starts no module at all, when that is so.
+fn nothing_starts(modules: &Value) -> Option<String> {
+    modules_array(modules).iter().find_map(|module| {
+        let reason = module_status::stopped_reason(module)?;
+        (reason.code == subc_control::stopped_codes::STORE_UNREADABLE)
+            .then(|| terminal_safe_string(&reason.message))
+    })
 }
 
 fn print_degraded_dashboard(
@@ -8195,6 +8207,21 @@ mod tests {
             dashboard_alerts_line(&sustained),
             Some("alerts: frame drops (14 in 10m, top: omega)".to_string())
         );
+    }
+
+    #[test]
+    fn the_first_page_says_why_nothing_starts() {
+        let stopped = |code: &str| {
+            json!({"modules": [
+                {"module_id": "aft", "state": "running"},
+                {"module_id": "broca", "stopped": {"code": code, "message": "Why."}},
+            ]})
+        };
+        assert_eq!(
+            nothing_starts(&stopped("store_unreadable")).as_deref(),
+            Some("Why.")
+        );
+        assert_eq!(nothing_starts(&stopped("switched_off")), None);
     }
 
     #[test]

@@ -322,4 +322,10 @@ fn doctor_looks_and_leaves_no_plan_behind() {
         standing(vec![status(json!({"on": true, "since_ms": 7}))]),
         Standing::On { waiting: 2 }
     );
+    // The service doesn't say then whether protection is on.
+    for state in ["store_missing", "store_unverified"] {
+        let mut exchange = status(json!(null));
+        exchange.2["status"]["state"] = json!(state);
+        assert_eq!(standing(vec![exchange]), Standing::Unreadable);
+    }
 }

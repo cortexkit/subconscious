@@ -2,6 +2,7 @@
 
 ## 0.73.2
 
+- A service that can't read its approved settings answers `supervisor.health`, so `ck` and `ck doctor` can show the state of the modules. Its refusals (`config_gated`) say what is wrong and what to do.
 - `server.describe` lists `operator-prompt-setup/v1` on every system: the `ck` installed with this service has `ck setup operator-prompt --stream`, with which an app sets up "Verify it's you", the setting for saved keys, and bubblewrap. Modules don't get it in `HELLO_ACK`.
 
 ## 0.73.1

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.22
+
+- Add `StoppedReason::store_unreadable()`: the one sentence for a service that can't read its approved settings.
+
 ## 0.52.21
 
 - The sentence for an account without a password names the second step, too: `ck setup operator-prompt`.

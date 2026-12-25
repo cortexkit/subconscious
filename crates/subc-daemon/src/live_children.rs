@@ -814,6 +814,7 @@ impl AdoptedPids {
 
     /// Protect the rows of carried cgroup containers as well, each given by
     /// its module and recorded pid. The pids alone never protect such a row.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn with_cgroup_containers(
         mut self,
         adopted: impl IntoIterator<Item = (String, u32)>,

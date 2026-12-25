@@ -1104,9 +1104,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-test-support"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b2a16e8881cb007250901eafe4468c3511b4b51e3e3d038ce3d0f12dec895b1"
+checksum = "40c24a5620d5be2939481c492729851e038be6d3ed73f49a827af549a3eea229"
 dependencies = [
  "file-id",
  "rustix",

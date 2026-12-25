@@ -1639,7 +1639,8 @@ async fn config_recovery_spawned_unstamp_hints_changed_opted_in_module_without_r
     let raw = b"{ /* changed file view */ }";
     std::fs::write(rig.dir.join("config/cortexkit/a.jsonc"), raw).unwrap();
     let status = rpc(&mut client, json!({"op":"config.status"})).await;
-    assert_eq!(status["status"]["pending_proposals"], 1, "{status}");
+    // Only a comment is new, so there is nothing to approve.
+    assert_eq!(status["status"]["pending_proposals"], 0, "{status}");
     let result = apply(&mut client, "config.unstamp").await;
     assert_eq!(result["generation"], 2, "{result}");
     tokio::time::timeout(Duration::from_secs(10), async {

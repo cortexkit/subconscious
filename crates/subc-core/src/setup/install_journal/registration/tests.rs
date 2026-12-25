@@ -22,6 +22,14 @@ impl CommandRunner for Manager {
                 ..runtime::CommandResult::default()
             });
         }
+        if runtime::asks_for_windows_task_state(program, args) {
+            return Ok(runtime::CommandResult {
+                success: true,
+                exit_code: Some(0),
+                stdout: "Ready".into(),
+                ..runtime::CommandResult::default()
+            });
+        }
         assert_eq!(program, "systemctl");
         let result = match args[1].as_str() {
             "is-enabled" => (

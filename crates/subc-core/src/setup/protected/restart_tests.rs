@@ -92,6 +92,7 @@ impl Manager<'_> {
 
 impl CommandRunner for Manager<'_> {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+        let asks_for_state = runtime::asks_for_windows_task_state(program, args);
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let (verb, result) = match (program, args.as_slice()) {
             ("systemctl", ["--user", "is-enabled", _])
@@ -112,9 +113,9 @@ impl CommandRunner for Manager<'_> {
             ),
             ("launchctl", ["print", _]) => ("status", (false, String::new())),
             ("schtasks.exe", ["/Query", "/TN", _]) => ("status", Self::ready()),
-            ("schtasks.exe", ["/Query", "/TN", _, "/FO", "LIST"]) => (
+            _ if asks_for_state => (
                 "status",
-                (true, if self.running { "Status: Running" } else { "Status: Ready" }.into()),
+                (true, if self.running { "Running" } else { "Ready" }.into()),
             ),
             ("systemctl", ["--user", "show", ..]) => (
                 "fragment",
@@ -127,8 +128,8 @@ impl CommandRunner for Manager<'_> {
             ("powershell.exe", [.., script]) if script.contains("Set-ScheduledTask") => {
                 ("update", Self::ready())
             }
-            ("schtasks.exe", ["/Create", "/TN", _, "/XML", xml, "/F"]) => {
-                let xml = fs::read_to_string(xml).unwrap();
+            ("schtasks.exe", ["/Create", "/HRESULT", "/TN", _, "/XML", xml, "/F"]) => {
+                let xml = login_start::decode_task_xml(&fs::read(xml).unwrap());
                 let task = roxmltree::Document::parse(&xml).unwrap();
                 let enabled = task.root_element().children()
                     .find(|node| node.has_tag_name("Settings")).unwrap().children()

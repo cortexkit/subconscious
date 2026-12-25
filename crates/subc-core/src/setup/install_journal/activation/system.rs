@@ -671,7 +671,11 @@ mod tests {
                     return Ok(runtime::CommandResult {
                         success: true,
                         exit_code: Some(0),
-                        stdout: "state = running\nStatus: Running".into(),
+                        stdout: if runtime::asks_for_windows_task_state(program, args) {
+                            "Running".into()
+                        } else {
+                            "state = running".into()
+                        },
                         ..Default::default()
                     });
                 }

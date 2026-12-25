@@ -535,17 +535,18 @@ impl CommandRunner for FakeRunner<'_> {
                     Unreadable => failure("could not read login start"),
                 }
             }
-            (Windows, "schtasks.exe", Some("/Query"), _) => {
-                assert_eq!(args, ["/Query", "/TN", unit, "/FO", "LIST"]);
+            (Windows, "powershell.exe", ..) => {
+                assert!(
+                    runtime::asks_for_windows_task_state(program, args),
+                    "{call}"
+                );
                 self.jobs.pop_front();
                 match seen {
-                    Seen::Idle => {
-                        success("TaskName:  example\r\nStatus:                 Ready\r\n".into())
-                    }
-                    Seen::Live(_) => success("Status:                 Running\r\n".into()),
-                    Seen::Absent => failure("ERROR: The system cannot find the file specified."),
-                    Seen::Failure => failure("ERROR: Access is denied."),
-                    Seen::Inconclusive => success("TaskName:  example\r\n".into()),
+                    Seen::Idle => success("Ready\r\n".into()),
+                    Seen::Live(_) => success("Running\r\n".into()),
+                    Seen::Absent => success("Missing\r\n".into()),
+                    Seen::Failure => failure("Get-ScheduledTask : Access is denied."),
+                    Seen::Inconclusive => success("Unknown\r\n".into()),
                 }
             }
             _ if call == stop_call(&self.fixture.stack) => {
@@ -885,7 +886,7 @@ fn stop_result_reads_login_start_again_after_the_wait() {
     assert_eq!(result.exit, 0, "the disable read-back matched");
     assert_eq!(result.login_start, Unreadable, "the final read failed");
     let last = runner.calls.len() - 1;
-    assert!(runner.calls[last - 1].ends_with("/FO LIST"));
+    assert!(runner.calls[last - 1].starts_with("powershell.exe "));
     assert!(runner.calls[last].ends_with("/XML"));
 }
 
@@ -2127,7 +2128,7 @@ fn doctor_classifies_unanswered_daemon_from_manager_and_marker() {
             None,
             Some(("service.unknown", Severity::Warning)),
             "daemon.unreachable",
-            Some("did not report a conclusive status"),
+            Some("it answered \"Unknown\""),
         ),
     ] {
         let fixture = Fixture::new(platform);

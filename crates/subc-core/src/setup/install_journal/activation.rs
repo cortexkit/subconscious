@@ -1,5 +1,6 @@
 use super::{Action, Build, Journal, Live, Step, Undo};
 use crate::setup::restart_wait::{Draining, RestartWait};
+use crate::setup::runtime::pause_after_look;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -228,6 +229,7 @@ pub(in crate::setup) fn wait_verified(
     let mut wait = restart_wait();
     let _quiet = quiet_wait(module);
     loop {
+        let began = std::time::Instant::now();
         let result = verify(step, control);
         if result.as_ref().is_ok_and(|verified| *verified) {
             return Ok(());
@@ -249,10 +251,11 @@ pub(in crate::setup) fn wait_verified(
                 error
             });
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(pause_after_look(began.elapsed(), LOOK_AGAIN));
     }
 }
 
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 const GAVE_UP: &str = "the service manager stopped trying to start the service";
 
 fn quiet_wait(module: Option<&str>) -> crate::setup::presentation::Wait {
@@ -588,6 +591,7 @@ fn wait_for_build(
     let mut wait = restart_wait();
     let _quiet = quiet_wait(module);
     loop {
+        let began = std::time::Instant::now();
         if control
             .verify(module, expected)
             .is_ok_and(|verified| verified)
@@ -602,7 +606,7 @@ fn wait_for_build(
         if wait.expired(std::time::Instant::now()) {
             return Err(refusal(step, failure));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(pause_after_look(began.elapsed(), LOOK_AGAIN));
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.7
+
+- Tested with `subc-daemon` 0.73.0. Nothing else changes.
+
 ## 0.11.6
 
 - Windows shows this program as "Local MCP servers", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name.

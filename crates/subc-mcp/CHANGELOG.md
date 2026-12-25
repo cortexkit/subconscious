@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.56
+
+- Tested with `subc-daemon` 0.73.0. Nothing else changes.
+
 ## 0.2.55
 
 - Built with cortexkit-doctor 0.7.0. Nothing else changes.

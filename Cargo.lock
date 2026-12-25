@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.6"
+version = "0.11.7"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -4362,7 +4362,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.55"
+version = "0.2.56"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

@@ -95,8 +95,6 @@ pub struct SetupBackend {
     vault_replaced: Arc<AtomicBool>,
     /// This run created the vault's key, so the last page says where it is.
     created_vault_key: bool,
-    /// The person chose or entered the vault's password in the vault's step.
-    vault_has_password: bool,
     /// Something of this run didn't work, even if setup itself succeeds.
     unfinished: bool,
     /// The person has read already why this run stopped.
@@ -590,7 +588,6 @@ impl SetupBackend {
             question_prompt: None,
             vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         })
@@ -1537,12 +1534,7 @@ impl SetupBackend {
         let graphical = subc_os::login_session::has_graphical_session(subc_os::effective_uid());
         #[cfg(not(target_os = "linux"))]
         let graphical = true;
-        if let Some(hint) = runtime::linger_hint(
-            self.platform,
-            graphical,
-            self.vault_has_password,
-            &mut self.runner,
-        ) {
+        if let Some(hint) = runtime::linger_hint(self.platform, graphical, &mut self.runner) {
             super::presentation::summary_note(hint.into());
         }
         if changed {
@@ -1953,17 +1945,6 @@ impl SetupBackend {
             .is_some_and(|status| status["open"] == false)
     }
 
-    /// Whether the vault is open without a password from this run, because the
-    /// person has recovered or unlocked it in another terminal meanwhile.
-    fn opened_elsewhere(&mut self, key_status: Option<&Value>) -> bool {
-        let open = vault_password::is_open(key_status);
-        if open {
-            self.vault_has_password =
-                key_status.is_some_and(|status| status["key_source"] == "password");
-        }
-        open
-    }
-
     /// Runs the plain `ck auth bootstrap`. An error has its exit code, if it ran.
     fn bootstrap_without_password(
         &self,
@@ -2028,7 +2009,6 @@ impl SetupBackend {
                 bootstrap_result(status)
             });
             if code != Some(vault_password::TOO_SHORT) {
-                self.vault_has_password = result.is_ok();
                 return result;
             }
             // The question has the same rule, so this comes only from a vault
@@ -2052,9 +2032,11 @@ impl SetupBackend {
                 .as_ref()
                 .and_then(|ask| ask(form))
                 .ok_or_else(still_locked)?;
+            // The person can recover or unlock the vault in another terminal
+            // meanwhile.
             if password.is_empty() {
                 let key_status = self.vault_key_status(auth);
-                return if self.opened_elsewhere(key_status.as_ref()) {
+                return if vault_password::is_open(key_status.as_ref()) {
                     Ok(())
                 } else {
                     Err(still_locked())
@@ -2070,11 +2052,10 @@ impl SetupBackend {
             let status = vault_password::run_with_password(&mut command, &password)
                 .map_err(|error| format!("could not run ck auth unlock: {error}"))?;
             if status.success() {
-                self.vault_has_password = true;
                 return Ok(());
             }
             let key_status = self.vault_key_status(auth);
-            if self.opened_elsewhere(key_status.as_ref()) {
+            if vault_password::is_open(key_status.as_ref()) {
                 return Ok(());
             }
             if status.code() != Some(vault_password::WRONG_PASSWORD) {
@@ -2127,7 +2108,6 @@ impl SetupBackend {
                 .ok_or_else(|| vault_password::KEPT_VAULT_LOCKED.to_owned())?;
             match vault_password::replace_empty(auth, &password)? {
                 Replaced::Yes => {
-                    self.vault_has_password = true;
                     self.vault_replaced.store(true, Ordering::Relaxed);
                     return Ok(true);
                 }
@@ -3404,7 +3384,7 @@ mod tests {
         );
         // The rest of the run treats it as a new vault.
         assert!(run.backend.vault_replaced().load(Ordering::Relaxed));
-        assert!(run.backend.created_vault_key && run.backend.vault_has_password);
+        assert!(run.backend.created_vault_key);
         assert!(
             run.log
                 .contains("The empty vault that was here is now in `/srv/aside`."),
@@ -3499,7 +3479,7 @@ mod tests {
                 Some(form.into_password())
             }));
             assert_eq!(backend.bootstrap_claustrum(None), Ok(()));
-            assert!(backend.vault_has_password && !backend.created_vault_key);
+            assert!(!backend.created_vault_key);
         }
     }
 
@@ -3961,7 +3941,6 @@ mod tests {
             question_prompt: None,
             vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         }
@@ -4091,7 +4070,6 @@ mod adoption_tests {
             question_prompt: None,
             vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         };
@@ -4178,7 +4156,6 @@ mod adoption_tests {
             question_prompt: None,
             vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         };

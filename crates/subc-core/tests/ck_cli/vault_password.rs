@@ -185,7 +185,7 @@ fn setup_asks_for_a_password_and_creates_the_vault_with_it() {
         "{shown}"
     );
     assert!(
-        shown.contains("your vault asks for its password again. To keep it running, type this once: loginctl enable-linger"),
+        shown.contains("work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger"),
         "{shown}"
     );
     assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));

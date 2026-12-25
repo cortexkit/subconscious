@@ -67,12 +67,23 @@ fn app_version(install: &Install) -> String {
     row["version"].as_str().unwrap().to_owned()
 }
 
-fn is_kept(install: &Install, index: &SignedIndex) -> bool {
+/// The folders in which `ck` keeps this list.
+fn kept_in(install: &Install, index: &SignedIndex) -> Vec<PathBuf> {
     let folder = install.root.join("release-index");
     kept::generation_names(&folder)
         .unwrap()
         .iter()
-        .any(|name| fs::read(folder.join(name).join("index.json")).unwrap() == index.body)
+        .map(|name| folder.join(name))
+        .filter(|list| fs::read(list.join("index.json")).unwrap() == index.body)
+        .collect()
+}
+
+/// `ck` deletes a list that no installed file needs any more. The undo then has
+/// only its own copy.
+fn delete(install: &Install, index: &SignedIndex) {
+    for list in kept_in(install, index) {
+        fs::remove_dir_all(list).unwrap();
+    }
 }
 
 /// Update twice, undo the second update and tell both lists. `later` is one more
@@ -107,6 +118,7 @@ fn undone(
     }
     assert_eq!(app_version(&install), later.unwrap_or(app));
     kept_index_files(&install.root, &newest);
+    delete(&install, &first);
     run(&install, &newest, NOW + 5000, &["upgrade", "--undo"]);
     assert!(auth(&install) == before);
     assert_eq!(app_version(&install), later.unwrap_or(app));
@@ -119,7 +131,7 @@ fn upgrade_undo_keeps_the_release_list_that_the_installed_app_needs() {
         let (install, first, newest) = undone("1.4.0", "1.0.0", later);
         kept_index_files(&install.root, &newest);
         // Older files are recognised by the list that names them.
-        assert!(is_kept(&install, &first), "{later:?}");
+        assert_eq!(kept_in(&install, &first).len(), 1, "{later:?}");
         let current: ReleaseIndex = serde_json::from_slice(&newest.body).unwrap();
         assert!(current.admits(APP, later.unwrap_or("1.4.0")));
         assert!(current.admits("claustrum", VAULT_VERSION));

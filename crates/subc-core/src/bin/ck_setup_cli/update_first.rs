@@ -425,7 +425,8 @@ mod tests {
             .requires_core
             .insert(Component::Occipital, "0.25.0".into());
         let request = SetupRequest::install(vec![Component::Occipital]);
-        assert!(needed(&observed, &request, None).is_some());
+        let refused = setup::plan_setup(&observed, &request);
+        assert!(needed(&observed, &request, None).is_some(), "{refused:?}");
         assert!(needed(&observed, &request, Some(&Updated::default())).is_none());
     }
 

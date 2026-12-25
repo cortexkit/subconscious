@@ -453,9 +453,6 @@ The command surface is:
   `ck auth key status --json`: encrypted for this computer
   (`system-credential`), or behind a password that is needed after every restart
   (`password`). It says nothing for the others, nor for a value it doesn't know.
-  After a new password, and while the account doesn't linger, the hint about
-  `loginctl enable-linger` also says that the vault asks for its password again
-  after the last logout.
 - **A locked vault.** A vault with a password is locked after a restart of the
   computer; its health says `locked: "password_needed"`. `ck setup` (also with
   `--choose`) and `ck upgrade` need it open, so they look before they change

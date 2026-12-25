@@ -273,16 +273,22 @@ impl Computer {
     }
 
     fn status(&self, prompt: &str, service: Option<&Service>) -> Vec<Value> {
+        let unfinished = self.unfinished(prompt, service);
+        unfinished
+            .as_array()
+            .unwrap_or_else(|| panic!("no list: {unfinished}"))
+            .clone()
+    }
+
+    /// The list, or null when `ck` can't say whether anything is missing.
+    fn unfinished(&self, prompt: &str, service: Option<&Service>) -> Value {
         let output = self
             .command(prompt, service, &["stack", "status", "--json"])
             .output()
             .unwrap();
         assert_exit(&output, 0);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        report["unfinished"]
-            .as_array()
-            .unwrap_or_else(|| panic!("no list: {report}"))
-            .clone()
+        let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["unfinished"].take()
     }
 
     /// Another run, as the app starts it, in which nobody answers anything but
@@ -629,7 +635,9 @@ fn a_setup_that_was_cut_off_is_finished_by_the_next_run() {
         }
     }
     run.finish(0, None);
-    assert_eq!(computer.status("ready", None), [] as [Value; 0]);
+    // Without a service nobody can say more than that nothing is left of the
+    // setup that was cut off.
+    assert_eq!(computer.unfinished("ready", None), Value::Null);
     assert!(computer.program("ck-mc").is_file());
 }
 
@@ -682,11 +690,11 @@ To finish the rest, run `ck setup`.
 
 /// `ck stack status` before anything was set up.
 #[test]
-fn a_computer_without_an_installation_has_nothing_unfinished() {
+fn a_computer_without_an_installation_has_no_list_of_what_is_unfinished() {
     let computer = Computer {
         fixture: SetupFixture::fresh("unfinished-fresh"),
         index: serve_signed_index(|base| setup_index(base, None)),
     };
     computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
-    assert_eq!(computer.status("rule", None), [] as [Value; 0]);
+    assert_eq!(computer.unfinished("rule", None), Value::Null);
 }

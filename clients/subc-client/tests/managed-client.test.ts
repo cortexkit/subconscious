@@ -119,9 +119,8 @@ interface FakeDaemonOptions {
   // body. Models the #31 push family arriving interleaved with control traffic,
   // including the garbage arm the MUST-ignore clause exists for.
   controlPushesBeforeCatalogList?: boolean;
-  // Accept catalog.list and never answer it (keep reading). Models the daemon's
-  // connection loop parked in a slow inline channel-0 handler (route.open's
-  // bind relay waits up to ~12s in production) — the case where OUR ping going
+  // Accept catalog.list and never answer it (keep reading). Models a daemon whose
+  // connection loop is still working on it — the case where OUR ping going
   // unanswered is explained by OUR own in-flight control op.
   holdCatalogList?: boolean;
   catalogModules?: CatalogEntry[];
@@ -1674,9 +1673,8 @@ describe("tool provider calls", () => {
   });
 
   test("an in-flight channel-0 request suspends conviction: silence is self-explained", async () => {
-    // The daemon's connection loop is FIFO and some channel-0 handlers park it
-    // inline for seconds (route.open's bind relay). A probe Ping sent behind
-    // one sits unread — silence explained by OUR OWN control op, not by a dead
+    // The daemon works on catalog.list inside its connection loop. A probe Ping
+    // sent behind it sits unread — silence explained by OUR OWN control op, not by a dead
     // socket — so the probe must not convict while one is in flight. The fake
     // parks catalog.list forever and goes deaf on data (worst case: even the
     // Ping is unanswered); the gate must still withhold conviction, keeping
@@ -2127,6 +2125,57 @@ describe("a route.open without an answer", () => {
     }
   });
 
+  for (const otherWaits of [false, true]) {
+    test(`on a dead connection with an open watch${otherWaits ? " and another session's waiting route.open" : ""}, the next call gets a new connection`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, deafAtRouteOpenOnConnection: 1 });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+      try {
+        let events = 0;
+        const watch = client.catalogWatch(() => { events += 1; });
+        watch.closed.catch(() => undefined);
+        await waitFor(() => events === 1, "the watch's first answer");
+        const other = otherWaits
+          ? client.call<unknown>("m", "echo", { n: 0 }, { identity: { ...IDENTITY, session: "other" }, timeoutMs: 3_000 })
+          : undefined;
+        // Handled where it's awaited below; a failure before that must not end the test run.
+        other?.catch(() => undefined);
+        if (other) await waitFor(() => stats.routeOpens === 1, "the other session's route.open");
+        expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({
+          kind: "not_sent", code: "request_deadline",
+        });
+        expect(await client.call<unknown>("m", "echo", { n: 2 }, { timeoutMs: 2_000 })).toEqual({ method: "echo", params: { n: 2 } });
+        if (other) expect(await other).toEqual({ method: "echo", params: { n: 0 } });
+        expect(await watch.ended).toEqual({ kind: "connection_lost" });
+        expect(stats.connections).toBe(2);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  test("behind a control request the service works on in its loop, the connection isn't checked", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, holdCatalogList: true, deafAtRouteOpenOnConnection: 1 });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      const held = client.catalogList().catch(() => undefined);
+      expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({ code: "request_deadline" });
+      // Outlast the 40 ms a check would take, so a wrong start would have closed the connection.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(stats.connections).toBe(1);
+      expect(stats.closedConnections).toBe(0);
+      expect(clientClosedErr(client)).toBeNull();
+      void held;
+    } finally {
+      client.close();
+    }
+  });
+
   test("from a module that is only slow, the connection stays, also while the next open waits", async () => {
     const { connFile } = tempConnectionFile();
     const stats = newStats();
@@ -2525,6 +2574,14 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
         await writeFrame(
           socket,
           responseFrame(frame, { op: "catalog.list", modules: options.catalogModules ?? [] }),
+          deadline,
+        );
+      } else if (request.op === "catalog.watch") {
+        // The daemon answers a watch at once with the current generation.
+        const event = encodeJson({ op: "catalog.watch", generation: 1 });
+        await writeFrame(
+          socket,
+          buildFrame(FrameType.StreamData, buildFlags(false, Priority.Interactive, false), 0, 0, frame.header.corr, event),
           deadline,
         );
       } else if (request.op === "route.open") {

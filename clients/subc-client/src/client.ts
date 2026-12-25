@@ -603,11 +603,13 @@ interface Pending {
   classifyFailure?: (err: Error) => Error;
   /** True for a held-open subscription (never drained — always aborted on close). */
   subscription?: boolean;
+  /** True once an interim frame has answered this request. */
+  answered?: boolean;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
   onSettle?: () => void;
   /** Runs synchronously in dispatch before the response can settle its caller. */
   acceptFrame?: (frame: Frame) => boolean;
-  /** Retained only when a local route.open deadline wins. */
+  /** Set only for route.open; retained only when its local deadline wins. */
   onLateResponse?: (frame: Frame) => void;
   slot?: RequestSlot;
 }
@@ -2210,12 +2212,16 @@ export class SubcClient {
    * enough to delay the read loop delays this probe's own timer identically,
    * and when both wake the buffered Pong dispatches before the check runs.
    *
-   * A PENDING CHANNEL-0 REQUEST KEEPS THE PROBE FROM STARTING. The daemon's
-   * connection loop handles frames one at a time, and some channel-0 ops legally
-   * park it, during which OUR Ping sits unread in the daemon's socket buffer.
-   * That silence is explained by our own in-flight control op, and convicting on
-   * it would tear down a healthy connection. The client always knows its own
-   * channel-0 pendings, so the gate is local and exact.
+   * A CHANNEL-0 REQUEST THAT CAN HOLD THE DAEMON'S LOOP KEEPS THE PROBE FROM
+   * STARTING. The daemon reads a connection in one loop and works on most
+   * channel-0 requests inside it, one after another: catalog.list,
+   * server.describe and route.poll, for example. While it does, OUR Ping sits
+   * unread behind the request, so silence says nothing about the socket. Two
+   * kinds of pending request cannot hold the loop: a route.open, because the
+   * daemon waits for the module in a task of its own, and a subscription that
+   * has had its first answer, because the loop is done with it and it stays
+   * pending only for later events. Both can be pending for as long as the
+   * connection lives, so they must not keep the probe from starting.
    *
    * A control request that appears during the window changes nothing: it was
    * written after the Ping on the same socket, so it cannot hold the Ping up. It
@@ -2225,20 +2231,21 @@ export class SubcClient {
    *
    * Runs after a managed call on an open route, and after any route.open, that
    * got no answer in time. A slow module leaves a route.open unanswered too, but
-   * the daemon waits for the module outside its connection loop and still answers
-   * the Ping, so the connection stays.
+   * the daemon still answers the Ping, so the connection stays.
    */
-  /** Any in-flight channel-0 request (pendings keyed without a route handle). */
-  private hasControlPending(): boolean {
+  private hasRequestHoldingDaemonLoop(): boolean {
     for (const pending of this.pending.values()) {
-      if (pending.handle === null) return true;
+      if (pending.handle !== null) continue;
+      if (pending.onLateResponse) continue; // set only for route.open
+      if (pending.subscription && pending.answered) continue;
+      return true;
     }
     return false;
   }
 
   private probeLivenessAfterDeadline(): void {
     if (this.livenessProbe || this.closeStarted || this.closedErr) return;
-    if (this.hasControlPending()) return; // silence would be self-explained; the next unanswered request tries again
+    if (this.hasRequestHoldingDaemonLoop()) return; // silence would be self-explained; the next unanswered request tries again
     const sock = this.sock;
     const generation = this.generation;
     let corr: bigint;
@@ -2510,6 +2517,7 @@ export class SubcClient {
         switch (frame.header.ty) {
           case FrameType.Push:
           case FrameType.StreamData:
+            pending.answered = true;
             // A THROW FROM CALLER CODE MUST NOT REACH THE READ LOOP.
             //
             // `onProgress` (and `onEvent`, which is the same slot) is supplied by

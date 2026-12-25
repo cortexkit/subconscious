@@ -11,7 +11,8 @@
 - A dead connection is also noticed when a `route.open` gets no answer in time,
   and also while the next call is already waiting. That call then runs on a new
   connection, where before each call waited out its whole time. A module that is
-  only slow doesn't cost the connection.
+  only slow doesn't cost the connection. An open `catalogWatch`, or another
+  session that waits for its route, doesn't keep a dead connection alive.
 
 ## 0.30.1
 

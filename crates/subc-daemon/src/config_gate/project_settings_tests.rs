@@ -502,6 +502,112 @@ async fn config_waiting_module_keeps_its_project_files_out_of_the_plan() {
     assert!(view.get("waiting_modules").is_none());
 }
 
+/// Two modules with approved settings and one project. Only `a` runs.
+fn waiting_module_rig() -> (CaptureRig, ControlHandler, PathBuf) {
+    let rig = CaptureRig::with_declaration_and_sibling(
+        true,
+        RootIoPool::new().unwrap(),
+        true,
+        true,
+        |_| {},
+    );
+    let project = root(&rig.project_scratch, "project");
+    rig.set_projects(vec![member("P", Some("W"), &[&project])]);
+    let mut handler = status_handler(&rig);
+    let accepts = ConfigReviewReply::new(vec![], vec![]);
+    handler
+        .config_review_test_replies
+        .insert("a".into(), accepts);
+    (rig, handler, project)
+}
+
+/// What the store recorded last of the person's own file for `b`. This isn't
+/// what is approved.
+fn recorded_user_settings_of_b(rig: &CaptureRig) -> Option<subc_config::RecordedValue> {
+    let mut state = rig.owner.lock().unwrap();
+    let observed = state.store.body().unwrap().observed.as_ref().unwrap();
+    let observed = crate::config_gate::GateSnapshot::from_store(observed).unwrap();
+    let key = crate::config_gate::InputKey::Layer {
+        module: "b".into(),
+        path: rig.rig.path.join("cortexkit/b.jsonc").to_str()?.into(),
+    };
+    observed.inputs.get(&key).map(|input| input.value.clone())
+}
+
+/// The yes to another module's project file and workspace file doesn't record
+/// the waiting change as settled. No file was approved for `b` before.
+#[tokio::test]
+async fn config_waiting_module_change_stays_recorded_after_a_project_file_is_approved() {
+    let (rig, mut handler, project) = waiting_module_rig();
+    write_layer(&rig.workspace, 4);
+    write_layer(&project, 9);
+    std::fs::write(rig.rig.path.join("cortexkit/b.jsonc"), br#"{"limit":5}"#).unwrap();
+    let changed = Some(subc_config::RecordedValue::new(json!({"limit":5})));
+
+    let ask = json!({"op":"config.plan"});
+    let view = successful_plan_view(&handler, ask.clone()).await;
+    assert_eq!(view["waiting_modules"][0]["module_id"], "b");
+    let approvals = &view["plan"]["changeset"]["apply_plan"]["project_file_approvals"];
+    assert_eq!(approvals.as_array().unwrap().len(), 2, "{approvals}");
+    assert_eq!(recorded_user_settings_of_b(&rig), changed);
+
+    let plan = serde_json::from_value(view).unwrap();
+    rig.apply(&plan).await.unwrap();
+    assert_eq!(recorded_user_settings_of_b(&rig), changed);
+    assert_eq!(rig.owner.status().unwrap().pending_proposals, 1);
+
+    let accepts = ConfigReviewReply::new(vec![], vec![]);
+    handler
+        .config_review_test_replies
+        .insert("b".into(), accepts);
+    let view = successful_plan_view(&handler, ask).await;
+    let fields = view["plan"]["changeset"]["fields"].as_array().unwrap();
+    assert!(!fields.is_empty());
+    assert!(fields.iter().all(|field| field["module_id"] == "b"));
+    assert!(fields.iter().any(|field| field["new"]["value"] == 5));
+}
+
+/// A project that can't be read holds back the person's own file, too. For a
+/// module that is off, one reason is enough.
+#[tokio::test]
+async fn config_waiting_module_is_named_once_when_a_project_of_it_is_unreadable() {
+    let (rig, handler, project) = waiting_module_rig();
+    std::fs::remove_dir_all(&project).unwrap();
+    let own = rig.rig.path.join("cortexkit/b.jsonc");
+    std::fs::write(&own, br#"{"limit":5}"#).unwrap();
+
+    let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(80),
+        egress: FrameSink::new(sender),
+    };
+    owner_connection(&handler, ctx.connection_id);
+    let frames = request(&handler, &ctx, 92, json!({"op":"config.plan"})).await;
+    let reply: Value = serde_json::from_slice(&frames[0].body).unwrap();
+    assert_eq!(frames[0].header.ty, FrameType::Response, "{reply}");
+    let view = &reply["view"];
+
+    let waiting = view["waiting_modules"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["module_id"], "b");
+    assert_eq!(waiting[0]["files"], json!([own]));
+    let skipped = view["skipped"].as_array().unwrap();
+    assert!(
+        skipped
+            .iter()
+            .any(|row| row["module_id"] == "b" && row["project_id"] == "P"),
+        "the project must be unreadable for b: {skipped:?}"
+    );
+    assert!(
+        skipped.iter().all(|row| row["path"] != json!(own)),
+        "{skipped:?}"
+    );
+    assert_eq!(
+        recorded_user_settings_of_b(&rig),
+        Some(subc_config::RecordedValue::new(json!({"limit":5})))
+    );
+}
+
 async fn config_status(handler: &ControlHandler) -> serde_json::Value {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let ctx = RouteCtx {

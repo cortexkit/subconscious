@@ -138,6 +138,77 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A pull request's run writes down which files it tested: the git tree of its merge with
+  # master, which GitHub's own data about the run doesn't have.
+  record-tested-files:
+    name: Record the tested files
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: files
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "$tree" > "$RUNNER_TEMP/tested-tree.txt"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tested-tree-${{ steps.files.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree.txt
+          if-no-files-found: error
+          overwrite: true
+          # After a week the runner images and downloaded tools have changed enough to
+          # test the same files again.
+          retention-days: 7
+
+  # Most merges have exactly the files that their pull request's green run tested. Such a
+  # push to master doesn't repeat the tests. Every test job below asks for this answer: it
+  # runs unless there is a run to rely on, so also when this job is skipped (every event
+  # but a push to master) or fails. Like that, a pull request doesn't wait for it, and the
+  # daily run always tests everything. scripts/checks/ci-tested-run.py has the rules.
+  find-tested-run:
+    name: Find the run that tested these files
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+      checks: ${{ steps.find.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/checks/ci-tested-run.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  # Reports each check of that run under its own name, so a commit on master always has the
+  # same green checks.
+  tested-before:
+    name: ${{ matrix.check }}
+    needs: find-tested-run
+    if: ${{ needs.find-tested-run.outputs.run != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      max-parallel: 10
+      matrix:
+        check: ${{ fromJSON(needs.find-tested-run.outputs.checks || '["none"]') }}
+    steps:
+      - name: Name the run that did this check
+        env:
+          CHECK: ${{ matrix.check }}
+          RUN: ${{ needs.find-tested-run.outputs.run }}
+        run: |
+          text="$CHECK passed for exactly these files in $RUN and wasn't repeated."
+          echo "::notice::$text"
+          echo "$text" >> "$GITHUB_STEP_SUMMARY"
+
   published-crate-semver:
     name: Published crate semver
     if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
@@ -168,6 +239,8 @@ jobs:
 
   nats-engine:
     name: Embedded NATS engine
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -176,6 +249,8 @@ jobs:
 
   vectors:
     name: Shared wire vectors
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -207,6 +282,8 @@ jobs:
 
   path-dependencies:
     name: Path dependencies
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -221,6 +298,8 @@ jobs:
 
   docs-site:
     name: Documentation site export
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     # ubuntu-latest now resolves to 26.04, which the pinned Playwright Chromium
     # does not support yet.
     runs-on: ubuntu-24.04
@@ -276,6 +355,8 @@ jobs:
   # none consumes output from a nextest partition.
   lint:
     name: Lint (${{ matrix.os }})
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -334,6 +415,10 @@ jobs:
       - name: Check test citations in docs
         if: ${{ matrix.os == 'ubuntu' }}
         run: bash scripts/gate.sh fast citations
+
+      - name: Check the rules for a run that tested the same files
+        if: ${{ matrix.os == 'ubuntu' }}
+        run: bash scripts/gate.sh fast tested-run
 
       - name: Check source file size pins
         if: ${{ matrix.os == 'ubuntu' }}
@@ -451,6 +536,8 @@ jobs:
   # and no build server can run it.
   linux-system-tests:
     name: Kernel, sandbox and desktop service tests
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -709,6 +796,8 @@ jobs:
 
   doc-tests:
     name: Doc and wire compatibility tests (${{ matrix.os }})
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -768,6 +857,8 @@ jobs:
 
   test-ubuntu:
     name: Test (ubuntu)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     uses: ./.github/workflows/test-nextest.yml
     with:
       runner: ubuntu-latest
@@ -777,6 +868,8 @@ jobs:
   # The daemon's feature-specific links can overlap the workspace build.
   test-ubuntu-daemon:
     name: Test (ubuntu daemon)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     uses: ./.github/workflows/test-nextest.yml
     with:
       runner: ubuntu-latest
@@ -785,6 +878,8 @@ jobs:
 
   test-windows:
     name: Test (windows)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     uses: ./.github/workflows/test-nextest.yml
     with:
       runner: windows-latest
@@ -794,6 +889,8 @@ jobs:
   # Windows daemon builds use different features and can overlap the workspace.
   test-windows-daemon:
     name: Test (windows daemon)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     uses: ./.github/workflows/test-nextest.yml
     with:
       runner: windows-latest
@@ -860,6 +957,8 @@ jobs:
 
   lint-macos:
     name: Lint (macos)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -886,6 +985,8 @@ jobs:
   # which setup requires as well (crates/subc-core/src/setup/macos_version.rs).
   test-macos-daemon-lib:
     name: Test (${{ matrix.name }})
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -913,16 +1014,24 @@ jobs:
   test-verdict:
     name: Test verdict
     if: ${{ always() }}
-    needs: [lint, lint-macos, linux-system-tests, doc-tests, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
+    needs: [find-tested-run, tested-before, lint, lint-macos, linux-system-tests, doc-tests, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require every test lane to succeed
+      - name: Require every test lane to succeed, here or in the run that tested these files
         env:
           RESULTS: ${{ toJSON(needs) }}
+          TESTED_RUN: ${{ needs.find-tested-run.outputs.run }}
         run: |
           printf '%s\n' "$RESULTS"
-          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+          lanes=$(jq 'del(.["find-tested-run"], .["tested-before"])' <<< "$RESULTS")
+          if [ -n "$TESTED_RUN" ]; then
+            jq -e '.["tested-before"].result == "success"' <<< "$RESULTS"
+            jq -e 'all(.[]; .result == "skipped")' <<< "$lanes"
+            echo "::notice::$TESTED_RUN tested exactly these files, so the tests weren't repeated."
+          else
+            jq -e 'all(.[]; .result == "success")' <<< "$lanes"
+          fi
 
   # The TypeScript packages ship from this repo and are wire-compatible with the
   # Rust crates, so their typecheck + tests gate here too — otherwise a TS-only
@@ -935,6 +1044,8 @@ jobs:
   # arrives attached to the one action you least want to abort.
   ts-client:
     name: TS (${{ matrix.pkg }}, ${{ matrix.os }}, bun ${{ matrix.bun }})
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

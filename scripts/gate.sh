@@ -13,7 +13,8 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
   fast   Formatting; committed crate versions; offline locked Cargo metadata;
          path-dependency policy and its tests; CortexKit layout (every tracked
          path under .cortexkit is on the allowlist); Markdown links and
-         test citations; documentation pages of the modules released here; source-file size pins; license notices set up for
+         test citations; documentation pages of the modules released here; source-file size pins;
+         when a push to master can rely on its pull request's tests; license notices set up for
          every release archive; every wire-vector generator and SHA256SUMS;
          installer ShellCheck, Unix installer contract, and shell self-tests
          for release and placement scripts. Fails at the first bad check.
@@ -66,7 +67,7 @@ Version comparisons:
 
 CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
-        module-pages, citations, file-size, notices, log-manifests, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
+        module-pages, citations, file-size, tested-run, notices, log-manifests, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
@@ -225,6 +226,7 @@ fast_check() {
     file-size)
       step 'Source file size checker tests' python3 scripts/checks/test_file_size.py
       step 'Source file size pins' python3 scripts/checks/check-file-size.py ;;
+    tested-run) step 'Rules for relying on a tested pull request' python3 -B scripts/checks/test_ci_tested_run.py ;;
     notices)
       step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
       step 'License notices script tests' python3 scripts/checks/test_release_notices.py
@@ -488,7 +490,7 @@ case "$STAGE" in
   fast)
     if [ -n "$CHECK" ]; then fast_check "$CHECK" "${3:-}"; else
       step 'Pinned vector Python prerequisite' require_vector_python
-      for check in fmt versions metadata paths layout links module-pages citations file-size notices log-manifests core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
+      for check in fmt versions metadata paths layout links module-pages citations file-size tested-run notices log-manifests core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
     if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;

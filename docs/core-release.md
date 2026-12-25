@@ -76,7 +76,9 @@ git push origin subc-core-v<version>
 ## What the tag's run does
 
 1. It compares the tag with the crate's version, and refuses unless the commit's own run of
-   `ci.yml` passed. It doesn't repeat those checks.
+   `ci.yml` passed. It doesn't repeat those checks. On master, that run may itself rely on the
+   green run of the pull request, if both have exactly the same files. Its checks then name
+   the run that did the tests.
 2. It refuses unless the named run is a successful manual run of `release.yml` in this
    repository, for the tagged commit, with every candidate artifact present and not expired.
 3. It creates a draft release, downloads the artifacts, compares `SHA256SUMS` with the digest

@@ -161,7 +161,11 @@ def check_draft(assets_file: str, sums_file: str) -> str:
 
 
 def judge_checks(runs_file: str, commit: str) -> str:
-    """The checks of a pull request must have passed for the commit itself, on its branch."""
+    """The checks of a pull request must have passed for the commit itself, on its branch.
+
+    A run on master can rely on a pull request's run that tested exactly the same files
+    (scripts/checks/ci-tested-run.py). It is green only if that run was, so it counts here.
+    """
     runs = [
         run for run in load(runs_file)["workflow_runs"] if run["head_sha"] == commit and run["event"] == "push"
     ]

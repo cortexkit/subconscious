@@ -353,7 +353,8 @@ const HANDED_OVER: &str = "CK_UPGRADE_HANDED_OVER";
 /// Whether the recovery exchanged the file of this program, which was `before`.
 /// The program that lies there now fits the other parts, so it does the rest.
 fn replaced_by_recovery(executable: &Path, before: Option<&str>) -> bool {
-    // `ckni` answers differently from the `ck` that would take over.
+    // Started under the name `ckni`, this program never asks anything. The `ck`
+    // that would take over could ask.
     let ckni = env::args_os()
         .next()
         .is_some_and(|name| super::invoked_as_ckni(Path::new(&name)));

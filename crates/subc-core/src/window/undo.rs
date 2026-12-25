@@ -440,7 +440,7 @@ impl UndoReport {
     }
 
     /// Both halves of an undo in one process.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn undo_here(connection: Option<&Path>) -> Self {
         let mut asked = Self::new(UndoAction::Undo);
         let confirmed = match asked.execute(connection, None, Part::Ask) {

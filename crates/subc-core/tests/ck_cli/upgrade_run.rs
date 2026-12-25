@@ -723,6 +723,8 @@ fn upgrade_run_that_puts_ck_itself_back_hands_over_to_it_once() {
         let first = install.run(&release_with_app(false), &["upgrade", "--no-backup"]);
         assert_exit(&first, 0);
         let (index, new) = new_ck(&install);
+        // The review takes the list that the last check has read.
+        assert_exit(&install.run(&index, &["upgrade", "--check"]), 0);
         cut_off(&install, &index);
         assert!(fs::read(&ck).unwrap() == new, "it was cut off at ck");
         let before = install.runs().len();

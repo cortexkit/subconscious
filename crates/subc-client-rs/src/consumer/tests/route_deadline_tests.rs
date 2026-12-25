@@ -197,6 +197,30 @@ async fn response_deadline_after_caller_cancellation_does_not_retire_route() {
     assert_cached_call_succeeds(&shared, &consumer, &mut receiver, old).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn route_open_deadline_checks_the_connection_while_another_caller_waits() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let mut first = Box::pin(call(&consumer, 20));
+    let mut second = Box::pin(call(&consumer, 5_000));
+    assert_pending(first.as_mut()).await;
+    let open = receiver.recv().await.unwrap();
+    assert_eq!(open.frame.header.ty, FrameType::Request);
+    assert!(shared.mark_pending_accepted(open.pending.unwrap()));
+    assert_pending(second.as_mut()).await;
+    tokio::time::advance(Duration::from_millis(20)).await;
+    first.await.unwrap_err();
+    let ping = receiver.try_recv().expect("the deadline sends a Ping");
+    assert_eq!(ping.frame.header.ty, FrameType::Ping);
+
+    let corr = open.frame.header.corr;
+    assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+    assert_pending(second.as_mut()).await;
+    let request = accepted_request(&shared, &mut receiver).await;
+    assert_eq!(request.header.channel, 42);
+    reply_to_drain_call(&shared, request).await;
+    assert_eq!(second.await.unwrap(), b"work");
+}
+
 async fn assert_cached_call_succeeds(
     shared: &Arc<Shared>,
     consumer: &SubcConsumer,

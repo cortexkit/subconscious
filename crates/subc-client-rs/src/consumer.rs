@@ -14,6 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::FutureExt as _;
 use sha2::{Digest as _, Sha256};
 pub use subc_control::SupervisorEntry;
 use subc_control::{
@@ -1842,17 +1843,20 @@ impl SubcConsumer {
                 .map_err(|_| CallError::not_sent("spawn subscription permit closed"))?;
             match self
                 .shared
-                .send_subscription(SubscriptionSend {
-                    expected_handle: None,
-                    channel: 0,
-                    epoch: 0,
-                    body: body.clone(),
-                    priority: Priority::Interactive,
-                    admission_class: AdmissionClass::Normal,
-                    event_buffer: SPAWN_EVENT_BUFFER,
-                    deadline,
-                    permit: RoutePermit::legacy(permit),
-                })
+                .send_subscription_kind(
+                    SubscriptionSend {
+                        expected_handle: None,
+                        channel: 0,
+                        epoch: 0,
+                        body: body.clone(),
+                        priority: Priority::Interactive,
+                        admission_class: AdmissionClass::Normal,
+                        event_buffer: SPAWN_EVENT_BUFFER,
+                        deadline,
+                        permit: RoutePermit::legacy(permit),
+                    },
+                    operator_review::SubscriptionKind::SpawnEvents,
+                )
                 .await
             {
                 Ok(inner) => {
@@ -4062,9 +4066,7 @@ impl Shared {
                     let request = *flight.request.lock().unwrap_or_else(|p| p.into_inner());
                     let accepted = request.is_some_and(|key| self.pending_accepted(key) != Some(false));
                     let err = if accepted {
-                        if self.lock_inner().openings.get(key).is_some_and(|opening| opening.waiters == 1) {
-                            self.spawn_liveness_probe();
-                        }
+                        self.spawn_liveness_probe();
                         CallError::outcome_unknown("route.open reply deadline elapsed", OutcomeUnknownCause::Deadline)
                     } else {
                         route_open_deadline_error()
@@ -4116,7 +4118,13 @@ impl Shared {
                 {
                     return Err(CallError::NotSent(source));
                 }
-                Err(err) if err.is_not_sent() && Instant::now() < route_deadline => {
+                // A lost connection takes its routes with it, so an open that was
+                // lost with it is as safe to repeat as one that was never sent.
+                Err(err)
+                    if (err.is_not_sent()
+                        || err.close_reason() == Some(&RouteEndReason::ConnectionLost))
+                        && Instant::now() < route_deadline =>
+                {
                     let delay = self.jittered(opts.route_retry.delay_after_attempt(attempt));
                     if let Err(err) = self.sleep_until_retry(route_deadline, delay).await {
                         return Err(expired(err, &mut refusals));
@@ -4487,79 +4495,66 @@ impl Shared {
             return;
         }
 
-        let allocation = {
+        let started = {
             let mut inner = self.lock_inner();
-            // A pending CHANNEL-0 request suspends the probe: the daemon's
-            // connection loop is FIFO and some channel-0 handlers park it
-            // inline for seconds (route.open awaits the module bind ack for up
-            // to route_bind_relay_timeout, ~12s in production), during which
-            // our Ping sits unread in the daemon's socket buffer. Silence is
-            // then explained by our own control op, and convicting would tear
-            // down a healthy connection mid-bind. The gate is local knowledge
-            // (we always know our own pendings) and re-arms on the next
-            // deadline settle; the same check runs again before conviction.
-            let control_pending = inner
-                .pending
-                .keys()
-                .any(|key| key.generation == inner.generation && key.channel == 0);
-            if inner.closed || control_pending || !matches!(&inner.reconnect, ReconnectState::Idle)
-            {
+            // The service answers a Ping in the loop that reads the connection's
+            // frames one after another. A control request it handles in that loop
+            // can hold the Ping up for seconds, so silence proves nothing while one
+            // is waiting. The next deadline tries again.
+            let ping_may_wait = inner.pending.iter().any(|(key, entry)| {
+                key.generation == inner.generation && key.channel == 0 && entry.may_hold_reader
+            });
+            if inner.closed || ping_may_wait || !matches!(&inner.reconnect, ReconnectState::Idle) {
                 None
             } else {
                 match (inner.next_corr, inner.writer.clone()) {
                     (Some(corr), Some(writer)) => {
                         inner.next_corr = corr.checked_add(1);
-                        Some((inner.generation, corr, writer))
+                        let t0 = epoch_millis();
+                        let frame = Frame::build(
+                            FrameType::Ping,
+                            Flags::new(false, Priority::Interactive, false),
+                            0,
+                            0,
+                            corr,
+                            Vec::new(),
+                        )
+                        .expect("header-only PING is valid");
+                        // The first poll puts the Ping into the writer's queue, or in
+                        // line for it when it is full. Every request is registered
+                        // under this lock before it is queued, so one that isn't
+                        // pending yet is written after the Ping and can't hold it up.
+                        let mut send = Box::pin(tokio::task::unconstrained(async move {
+                            let command = WriteCommand {
+                                frame,
+                                pending: None,
+                            };
+                            writer.send(command).await
+                        }));
+                        let queued = send.as_mut().now_or_never().is_some();
+                        Some((inner.generation, t0, (!queued).then_some(send)))
                     }
                     (None, _) | (_, None) => None,
                 }
             }
         };
-        let Some((generation, corr, writer)) = allocation else {
+        let Some((generation, t0, waiting_send)) = started else {
             self.liveness_probe_running.store(false, Ordering::Release);
             return;
         };
 
-        let t0 = epoch_millis();
-        let ping = match Frame::build(
-            FrameType::Ping,
-            Flags::new(false, Priority::Interactive, false),
-            0,
-            0,
-            corr,
-            Vec::new(),
-        ) {
-            Ok(ping) => ping,
-            Err(_) => {
-                self.liveness_probe_running.store(false, Ordering::Release);
-                return;
-            }
-        };
         let window = self.opts.liveness_probe_window;
         let shared = Arc::clone(self);
         tokio::spawn(async move {
             let window_end = Instant::now() + window;
             // A write failure proves nothing in the healthy direction: it may be the
             // first sign of the same broken transport. Let the inbound window decide.
-            let _ = timeout_at(
-                window_end,
-                writer.send(WriteCommand {
-                    frame: ping,
-                    pending: None,
-                }),
-            )
-            .await;
+            if let Some(send) = waiting_send {
+                let _ = timeout_at(window_end, send).await;
+            }
             sleep_until(window_end).await;
 
-            let control_pending_now = {
-                let inner = shared.lock_inner();
-                inner
-                    .pending
-                    .keys()
-                    .any(|key| key.generation == generation && key.channel == 0)
-            };
             if !shared.close_token.is_cancelled()
-                && !control_pending_now // a control op begun during the window explains the silence
                 && shared.generation_is_current(generation)
                 && shared.last_inbound_ms.load(Ordering::Acquire) < t0
             {
@@ -4699,6 +4694,7 @@ impl Shared {
                 PendingEntry::subscription(events_tx, closed_tx, ended_tx, permit, priority);
             entry.retry = retry;
             entry.control_watch = kind.uses_control_pushes();
+            entry.may_hold_reader = !kind.may_stay_silent();
             inner.pending.insert(key, entry);
         }
         let mut registration = PendingRegistration::new(Arc::clone(self), key, false);
@@ -4776,9 +4772,11 @@ impl Shared {
     fn route_stream_data(&self, key: PendingKey, body: Vec<u8>) {
         let overflow = {
             let mut inner = self.lock_inner();
-            let Some(entry) = inner.pending.get(&key) else {
+            let Some(entry) = inner.pending.get_mut(&key) else {
                 return;
             };
+            // From its first answer on, the service feeds a subscription from a task.
+            entry.may_hold_reader = false;
             match entry.try_send_stream_data(body) {
                 Ok(()) | Err(StreamDataDelivery::NotSubscription) => return,
                 Err(StreamDataDelivery::Full) => {
@@ -6015,6 +6013,10 @@ struct PendingEntry {
     route_open_module: Option<String>,
     retry: Option<SubscriptionRetry>,
     control_watch: bool,
+    /// Whether the service may still work on this control request in the loop that
+    /// reads the connection's frames, where a later Ping waits for it. Set for
+    /// every request that isn't known to be harmless. Unused outside channel 0.
+    may_hold_reader: bool,
     completion: PendingCompletion,
 }
 
@@ -6051,6 +6053,8 @@ impl PendingEntry {
             route_open_module: None,
             retry: None,
             control_watch: false,
+            // The service opens routes in tasks of their own.
+            may_hold_reader: !retain_late_route_open,
             completion: PendingCompletion::Unary(tx),
         }
     }
@@ -6071,6 +6075,7 @@ impl PendingEntry {
             route_open_module: None,
             retry: None,
             control_watch: false,
+            may_hold_reader: true,
             completion: PendingCompletion::Subscription {
                 events,
                 closed,

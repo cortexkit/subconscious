@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.29
+
+- A dead connection is also noticed when opening a route gets no answer in time, also while the next call is already waiting or a subscription such as `catalog_watch` is running. The next call then runs on a new connection. Before, every call waited out its whole time. A module that is only slow doesn't cost the connection.
+- A call or subscription whose route was still being opened when the connection was lost opens it again on the new connection, within its own time. Before, it ended with `NotSent`, although nothing had reached the module.
+
 ## 0.52.28
 
 - Add `SubcConsumer::config_apply_outcome`, which says whether a change was applied or waits for the person's approval (`ConfigApplyOutcome`). The service lets a change wait when a process of a module applies it while settings protection is on. `config_apply` returns the error code `WAITING_FOR_APPROVAL` (`waiting_for_approval`) then.

@@ -23,7 +23,8 @@ use tokio::{
 };
 
 use super::super::super::{
-    authenticate_client, AUTH_DEADLINE, CONNECT_TIMEOUT, CONTROL_RESPONSE_TIMEOUT,
+    authenticate_client, connection_choice::connect_tcp, AUTH_DEADLINE, CONNECT_TIMEOUT,
+    CONTROL_RESPONSE_TIMEOUT,
 };
 use super::{serving::Installation, Options};
 
@@ -88,7 +89,7 @@ impl PinnedClient {
             .ok_or_else(|| Failure::refused("first_endpoint_not_loopback"))?;
         let mut stream = time::timeout(
             CONNECT_TIMEOUT,
-            TcpStream::connect(SocketAddr::new(ip, endpoint.port)),
+            connect_tcp(SocketAddr::new(ip, endpoint.port)),
         )
         .await
         .ok()

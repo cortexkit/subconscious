@@ -34,6 +34,8 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                 let mut stream = tokio::net::TcpStream::connect(address)
                     .await
                     .map_err(|error| error.to_string())?;
+                // Otherwise the system can hold back the request after the handshake.
+                let _ = stream.set_nodelay(true);
                 authenticate_client(&mut stream, &discovered.info, Duration::from_secs(2))
                     .await
                     .map_err(|error| error.to_string())?;

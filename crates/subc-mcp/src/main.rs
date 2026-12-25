@@ -2350,6 +2350,7 @@ async fn handle_shim_connection(
     key: Vec<u8>,
     daemon_id: [u8; subc_transport::DAEMON_ID_LEN],
 ) -> Result<()> {
+    let _ = stream.set_nodelay(true); // Progress and answers are small messages in a row.
     authenticate_server(
         &mut stream,
         &key,
@@ -6316,11 +6317,8 @@ async fn connect_authenticated(
     connection_file_path: &Path,
     service: ConnectionService,
 ) -> Result<TcpStream> {
-    Ok(
-        connect_authenticated_with_origin(connection_file_path, service)
-            .await?
-            .0,
-    )
+    let (stream, _) = connect_authenticated_with_origin(connection_file_path, service).await?;
+    Ok(stream)
 }
 
 async fn connect_authenticated_with_origin(
@@ -6371,6 +6369,8 @@ async fn connect_authenticated_with_origin(
                 connection_file_path.display()
             ))
         })?;
+    // Otherwise the system can hold back the request after the handshake.
+    let _ = stream.set_nodelay(true);
     authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
         .await
         .map_err(|source| {
@@ -8639,6 +8639,43 @@ mod tests {
             (cancel.header.ty, cancel.header.channel, cancel.header.corr),
             (FrameType::Cancel, stalled_route.channel, stalled_corr)
         );
+    }
+
+    #[tokio::test]
+    async fn requests_to_the_service_are_sent_without_delay() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let info = ConnectionInfo {
+            schema: SCHEMA_VERSION,
+            wire_version: None,
+            endpoints: vec![Endpoint {
+                host: "127.0.0.1".to_owned(),
+                port: listener.local_addr().unwrap().port(),
+            }],
+            key: vec![0x42; subc_transport::KEY_LEN],
+            daemon_id: generate_daemon_id().unwrap(),
+            pid: process::id(),
+            daemon_ver: "test".to_owned(),
+        };
+        let path = env::temp_dir().join(format!("subc-mcp-nodelay-{}.json", hex(&info.daemon_id)));
+        connection_file::write_atomic(&path, &info).unwrap();
+        let service = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            authenticate_server(
+                &mut stream,
+                &info.key,
+                &info.daemon_id,
+                &info.daemon_ver,
+                AUTH_DEADLINE,
+            )
+            .await
+            .unwrap();
+        };
+        let (stream, ()) = tokio::join!(
+            connect_authenticated(&path, ConnectionService::Gateway),
+            service
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(stream.unwrap().nodelay().unwrap());
     }
 
     #[tokio::test]

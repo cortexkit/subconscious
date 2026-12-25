@@ -7,6 +7,7 @@
 - With an older service that can't tell it of changes, the gateway asks every two seconds, and only while an app is connected.
 - An app's session no longer wakes twice a second to look for changed settings. It takes a change over at once.
 - After a restart of the service, or when a module didn't answer in time, a session tries again by itself to bring its tools up to date. Before, that could wait for the next tool call or the next change.
+- Tools answer up to 40 ms sooner: the gateway and its connections to the apps no longer hold small messages back.
 
 ## 0.2.57
 

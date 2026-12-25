@@ -95,6 +95,8 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), ProbeError>
     let mut stream = TcpStream::connect(addr)
         .await
         .map_err(|source| ProbeError::Message(format!("connect {addr}: {source}")))?;
+    // Otherwise the system can hold back the request after the handshake.
+    let _ = stream.set_nodelay(true);
     authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
         .await
         .map_err(|source| ProbeError::Message(format!("authenticate: {source}")))?;

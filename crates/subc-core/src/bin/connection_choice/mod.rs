@@ -125,6 +125,15 @@ fn roster_from_list(value: &serde_json::Value) -> SupervisedRoster {
     roster
 }
 
+/// Connects to the service. The system may otherwise hold back the first request
+/// until the service has confirmed the last message of the handshake, about 40 ms.
+/// A socket that can't take the option still works, only slower.
+pub(super) async fn connect_tcp(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(addr).await?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
 impl CkClient {
     pub(super) async fn connect(resolved: ResolvedConnection) -> Result<Self, CkError> {
         let endpoint = resolved
@@ -140,7 +149,7 @@ impl CkClient {
             source: format!("endpoint host is not an IP: {}", endpoint.host),
         })?;
         let addr = SocketAddr::new(ip, endpoint.port);
-        let mut stream = match time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        let mut stream = match time::timeout(CONNECT_TIMEOUT, connect_tcp(addr)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(source)) => {
                 return Err(CkError::Connection {
@@ -202,6 +211,13 @@ pub(super) fn authentication_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn requests_to_the_service_are_sent_without_delay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = connect_tcp(listener.local_addr().unwrap()).await.unwrap();
+        assert!(stream.nodelay().unwrap());
+    }
 
     #[test]
     fn an_identity_failure_names_the_files_not_tried() {

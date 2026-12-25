@@ -22,6 +22,7 @@
 - When you told setup to add this computer to your other computers and haven't paired it yet, an update or a later setup no longer makes it a message hub of its own. `ck setup` still asks, and offers that answer first.
 - macOS: `ck upgrade --undo` takes an update back in which Agent Coordination, Agents and Projects, Automations, Backup and Restore, Chat Views, Magic Context or Remote Builds became an app. It stopped before any change with "could not start ck-menu", because their app has the same file name as the one of CortexKit's menu.
 - Several calls to one local MCP server run at the same time, and a cancelled call no longer ends the server (`mcp-stdio-adapter` 0.12.0). The calls ran one after the other.
+- Every `ck` command that asks the service answers about 40 ms sooner. On Linux, `ck health` took 51 ms and now takes 9.
 
 ## 0.25.38
 

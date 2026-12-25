@@ -127,6 +127,7 @@ async fn prepare_keeps_the_authenticated_connection_and_full_record() {
         prepared.client.stream.local_addr().unwrap(),
         peer.peer_addr().unwrap()
     );
+    assert!(prepared.client.stream.nodelay().unwrap());
     let commit = DaemonCommitUpgradeRequest::new(prepared.approval.attempt_id(), D).unwrap();
     let commit_frame = prepared.client.request_frame(&commit).unwrap();
     assert_eq!(commit_frame.header.corr, 3);

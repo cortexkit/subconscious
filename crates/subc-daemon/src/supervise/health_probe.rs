@@ -748,6 +748,7 @@ pub(super) async fn probe_http_health(
         let mut stream = connection.map_err(|error| {
             HealthProbeError::no_answer(format!("HTTP connect failed: {error}"))
         })?;
+        let _ = stream.set_nodelay(true);
         stream.write_all(format!("GET {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", target.path, target.authority).as_bytes()).await
             .map_err(|error| HealthProbeError::no_answer(format!("HTTP write failed: {error}")))?;
         let mut reader = BufReader::new(stream);

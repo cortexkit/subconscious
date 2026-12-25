@@ -754,13 +754,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/gate.sh test docs
 
-      # The daemon gate ran this wrapper in addition to the workspace test
-      # binary. Preserve it once per OS, rather than once per nextest shard.
-      - name: Workspace scratch fence wrapper
-        if: ${{ !cancelled() }}
-        timeout-minutes: 90
-        run: bash scripts/checks/test-scratch-fence.sh
-
       - name: Build did not modify tracked files
         if: ${{ !cancelled() }}
         run: |

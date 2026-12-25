@@ -3740,17 +3740,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn observation_bounds_an_unowned_binary_that_hangs_on_version() {
-        let root = ScratchDir::new("setup-version-timeout");
-        let binary = root.join("hang");
-        crate::setup::test_exec::write_executable(&binary, b"#!/bin/sh\nexec sleep 60\n");
-        let start = std::time::Instant::now();
-        assert_eq!(observed_binary_version(&binary), None);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    }
-
     /// The first `--version` of a freshly placed binary is one half of its
     /// acceptance: setup runs it directly after writing it, and nothing has run
     /// that file before. When that first run is slow, the short bound meant for

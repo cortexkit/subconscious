@@ -186,17 +186,6 @@ impl ControlHandler {
 }
 
 impl ControlHandler {
-    #[cfg(test)]
-    pub(super) fn with_provenance_probe_result(
-        mut self,
-        result: subc_control::RunningImageAgreement,
-    ) -> Self {
-        self.provenance_probe_override = Some(result);
-        self
-    }
-}
-
-impl ControlHandler {
     pub(super) fn log_supervisor_request_received(
         &self,
         ctx: &RouteCtx,
@@ -936,13 +925,6 @@ impl ControlHandler {
                     .and_then(|registration| registration.manifest.provenance)
                     .map(|build| ModuleDeclaredProvenance::Reported { build })
                     .unwrap_or(ModuleDeclaredProvenance::Unverifiable);
-                #[cfg(test)]
-                let running_image = match &self.provenance_probe_override {
-                    Some(result) => result.clone(),
-                    None => observed_image,
-                };
-                #[cfg(not(test))]
-                let running_image = observed_image;
                 let registration = self.running_registration_method(&status.module_id);
                 let mut extension = subc_control::SupervisorModuleProvenanceExt::new()
                     .with_registration(registration)
@@ -963,7 +945,7 @@ impl ControlHandler {
                         pid: status.pid,
                         spawned_at_ms: status.spawned_at_ms,
                         spawned_from: status.spawned_from,
-                        running_image,
+                        running_image: observed_image,
                     },
                 });
             }

@@ -8308,15 +8308,6 @@ async fn supervisor_provenance_rejects_unknown_exact_module() {
 }
 
 #[test]
-fn provenance_probe_override_keeps_handler_tests_deterministic() {
-    let expected = subc_control::RunningImageAgreement::Unavailable {
-        reason: subc_control::RunningImageUnavailableReason::HashFailed,
-    };
-    let handler = ControlHandler::default().with_provenance_probe_result(expected.clone());
-    assert_eq!(handler.provenance_probe_override, Some(expected));
-}
-
-#[test]
 fn reload_verdict_detects_configured_program_different_from_spawned_path() {
     let verdict = reload_verdict(
         std::path::Path::new("/bin/new"),

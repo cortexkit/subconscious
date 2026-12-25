@@ -6,7 +6,7 @@ mod wire;
 use std::{
     path::PathBuf,
     sync::{Arc, OnceLock},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use subc_client_rs::{
     ModuleHandler, RequestCtx, RouteCloseReason, ServeOptions,
 };
 use subc_protocol::{config::ConfigDeclareRequest, manifest::ModuleManifest};
-use tokio::sync::RwLock;
+use tokio::{sync::RwLock, time::Instant};
 
 use engine::Engine;
 use wire::{JetStream, Leaf, LeafState, Listener};
@@ -28,7 +28,13 @@ struct Snapshot {
     taken_port: ports::TakenPort,
     status: Option<(JetStream, Vec<Leaf>, Option<Listener>)>,
     apply_failure: Option<(u64, String)>,
+    /// When the engine last said that it reads its stored messages before it starts.
+    checking: Option<Instant>,
 }
+
+/// The engine says once a second that it goes on. After this long without a word it is
+/// no longer believed.
+const CHECKING_FRESH: Duration = Duration::from_secs(10);
 
 fn short(text: &str) -> String {
     text.chars().take(256).collect()
@@ -41,6 +47,22 @@ impl Snapshot {
                 status: HealthStatus::Ok,
                 detail: Some("Not this computer's hub; idle".into()),
                 metrics: None,
+                summary: None,
+            };
+        }
+        if !self.ready
+            && self
+                .checking
+                .is_some_and(|at| at.elapsed() < CHECKING_FRESH)
+        {
+            let server = if hub { "hub" } else { "server" };
+            return HealthReport {
+                status: HealthStatus::Degraded,
+                detail: Some(format!(
+                    "The message {server} checks its messages after an unexpected stop. \
+                     This can take a few minutes."
+                )),
+                metrics: Some(json!({"ready": false, "checking_messages": true})),
                 summary: None,
             };
         }
@@ -307,6 +329,7 @@ mod tests {
                 None,
             )),
             apply_failure: None,
+            checking: None,
         }
     }
 
@@ -396,6 +419,40 @@ mod tests {
                  to another port."
             )
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_engine_that_checks_its_messages_is_not_failing_while_it_says_so() {
+        let checking = |hub| {
+            let snapshot = Snapshot {
+                hub_listener_requested: true,
+                checking: Some(Instant::now()),
+                ..Snapshot::default()
+            };
+            snapshot.health(hub)
+        };
+        let report = checking(false);
+        assert_eq!(report.status, HealthStatus::Degraded);
+        assert_eq!(
+            report.detail.as_deref(),
+            Some(
+                "The message server checks its messages after an unexpected stop. This can \
+                 take a few minutes."
+            )
+        );
+        let hub = checking(true).detail.unwrap();
+        assert!(hub.starts_with("The message hub checks"), "{hub}");
+
+        // An engine that has gone silent, and one that is ready, are judged as always.
+        let mut snapshot = Snapshot {
+            checking: Some(Instant::now()),
+            ..Snapshot::default()
+        };
+        tokio::time::advance(CHECKING_FRESH).await;
+        assert_eq!(snapshot.health(false).status, HealthStatus::Failing);
+        snapshot = status();
+        snapshot.checking = Some(Instant::now());
+        assert_eq!(snapshot.health(false).status, HealthStatus::Ok);
     }
 
     #[test]

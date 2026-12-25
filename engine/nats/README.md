@@ -41,7 +41,7 @@ Cross-builds are static (`CGO_ENABLED=0`); signing and distribution are separate
 
 The script downloads the committed module graph, verifies its checksums, copies
 the pinned upstream module into a temporary build directory, applies
-`reload-signaturecb.patch` and `consumer-flush.patch` with zero fuzz, and builds through a temporary module
+the three `.patch` files beside this one with zero fuzz, and builds through a temporary module
 replacement. It never modifies the module cache or commits upstream source.
 Tests must use the same script so they exercise the carried patches.
 Release hosts without the pinned Go version can run
@@ -64,6 +64,11 @@ everything the server wrote. A stop writes every position. After a crash of the
 server, a reader gets the messages it confirmed in the last second again, instead
 of those of the last tenth of a second. NATS doesn't force positions to the disk, so
 after a power cut the operating system's own delay comes on top, as before.
+
+`recovery-progress.patch` counts the message blocks that NATS reads from the disk. After
+an unclean end NATS reads the whole store again before it opens its port. While that count
+grows, the engine waits without a limit and sends the wrapper a `starting` frame with it
+once a second. A start in which no block was read for a minute ends the engine.
 
 With `--hub`, the engine waits for `state.hub_listener` before starting NATS.
 It does not read `server.conf` while idle: ck-bus writes that file during hub

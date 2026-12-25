@@ -11,6 +11,12 @@ pub const MAX_LINE: usize = 65_536;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineMessage {
+    /// The engine isn't ready yet. It sends this once a second meanwhile.
+    Starting {
+        /// How many blocks of stored messages it has read. NATS reads them all after an
+        /// unexpected stop.
+        blocks_read: u64,
+    },
     Ready {
         version: String,
         nats_version: String,
@@ -105,7 +111,7 @@ impl<R: AsyncBufRead + Unpin> EngineReader<R> {
                 .ok_or_else(|| invalid("missing message type"))?;
             if !matches!(
                 kind,
-                "ready" | "status" | "sign" | "tls_sign" | "applied" | "apply_failed"
+                "starting" | "ready" | "status" | "sign" | "tls_sign" | "applied" | "apply_failed"
             ) {
                 if self.unknown.insert(kind.to_owned()) {
                     eprintln!("ck-nats-server: ignoring unknown engine message type {kind}");

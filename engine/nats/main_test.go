@@ -44,7 +44,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.8\n" {
+	if string(output) != "ck-nats-engine 0.1.9\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }
@@ -218,7 +218,7 @@ func TestReservationsDoNotDependOnFreeDiskSpace(t *testing.T) {
 func TestEngineLifecycle(t *testing.T) {
 	c := startEngine(t)
 	ready := c.next(t, "ready")
-	if ready["version"] != version || ready["nats_version"] != "2.15.3" || ready["patch"] != "reload-signaturecb-1+consumer-flush-1" {
+	if ready["version"] != version || ready["nats_version"] != "2.15.3" || ready["patch"] != "reload-signaturecb-1+consumer-flush-1+recovery-progress-1" {
 		t.Fatalf("unexpected ready: %+v", ready)
 	}
 	status := c.next(t, "status")

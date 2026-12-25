@@ -251,6 +251,9 @@ impl Engine {
                                     eprintln!("ck-nats-server: engine {version}, nats {nats_version}, patch {patch} ready");
                                     snapshot.write().await.ready = true;
                                 }
+                                Some(EngineMessage::Starting {blocks_read}) => if blocks_read > 0 {
+                                    snapshot.write().await.checking = Some(Instant::now());
+                                }
                                 Some(EngineMessage::Status {jetstream,leafs,listener}) => snapshot.write().await.status = Some((jetstream,leafs,listener)),
                                 Some(EngineMessage::Applied {generation}) => {
                                     applied_generation = Some(applied_generation.unwrap_or(0).max(generation));

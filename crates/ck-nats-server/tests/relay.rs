@@ -332,11 +332,15 @@ impl Fixture {
     }
 
     async fn wait_health(&mut self, detail: &str) -> Value {
+        self.wait_health_as(detail, "ok").await
+    }
+
+    async fn wait_health_as(&mut self, detail: &str, status: &str) -> Value {
         timeout(LIMIT, async {
             loop {
                 let report = self.health().await;
                 if report["detail"] == detail {
-                    assert_eq!(report["status"], "ok");
+                    assert_eq!(report["status"], status);
                     return report;
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -562,6 +566,39 @@ async fn wrapper_hub_withdrawal_restarts_back_to_idle() {
     );
     fixture.wait_health("Not this computer's hub; idle").await;
     assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+    fixture.finish().await;
+}
+
+/// The engine reads its stored messages before it is ready, which takes minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_waits_for_an_engine_that_checks_its_messages() {
+    let mut fixture = Fixture::start_mode(true, true).await;
+    fixture.commands.send(BusCommand::Enable).await.unwrap();
+    fixture
+        .lifecycle_events(|events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "state" && e["generation"] == 7)
+        })
+        .await;
+    let listener = json!({"port":7422,"cert_der_b64":"still-checking"});
+    fixture
+        .commands
+        .send(BusCommand::HubState(8, Some(listener.clone())))
+        .await
+        .unwrap();
+    let checking = "The message hub checks its messages after an unexpected stop. This can take \
+                    a few minutes.";
+    fixture.wait_health_as(checking, "degraded").await;
+    // The next state lets this engine finish.
+    fixture
+        .commands
+        .send(BusCommand::HubState(9, Some(listener)))
+        .await
+        .unwrap();
+    fixture.wait_health("Engine is ready.").await;
+    let events = fixture.lifecycle_events(|_| true).await;
+    assert_eq!(events.iter().filter(|e| e["startup"] == true).count(), 1);
     fixture.finish().await;
 }
 

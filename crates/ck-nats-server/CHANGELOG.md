@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.31
+
+- After a power cut, health says "The message server checks its messages after an
+  unexpected stop. This can take a few minutes." while the server does that, instead of
+  counting it as failed. This needs `ck-nats-engine` 0.1.9.
+
 ## 0.1.30
 
 - The message hub starts its engine only when both of its ports are free. It looks at a

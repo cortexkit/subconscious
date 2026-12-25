@@ -338,8 +338,8 @@ pub(super) fn apply<R: CommandRunner>(
 }
 
 /// The same for an adapter that may not have run before: `comeback` follows it
-/// then. Also returns how its start ended if it doesn't run properly. Its new
-/// files stay all the same.
+/// then. Also returns how its start ended if it doesn't run properly. The new
+/// files stay installed in that case, too.
 pub(super) fn apply_or_stays_down<R: CommandRunner>(
     install: &Install<'_>,
     inventory: &mut Inventory,

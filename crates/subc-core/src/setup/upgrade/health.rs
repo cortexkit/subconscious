@@ -44,7 +44,7 @@ enum ModuleHealth {
 /// The modules that had trouble when this update began, and those that still
 /// don't run after it.
 pub(super) struct HealthBefore {
-    /// `None` until the modules were asked.
+    /// `None` until the modules' health has been read.
     degraded: Option<BTreeSet<String>>,
     down: BTreeSet<String>,
     still_down: BTreeMap<String, StillDown>,

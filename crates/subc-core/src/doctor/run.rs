@@ -855,19 +855,23 @@ fn pass(
     }
 }
 
+/// What the running service told: findings, those of each module, how many modules run,
+/// their names, and the service's process with the start time of it.
+type OnlineChecks = (
+    Vec<Finding>,
+    ModuleFindings,
+    Option<usize>,
+    BTreeMap<String, String>,
+    Option<(u32, u64)>,
+);
+
 fn online(
     host: Arc<dyn DoctorHost>,
     daemon: Arc<dyn DoctorDaemon>,
     cutoff: Instant,
     limits: &Limits,
     local: bool,
-) -> (
-    Vec<Finding>,
-    ModuleFindings,
-    Option<usize>,
-    BTreeMap<String, String>,
-    Option<(u32, u64)>,
-) {
+) -> OnlineChecks {
     let log_host = host.clone();
     let list = launch_rpc(limits.budget(Budget::List), {
         let daemon = daemon.clone();

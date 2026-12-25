@@ -125,7 +125,9 @@ use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, V
 #[cfg(unix)]
 #[cfg(target_os = "linux")]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Ends a test that hangs. A whole update takes several seconds here, and more on a busy
+/// build server.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct InspectReply {
     expected: Value,

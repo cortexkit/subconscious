@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use subc_config::{Layer, Schema};
 use subc_protocol::fleet_settings::{FleetDeliverResult, FleetRecordState};
 
 use super::decide::{ModuleFacts, Modules};
+use super::records::record_digest;
 use super::subject::FleetValue;
 use super::test_support::{id, request, setting, TestDevice, MACHINE, NOW_MS};
 use crate::config_store::FleetSettings;
@@ -126,6 +128,59 @@ fn fleet_deliver_applies_a_valid_setting_and_keeps_its_row() {
     );
     let row = decision.rows.rows.values().next().unwrap();
     assert_eq!((row.value.clone(), row.generation), (Some(json!(9)), 1));
+}
+
+/// As many settings as one signature may cover, the longest containers that a device sends.
+#[test]
+fn fleet_deliver_applies_settings_that_one_signature_covers() {
+    let device = TestDevice::new(1);
+    let one = |number: usize| {
+        let record_id = format!("{number:032x}");
+        let value = FleetValue::Set(json!(number % 10));
+        setting("spend", "/limit", &value, 1, None, &record_id)
+    };
+    let settings: Vec<_> = (1..=cortexkit_fleet_records::MAX_DIGESTS)
+        .map(one)
+        .collect();
+    let together = device.sign_together(&settings);
+    let decision = deliver(
+        &device,
+        None,
+        vec![together[8].clone()],
+        None,
+        &modules(None),
+    );
+    assert_eq!(
+        result(&decision.results, &settings[8].0.id),
+        (FleetRecordState::Applied, None)
+    );
+    let row = decision.rows.rows.values().next().unwrap();
+    assert_eq!(row.value, Some(json!(9)));
+
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let mut delivered = together[8].clone();
+        let bytes = URL_SAFE_NO_PAD.decode(&delivered.container_b64url).unwrap();
+        let mut container: Value = serde_json::from_slice(&bytes).unwrap();
+        edit(&mut container);
+        delivered.container_b64url = URL_SAFE_NO_PAD.encode(container.to_string());
+        let decision = deliver(&device, None, vec![delivered], None, &modules(None));
+        result(&decision.results, &settings[8].0.id)
+    };
+    // A signature over other settings doesn't cover this one, and a list that isn't one
+    // is no single signature either.
+    let own = format!("{:x}", record_digest(&settings[8].0).ok().unwrap());
+    let without = |container: &mut Value| {
+        let digests = container["digests"].as_array_mut().unwrap();
+        digests.retain(|digest| *digest != own);
+    };
+    assert_eq!(
+        refused(&without),
+        (FleetRecordState::Refused, Some("signature_invalid".into()))
+    );
+    assert_eq!(
+        refused(&|container| container["digests"] = Value::Null),
+        (FleetRecordState::Refused, Some("record_invalid".into()))
+    );
 }
 
 #[test]

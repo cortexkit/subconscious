@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.2
+
+- Shared settings can be confirmed together: the service reads a setting whose signature covers a list of up to 64 digests (`cortexkit-fleet-records` 0.2.7), and says so with `fleet-setting-list/v1` in `HELLO_ACK` and `server.describe`. Older services refuse such a setting.
+
 ## 0.75.1
 
 - With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.

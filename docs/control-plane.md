@@ -4159,6 +4159,12 @@ on the order and doesn't check it. A container may leave out its value (the reco
 carry exactly the delivered one, of at most 64 KiB. A container may be at most
 8 KiB as delivered (base64url), so a value carried inline must be small.
 
+One device signature can cover up to 64 records: each container then carries
+the whole ascending list of their digests as `digests`. The daemon checks each
+such record by itself, so one that is refused doesn't hold up the others. A
+container with a full list fits the 8 KiB only with its value detached.
+Daemons before 0.75.2 refuse `digests`.
+
 The daemon verifies each record itself with the fleet record format
 (`cortexkit-fleet-records`): kind, fleet id, the device signature against
 `devices` only (never a computer key), issue time, and the payload digest. It
@@ -4293,6 +4299,7 @@ only in `server.describe`.
 | `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
+| `fleet-setting-list/v1` | Beside `config.settings/v1`. The daemon reads a shared setting whose signature covers a list of digests ([section 5.2](#52-configfleet_deliver)), so a person can confirm several settings at once. It speaks for this computer only: an app signs a list only when it knows this of every computer of the person, because a daemon without it refuses each of those settings. Since 0.75.2. |
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow. An app checks it before it shows a button for that. |

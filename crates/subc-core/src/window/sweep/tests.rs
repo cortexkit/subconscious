@@ -3,7 +3,7 @@ use std::{cell::Cell, fs, path::PathBuf};
 use cortexkit_test_support::ScratchDir;
 
 use super::*;
-use crate::window::journal::Step;
+use crate::window::journal::{Record, Step};
 
 const HOUR: u64 = DAY_MS / 24;
 const START: u64 = 1_700_000_000_000;
@@ -82,6 +82,27 @@ fn roster(entries: &[(&str, Health)]) -> Roster {
         .iter()
         .map(|(name, status)| ((*name).into(), *status))
         .collect()
+}
+
+/// An undo that ended before it changed a file leaves the update as it was, and
+/// the update then ends like any other.
+#[test]
+fn an_update_with_an_undo_that_changed_nothing_closes_and_loses_its_copies() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &[]);
+    let mut owner = Owner::current().unwrap();
+    owner.start_time += 1;
+    Locked::open(f.windows.root(), &id)
+        .unwrap()
+        .append(Record::RevertStart { owner })
+        .unwrap();
+    f.run(START + WEEK_MS - 1, || None, Roster::new);
+    f.assert_open(&id);
+    f.run(START + WEEK_MS, || None, Roster::new);
+    let state = f.windows.snapshot(&id).unwrap().state(Owner::liveness);
+    assert_eq!(state, State::Abandoned);
+    assert!(!f.directory(&id).join("saved").exists());
+    assert_eq!(f.meta(&id).close_reason.as_deref(), Some("expired"));
 }
 
 #[test]

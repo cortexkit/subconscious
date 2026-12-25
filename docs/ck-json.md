@@ -1933,7 +1933,7 @@ are omitted when no window was resolved. Read `outcome`, not the message:
 | `outcome` | Exit | Meaning |
 | --- | --- | --- |
 | `reverted` | 0 | The window was marked reverted; unhealthy or unchecked modules are reported but do not fail the revert. |
-| `refused_before_change` | 2 | No stack stop, target change or journal append was performed by this attempt. |
+| `refused_before_change` | 2 | This attempt changed no target. If it had stopped the stack, for example because one module didn't end, it started the stack again and `message` says how that went. |
 | `stopped_part_way` | 1 | Revert started but did not finish; rerunning it resumes the interrupted revert. |
 
 ## Shared nested records

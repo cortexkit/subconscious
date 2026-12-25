@@ -179,6 +179,14 @@ impl Fixture {
                 None
             }
             WindowPhase::Revert(liveness) => {
+                // The second one says that files are about to be put back.
+                for _ in 0..2 {
+                    let owner = owner.clone();
+                    journal.append(Record::RevertStart { owner }).unwrap();
+                }
+                Some(liveness)
+            }
+            WindowPhase::BegunRevert(liveness) => {
                 journal.append(Record::RevertStart { owner }).unwrap();
                 Some(liveness)
             }
@@ -217,6 +225,8 @@ enum WindowPhase {
     Idle,
     Update(Liveness),
     Revert(Liveness),
+    /// An undo that has changed nothing yet.
+    BegunRevert(Liveness),
 }
 
 impl DoctorHost for Fixture {
@@ -1944,6 +1954,24 @@ fn stopped_service_points_to_revert_blockers_but_not_interrupted_updates() {
         .summary
         .ends_with("`ck stack start`"));
     assert!(result.document.offer.is_some());
+}
+
+#[test]
+fn an_undo_that_changed_nothing_is_no_finding_and_blocks_no_start() {
+    let mut host = Fixture::new("doctor-begun-revert");
+    host.set_manager(ManagerState::Loaded, MarkerState::Present, None);
+    let row = host.add_window(0, 1, WindowPhase::BegunRevert(Liveness::Gone));
+    host.windows.get_mut().unwrap().push(row);
+    let result = execute(host);
+    assert!(finding(&result, "service.stopped")
+        .summary
+        .ends_with("`ck stack start`"));
+    assert!(!result
+        .document
+        .findings
+        .iter()
+        .any(|finding| finding.layer == Layer::Window));
+    assert!(result.document.offer.is_none());
 }
 
 #[test]

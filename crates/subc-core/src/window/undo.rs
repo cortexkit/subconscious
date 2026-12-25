@@ -459,11 +459,12 @@ impl UndoReport {
             );
             metadata.closed_ms = Some(now);
             metadata.write(locked.directory())?;
-            if let Some(warning) = locked.append(if abandon {
+            let record = if abandon {
                 Record::Abandoned
             } else {
-                Record::Kept
-            })? {
+                locked.snapshot().keeping()
+            };
+            if let Some(warning) = locked.append(record)? {
                 eprintln!("{warning}");
             }
             if !abandon {

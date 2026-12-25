@@ -116,6 +116,9 @@ impl Windows {
         for snapshot in rows.into_iter().flatten() {
             let state = snapshot.state(|owner| host.liveness(owner));
             match state {
+                State::Open if snapshot.revert_owner.is_some() => {
+                    return Err(undo_unfinished(&snapshot))
+                }
                 State::Open if active.is_none() => active = Some(snapshot.id),
                 State::Open => return Err("more than one window is open".into()),
                 _ if state.terminal() => (),
@@ -174,6 +177,9 @@ impl Windows {
     ) -> Result<usize, WindowError> {
         let snapshot = locked.snapshot();
         require_idle(snapshot, host)?;
+        if snapshot.revert_owner.is_some() {
+            return Err(undo_unfinished(snapshot));
+        }
         let owner = host.owner(owner_pid)?;
         check_service(host, false)?;
         let index = snapshot.steps.len() + 1;
@@ -334,7 +340,7 @@ impl Windows {
         }
         if state != State::Kept {
             let record = if closing == Closing::Keep {
-                Record::Kept
+                locked.snapshot().keeping()
             } else {
                 Record::Abandoned
             };
@@ -622,6 +628,16 @@ fn state_error(snapshot: &Snapshot, state: State, host: &impl Host) -> WindowErr
         _ => String::new(),
     };
     format!("update {title} is {state}{detail}").into()
+}
+
+/// An undo that has changed nothing yet still ends the recording of an update.
+fn undo_unfinished(snapshot: &Snapshot) -> WindowError {
+    let title = snapshot
+        .note
+        .as_deref()
+        .unwrap_or(&snapshot.id)
+        .escape_debug();
+    format!("the undo of update {title} hasn't finished; run `ck upgrade --undo` or `ck upgrade --undo --forget`").into()
 }
 
 fn describe_owner(owner: &Owner, host: &impl Host) -> String {

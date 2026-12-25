@@ -172,16 +172,19 @@ fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {
     let result = run(&rig);
     assert_eq!(
         result.outcome,
-        Outcome::StoppedPartWay,
+        Outcome::RefusedBeforeChange,
         "{}",
         result.human()
     );
-    assert!(result
-        .human()
-        .contains("need version 0.59.0 of the CortexKit service"));
+    let text = result.human();
+    assert!(text.contains("Nothing was undone."), "{text}");
+    assert!(
+        text.contains("need version 0.59.0 of the CortexKit service"),
+        "{text}"
+    );
     assert!(!rig.env.happened("prompt"));
     assert!(rig.env.happened("stop/restart"));
-    assert!(!rig.env.happened("start"));
+    assert!(rig.env.happened("start"));
     assert_eq!(fs::read(daemon).unwrap(), installed);
 }
 
@@ -245,21 +248,173 @@ fn upgrade_undo_retry_checks_the_running_daemon_without_stopping_it() {
     }
 }
 
-#[test]
-fn upgrade_undo_stop_failure_reports_the_surviving_process() {
+/// An update of two files, of which an undo puts `last` back first.
+fn two_files() -> (Rig, PathBuf, PathBuf) {
     let rig = Rig::new();
-    let target = rig.work.join("worker");
-    let step = rig.file(&target, Some(b"old"), Some(b"new"), None, None);
-    update(&rig, vec![journaled(step, ChangeState::Done)]);
+    let first = rig.work.join("first");
+    let last = rig.work.join("last");
+    let changes = [&first, &last].map(|target| {
+        let step = rig.file(target, Some(b"old"), Some(b"new"), None, None);
+        journaled(step, ChangeState::Done)
+    });
+    update(&rig, changes.into());
+    (rig, first, last)
+}
+
+/// What `ck stack start` asks before it starts the service.
+fn may_start(rig: &Rig) -> bool {
+    match rig.windows.stack_check(None) {
+        WindowCheck::NoWindow | WindowCheck::Open => true,
+        WindowCheck::RevertInterrupted { id } => {
+            assert_eq!(id, ID);
+            false
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_undo_that_cannot_stop_a_part_changes_nothing_and_starts_the_service_again() {
+    let (rig, first, last) = two_files();
     rig.env.fail_stop.set(true);
     let result = run(&rig);
-    assert_eq!(result.outcome, Outcome::StoppedPartWay);
-    let message = result.report.message.unwrap();
-    assert!(
-        message.starts_with("could not stop the stack: worker (process 123) is still running."),
-        "{message}"
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert_eq!(
+        result.report.message.as_deref(),
+        Some(
+            "Nothing was undone. CortexKit didn't stop completely: worker (process 123) is still running.\n\
+             CortexKit runs again as it was. To try once more, run ck upgrade --undo."
+        )
     );
-    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert!(rig.env.live.get());
+    for target in [&first, &last] {
+        assert_eq!(fs::read(target).unwrap(), b"new");
+    }
+    assert!(may_start(&rig));
+    let updates = rig.windows.open_upgrade_updates().unwrap();
+    crate::window::upgrade_recording::require_idle(&updates).unwrap();
+
+    // The next undo begins anew, also in the same process.
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    for target in [&first, &last] {
+        assert_eq!(fs::read(target).unwrap(), b"old");
+    }
+}
+
+#[test]
+fn an_undo_whose_service_does_not_start_again_says_how_to_start_it() {
+    let (rig, ..) = two_files();
+    rig.env.fail_stop.set(true);
+    let mut start = StackResult::default();
+    start.exit = 1;
+    start.manager_error = Some("no answer".into());
+    rig.env.start_reply.replace(Some(start));
+    let message = run(&rig).report.message.unwrap();
+    assert!(message.starts_with("Nothing was undone."), "{message}");
+    assert!(message.contains("no answer"), "{message}");
+    assert!(message.ends_with("run ck stack start."), "{message}");
+    assert!(may_start(&rig));
+}
+
+#[test]
+fn an_undo_that_was_cut_off_blocks_a_start_only_once_it_puts_files_back() {
+    for (point, put_back, may) in [
+        ("after-revert-start", 0, true),
+        // It was about to exchange the first file.
+        ("before-first-put-back", 0, false),
+        ("before-undo-mark", 1, false),
+        ("after-undo-mark", 1, false),
+    ] {
+        let (rig, first, last) = two_files();
+        rig.env.fail_store_at.set(Some(point));
+        run(&rig);
+        let old = [&first, &last]
+            .into_iter()
+            .filter(|target| fs::read(target).unwrap() == b"old");
+        assert_eq!(old.count(), put_back, "{point}");
+        assert_eq!(may_start(&rig), may, "{point}");
+        let result = run(&rig);
+        assert_eq!(result.outcome, Outcome::Reverted, "{point}");
+        assert!(may_start(&rig), "{point}");
+    }
+}
+
+/// `ck` up to 0.25.38 wrote one record before the stop and no other one before
+/// the first file was exchanged.
+#[test]
+fn a_begun_undo_of_an_older_version_blocks_a_start_only_if_a_file_was_exchanged() {
+    let begin = |rig: &Rig| {
+        let owner = rig.env.owner().unwrap();
+        rig.edit().append(Record::RevertStart { owner }).unwrap();
+    };
+    let (rig, ..) = two_files();
+    begin(&rig);
+    assert!(may_start(&rig));
+
+    let (rig, _, last) = two_files();
+    begin(&rig);
+    fs::write(&last, b"old").unwrap();
+    assert!(!may_start(&rig), "exchanged without a record");
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+
+    let (rig, _, last) = two_files();
+    begin(&rig);
+    fs::remove_file(&last).unwrap();
+    fs::create_dir(&last).unwrap();
+    assert!(!may_start(&rig), "unreadable");
+
+    let (rig, ..) = two_files();
+    begin(&rig);
+    fs::create_dir(rig.dir.join("aside")).unwrap();
+    assert!(!may_start(&rig), "a database was moved away");
+    fs::remove_dir(rig.dir.join("aside")).unwrap();
+    let mut metadata = UpdateMetadata::read(&rig.dir).unwrap().unwrap();
+    metadata.undo_done.insert(2);
+    metadata.write(&rig.dir).unwrap();
+    assert!(!may_start(&rig), "a change is marked as undone");
+}
+
+/// The records of an undo are the ones that `ck` 0.25.38 knows, in an order that
+/// it accepts: only these can follow `revert-start` there.
+#[test]
+fn an_older_version_reads_what_an_undo_writes() {
+    let records = |rig: &Rig| -> Vec<String> {
+        fs::read_to_string(rig.dir.join("journal"))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let record: Value = serde_json::from_str(line).unwrap();
+                record["record"].as_str().unwrap().to_owned()
+            })
+            .skip_while(|record| record != "revert-start")
+            .collect()
+    };
+    let (rig, ..) = two_files();
+    rig.env.fail_stop.set(true);
+    run(&rig);
+    assert_eq!(records(&rig), ["revert-start"]);
+    run(&rig);
+    assert_eq!(
+        records(&rig),
+        [
+            "revert-start",
+            "revert-start",
+            "undone",
+            "undone",
+            "restored",
+            "revert-end"
+        ]
+    );
+
+    // Closing an update that an undo left as it was.
+    let (rig, ..) = two_files();
+    rig.env.fail_stop.set(true);
+    run(&rig);
+    let record = rig.edit().snapshot().keeping();
+    rig.edit().append(record).unwrap();
+    assert_eq!(records(&rig), ["revert-start", "abandoned"]);
 }
 
 #[cfg(unix)]
@@ -594,10 +749,9 @@ fn upgrade_undo_revalidates_newest_after_confirmation_and_resumes_newer_first() 
         })
         .unwrap();
     drop(locked);
-    assert_eq!(
-        rig.windows.snapshot(NEWER).unwrap().state(Owner::liveness),
-        State::RevertInterrupted
-    );
+    let begun = rig.windows.snapshot(NEWER).unwrap();
+    assert!(begun.revert_owner.is_some());
+    assert_eq!(begun.state(Owner::liveness), State::Open);
     let result = run(&rig);
     assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
     assert_eq!(

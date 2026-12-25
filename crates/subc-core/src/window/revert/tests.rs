@@ -563,15 +563,18 @@ fn stop_failure_and_two_undos_report_durable_counts_then_resume() {
         );
     }
     rig.env.fail_stop.set(true);
-    let stopped = rig.expect(Outcome::StoppedPartWay, 4, 0);
+    let stopped = rig.expect(Outcome::RefusedBeforeChange, 4, 0);
     assert!(stopped.human().contains("worker (process 123"));
-    assert!(!rig.env.happened("start"));
+    assert!(rig.env.happened("start"));
     let list = rig.windows.list().unwrap();
-    assert_eq!(list.windows[0].state, State::RevertInterrupted);
-    assert_eq!(list.windows[0].revert_status, Some("stopped_part_way"));
+    assert_eq!(list.windows[0].state, State::Open);
+    assert_eq!(list.windows[0].revert_status, None);
     assert_eq!(fs::read(rig.work.join("4")).unwrap(), b"after");
     rig.env.undo_budget.set(Some(2));
     rig.expect(Outcome::StoppedPartWay, 4, 2);
+    let list = rig.windows.list().unwrap();
+    assert_eq!(list.windows[0].state, State::RevertInterrupted);
+    assert_eq!(list.windows[0].revert_status, Some("stopped_part_way"));
     fs::write(rig.work.join("2"), "other").unwrap();
     rig.expect(Outcome::RefusedBeforeChange, 4, 2);
     assert_eq!(fs::read(rig.work.join("2")).unwrap(), b"other");
@@ -774,7 +777,7 @@ fn install_journal_and_unreadable_owners_are_refused() {
     assert!(report.human().contains("identity unreadable"));
     rig.env.liveness.set(Some(Liveness::Gone));
     rig.env.fail_stop.set(true);
-    rig.expect(Outcome::StoppedPartWay, 1, 0);
+    rig.expect(Outcome::RefusedBeforeChange, 1, 0);
     rig.env.liveness.set(Some(Liveness::Unreadable));
     let report = rig.expect(Outcome::RefusedBeforeChange, 1, 0);
     assert!(report.human().contains("is reverting; revert owner"));
@@ -1042,9 +1045,12 @@ fn floor_check_runs_again_after_stop_and_honors_four_level_limit() {
     rig.env.change_on_stop.replace(Some(Box::new(move || {
         put(&tree.join("a/b/c/format-floor.json"), FLOOR_2)
     })));
-    rig.expect(Outcome::StoppedPartWay, 1, 0);
+    let result = rig.expect(Outcome::RefusedBeforeChange, 1, 0);
     assert_eq!(fs::read(bin).unwrap(), b"placed");
-    assert!(!rig.env.happened("start"));
+    assert!(rig.env.happened("start"));
+    let text = result.human();
+    assert!(text.contains("Nothing was undone. Worker has"), "{text}");
+    assert!(text.ends_with("CortexKit runs again as it was."), "{text}");
 }
 
 #[test]

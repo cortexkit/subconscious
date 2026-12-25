@@ -79,6 +79,8 @@ pub struct Snapshot {
     pub record_count: usize,
     pub revert_owner: Option<Owner>,
     pub restored: Option<Vec<RestoredTarget>>,
+    /// An undo has put something back, was about to, or may have.
+    pub put_back_began: bool,
     closed: Option<State>,
 }
 
@@ -88,11 +90,13 @@ impl Snapshot {
             return closed;
         }
         if let Some(owner) = &self.revert_owner {
-            return if liveness(owner) == Liveness::Gone {
-                State::RevertInterrupted
-            } else {
-                State::Reverting
-            };
+            if liveness(owner) != Liveness::Gone {
+                return State::Reverting;
+            }
+            if self.put_back_began {
+                return State::RevertInterrupted;
+            }
+            // That undo has changed nothing, so the update is what it was.
         }
         if self
             .unfinished()
@@ -108,6 +112,16 @@ impl Snapshot {
             .iter()
             .position(|entry| !entry.done)
             .map(|i| (i + 1, &self.steps[i].step.owner))
+    }
+
+    /// The record that closes this update and leaves what it placed. No version
+    /// of `ck` reads a [`Record::Kept`] after an undo has begun.
+    pub(crate) fn keeping(&self) -> Record {
+        if self.revert_owner.is_some() {
+            Record::Abandoned
+        } else {
+            Record::Kept
+        }
     }
 
     pub fn steps_undone(&self) -> usize {
@@ -148,6 +162,13 @@ impl Snapshot {
                 entry.done = true;
             }
             Record::RevertStart { owner } if owner.valid() => {
+                // An undo writes this once before it stops anything, and once
+                // more right before it puts the first file back. Older versions
+                // read any number of these records.
+                self.put_back_began |= self
+                    .revert_owner
+                    .as_ref()
+                    .is_some_and(|earlier| earlier.same_process(owner));
                 self.revert_owner = Some(owner.clone())
             }
             Record::Undone { index } if reverting => {
@@ -159,6 +180,7 @@ impl Snapshot {
                     return Err("undo mark in the wrong phase or already marked undone".into());
                 }
                 entry.undone = true;
+                self.put_back_began = true;
             }
             Record::Restored { targets }
                 if reverting
@@ -169,6 +191,7 @@ impl Snapshot {
             {
                 records::validate_restored(self, targets)?;
                 self.restored = Some(targets.clone());
+                self.put_back_began = true;
             }
             Record::RevertEnd
                 if reverting
@@ -236,6 +259,7 @@ fn read(root: &Path, file: &mut File, id: &str) -> Result<(Snapshot, Option<u64>
         record_count: 1,
         revert_owner: None,
         restored: None,
+        put_back_began: false,
         closed: None,
     };
     for (i, line) in lines.enumerate() {
@@ -245,6 +269,16 @@ fn read(root: &Path, file: &mut File, id: &str) -> Result<(Snapshot, Option<u64>
         result.map_err(|error| format!("record {}: {error}", i + 2))?;
     }
     Ok((snapshot, (end != bytes.len()).then_some(end as u64)))
+}
+
+/// [`read`], and a look at the files if an undo has begun without a record of
+/// what it put back.
+fn read_with_files(root: &Path, dir: &Path, file: &mut File, id: &str) -> Result<Snapshot, String> {
+    let (mut snapshot, _) = read(root, file, id)?;
+    if snapshot.closed.is_none() && snapshot.revert_owner.is_some() && !snapshot.put_back_began {
+        snapshot.put_back_began = !super::revert::nothing_was_put_back(dir, &snapshot);
+    }
+    Ok(snapshot)
 }
 
 pub(crate) fn dir(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -265,7 +299,7 @@ pub(crate) fn snapshot(root: &Path, id: &str) -> Result<Snapshot, String> {
     let decode = || -> Result<Snapshot, String> {
         let mut file = subc_os::open_regular_nofollow(&path).map_err(|error| error.to_string())?;
         verify_journal_owner(&file).map_err(|error| error.to_string())?;
-        read(root, &mut file, id).map(|(snapshot, _)| snapshot)
+        read_with_files(root, &dir, &mut file, id)
     };
     decode().map_err(|error| error_at(&path, error))
 }
@@ -315,7 +349,8 @@ impl Locked {
         let mut file =
             subc_os::open_regular_nofollow(&path).map_err(|error| error_at(&path, error))?;
         verify_journal_owner(&file).map_err(|error| error_at(&path, error))?;
-        let (snapshot, _) = read(root, &mut file, id).map_err(|error| error_at(&path, error))?;
+        let snapshot =
+            read_with_files(root, dir, &mut file, id).map_err(|error| error_at(&path, error))?;
         Ok(Self {
             _lock: lock,
             dir: dir.into(),
@@ -352,6 +387,8 @@ impl Locked {
             if snapshot.record_count != self.snapshot.record_count {
                 return Err("window journal changed while locked".into());
             }
+            // What the files said when this journal was opened.
+            snapshot.put_back_began |= self.snapshot.put_back_began;
             snapshot.add(&self.root, &record)?;
             if let Some(end) = torn {
                 file.set_len(end).map_err(|error| error.to_string())?;

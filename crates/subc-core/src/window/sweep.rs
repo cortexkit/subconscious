@@ -4,9 +4,7 @@ use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use subc_control::{SupervisorEntry, SupervisorHealthStatus};
 
 use super::{
-    journal::{
-        self, durable, id, paths, Action, Activation, Locked, Owner, Record, Role, Snapshot, State,
-    },
+    journal::{self, durable, id, paths, Action, Activation, Locked, Owner, Role, Snapshot, State},
     undo::local_time,
     update::{Health, Observation, UpdateMetadata},
     Windows,
@@ -215,7 +213,8 @@ impl Pending {
         meta.closed_ms = Some(now);
         meta.close_reason = Some(reason.into());
         meta.write(locked.directory())?;
-        if let Some(warning) = locked.append(Record::Kept)? {
+        let record = locked.snapshot().keeping();
+        if let Some(warning) = locked.append(record)? {
             eprintln!("{warning}");
         }
         durable::remove_artifact(&locked.directory().join("saved"))

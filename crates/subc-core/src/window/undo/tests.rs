@@ -30,7 +30,7 @@ fn doctor_undo_refuses_an_offer_superseded_by_a_newer_update() {
 
 #[test]
 fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
-    for interrupted in [false, true] {
+    for (begun, interrupted) in [(false, false), (true, false), (true, true)] {
         let root = ScratchDir::new("upgrade-forget");
         let windows = Windows::at(&root, Some(&root.join("no-daemon.json"))).unwrap();
         for (id, title, time) in [(OLDER, "Old update", 0), (NEWER, "New update", 1000)] {
@@ -41,13 +41,15 @@ fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
             metadata.finished_ms = Some(time);
             metadata.write(&dir).unwrap();
         }
-        if interrupted {
+        if begun {
             let mut owner = Owner::current().unwrap();
             owner.start_time += 1;
-            Locked::open(windows.root(), NEWER)
-                .unwrap()
-                .append(Record::RevertStart { owner })
-                .unwrap();
+            let mut locked = Locked::open(windows.root(), NEWER).unwrap();
+            // The second one says that files are about to be put back.
+            for _ in 0..1 + usize::from(interrupted) {
+                let owner = owner.clone();
+                locked.append(Record::RevertStart { owner }).unwrap();
+            }
         }
         let updates = windows.undo_candidates().unwrap();
         let newest = &updates[0];
@@ -91,11 +93,7 @@ fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
         );
         assert_eq!(
             windows.snapshot(NEWER).unwrap().state(Owner::liveness),
-            if interrupted {
-                State::Abandoned
-            } else {
-                State::Kept
-            }
+            if begun { State::Abandoned } else { State::Kept }
         );
     }
 }

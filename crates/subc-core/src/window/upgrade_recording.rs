@@ -57,7 +57,7 @@ pub(crate) fn require_idle(updates: &[OpenUpdate]) -> Result<(), String> {
 }
 
 /// Whether an upgrade stopped between two parts: the process that wrote its
-/// record is gone, and nobody has begun to undo it. Without an open install
+/// record is gone, and no undo has put anything back. Without an open install
 /// journal, everything that it began is complete then. That isn't so for the
 /// records that placement scripts write, because they use no install journal.
 pub(crate) fn stopped_halfway(update: &OpenUpdate) -> bool {
@@ -78,7 +78,7 @@ fn abandoned((snapshot, metadata): &OpenUpdate) -> bool {
     metadata.as_ref().is_some_and(|metadata| {
         metadata.finished_ms.is_none()
             && !metadata.fleet
-            && snapshot.revert_owner.is_none()
+            && (snapshot.revert_owner.is_none() || snapshot.state(Owner::liveness) == State::Open)
             && metadata
                 .owner
                 .as_ref()
@@ -141,7 +141,8 @@ impl UpdateSet {
             metadata.close_reason = Some("no-backup".into());
             metadata.closed_ms = Some(id::now_ms());
             metadata.write(locked.directory())?;
-            warn(locked.append(Record::Kept)?);
+            let record = locked.snapshot().keeping();
+            warn(locked.append(record)?);
             durable::remove_artifact(&locked.directory().join("saved"))?;
         }
         Ok(())

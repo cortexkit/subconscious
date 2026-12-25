@@ -11,7 +11,7 @@ use crate::setup::{
     },
     execute_upgrade,
     install_journal::files,
-    install_lock,
+    install_lock, menu_lifecycle,
     model::PlatformObservation,
     plan_upgrade,
     runtime::{CommandResult, CommandRunner},
@@ -540,4 +540,22 @@ fn an_undo_refuses_an_app_that_somebody_changed() {
     let result = Windows::at(&mac.root, None).unwrap().undo_with_test_stack();
     assert_eq!(result.outcome, RevertOutcome::RefusedBeforeChange);
     assert!(mac.launch().is_symlink());
+}
+
+/// The menu's app has this name, too, and an undo that removes the menu first asks
+/// it to end.
+#[test]
+fn an_app_with_the_name_of_the_menus_is_not_taken_for_it() {
+    let mac = Mac::new("ck-engram", &[], true);
+    mac.upgrade("2.0.0", Some("CortexKit.app"));
+    mac.undo();
+    mac.assert_installed("1.0.0", None);
+
+    let home = mac.root.join("apps/engram/CortexKit.app");
+    assert_eq!(menu_lifecycle::program_at_removal(&home, true), None);
+    let menu = mac.root.join("bin/CortexKit.app");
+    assert_eq!(
+        menu_lifecycle::program_at_removal(&menu, true),
+        Some(menu.join("Contents/MacOS/ck-menu"))
+    );
 }

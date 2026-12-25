@@ -209,8 +209,13 @@ pub(super) fn is_menu_program(path: &Path) -> bool {
         .is_some_and(|name| name == components::platform_binary(MENU_BINARY).as_str())
 }
 
+/// The menu's program, if `path` is its place. The apps of several modules are
+/// called `CortexKit.app`, too, and lie under `apps/`.
 pub(crate) fn program_at_removal(path: &Path, bundle: bool) -> Option<PathBuf> {
     if bundle {
+        if super::app_bundle::is_module_app(path) {
+            return None;
+        }
         let kind = super::app_bundle::AppBundle::Menu;
         let parent = path.parent()?;
         (path.file_name()? == kind.name()).then(|| kind.destination(parent))

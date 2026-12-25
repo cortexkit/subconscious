@@ -12,7 +12,7 @@
 - Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
 - Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.3). Shipped builds don't have the feature.
 - With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.3).
-- Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.11.9).
+- Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.12.0).
 - `ck doctor` also checks the databases of parts that aren't running, for example after a crash (`cortexkit-doctor` 0.7.4). A part does so once it's built with that version, too.
 - Shared settings go on after your approval key was replaced: the service prepares them, and the Alfonso app has them signed with the new key. Without that, a computer that joined later could miss a shared limit (`subc-daemon` 0.73.3).
 - An update of the service leaves no module switched off that should run (`subc-daemon` 0.73.3): not after an update that failed, not when a module has to start again while the service is busy, and not a module that had failed before the update.
@@ -20,6 +20,8 @@
 - `ck upgrade --undo` starts CortexKit again when a part of it doesn't end. It says that nothing was undone, and which part it was. CortexKit stayed off before, and `ck stack start` refused to start it. `ck stack start` and `ck upgrade` now also work after an undo that was cut off before it changed anything.
 - `ck stack restart` ends with a running CortexKit also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the restart goes on.
 - When you told setup to add this computer to your other computers and haven't paired it yet, an update or a later setup no longer makes it a message hub of its own. `ck setup` still asks, and offers that answer first.
+- macOS: `ck upgrade --undo` takes an update back in which Agent Coordination, Agents and Projects, Automations, Backup and Restore, Chat Views, Magic Context or Remote Builds became an app. It stopped before any change with "could not start ck-menu", because their app has the same file name as the one of CortexKit's menu.
+- Several calls to one local MCP server run at the same time, and a cancelled call no longer ends the server (`mcp-stdio-adapter` 0.12.0). The calls ran one after the other.
 
 ## 0.25.38
 

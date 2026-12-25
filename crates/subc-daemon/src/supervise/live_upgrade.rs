@@ -6749,6 +6749,82 @@ mod unix {
             replace_after_held_child(true).await;
         }
 
+        /// A module can say HELLO before the daemon has finished its start. While an
+        /// upgrade waits for a module, every HELLO for it is refused except that of
+        /// the process started for it.
+        #[cfg(target_os = "linux")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_deferred_replacement_can_register_before_its_start_returns() {
+            let scratch = ScratchDir::new("upgrade-deferred-hello");
+            let id = "sample";
+            let registry = Arc::new(Registry::default());
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.to_owned()]);
+            handle.capture_registration_channels_for_test();
+            let (router, auth, info) = wire_router(&registry, &handle);
+            let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+                .with_handle(handle.clone());
+            // Hold the start once its process exists.
+            let (launched, process_exists) = oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let gate = Mutex::new(Some((launched, released)));
+            supervisor.set_admission_hook_for_test(move |_, stage, _| {
+                if stage == "before_image_binding" {
+                    if let Some((launched, released)) = gate.lock().unwrap().take() {
+                        let _ = launched.send(());
+                        let _ = released.recv_timeout(Duration::from_secs(10));
+                    }
+                }
+                true
+            });
+            let mut spec = spec(id, &scratch);
+            spec.protocol = ModuleProtocol::Subc;
+            let RegisteredConfiguredModule {
+                spec,
+                runtime,
+                module,
+                ..
+            } = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+
+            let snapshot = module.inner.snapshot.clone();
+            let start = tokio::spawn(async move {
+                admit_scheduled_child(&spec, &runtime, &snapshot, RespawnKind::Spawn).await
+            });
+            timeout(Duration::from_secs(5), process_exists)
+                .await
+                .unwrap()
+                .unwrap();
+            let launch = handle.registration_for_test(id).unwrap();
+            // The launch itself opens the channel at its end.
+            launch.ready();
+            let mut replacement = wire_registration(&router, &auth, &info, launch).await;
+            // A refusal can also close the channel before its answer is written.
+            let answer = offer_hello(&mut replacement, id, None).await;
+            assert!(!start.is_finished());
+            assert_eq!(
+                answer.map(|answer| answer.header.ty),
+                Some(subc_protocol::FrameType::HelloAck),
+                "the daemon refused the process that it had just started"
+            );
+            assert!(registry.get_module(id).unwrap().is_some());
+
+            release.send(()).unwrap();
+            let mut child = start.await.unwrap().unwrap();
+            assert_eq!(disposition(&handle), "restarted");
+            child.start_kill().unwrap();
+            child.wait().await.unwrap();
+            child.finish_exit(false).await.unwrap();
+        }
+
         #[tokio::test]
         async fn a_replacement_of_a_held_child_waits_for_its_approval() {
             replace_after_held_child(false).await;

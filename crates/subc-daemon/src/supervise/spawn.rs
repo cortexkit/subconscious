@@ -1195,6 +1195,28 @@ pub(crate) fn apply_child_env(command: &mut Command, spec: &ModuleSpec) {
     }
 }
 
+/// Give the child the proxy from the service's settings. It counts before what the
+/// service itself inherited, and after the module's own `env`. Call it after
+/// the record of the launch is taken: that record describes only what the module's
+/// configuration asks for.
+pub(super) fn apply_proxy_env(
+    command: &mut Command,
+    spec: &ModuleSpec,
+    proxy: &crate::proxy_setting::ProxySetting,
+) {
+    let is_own = |name: &str| {
+        spec.env
+            .iter()
+            .any(|(key, _)| key == name || (cfg!(windows) && key.eq_ignore_ascii_case(name)))
+    };
+    for (name, value) in proxy.variables(is_own) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn prepare_windows_registration_pipe(
     command: &mut Command,
@@ -2199,6 +2221,16 @@ pub(super) fn prepare_child_in_slot(
             cgroup_path: None,
         })?;
     command.current_dir(&origin_witness.working_directory);
+    if let (Some(delivery), Some(admission)) = (config_delivery, &spawn_admission) {
+        let proxy = admission.proxy.as_ref();
+        if let Some(proxy) = proxy {
+            apply_proxy_env(&mut command, spec, proxy);
+        }
+        delivery
+            .runtime()
+            .0
+            .log_module_proxy(&spec.module_id, proxy);
+    }
     apply_spawn_role(&mut command, role);
     let nonce_handoff = apply_wire_spawn_args_for_admission(
         &mut command,

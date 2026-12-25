@@ -43,17 +43,70 @@ You don't need to restart anything: a certificate that's added while CortexKit r
 
 ## Networks with a proxy
 
-Some company networks let programs reach the internet only through a proxy. `ck setup`, `ck upgrade` and `ck doctor` use the one that is set on your computer:
+Some company networks let programs reach the internet only through a proxy. `ck setup`, `ck upgrade` and `ck doctor` use the first one that they find:
 
-1. The variables `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`. `NO_PROXY` names the servers that go direct.
-2. On macOS and Windows, the proxy in the system's network settings.
+1. The variables `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` of your terminal. `NO_PROXY` names the servers that go direct.
+2. The proxy in CortexKit's settings.
+3. On macOS and Windows, the proxy in the system's network settings.
+
+CortexKit's parts, such as the one that talks to your AI provider, don't start from your terminal. They don't know its variables, so save the proxy in CortexKit's settings.
+
+### Save the proxy for CortexKit
+
+Set the variable and run `ck setup`. It saves the proxy and says so. If CortexKit ran before, run `ck stack restart` afterwards, because each part uses the proxy from its next start.
+
+You can also set it yourself in Alfonso, in the settings of the CortexKit service, or in the file `daemon.jsonc` in CortexKit's settings folder:
+
+```json
+{
+  "proxy": {
+    "address": "http://proxy.example:8080",
+    "direct": ["intranet.example"]
+  }
+}
+```
+
+`direct` names the servers that CortexKit reaches without the proxy. `ck setup` never changes a proxy that is saved already.
+
+All of CortexKit's traffic goes through this proxy. So with [Settings protection](../how-it-works/settings.md#settings-protection) on, CortexKit asks you before it uses another one or none. It doesn't ask if you chose the safety level Open. And while a proxy is saved, Settings protection doesn't go on by itself: turn it on with `ck config protect on`.
+
+### A proxy with a name and password
+
+CortexKit doesn't save them, because settings files are no place for a password. In the terminal, they go into the variable: `HTTPS_PROXY=http://name:password@proxy.example:8080`. Write special characters in them with a percent sign, for example `%40` for `@`.
+
+CortexKit's parts go online only if the CortexKit service gets the variable, too. On Linux, write it into a file that only you can read:
+
+```sh
+mkdir -p ~/.config/environment.d
+touch ~/.config/environment.d/90-proxy.conf
+chmod 600 ~/.config/environment.d/90-proxy.conf
+```
+
+Open the file and write this line into it, with your own values:
+
+```
+HTTPS_PROXY=http://name:password@proxy.example:8080
+```
+
+Then let Linux read it, and restart CortexKit:
+
+```sh
+systemctl --user daemon-reload
+ck stack restart
+```
+
+Every program that Linux starts for you in this way gets the variable, not only CortexKit. Leave the proxy in CortexKit's settings empty, because it would count first.
+
+macOS and Windows have no such file. Ask your administrator for a proxy that needs no sign-in for this computer.
+
+### What works
 
 Connections to this computer and to private addresses always go direct. HTTP and SOCKS5 proxies work; on Windows, the downloads of setup and updates need an HTTP proxy. When a proxy is set and doesn't answer, CortexKit doesn't go around it. It says which proxy that is and where it is set.
 
 CortexKit doesn't use:
 
 - **A script that chooses the proxy** (often called PAC) or automatic detection. Ask your administrator for the proxy's address and set `HTTPS_PROXY`.
-- **A sign-in with your Windows account** (NTLM or Kerberos). Ask for a proxy that takes a name and password or needs no sign-in. Name and password go into the variable: `HTTPS_PROXY=http://name:password@proxy.example:8080`. Write special characters in them with a percent sign, for example `%40` for `@`.
+- **A sign-in with your Windows account** (NTLM or Kerberos). Ask for a proxy that takes a name and password or needs no sign-in.
 
 On macOS and Linux, set the variable in the terminal before the first command. The installer's own `curl` reads only the variables, so this also counts on macOS when the proxy is in the network settings already:
 
@@ -62,7 +115,7 @@ export HTTPS_PROXY=http://proxy.example:8080
 curl -fsSL https://cortexkit.io/install | bash
 ```
 
-`ck doctor` says when a proxy doesn't let CortexKit through.
+`ck doctor` says when a proxy doesn't let CortexKit through, and when only your terminal knows the proxy.
 
 ## Exclude CortexKit from the inspection
 

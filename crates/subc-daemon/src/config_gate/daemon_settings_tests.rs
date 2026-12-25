@@ -274,6 +274,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
             "settings_changes":"prompt_loosening", "confirm_update_undo":false, "confirm_module_control":false,
             "routine_actions":"app_only", "dangerous_from_terminal":"prompt",
             "screen_reader_actions":"one_check_per_window", "question_details":false,
+            "proxy":{"address":"", "direct":[]},
         })
     );
     let ConfigControlResponse::Modules { modules, stamped } =
@@ -295,11 +296,17 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
         panic!("schema response")
     };
     assert_eq!(schema["title"], "CortexKit service");
-    assert!(schema["properties"]
-        .as_object()
-        .unwrap()
-        .values()
-        .all(|setting| setting["x-ck-apply"] == "live"));
+    for (name, setting) in schema["properties"].as_object().unwrap() {
+        // Modules get the proxy at their start. The service uses all else at once.
+        let expected = if name == "proxy" {
+            "next_supervision"
+        } else {
+            "live"
+        };
+        assert_eq!(setting["x-ck-apply"], expected, "{name}");
+        assert!(setting["title"].is_string(), "{name}");
+        assert!(setting["description"].is_string(), "{name}");
+    }
     assert_eq!(modules[0].status, "adopted");
     assert_eq!(modules[0].active_generation, Some(0));
     assert!(modules[0].declaration_pending.is_none());
@@ -911,4 +918,194 @@ async fn daemon_settings_level_reads_approved_values_before_module_delivery() {
         .fields
         .iter()
         .all(|field| field.module_id == "daemon"));
+}
+
+const PROXY: &str = r#"{"proxy":{"address":"http://proxy.example:8080"}}"#;
+
+fn module() -> crate::supervise::ModuleSpec {
+    crate::supervise::ModuleSpec {
+        module_id: "sample".into(),
+        program: "/nonexistent".into(),
+        script: None,
+        args: vec![],
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: subc_control::ModuleProtocol::None,
+        overlap: Default::default(),
+        carry_containment: false,
+    }
+}
+
+/// The address that a module started now gets.
+fn proxy_at_start(rig: &Rig) -> Option<String> {
+    let stamped = {
+        let state = rig.owner.lock().unwrap();
+        (state.store.loaded_admission_state().0 == StoreState::Stamped)
+            .then(|| daemon_settings::proxy(state.gate.daemon_view.as_ref()))
+    };
+    // With protection on, only an approved module starts, and this rig has none. Its
+    // start would take the proxy from the same approved view.
+    let proxy = stamped.unwrap_or_else(|| rig.owner.prepare_spawn(&module()).unwrap().proxy);
+    proxy.map(|proxy| proxy.address().to_owned())
+}
+
+#[test]
+fn a_module_start_reads_the_proxy_as_it_is_now() {
+    let rig = Rig::new(None);
+    assert_eq!(proxy_at_start(&rig), None);
+    // Nothing polls the file between the change and the start.
+    rig.write(PROXY);
+    assert_eq!(
+        proxy_at_start(&rig).as_deref(),
+        Some("http://proxy.example:8080")
+    );
+    std::fs::remove_file(rig.root.join("cortexkit/daemon.jsonc")).unwrap();
+    assert_eq!(proxy_at_start(&rig), None);
+}
+
+#[test]
+fn an_unusable_proxy_leaves_the_service_running_without_one() {
+    let rig = Rig::new(Some(
+        r#"{"proxy":{"address":"http://somebody:tr0ub4dor@proxy.example:8080"}}"#,
+    ));
+    assert_eq!(proxy_at_start(&rig), None);
+    let shown = rig.show();
+    assert_eq!(shown["effective"]["proxy"]["address"], "");
+    let error = &shown["file_error"];
+    assert_eq!(error["code"], "value_invalid");
+    assert_eq!(error["pointer"], "/proxy/address");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("must not have a name or password"),
+        "{message}"
+    );
+    assert!(!error.to_string().contains("tr0ub4dor"), "{error}");
+}
+
+#[test]
+fn an_edit_of_the_proxy_is_refused_in_words() {
+    let rig = Rig::new(None);
+    for (path, value, said) in [
+        (
+            "/proxy/address",
+            json!("http://somebody:tr0ub4dor@proxy.example:8080"),
+            "must not have a name or password",
+        ),
+        (
+            "/proxy/address",
+            json!("https://proxy.example:8080"),
+            "must start with http:// or socks5://",
+        ),
+        (
+            "/proxy/direct",
+            json!(["*"]),
+            "leave the whole proxy setting out",
+        ),
+    ] {
+        let refusal = rig.edit(path, value).refusals[0].clone();
+        assert_eq!(
+            (refusal.code.as_str(), refusal.path.as_str()),
+            ("value_invalid", path)
+        );
+        assert!(refusal.message.contains(said), "{}", refusal.message);
+        assert!(!refusal.message.contains("tr0ub4dor"));
+    }
+}
+
+/// The proxy decides through whom all traffic goes, so no change of it counts as
+/// one that only tightens a rule.
+#[test]
+fn with_approval_every_change_of_the_proxy_asks_and_counts_only_after_it() {
+    let desktop = facts(true);
+    let changes: [(&str, Value); 4] = [
+        ("/proxy/address", json!("http://other.example:8080")),
+        ("/proxy/address", json!("")),
+        ("/proxy/direct", json!(["intranet.example"])),
+        ("/proxy", json!({"address":"", "direct":[]})),
+    ];
+    for (path, value) in changes {
+        let rig = Rig::new(Some(PROXY));
+        rig.stamp();
+        let view = rig.edit(path, value.clone());
+        assert!(view.refusals.is_empty(), "{path}");
+        assert!(!view.tightening_only, "{path} {value}");
+        let challenge = wire_begin(&rig.owner, &view, &desktop);
+        assert!(
+            matches!(
+                challenge,
+                ApplyChallenge::Interactive(ApprovalChallenge::Desktop { .. })
+            ),
+            "{path} {value}"
+        );
+        assert_eq!(
+            proxy_at_start(&rig).as_deref(),
+            Some("http://proxy.example:8080")
+        );
+        rig.owner
+            .finish_approval(
+                challenge.attempt(),
+                &desktop,
+                ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
+                2,
+            )
+            .unwrap();
+        let expected = match (path, value.as_str()) {
+            ("/proxy/direct", _) => Some("http://proxy.example:8080"),
+            (_, Some(address)) if !address.is_empty() => Some(address),
+            _ => None,
+        };
+        assert_eq!(proxy_at_start(&rig).as_deref(), expected, "{path} {value}");
+    }
+    // The terminal asks, too, for a new proxy and for its end.
+    for (file, address, said) in [
+        (None, "http://proxy.example:8080", "Use the proxy"),
+        (Some(PROXY), "", "Stop using the proxy"),
+    ] {
+        let rig = Rig::new(file);
+        rig.stamp();
+        let view = rig.edit("/proxy/address", json!(address));
+        let ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt { prompt, .. }) =
+            wire_begin(&rig.owner, &view, &facts(false))
+        else {
+            panic!("the terminal has to ask")
+        };
+        let whole = format!("{said} http://proxy.example:8080 for CortexKit's connections");
+        assert!(prompt.starts_with(&whole), "{prompt}");
+    }
+}
+
+#[test]
+fn with_approval_the_file_alone_changes_no_proxy() {
+    let rig = Rig::new(Some(PROXY));
+    rig.stamp();
+    rig.write(r#"{"proxy":{"address":"http://other.example:8080"}}"#);
+    rig.owner.poll_daemon_settings().unwrap();
+    assert_eq!(
+        proxy_at_start(&rig).as_deref(),
+        Some("http://proxy.example:8080")
+    );
+    std::fs::remove_file(rig.root.join("cortexkit/daemon.jsonc")).unwrap();
+    rig.owner.poll_daemon_settings().unwrap();
+    assert_eq!(
+        proxy_at_start(&rig).as_deref(),
+        Some("http://proxy.example:8080")
+    );
+}
+
+#[test]
+fn a_change_of_the_proxy_says_that_the_parts_have_to_restart() {
+    let rig = Rig::new(None);
+    rig.stamp();
+    let proxy = rig.edit("/proxy/address", json!("http://proxy.example:8080"));
+    assert!(rig.owner.plan_waits_for_module_starts(&proxy.digest));
+    let transition = &proxy.plan.changeset.apply_plan["module_transitions"]["daemon"];
+    assert_eq!(transition["transition"], "next_supervision");
+    assert_eq!(transition["deferred_live_fields"], json!([]));
+    assert!(transition["explanation"]
+        .as_str()
+        .unwrap()
+        .contains("`ck stack restart`"));
+    let other = rig.edit("/question_details", json!(true));
+    assert!(!rig.owner.plan_waits_for_module_starts(&other.digest));
 }

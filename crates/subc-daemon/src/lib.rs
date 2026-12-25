@@ -68,6 +68,7 @@ pub(crate) mod program_origin;
 mod program_place;
 #[allow(dead_code)]
 mod provenance;
+pub mod proxy_setting;
 pub mod registry;
 mod resource_history;
 mod resource_totals;

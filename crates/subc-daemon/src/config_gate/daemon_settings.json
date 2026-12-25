@@ -113,6 +113,37 @@
       "title": "Show technical details in questions",
       "description": "Adds the checksum of a new program and the process number of the asking program to \"Verify it's you\".",
       "default": false
+    },
+    "proxy": {
+      "type": "object",
+      "title": "Proxy",
+      "description": "The proxy that CortexKit's parts use to reach the internet. Some company networks need one. Each part uses a change after its next start. `ck stack restart` restarts them all.",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "next_supervision",
+      "properties": {
+        "address": {
+          "type": "string",
+          "title": "Proxy address",
+          "description": "http:// or socks5://, the proxy's name or address, and its port, such as http://proxy.example:8080. A name and password can't be saved here. Leave it empty to use no proxy setting.",
+          "default": "",
+          "maxLength": 270,
+          "x-ck-order": 1
+        },
+        "direct": {
+          "type": "array",
+          "title": "Servers without the proxy",
+          "description": "Servers that CortexKit's parts reach without the proxy, such as intranet.example, .example, 192.0.2.7 or 10.0.0.0/8, with a port if only that one counts. This computer and .local names never use the proxy.",
+          "items": {
+            "type": "string",
+            "description": "A server's name, an ending such as .example, an address or a range",
+            "x-ck-required": true,
+            "maxLength": 253
+          },
+          "default": [],
+          "maxItems": 100,
+          "x-ck-order": 2
+        }
+      }
     }
   }
 }

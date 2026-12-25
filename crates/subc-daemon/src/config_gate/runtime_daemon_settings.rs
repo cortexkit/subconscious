@@ -83,6 +83,20 @@ impl RuntimeOwner {
             .is_ok_and(|view| view.question_details)
     }
 
+    /// Whether the plan changes a setting of the service that a module gets only at
+    /// its next start. A stamp approves what is in force already.
+    pub(crate) fn plan_waits_for_module_starts(&self, digest: &subc_config::Digest) -> bool {
+        self.lock().is_ok_and(|state| {
+            state.gate.plans.get(digest).is_some_and(|plan| {
+                plan.kind != PlanKind::Stamp
+                    && plan.view.plan.changeset.fields.iter().any(|field| {
+                        field.module_id == DAEMON_SETTINGS_MODULE
+                            && field.apply == subc_config::ApplyKind::NextSupervision
+                    })
+            })
+        })
+    }
+
     pub(super) fn refresh_daemon_settings(&self, state: &mut OwnerState) {
         let (store_state, body) = state.store.loaded_admission_state();
         let view = match store_state {
@@ -150,34 +164,43 @@ impl RuntimeOwner {
     }
 
     pub(super) fn poll_daemon_settings(&self) -> Result<()> {
-        let path = daemon_settings::path(&self.capturer);
         let mut state = self.lock()?;
-        match state.store.loaded_admission_state().0 {
-            StoreState::Stamped => self.acknowledge_daemon_settings(&mut state),
-            StoreState::Unstamped if state.authority_exit.is_none() => {
-                let metadata = UserFileMetadata::read(&path);
-                if let Ok(metadata) = &metadata {
-                    if state.daemon_watch.as_ref() == Some(metadata) {
-                        return Ok(());
-                    }
-                }
-                let captured = self.capturer.capture_module(
-                    DAEMON_SETTINGS_MODULE,
-                    &state.daemon_declaration,
-                    CapturedFile::open,
-                );
-                if metadata.is_ok() && UserFileMetadata::read(&path).ok() != metadata.clone().ok() {
-                    return Ok(());
-                }
-                Self::set_daemon_settings(&mut state, captured.map(|(module, _)| module.view));
-                state.daemon_watch = metadata.ok().filter(|metadata| {
-                    metadata
-                        .as_ref()
-                        .is_none_or(UserFileMetadata::has_content_digest)
-                });
-            }
-            _ => {}
+        if state.store.loaded_admission_state().0 == StoreState::Stamped {
+            self.acknowledge_daemon_settings(&mut state);
+        } else {
+            self.reread_unstamped_daemon_settings(&mut state);
         }
         Ok(())
+    }
+
+    /// Without Settings protection the file itself counts. Read it again if it changed.
+    /// An unchanged file leaves the guard's state untouched, so nothing is published.
+    pub(super) fn reread_unstamped_daemon_settings(&self, state: &mut OwnerGuard<'_>) {
+        if state.store.loaded_admission_state().0 != StoreState::Unstamped
+            || state.authority_exit.is_some()
+        {
+            return;
+        }
+        let path = daemon_settings::path(&self.capturer);
+        let metadata = UserFileMetadata::read(&path);
+        if let Ok(metadata) = &metadata {
+            if state.daemon_watch.as_ref() == Some(metadata) {
+                return;
+            }
+        }
+        let captured = self.capturer.capture_module(
+            DAEMON_SETTINGS_MODULE,
+            &state.daemon_declaration,
+            CapturedFile::open,
+        );
+        if metadata.is_ok() && UserFileMetadata::read(&path).ok() != metadata.clone().ok() {
+            return;
+        }
+        Self::set_daemon_settings(state, captured.map(|(module, _)| module.view));
+        state.daemon_watch = metadata.ok().filter(|metadata| {
+            metadata
+                .as_ref()
+                .is_none_or(UserFileMetadata::has_content_digest)
+        });
     }
 }

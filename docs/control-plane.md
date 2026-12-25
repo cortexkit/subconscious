@@ -1137,6 +1137,12 @@ the sentence of a code that it doesn't know.
 | `process_not_checked` | The service hasn't confirmed that the running process, which said what settings the module has, runs the module's program file. After a start this takes a moment, so ask again after a few seconds. If it stays, restart the module. |
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 
+A `proxy` in `daemon.jsonc` is always such a difference (`setting_changed`), also
+when Setup wrote it, because the service can't tell who wrote it. If it's the only
+one, "Verify it's you" at this computer approves the plan instead of the review:
+"Turn on Settings protection, and use the proxy http://proxy.example:8080 (not for
+intranet.example)". `ck config protect on` asks it.
+
 The members are for display and outside the digest. What decides is the service's
 own judgement: when the plan is applied, it looks at everything again and judges
 exactly the bytes that it then approves. If anything has changed since the plan,
@@ -1169,11 +1175,18 @@ one:
   their programs are current releases, and nothing else changes.
 - `removed` names modules that are gone from the file, together with their
   settings. A plan either removes modules or adds and repairs them.
+- A changed `proxy` in `daemon.jsonc` may come with either, because Setup writes it
+  in the same run. If anything else in that file changes, the plan has no
+  `module_set`.
 
 "Verify it's you" at this computer then approves the plan, with one question for
 all modules: "Add Usage Limits and Voice and Media to CortexKit" It names as many
 as fit, and then says "and 3 more". Without a way to ask here, only the review in
-Alfonso is left. The parts that are always installed can't be removed this way;
+Alfonso is left. A proxy that changes, too, stands whole at the end of the question:
+", and use the proxy http://proxy.example:8080 (not for intranet.example)" or
+", and stop using the proxy http://proxy.example:8080". Modules can be counted
+instead of named, the proxy can't be shortened. If it doesn't fit into 140
+characters, the review in Alfonso is left. The parts that are always installed can't be removed this way;
 `config.apply` answers `always_installed` with a sentence.
 
 A module says which settings it has when it runs, so after its entry was approved.
@@ -1244,7 +1257,11 @@ field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you alone. Rollback, declaration changes and program changes are
-never small. An unstamp and a plan with `module_set` have questions of their own. No legacy
+never small. An unstamp and a plan with `module_set` have questions of their own. So
+has a plan that changes only `proxy` in `daemon.jsonc`, address and exceptions
+together: "Use the proxy http://proxy.example:8080 for CortexKit's connections (not
+for intranet.example)" or "Stop using the proxy http://proxy.example:8080 for
+CortexKit's connections", if it fits into 140 characters. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
 plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
@@ -1768,7 +1785,8 @@ boundary is the next deliberate daemon start; status compares approved entries
 with the supervisor's in-force configuration and reports known differences by
 `module_id` and `entry` in `approved_but_inactive`. Sensitive values are
 fingerprinted, not printed. A `restart_required: true` apply reply means the
-applied generation includes such a deferred daemon configuration change.
+applied generation includes such a deferred daemon configuration change, or a change
+of `proxy` in `daemon.jsonc`, which each module gets at its next start.
 A start uses the approved copy of `subc.jsonc`, so an edit that nobody approved
 has no effect after a restart either.
 

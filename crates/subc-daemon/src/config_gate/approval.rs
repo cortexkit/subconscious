@@ -4,13 +4,15 @@ use subc_config::{Digest, RecordedValue};
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
 use super::{
-    daemon_settings, runtime::module_set, ConfigGate, GateError, GateSnapshot, InputKey,
-    PendingPlan, PlanKind, Result,
+    daemon_settings, proxy_change, proxy_change::ProxyChange, runtime::module_set, ConfigGate,
+    GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result,
 };
 
 /// The question before Settings protection goes off.
 const TURN_OFF: &str =
     "Turn off Settings protection, so that any program you run can change CortexKit's settings";
+/// The question before it goes on where the person has to look at the proxy.
+const TURN_ON: &str = "Turn on Settings protection";
 
 /// One phone card may wait for five minutes, including its outbound write.
 pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -192,6 +194,9 @@ pub(super) enum Surface {
     Os,
     /// "Verify it's you" for modules that are added, repaired or removed.
     Modules,
+    /// "Verify it's you" for Settings protection on an installation where only
+    /// the proxy isn't standard.
+    ProtectionWithProxy,
     Phone {
         facts: PhoneSurface,
         request: Box<ConsentRequest>,
@@ -298,14 +303,42 @@ impl PendingPlan {
                 .any(|field| field.module_id == "callosum")
     }
 
-    fn small_question(&self, caller: &CallerIdentity, details: bool) -> Option<Question> {
+    /// Whether a person can turn protection on after a look at the proxy alone.
+    pub(super) fn is_standard_but_for_the_proxy(&self) -> bool {
+        self.kind == PlanKind::Stamp
+            && !self.recovery
+            && self.view.standard == Some(false)
+            && proxy_change::only_proxy(&self.view.not_standard)
+    }
+
+    /// The change of the proxy in this plan, for the question about it.
+    fn proxy_change(&self, store: &ConfigStore) -> Option<ProxyChange> {
+        match self.kind {
+            PlanKind::Stamp if self.is_standard_but_for_the_proxy() => {
+                ProxyChange::first_approval(&self.snapshot)
+            }
+            PlanKind::Change => {
+                let (_, body) = store.loaded_admission_state();
+                let approved = GateSnapshot::from_store(&body.approved).ok()?;
+                ProxyChange::between(&approved, &self.snapshot)
+            }
+            _ => None,
+        }
+    }
+
+    fn small_question(
+        &self,
+        proxy: Option<&ProxyChange>,
+        caller: &CallerIdentity,
+        details: bool,
+    ) -> Option<Question> {
         if self.kind == PlanKind::Unstamp {
             return gate_question(TURN_OFF, None, &[], caller, details);
         }
         let changes = &self.view.plan.changeset;
         if self.kind != PlanKind::Change
             || self.desktop_only()
-            || changes.fields.len() != 1
+            || proxy.is_none() && changes.fields.len() != 1
             || !changes.policy_changes.is_empty()
             || !changes.launch_manifests.is_empty()
             || !changes.affected_projects.is_empty()
@@ -318,6 +351,12 @@ impl PendingPlan {
                 .any(|key| !matches!(key, InputKey::Layer { .. }))
         {
             return None;
+        }
+        if let Some(proxy) = proxy {
+            let text = proxy
+                .alone()
+                .filter(|text| text.chars().count() <= module_set::QUESTION_LIMIT)?;
+            return gate_question(&text, None, &[], caller, details);
         }
         let field = &changes.fields[0];
         if self
@@ -467,6 +506,7 @@ impl ConfigGate {
         let id = self.next_attempt;
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let details = daemon_settings::question_details(self.daemon_view.as_ref());
+        let proxy = plan.proxy_change(store);
         let (surface, challenge) = if wire_apply
             && plan.is_standard()
             && !facts.caller.is_daemon_settings()
@@ -552,10 +592,29 @@ impl ConfigGate {
             if !facts.os_prompt_available {
                 return Err(unavailable());
             }
-            let question =
-                module_set::question(set, &facts.caller, details).ok_or_else(unavailable)?;
+            let question = module_set::question(set, proxy.as_ref(), &facts.caller, details)
+                .ok_or_else(unavailable)?;
             (
                 Surface::Modules,
+                ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
+                    attempt: id,
+                    prompt: question.shown,
+                    record: question.record,
+                }),
+            )
+        } else if let Some(proxy) = proxy.as_ref().filter(|_| {
+            wire_apply && plan.is_standard_but_for_the_proxy() && !facts.caller.is_daemon_settings()
+        }) {
+            if !facts.os_prompt_available {
+                return Err(unavailable());
+            }
+            let text = format!("{TURN_ON}{}", proxy.beside());
+            let question = (text.chars().count() <= module_set::QUESTION_LIMIT)
+                .then(|| gate_question(&text, None, &[], &facts.caller, details))
+                .flatten()
+                .ok_or_else(unavailable)?;
+            (
+                Surface::ProtectionWithProxy,
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt: question.shown,
@@ -565,7 +624,7 @@ impl ConfigGate {
         } else if plan.desktop_only() {
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
-            .then(|| plan.small_question(&facts.caller, details))
+            .then(|| plan.small_question(proxy.as_ref(), &facts.caller, details))
             .flatten()
         {
             if !facts.os_prompt_available {
@@ -727,7 +786,7 @@ impl ConfigGate {
                 (*channel, None)
             }
             (
-                Surface::Os | Surface::Modules,
+                Surface::Os | Surface::Modules | Surface::ProtectionWithProxy,
                 ApplyReply::Interactive(ApprovalReply::Presence(decision)),
             ) => {
                 presence(decision)?;
@@ -824,6 +883,14 @@ impl ConfigGate {
         self.attempts
             .get(&attempt)
             .is_some_and(|attempt| matches!(attempt.surface, Surface::Modules))
+    }
+
+    /// Whether this approval names only the proxy, because everything else was
+    /// standard when the plan was made.
+    pub(super) fn asks_for_protection(&self, attempt: u64) -> bool {
+        self.attempts
+            .get(&attempt)
+            .is_some_and(|attempt| matches!(attempt.surface, Surface::ProtectionWithProxy))
     }
 
     pub(crate) fn cancel_approval(&mut self, attempt: u64) {

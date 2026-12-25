@@ -1,9 +1,11 @@
 //! The proxy that is set on this computer, for every request of `ck`.
 //!
-//! `cortexkit-tls` finds it in the variables or in the settings of macOS or
-//! Windows and has the rules: which servers go direct, and that nothing goes
-//! around a proxy that is set. This module says in plain words what is wrong with
-//! a proxy, and hands it to the programs that download for `ck`.
+//! A variable of the terminal counts first, then the setting `proxy` of CortexKit,
+//! then the settings of macOS or Windows. `cortexkit-tls` finds the first and the
+//! last and has the rules: which servers go direct, and that nothing goes around a
+//! proxy that is set. It doesn't know CortexKit's setting, so [`take_over_setting`]
+//! turns that one into variables. This module says in plain words what is wrong
+//! with a proxy, and hands it to the programs that download for `ck`.
 //!
 //! Its name and password only go to the proxy itself, to the standard input of
 //! `curl` and to the environment of PowerShell. No text here has them.
@@ -19,11 +21,22 @@ use std::{
 use cortexkit_tls::proxy::{
     self, connect_over, Proxy, ProxyAddress, ProxyError, ProxyErrorCode, ProxyKind, ProxySource,
 };
+use subc_daemon::proxy_setting::{self, FileError, ProxySetting};
 use ureq::http::Uri;
 
 const FOR_HTTP: [&str; 4] = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 const FOR_HTTPS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
 const EXCEPTIONS: [&str; 2] = ["NO_PROXY", "no_proxy"];
+
+/// Holds the address that [`take_over_setting`] put into the variables, so that `ck`
+/// and a `ck` that it starts can tell it from a variable of the terminal.
+const FROM_SETTING: &str = "CK_PROXY_FROM_SETTING";
+/// Asks `ck` whether the settings of macOS or Windows name a proxy.
+#[cfg(all(
+    not(feature = "test-support"),
+    any(target_os = "macos", target_os = "windows")
+))]
+const ASK_COMPUTER: &str = "CK_ASK_COMPUTER_PROXY";
 
 /// Stands for any server that nobody has made an exception for. The ending is
 /// reserved, so no such server exists.
@@ -34,11 +47,16 @@ const NOWHERE: &str = "http://unusable-proxy-setting.invalid:80";
 /// What a person can do about a proxy that stopped a download.
 const ADVICE: &str = "Check the proxy or ask your network's administrator, then try again.";
 
+/// For a proxy whose address has a name and password. The setting has neither.
+pub(crate) const SIGN_IN_ISNT_SAVED: &str = "The proxy needs a name and password, and CortexKit doesn't save those. Its parts go online only if the service gets HTTPS_PROXY, too. How: https://docs.cortexkit.io/troubleshooting/inspected-connections";
+
 /// Where a proxy is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     /// The variable's name.
     Variable(&'static str),
+    /// The setting `proxy` in `daemon.jsonc`.
+    CortexKitSettings,
     ComputerSettings,
 }
 
@@ -46,6 +64,7 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Variable(name) => name,
+            Self::CortexKitSettings => "CortexKit's settings",
             Self::ComputerSettings => "this computer's network settings",
         })
     }
@@ -62,18 +81,169 @@ pub(crate) struct SetProxy {
 /// call can take up to three seconds, while macOS or Windows gives its settings.
 pub(crate) fn for_target(scheme: &str, host: &str, port: u16) -> Option<SetProxy> {
     let proxy = proxy::for_target(scheme, host, port)?;
-    let place = match source_of(&proxy)? {
-        ProxySource::Variables => {
-            let names = if scheme.eq_ignore_ascii_case("http") {
-                FOR_HTTP
-            } else {
-                FOR_HTTPS
-            };
-            Place::Variable(first_set(&names).map_or(names[0], |(name, _)| name))
+    let names = if scheme.eq_ignore_ascii_case("http") {
+        FOR_HTTP
+    } else {
+        FOR_HTTPS
+    };
+    let variable = first_set(&names);
+    let is_from_setting = proxy.source() == ProxySource::Variables
+        && variable
+            .as_ref()
+            .is_some_and(|(_, value)| env::var(FROM_SETTING).is_ok_and(|from| from == *value));
+    let place = if is_from_setting {
+        Place::CortexKitSettings
+    } else {
+        match source_of(&proxy)? {
+            ProxySource::Variables => Place::Variable(variable.map_or(names[0], |(name, _)| name)),
+            _ => Place::ComputerSettings,
         }
-        _ => Place::ComputerSettings,
     };
     Some(SetProxy { proxy, place })
+}
+
+/// Puts the proxy from CortexKit's setting into the variables of this process where
+/// the terminal has none, so that it counts before the computer's settings, also for
+/// the programs that `ck` starts. A setting that can't be used counts as none, as for
+/// the service, which reports it.
+///
+/// Call it before the first thread starts: other threads may read the variables.
+pub fn take_over_setting() {
+    let file = proxy_setting::settings_file();
+    let Ok(Some(setting)) = ProxySetting::in_file(&file) else {
+        return;
+    };
+    // Set by the `ck` that started this one, not by the terminal.
+    let inherited = env::var(FROM_SETTING).ok();
+    let mut is_taken = false;
+    for names in [FOR_HTTPS, FOR_HTTP] {
+        let is_set_here = first_set(&names)
+            .is_some_and(|(_, value)| Some(&value) != inherited.as_ref() && !is_computers_proxy());
+        if !is_set_here {
+            set_both([names[0], names[1]], setting.address());
+            is_taken = true;
+        }
+    }
+    if !is_taken {
+        return;
+    }
+    env::set_var(FROM_SETTING, setting.address());
+    let ours = setting.no_proxy();
+    let direct = match first_set(&EXCEPTIONS) {
+        Some((_, set)) if set.ends_with(&ours) => set,
+        Some((_, set)) => format!("{set},{ours}"),
+        None => ours,
+    };
+    set_both(EXCEPTIONS, &direct);
+}
+
+/// Windows has one variable for both spellings.
+fn set_both(names: [&str; 2], value: &str) {
+    for name in names {
+        env::set_var(name, value);
+    }
+}
+
+/// Whether the variables stand for the network settings of a test's computer.
+fn is_computers_proxy() -> bool {
+    cfg!(feature = "test-support") && env::var_os("CK_TEST_COMPUTER_PROXY").is_some()
+}
+
+/// The proxy that this terminal has in a variable.
+pub(crate) struct OfTerminal {
+    pub(crate) address: ProxyAddress,
+    pub(crate) variable: &'static str,
+    pub(crate) has_sign_in: bool,
+    /// The entries of `NO_PROXY`.
+    pub(crate) direct: Vec<String>,
+}
+
+/// The proxy for the internet that `ck` takes from a variable, if it does.
+pub(crate) fn of_terminal() -> Option<OfTerminal> {
+    let set = for_target("https", ELSEWHERE, 443)?;
+    let Place::Variable(variable) = set.place else {
+        return None;
+    };
+    let direct = first_set(&EXCEPTIONS).map_or_else(Vec::new, |(_, list)| {
+        list.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect()
+    });
+    Some(OfTerminal {
+        address: set.proxy.address().clone(),
+        variable,
+        has_sign_in: set.has_sign_in(),
+        direct,
+    })
+}
+
+/// Why nobody can use the proxy in CortexKit's settings file.
+pub(crate) fn unusable_setting() -> Option<String> {
+    let file = proxy_setting::settings_file();
+    match ProxySetting::in_file(&file) {
+        Err(FileError::Unusable(problem)) => Some(format!(
+            "The proxy in {} can't be used: {} {}.",
+            file.display(),
+            problem.pointer(),
+            problem.message
+        )),
+        _ => None,
+    }
+}
+
+/// The proxy that only this terminal knows, so that CortexKit's parts go direct.
+pub(crate) fn only_of_terminal() -> Option<OfTerminal> {
+    let proxy = of_terminal()?;
+    let setting = ProxySetting::in_file(&proxy_setting::settings_file());
+    (!matches!(setting, Ok(Some(_))) && !computer_names_one()).then_some(proxy)
+}
+
+/// A variable hides the settings of macOS and Windows from `cortexkit-tls`, so a `ck`
+/// without the variables has to look. Other systems have no such settings, and test
+/// builds never read them.
+#[cfg(all(
+    not(feature = "test-support"),
+    any(target_os = "macos", target_os = "windows")
+))]
+fn computer_names_one() -> bool {
+    use std::process::{Command, Stdio};
+
+    let Ok(program) = env::current_exe() else {
+        return false;
+    };
+    let mut command = Command::new(program);
+    for name in HandOver::variables().chain(EXCEPTIONS) {
+        command.env_remove(name);
+    }
+    command
+        .env(ASK_COMPUTER, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(any(
+    feature = "test-support",
+    not(any(target_os = "macos", target_os = "windows"))
+))]
+fn computer_names_one() -> bool {
+    false
+}
+
+/// Ends the program with the answer if `ck` was started to look at the computer's
+/// settings, see [`only_of_terminal`]. Success means that they name a proxy.
+pub fn answer_if_asked() {
+    #[cfg(all(
+        not(feature = "test-support"),
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    if env::var_os(ASK_COMPUTER).is_some() {
+        let names_one = proxy::for_target("https", ELSEWHERE, 443).is_some();
+        std::process::exit(i32::from(!names_one));
+    }
 }
 
 pub(crate) fn for_uri(uri: &Uri) -> Option<SetProxy> {
@@ -130,7 +300,7 @@ fn first_set(names: &[&'static str]) -> Option<(&'static str, String)> {
 pub(crate) struct ProxyFailure {
     pub(crate) address: ProxyAddress,
     pub(crate) place: Place,
-    what: String,
+    what: Box<str>,
     /// What a person can do.
     pub(crate) hint: String,
     /// The technical reason, for a log.
@@ -158,7 +328,7 @@ impl SetProxy {
         // The variable that a person changes, or a new one before the settings.
         let variable = match self.place {
             Place::Variable(name) => name,
-            Place::ComputerSettings => FOR_HTTPS[0],
+            Place::CortexKitSettings | Place::ComputerSettings => FOR_HTTPS[0],
         };
         let (what, hint) = match code {
             ProxyErrorCode::NoAnswer => (
@@ -207,7 +377,7 @@ impl SetProxy {
         ProxyFailure {
             address: self.proxy.address().clone(),
             place: self.place,
-            what,
+            what: what.into(),
             hint,
             reason,
         }
@@ -222,7 +392,7 @@ impl SetProxy {
         ProxyFailure {
             address: self.proxy.address().clone(),
             place: self.place,
-            what: "can't be used for downloads on Windows, because Windows only downloads through HTTP proxies".to_owned(),
+            what: "can't be used for downloads on Windows, because Windows only downloads through HTTP proxies".into(),
             hint: ADVICE.to_owned(),
             reason: "PowerShell takes HTTP proxies only".to_owned(),
         }
@@ -361,7 +531,9 @@ impl HandOver {
             return match (is_http, self.set.place) {
                 (false, _) => Err(self.set.refused_by_powershell()),
                 (true, Place::ComputerSettings) => Ok(Vec::new()),
-                (true, Place::Variable(_)) => Ok(vec![("CK_PROXY", self.set.proxy.url())]),
+                (true, Place::Variable(_) | Place::CortexKitSettings) => {
+                    Ok(vec![("CK_PROXY", self.set.proxy.url())])
+                }
             };
         };
         let proxy = if is_http {
@@ -397,8 +569,8 @@ fn quoted(value: &str) -> String {
 }
 
 /// The proxy from the settings of macOS or Windows as variables, for programs that
-/// read nothing else, such as Node and `gh`. Empty if a variable is set already or
-/// nothing is. Such programs don't all know SOCKS5, so it's left out.
+/// read nothing else, such as Node and `gh`. Empty if a variable is set already, also
+/// by [`take_over_setting`], or nothing is. Such programs don't all know SOCKS5, so it's left out.
 pub fn variables_for_children() -> Vec<(&'static str, String)> {
     let mut variables = Vec::new();
     for (name, scheme, port) in [(FOR_HTTPS[0], "https", 443), (FOR_HTTP[0], "http", 80)] {

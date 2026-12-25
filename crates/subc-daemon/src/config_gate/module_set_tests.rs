@@ -276,7 +276,7 @@ fn a_question_names_as_many_modules_as_fit() {
     ]
     .map(String::from)
     .into();
-    let text = question(&set, &CallerIdentity::default(), false)
+    let text = question(&set, None, &CallerIdentity::default(), false)
         .unwrap()
         .shown;
     let text = text.split(" — ").next().unwrap();
@@ -286,7 +286,7 @@ fn a_question_names_as_many_modules_as_fit() {
     );
     assert!(text.chars().count() <= QUESTION_LIMIT);
     set.added.truncate(1);
-    let text = question(&set, &CallerIdentity::default(), false)
+    let text = question(&set, None, &CallerIdentity::default(), false)
         .unwrap()
         .shown;
     assert!(text.starts_with("Add Agent Foundational Toolkit to CortexKit"));
@@ -617,4 +617,158 @@ fn another_declaration_of_the_same_version_waits() {
     assert_eq!(generation, 3);
     let declaration = InputKey::Declaration("insula".into());
     assert_eq!(before.inputs[&declaration], after.inputs[&declaration]);
+}
+
+const PROXY: &str =
+    r#"{"proxy": {"address": "http://proxy.example:8080", "direct": ["a.example", "10.0.0.0/8"]}}"#;
+
+/// The proxy that a module started now would get.
+fn proxy(owner: &RuntimeOwner) -> Option<String> {
+    let state = owner.lock().unwrap();
+    super::super::super::daemon_settings::proxy(state.gate.daemon_view.as_ref())
+        .map(|proxy| proxy.address().to_owned())
+}
+
+fn approve(owner: &Arc<RuntimeOwner>, view: &ConfigPlanView) {
+    let facts = person(true);
+    let challenge = begin(owner, view, &facts).unwrap();
+    finish(owner, &challenge, &facts, || {}).unwrap();
+    owner.lock().unwrap().authority_exit = None;
+}
+
+#[test]
+fn a_proxy_beside_modules_is_named_whole_in_their_question() {
+    let computer = computer!(a_proxy_beside_modules_is_named_whole_in_their_question);
+    let whole = without(&computer, &["insula"]);
+    let owner = computer.owner();
+    turn_on(&owner);
+    computer.write_service(&whole);
+    computer.write_settings("daemon", PROXY);
+    let view = plan(&owner, PlanKind::Change);
+    assert_eq!(view.module_set.as_ref().unwrap().added, ["insula"]);
+    assert_eq!(
+        asks(&owner, &view),
+        format!(
+            "Add {} to CortexKit, and use the proxy http://proxy.example:8080 (not for a.example, 10.0.0.0/8)",
+            standard::plain_name("insula")
+        )
+    );
+    // The file holds something else than the question said.
+    let facts = person(true);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    let other = PROXY.replace("proxy.example", "other.example");
+    computer.write_settings("daemon", &other);
+    let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    assert_eq!(proxy(&owner), None);
+
+    computer.write_settings("daemon", PROXY);
+    approve(&owner, &plan(&owner, PlanKind::Change));
+    assert_eq!(proxy(&owner).as_deref(), Some("http://proxy.example:8080"));
+
+    // Removed again, alone and with a module.
+    std::fs::remove_file(computer.settings_path("daemon")).unwrap();
+    let view = plan(&owner, PlanKind::Change);
+    assert_eq!(view.module_set, None);
+    assert_eq!(
+        asks(&owner, &view),
+        "Stop using the proxy http://proxy.example:8080 for CortexKit's connections"
+    );
+    without(&computer, &["insula"]);
+    let view = plan(&owner, PlanKind::Change);
+    assert_eq!(
+        asks(&owner, &view),
+        format!(
+            "Remove {} from CortexKit, and stop using the proxy http://proxy.example:8080",
+            standard::plain_name("insula")
+        )
+    );
+    approve(&owner, &view);
+    assert_eq!(proxy(&owner), None);
+}
+
+#[test]
+fn a_proxy_alone_takes_one_question_with_all_of_it() {
+    let computer = computer!(a_proxy_alone_takes_one_question_with_all_of_it);
+    let owner = computer.owner();
+    turn_on(&owner);
+    computer.write_settings("daemon", PROXY);
+    let view = plan(&owner, PlanKind::Change);
+    assert_eq!(
+        asks(&owner, &view),
+        "Use the proxy http://proxy.example:8080 for CortexKit's connections (not for a.example, 10.0.0.0/8)"
+    );
+    approve(&owner, &view);
+    // Another exception alone shows the whole setting, too.
+    computer.write_settings("daemon", &PROXY.replace("a.example", "b.example"));
+    assert_eq!(
+        asks(&owner, &plan(&owner, PlanKind::Change)),
+        "Use the proxy http://proxy.example:8080 for CortexKit's connections (not for b.example, 10.0.0.0/8)"
+    );
+}
+
+#[test]
+fn a_proxy_that_the_question_cannot_show_needs_the_review() {
+    let computer = computer!(a_proxy_that_the_question_cannot_show_needs_the_review);
+    let whole = without(&computer, &["insula"]);
+    let owner = computer.owner();
+    turn_on(&owner);
+    let long: Vec<_> = (0..10).map(|n| format!("server-{n}.example")).collect();
+    let cases = [
+        // Too long to be shown whole.
+        json!({"proxy": {"address": "http://proxy.example:8080", "direct": long}}),
+        // Another setting of the service changes with it.
+        json!({"proxy": {"address": "http://proxy.example:8080"}, "question_details": true}),
+        // A list without a proxy has no effect that the question could name.
+        json!({"proxy": {"direct": ["a.example"]}}),
+    ];
+    for settings in cases {
+        computer.write_settings("daemon", &settings.to_string());
+        needs_review(&owner, &plan(&owner, PlanKind::Change));
+        let modules = computer.service();
+        computer.write_service(&whole);
+        let view = plan(&owner, PlanKind::Change);
+        let error = begin(&owner, &view, &person(true)).err().unwrap();
+        assert_eq!(error.code, "approval_surface_unavailable", "{settings}");
+        computer.write_service(&modules);
+    }
+}
+
+#[test]
+fn protection_goes_on_with_one_question_that_names_the_proxy() {
+    let computer = computer!(protection_goes_on_with_one_question_that_names_the_proxy);
+    computer.write_settings("daemon", PROXY);
+    let owner = computer.owner();
+    let view = plan(&owner, PlanKind::Stamp);
+    // It never goes on by itself with a proxy that nobody has seen.
+    assert_eq!(view.standard, Some(false));
+    assert!(view.not_standard.iter().all(|row| row
+        .message
+        .contains("a proxy for CortexKit that nobody has confirmed")));
+    assert_eq!(
+        asks(&owner, &view),
+        "Turn on Settings protection, and use the proxy http://proxy.example:8080 (not for a.example, 10.0.0.0/8)"
+    );
+    let facts = person(true);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    // Something else stopped being standard after the question.
+    computer.write_settings("aft", r#"{"asks": "never"}"#);
+    let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    let view = plan(&owner, PlanKind::Stamp);
+    assert_eq!(
+        begin(&owner, &view, &facts).err().unwrap().code,
+        "approval_surface_unavailable"
+    );
+
+    computer.write_settings("aft", r#"{"asks": "sometimes"}"#);
+    let view = plan(&owner, PlanKind::Stamp);
+    assert_eq!(
+        begin(&owner, &view, &person(false)).err().unwrap().code,
+        "approval_surface_unavailable"
+    );
+    approve(&owner, &view);
+    let status = owner.status().unwrap();
+    assert!(status.approval.unwrap().on);
+    assert_eq!(proxy(&owner).as_deref(), Some("http://proxy.example:8080"));
 }

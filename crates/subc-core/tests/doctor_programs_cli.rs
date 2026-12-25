@@ -3421,6 +3421,67 @@ fn doctor_names_a_proxy_that_lets_nothing_through() {
     }
 }
 
+/// The service isn't started from this terminal, so its parts don't have the variable.
+#[test]
+fn doctor_warns_of_a_proxy_that_only_this_terminal_has() {
+    let rig = Rig::new();
+    let settings = rig.root.join("proxy-config");
+    fs::create_dir_all(settings.join("cortexkit")).unwrap();
+    let file = settings.join("cortexkit/daemon.jsonc");
+    let finding = |id: &str, variables: &[(&str, &str)]| -> Option<Value> {
+        let mut command = rig.command(&["doctor", "--json"]);
+        command.env("XDG_CONFIG_HOME", &settings);
+        command.envs(variables.iter().copied());
+        let output = command.output().unwrap();
+        assert!(!text(&output.stdout).contains("tr0ub4dor"));
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let findings = document["findings"].as_array().unwrap();
+        findings.iter().find(|finding| finding["id"] == id).cloned()
+    };
+    let only_here = |variables: &[(&str, &str)]| finding("network.proxy_only_here", variables);
+    const PROXY: (&str, &str) = ("HTTPS_PROXY", "http://proxy.test:8080");
+
+    assert_eq!(only_here(&[]), None);
+    let warning = only_here(&[PROXY]).expect("a warning");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(
+        warning["summary"],
+        "Only this terminal uses the proxy http://proxy.test:8080, from HTTPS_PROXY. CortexKit's parts go online without it."
+    );
+    assert_eq!(warning["evidence"]["command"], "ck setup");
+    let mut plain = rig.command(&["doctor"]);
+    plain
+        .env("XDG_CONFIG_HOME", &settings)
+        .env(PROXY.0, PROXY.1);
+    let plain = text(&plain.output().unwrap().stdout).to_string();
+    assert!(plain.contains("CortexKit's parts go online without it.\n      Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service.\n      Run: ck setup\n"), "{plain}");
+    let warning = only_here(&[("ALL_PROXY", "http://me:tr0ub4dor@proxy.test:8080")]).unwrap();
+    assert_eq!(warning["evidence"]["command"], Value::Null);
+    assert!(warning["evidence"]["hint"]
+        .as_str()
+        .unwrap()
+        .starts_with("The proxy needs a name and password, and CortexKit doesn't save those."));
+
+    // The computer's own settings name one, or CortexKit's do.
+    assert_eq!(only_here(&[PROXY, ("CK_TEST_COMPUTER_PROXY", "1")]), None);
+    fs::write(&file, r#"{"proxy": {"address": "http://other.test:8080"}}"#).unwrap();
+    assert_eq!(only_here(&[PROXY]), None);
+    // One that can't be used counts as none.
+    fs::write(&file, r#"{"proxy": {"address": "other.test"}}"#).unwrap();
+    assert!(only_here(&[PROXY]).is_some());
+
+    // Doctor says so without the service, and doesn't repeat a password.
+    assert_eq!(
+        finding("network.proxy_unusable", &[]).unwrap()["severity"],
+        "warning"
+    );
+    let sign_in = r#"{"proxy": {"address": "http://me:tr0ub4dor@other.test:8080"}}"#;
+    fs::write(&file, sign_in).unwrap();
+    let unusable = finding("network.proxy_unusable", &[]).unwrap();
+    let said = unusable["summary"].as_str().unwrap();
+    assert!(said.ends_with("can't be used: /proxy/address must not have a name or password, because settings files don't keep secrets."), "{said}");
+}
+
 #[test]
 fn doctor_says_that_it_does_not_run_a_script_only_if_nothing_else_leads_out() {
     use stand_in_proxy::PlainServer;

@@ -110,3 +110,19 @@ fn top_help_with_tail(tail: &str, cache: bool) -> String {
     out.push_str(tail);
     out
 }
+
+pub(super) fn print_static_domains() {
+    const BUILTIN_DOMAINS: [&str; 8] = [
+        "setup", "upgrade", "module", "health", "routes", "quota", "daemon", "doctor",
+    ];
+    let mut domains = BUILTIN_DOMAINS
+        .iter()
+        .map(|domain| (*domain).to_string())
+        .collect::<Vec<_>>();
+    for external in discover_external_domains(true) {
+        if !domains.iter().any(|domain| domain == &external.name) {
+            domains.push(external.name);
+        }
+    }
+    println!("\ncommands: {}", domains.join(" · "));
+}

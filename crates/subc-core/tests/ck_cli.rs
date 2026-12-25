@@ -73,6 +73,9 @@ mod setup_desktop_bootstrap;
 #[path = "ck_cli/setup_over_old.rs"]
 mod setup_over_old;
 #[cfg(unix)]
+#[path = "ck_cli/setup_proxy.rs"]
+mod setup_proxy;
+#[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
 #[cfg(target_os = "linux")]

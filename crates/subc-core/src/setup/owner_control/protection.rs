@@ -585,13 +585,31 @@ impl Client {
 #[doc(hidden)]
 pub const WHERE: &str = "Turn it on in Alfonso: Settings, Settings protection.";
 
+/// What turns it on although `reasons` keep it from going on by itself. With only a
+/// proxy to look at, the service asks one question that names it.
+#[doc(hidden)]
+pub fn where_to_turn_on(reasons: &[String]) -> &'static str {
+    let only_proxy = !reasons.is_empty()
+        && reasons
+            .iter()
+            .all(|reason| reason == subc_daemon::proxy_setting::UNCONFIRMED);
+    if only_proxy {
+        "Turn it on with ck config protect on."
+    } else {
+        WHERE
+    }
+}
+
 impl TurnOn {
     /// The line for the end of a setup, or `None` when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         match self {
             Self::TurnedOn => Some("Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.".into()),
             Self::NotStandard(reasons) => {
-                let mut line = format!("Settings protection is off. {WHERE}");
+                let mut line = format!(
+                    "Settings protection is off. {}",
+                    where_to_turn_on(reasons)
+                );
                 for reason in reasons.iter().take(2) {
                     line.push(' ');
                     line.push_str(reason);

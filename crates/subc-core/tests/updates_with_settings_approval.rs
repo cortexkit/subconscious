@@ -1803,6 +1803,22 @@ const ADDED: [(&str, &str, &str); 3] = [
 ];
 
 impl Rig {
+    /// Installs the service that takes no local program for the desktop app, so that
+    /// `ck` gets the questions that a person at a terminal gets. Call it before the
+    /// first start.
+    #[cfg(target_os = "linux")]
+    fn install_service_without_desktop(&mut self) {
+        let service = std::env::var("UPDATES_WITHOUT_DESKTOP").expect("UPDATES_WITHOUT_DESKTOP");
+        let path = self.bin("ck-subc");
+        executable(&path, &stripped(&service));
+        let digest = sha256(&fs::read(&path).unwrap());
+        let manifest = self.data().join("installer-manifest.json");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let old = self.installed.insert("ck-subc", digest.clone()).unwrap();
+        fs::write(&manifest, text.replace(&old, &digest)).unwrap();
+        self.keep_list(self.publish(vec![]));
+    }
+
     /// Makes the installation one that never had these modules, and starts it.
     async fn start_without(&self, modules: &[&str]) {
         self.edit_settings(|entries| {
@@ -1847,8 +1863,14 @@ impl Rig {
 
     /// Runs `ck` like [`Rig::ck`] and returns the questions it led to, too.
     fn asked(&self, args: &[&str]) -> (i32, String, Vec<String>) {
+        self.asked_with(args, &[])
+    }
+
+    /// The same in a terminal that has these variables.
+    fn asked_with(&self, args: &[&str], variables: &[(&str, &str)]) -> (i32, String, Vec<String>) {
         self.new_prompts();
-        let output = self.quiet(args);
+        let mut command = self.command(args);
+        let output = command.envs(variables.iter().copied()).output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -2031,6 +2053,78 @@ async fn setup_adding_a_component() {
     }
     rig.nothing_waits().await;
     look(&rig);
+}
+
+#[cfg(target_os = "linux")]
+const PROXY: [(&str, &str); 2] = [
+    ("HTTPS_PROXY", "http://proxy.test:8080"),
+    ("NO_PROXY", "intranet.test"),
+];
+
+/// The proxy that Setup's terminal has is part of Setup's one question.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn setup_adding_a_component_and_a_proxy() {
+    let mut rig = Rig::new(&Extra::default());
+    rig.install_service_without_desktop();
+    rig.answers(&["decline", "approve"]);
+    rig.start_without(&["magic-context"]).await;
+    let (exit, text, prompts) = rig.asked(&["config", "protect", "on"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    rig.publish(vec![update("ck-mc", "1.0.0", "old")]);
+    let file = rig.root.join("config/cortexkit/daemon.jsonc");
+    let before = fs::read(&file).ok();
+    let whole = "and use the proxy http://proxy.test:8080 (not for intranet.test)";
+    step("the person says no");
+    let (exit, text, prompts) = rig.asked_with(&["setup", "mc"], &PROXY);
+    assert_eq!((exit, prompts.len()), (1, 1), "{text}");
+    assert!(prompts[0].contains(whole), "{prompts:?}");
+    assert_eq!(fs::read(&file).ok(), before);
+    assert!(!text.contains("CortexKit's parts use the proxy"), "{text}");
+    rig.nothing_waits().await;
+    step("the person says yes");
+    let service = rig.pid_of_service();
+    let (exit, text, prompts) = rig.asked_with(&["setup", "mc"], &PROXY);
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
+    assert!(prompts[0].contains(whole), "{prompts:?}");
+    let said = "CortexKit's parts use the proxy http://proxy.test:8080, as this terminal does.";
+    assert_eq!(text.matches(said).count(), 1, "{text}");
+    rig.wait_serving("magic-context", "1.0.0").await;
+    assert_ne!(rig.pid_of_service(), service, "every part starts again");
+    let (exit, shown, _) = rig.asked(&["config", "show", "daemon"]);
+    assert_eq!(exit, 0, "{shown}");
+    assert!(shown.contains("http://proxy.test:8080"), "{shown}");
+    // `config.status` keeps counting an approved change of the service's own settings
+    // as waiting. A new plan compares the files with what is approved.
+    let plan = rig.json(&["config", "plan"]);
+    let fields = &plan["view"]["plan"]["changeset"]["fields"];
+    assert_eq!(fields, &json!([]), "nothing waits");
+}
+
+/// Nobody has seen the proxy yet, so protection doesn't go on by itself.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn protection_with_a_proxy_goes_on_with_one_question() {
+    let mut rig = Rig::new(&Extra::default());
+    rig.install_service_without_desktop();
+    rig.make_standard();
+    rig.start().await;
+    let (exit, text, prompts) = rig.asked_with(&["setup"], &PROXY);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert!(
+        text.contains("Settings protection is off. Turn it on with ck config protect on."),
+        "{text}"
+    );
+    assert_eq!(rig.protection(), false);
+    let (exit, text, prompts) = rig.asked(&["config", "protect", "on"]);
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
+    assert!(
+        prompts[0].contains("Turn on Settings protection, and use the proxy http://proxy.test:8080 (not for intranet.test)"),
+        "{prompts:?}"
+    );
+    assert_eq!(rig.protection(), true);
 }
 
 /// One question for all of them. One doesn't work: it keeps its entry and its

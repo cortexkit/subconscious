@@ -169,7 +169,7 @@ The live settings of the CortexKit service belong to the built-in settings id
 `daemon`, not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
 Workspace and project files cannot set them. Inspect the active settings with
 `ck config show daemon`. A safety level sets the six approval settings below, and
-their defaults match Balanced. No level touches `question_details`.
+their defaults match Balanced. No level touches `question_details` or `proxy`.
 
 | Setting | Default | Open | Balanced | Careful | Locked |
 | --- | --- | --- | --- | --- | --- |
@@ -231,13 +231,53 @@ their defaults match Balanced. No level touches `question_details`.
   fingerprint of a policy trust root and the check code of a review are shown
   either way, because you compare them.
 
+- **`proxy`** names the proxy that CortexKit's parts take to the internet:
+
+  ```jsonc
+  "proxy": {
+    "address": "http://proxy.example:8080", // http:// or socks5://, with a port
+    "direct": ["intranet.example"]          // servers that go direct, as in NO_PROXY
+  }
+  ```
+
+  The daemon reads it at every module start and sets `HTTPS_PROXY`, `HTTP_PROXY`
+  and `NO_PROXY` for the module, also with `protocol: "none"`. On macOS and Linux it
+  sets the lower-case spellings, too. It takes `ALL_PROXY` and `all_proxy` away.
+  `NO_PROXY` is `localhost,127.0.0.1,::1,.local` and then `direct`. This wins over
+  what the daemon itself inherited. A variable in the module's own `env` in
+  `subc.jsonc` wins over both; the other spelling of that variable is then taken
+  away. Without an address, modules inherit what the daemon has.
+
+  A change counts for each module at its next start, so `config.apply` answers
+  `restart_required: true`; `ck stack restart` restarts them all. The daemon itself
+  needs no restart. Its log names the address once per change.
+
+  An address with a name or password is refused (`value_invalid`), and so are
+  another scheme, a missing port, a path and spaces. `direct` takes names, endings
+  such as `.example`, addresses and ranges, at most 100 entries of at most 253
+  characters. `*` is refused: leave the setting out instead. With a value that can't
+  be used, the daemon starts without the setting, or keeps the last approved one.
+  Its log and `ck doctor` say so.
+
+  No change of `proxy` counts as tightening, not even taking it away. So with
+  Settings protection on, each one asks, unless `settings_changes` is `no_prompt`:
+  a level that applies settings changes without asking covers this one, too. The
+  question shows the whole setting. One that is too long for it, more than 140
+  characters, needs the review in Alfonso. A proxy in this file also keeps Settings
+  protection from going on by itself; `ck config protect on` asks once and names it.
+
+  `ck` reads the same file, also while the daemon doesn't run and before a waiting
+  change is approved. For `ck`, a variable of its terminal comes first, then this
+  setting, then the network settings of macOS or Windows. `ck setup` writes the
+  setting when its terminal has a proxy in a variable and the file names none.
+
 Approving a project folder or installing from the catalog through `ck` still
 requires the computer's check at every level. So does `ck app trust`; device
 pairing keeps its confirmation as well.
 
 Unstamped, a valid `daemon.jsonc` applies on startup and edits apply on the
 next file poll. Stamped, changes are active on the next request after approval,
-without a restart. A pending or invalid file leaves the last active values in
+without a restart, except `proxy`, which counts at each module's next start. A pending or invalid file leaves the last active values in
 force, or the defaults when none are available. An invalid `daemon.jsonc`
 blocks stamping rather than dropping the settings. On upgrade from a stamped
 installation that has no approved `daemon` layer, the defaults apply and any
@@ -470,7 +510,8 @@ as it would on an unstamped install.
 Listeners and other daemon-restart settings remain approved but inactive until
 the next deliberate daemon start. The `config.apply` reply always includes
 `restart_required`; true means that generation includes a daemon setting still
-waiting for that start, not a launch change merely waiting for `next_spawn`.
+waiting for that start, or a change of `proxy`, which every module waits for. A
+launch change merely waiting for `next_spawn` doesn't count.
 Status lists known differences in `approved_but_inactive`, naming the module,
 entry and activation boundary and separating approved and in-force fingerprints
 without printing credential bytes. `supervisor.list` reports runtime `enabled`

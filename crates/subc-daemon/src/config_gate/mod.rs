@@ -17,6 +17,7 @@ mod plan_texts;
 pub(crate) mod program;
 pub mod project_layers;
 pub mod project_registry;
+mod proxy_change;
 mod recovery_inventory;
 mod refusal_rule;
 mod restore;

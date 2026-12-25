@@ -1084,6 +1084,11 @@ impl ConfigCapturer {
         let recorded = schema
             .record(&value)
             .map_err(|error| at_user_file(GateError::invalid(error)))?;
+        if let Some(mut error) = super::daemon_settings::check_proxy(module, &value) {
+            let place = error.settings_pointer().unwrap_or_default().to_owned();
+            error.detail = format!("{module}: {place} {}", error.detail);
+            return Err(at_user_file(error));
+        }
         let fleet = self.fleet.document(module, &schema);
         let mut layers: Vec<_> = super::fleet::layers::input(fleet.as_ref())
             .into_iter()

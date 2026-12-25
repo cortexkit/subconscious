@@ -512,7 +512,14 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }
-        (Layer::Service, "network.inspected" | "network.proxy_failed" | "network.proxy_script") => P::say(&finding.summary).hint(text("hint")),
+        (Layer::Service, "network.inspected" | "network.proxy_failed" | "network.proxy_script" | "network.proxy_unusable") => P::say(&finding.summary).hint(text("hint")),
+        (Layer::Service, "network.proxy_only_here") => {
+            let said = P::say(&finding.summary).hint(text("hint"));
+            match text("command") {
+                Some(command) => said.run(command),
+                None => said,
+            }
+        }
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),

@@ -112,6 +112,14 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn network(&self) -> Option<Obstacle> {
         None
     }
+    /// The sentence about a proxy in CortexKit's settings that can't be used.
+    fn unusable_proxy_setting(&self) -> Option<String> {
+        None
+    }
+    /// The proxy that this terminal has and CortexKit's parts don't.
+    fn proxy_only_here(&self) -> Option<setup::proxy::OfTerminal> {
+        None
+    }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
@@ -360,6 +368,14 @@ impl DoctorHost for SystemHost {
 
     fn network(&self) -> Option<Obstacle> {
         setup::inspected_network::find()
+    }
+
+    fn unusable_proxy_setting(&self) -> Option<String> {
+        setup::proxy::unusable_setting()
+    }
+
+    fn proxy_only_here(&self) -> Option<setup::proxy::OfTerminal> {
+        setup::proxy::only_of_terminal()
     }
 
     fn sweep_windows(&self) -> Result<SweepReport, String> {

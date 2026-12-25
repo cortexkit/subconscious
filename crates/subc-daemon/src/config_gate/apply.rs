@@ -134,6 +134,8 @@ pub(super) fn bind_plan(changeset: &mut Changeset) -> Result<()> {
     let mut transitions = BTreeMap::new();
     for (module, (kind, live_fields)) in policies {
         let waits_for_next_start = kind == Transition::NextSupervision;
+        // What the service hands to modules waits for the start of each of them.
+        let is_service = module == super::daemon_settings::DAEMON_SETTINGS_MODULE;
         let deferred_live_fields = if waits_for_next_start {
             live_fields
         } else {
@@ -148,6 +150,8 @@ pub(super) fn bind_plan(changeset: &mut Changeset) -> Result<()> {
                 "deferred_live_fields":deferred_live_fields,
                 "explanation":if kind == Transition::DaemonRestart {
                     "The complete generation takes effect when the service next restarts. Approval does not restart the service or interrupt running modules."
+                } else if waits_for_next_start && is_service {
+                    "Each part of CortexKit uses the new proxy after its next start. `ck stack restart` restarts them all."
                 } else if waits_for_next_start {
                     "The complete generation waits for the module's next start; fields that would apply live alone do not activate early."
                 } else {

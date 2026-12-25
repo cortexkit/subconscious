@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.96
+
+- Tested with `subc-daemon` 0.73.1. Nothing else changes.
+
 ## 0.13.95
 
 - When this computer's hub becomes another one, the modules' credentials for the old hub

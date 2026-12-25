@@ -107,6 +107,8 @@ pub struct RuntimeOwner {
     #[cfg(test)]
     after_settings_decline_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
+    /// What the log said last about the proxy that modules get.
+    logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
     policy_root_ledger: Option<std::path::PathBuf>,
     policy_root_unstamped: Mutex<crate::policy_root::Section>,
     #[cfg(test)]
@@ -1200,6 +1202,7 @@ impl RuntimeOwner {
         let delivery_changed = std::sync::Arc::new(tokio::sync::Notify::new());
         let owner = Self {
             user_file_refusals: Mutex::new(BTreeMap::new()),
+            logged_proxy: Mutex::new(None),
             #[cfg(test)]
             user_file_test_idle: Mutex::new(None),
             #[cfg(test)]
@@ -2561,6 +2564,16 @@ impl RuntimeOwner {
             );
         }
         let daemon_fields = prepared.daemon_review_fields()?;
+        if matches!(prepared.kind, PlanKind::Change | PlanKind::Rollback(_)) {
+            // The service uses its own settings at once, so they need no row in the
+            // table of transitions. Only what it hands to modules at their start does.
+            active_fields.extend(
+                daemon_fields
+                    .iter()
+                    .filter(|field| field.apply == subc_config::ApplyKind::NextSupervision)
+                    .cloned(),
+            );
+        }
         let refusals = prepared.daemon_capture_refusals();
         let programs = std::mem::take(&mut prepared.programs);
         let standard = prepared.standard.take();

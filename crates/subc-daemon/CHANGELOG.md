@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.73.1
+
+- New setting `proxy` in `daemon.jsonc`: the proxy that modules take to the internet, and the servers that go direct. The service reads it at every module start and sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, on macOS and Linux in both spellings, and takes `ALL_PROXY` away. A variable in the module's own `env` wins. Without the setting nothing changes. An address with a name or password is refused. A value that can't be used doesn't stop the service.
+- With Settings protection on, every change of `proxy` asks, also taking it away, unless settings changes apply without asking. "Verify it's you" shows the whole setting, alone, beside added, repaired or removed modules, and when protection is turned on. `config.apply` answers `restart_required: true` for it.
+
 ## 0.73.0
 
 - On macOS, a module that comes as an app of its own is recognised as CortexKit's, and starts with Settings protection on.

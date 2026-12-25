@@ -31,6 +31,8 @@
       "$JS.hub.API.$KV.astrocyte-spend-totals.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.fleet-records.grant.*",
       "$JS.hub.API.$KV.fleet-records.revoke.*",
+      "$JS.hub.API.$KV.fleet-records.deny.*",
+      "$JS.hub.API.$KV.fleet-records.lift.*",
       "$JS.hub.API.$KV.fleet-records.setting.*",
       "$JS.hub.API.$KV.fleet-record-results.*.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.plexus-watches.>",

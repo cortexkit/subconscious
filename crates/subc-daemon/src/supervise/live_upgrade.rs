@@ -3762,7 +3762,7 @@ mod unix {
 
         fn recorded(pid: u32, id: &str) -> live_children::RecordedChild {
             // On Linux, a spawn can return while the child still shows the
-            // test's own program. A record of that would match no later look.
+            // test's own program. Such a record would not match the child later.
             let observed = crate::supervise::spawn::observe_spawned_image(pid).unwrap();
             live_children::RecordedChild {
                 child: live_children::LiveChild {

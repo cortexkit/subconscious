@@ -12,6 +12,14 @@
 - For apps, `ckbus.hub_status` has the optional member `not_connected` with the reason,
   `signed_out` or `peer_away`. It is there only while a hub that was connected before can't
   be reached.
+- After hours offline, sharing between your computers is back within seconds. ck-bus asks
+  every five seconds whether Connected Devices has its connection to the hub computer
+  again, and tries at least every 30 seconds after any other failure. A message that waited
+  goes out as soon as the link is up. Before, the link could come back up to five minutes
+  late, and the messages up to five minutes after that.
+- Setting the clock, on this computer or on the hub's, no longer interrupts sharing. The
+  sign-ins to the hub and to the message server are renewed by the time that has really
+  passed, and a message that arrives twice is still recognised.
 
 ## 0.13.98
 

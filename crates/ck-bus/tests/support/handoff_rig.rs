@@ -321,6 +321,7 @@ impl BoxServer {
                 opener: vault.clone(),
                 health: health.clone(),
                 hub: Some(self.hub.clone()),
+                linked: tokio::sync::watch::channel(true).1,
                 sources: self.purge_sources.clone(),
                 inbox_floor: 0,
             },

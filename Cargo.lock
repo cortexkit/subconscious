@@ -657,6 +657,7 @@ dependencies = [
  "subc-os",
  "subc-protocol",
  "subc-transport",
+ "subc-uptime",
  "syn 2.0.118",
  "tempfile",
  "tokio",

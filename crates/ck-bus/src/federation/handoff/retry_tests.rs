@@ -13,7 +13,7 @@ use tokio::{
     time::{sleep, Instant},
 };
 
-use super::{production::start_when_possible, Health};
+use super::{mover::wait_or_link, production::start_when_possible, Health};
 use crate::{
     bootstrap::federation_account::SHARING_NOT_SET_UP,
     credentials::{refusal::KeyFailure, vault::VaultError},
@@ -154,4 +154,32 @@ async fn a_start_that_succeeds_resets_the_wait() {
         assert_eq!(starting.waiting(), None);
         assert_eq!(starting.task.await.unwrap(), Some(()));
     }
+}
+
+/// A message for another computer waits for the hub: at most 30 seconds, and no longer than
+/// until the link is up.
+#[tokio::test(start_paused = true)]
+async fn a_message_for_the_hub_goes_on_as_soon_as_the_link_is_up() {
+    let (link, mut linked) = watch::channel(true);
+    let began = Instant::now();
+    let changes = async {
+        sleep(Duration::from_secs(2)).await;
+        link.send_replace(false);
+        sleep(Duration::from_secs(1)).await;
+        link.send_replace(true);
+    };
+    let wait = Duration::from_secs(30);
+    let (came_up, ()) = tokio::join!(wait_or_link(wait, &mut linked, true), changes);
+    assert!(came_up);
+    assert_eq!(began.elapsed(), Duration::from_secs(3));
+
+    // Messages that don't go to the hub keep their own waits, and so do all of them once
+    // nobody reports the link any more.
+    link.send_replace(false);
+    link.send_replace(true);
+    assert!(!wait_or_link(wait, &mut linked, false).await);
+    drop(link);
+    linked.borrow_and_update();
+    assert!(!wait_or_link(wait, &mut linked, true).await);
+    assert_eq!(began.elapsed(), Duration::from_secs(63));
 }

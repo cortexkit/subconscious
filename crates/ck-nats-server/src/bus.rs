@@ -211,6 +211,8 @@ async fn follow_catalog(
     };
     let mut catalog = consumer.catalog_watch().await.map_err(|e| e.to_string())?;
     let mut leaf_watch: Option<Subscription> = None;
+    // Within one watch the numbers only grow. A new watch can start lower.
+    let mut newest = 0;
     loop {
         tokio::select! {
             update = catalog.next() => {
@@ -228,6 +230,7 @@ async fn follow_catalog(
                     let subscription = consumer.subscribe_route(&route, serde_json::to_vec(&json!({"method":watch_method,"params":{}})).unwrap(), SubscribeOptions::default()).await.map_err(|e| e.to_string())?;
                     *shared.write().await = Some(BusRoute {consumer:consumer.clone(),route});
                     leaf_watch = Some(subscription);
+                    newest = 0;
                 }
             }
             event = async { leaf_watch.as_mut().unwrap().events().recv().await }, if leaf_watch.is_some() => {
@@ -235,10 +238,16 @@ async fn follow_catalog(
                     Some(bytes) => {
                         if hub {
                             let state = serde_json::from_slice::<Envelope<HubState>>(&bytes).map_err(|e| e.to_string())?.result;
-                            engine.state(state.generation, vec![], state.hub_listener).await?;
+                            if state.generation >= newest {
+                                newest = state.generation;
+                                engine.state(state.generation, vec![], state.hub_listener).await?;
+                            }
                         } else {
                             let state = serde_json::from_slice::<Envelope<LeafState>>(&bytes).map_err(|e| e.to_string())?.result;
-                            engine.state(state.generation,state.remotes,None).await?;
+                            if state.generation >= newest {
+                                newest = state.generation;
+                                engine.state(state.generation,state.remotes,None).await?;
+                            }
                         }
                     }
                     None => return Err(format!("{watch_method} ended")),

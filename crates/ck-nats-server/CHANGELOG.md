@@ -5,6 +5,8 @@
 - After a power cut, health says "The message server checks its messages after an
   unexpected stop. This can take a few minutes." while the server does that, instead of
   counting it as failed. This needs `ck-nats-engine` 0.1.9.
+- After the clock was set back, a change of the link to the hub takes effect at once. Before,
+  a restarted ck-bus couldn't change it until the clock had passed the old time again.
 
 ## 0.1.30
 

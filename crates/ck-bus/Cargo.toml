@@ -58,6 +58,7 @@ subc-client-rs = { path = "../subc-client-rs", version = "0.52.29" }
 subc-control = { path = "../subc-control", version = "0.52.23" }
 subc-os = { path = "../subc-os", version = "0.1.92" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.14" }
+subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]

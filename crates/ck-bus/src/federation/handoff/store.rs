@@ -3,7 +3,7 @@
 
 use std::{
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use cortexkit_bus_naming::federation::BoxId;
@@ -321,6 +321,17 @@ impl Store {
         Ok(())
     }
 
+    /// The clock was set forward by `seconds`, to `now`. Receipts are pruned by their age,
+    /// so those from before get the new clock's time: otherwise they would all look old at
+    /// once, and a repeated message would count as new.
+    pub(super) fn clock_set_forward(&self, seconds: i64, now: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE received SET stored_at = min(stored_at + ?, ?)",
+            params![seconds, now],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn quarantine(
         &self,
         source: &Source,
@@ -355,6 +366,29 @@ impl Store {
             )
             .optional()
             .map(|v| v.is_some())
+    }
+}
+
+/// Notices that somebody set the clock, by comparing it with the time since the computer
+/// started.
+pub(super) struct ClockWatch {
+    unix: i64,
+    uptime: Duration,
+}
+
+impl ClockWatch {
+    pub(super) fn new(unix: i64, uptime: Duration) -> Self {
+        Self { unix, uptime }
+    }
+
+    /// By how many seconds the clock was set forward since the last look. Small steps, as a
+    /// time server makes them, don't count, nor does setting it back: then a receipt only
+    /// stays longer.
+    pub(super) fn set_forward(&mut self, unix: i64, uptime: Duration) -> Option<i64> {
+        let passed = uptime.saturating_sub(self.uptime).as_secs() as i64;
+        let forward = unix.saturating_sub(self.unix).saturating_sub(passed);
+        *self = Self { unix, uptime };
+        (forward > 60).then_some(forward)
     }
 }
 

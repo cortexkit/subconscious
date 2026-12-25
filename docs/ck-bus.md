@@ -985,6 +985,13 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   seven-day max-age bound in place. The mover's federation-account grant includes
   `$JS.hub.API.STREAM.INFO.HUB_INBOX_{box}_{hub}` for exactly its own inbox at the
   current pin; it uses this read only to check whether that inbox is empty during a move.
+- **After an outage.** Nothing reports that the hub computer can be reached again. While
+  Callosum has no connection to it (`fed_bridge_unsupported`, answered at once and without
+  using the network), ck-bus asks for a bridge every 5 seconds. After any other failure,
+  and for a new leaf JWT, the wait doubles from 1 second to at most 30. A new hub notice
+  ends the wait. The same reason is logged once. A frame that waits for the hub is tried
+  again at most 30 seconds later, and at once when the link comes up. The engine asks the
+  hub for new inbox frames as soon as the link comes up.
 - **Moving the hub.** If the old link is still up after a hub-row switch, ck-bus keeps
   its old remote published while the hand-off mover drains this computer's old hub
   inbox. ck-bus re-pins once the inbox is empty, the old link goes down, or two minutes
@@ -1050,6 +1057,11 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
     `fed.hub_state` `unreachable` meanwhile. `fed.leaf_reconnect_pending` names why a
     live link still has to be replaced (`grant_changed`, `key_changed`, `expiring` or
     `unknown_credential`), and is null otherwise.
+  - The leaf JWT's life counts from its arrival, on the suspend-inclusive clock
+    (`subc-uptime`), and is the difference between the two times the hub wrote into it. The
+    clocks of the two computers can differ and can be set. If a new bridge opens but no
+    link comes up on it, ck-bus asks for a new JWT, unless the current one is younger than
+    ten minutes: a hub whose clock was set forward refuses the old one.
 - Hub and accounts. A self-hosted hub (the default) or the hosted hub (opt-in) holds
   one account per user. The leaf binds the federation account into it. Routing from a
   per-machine federation account into a per-user hub account is `nats-federation-rig`.

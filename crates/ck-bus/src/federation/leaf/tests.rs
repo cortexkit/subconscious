@@ -4,7 +4,7 @@
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -330,7 +330,10 @@ struct Fixture {
     links: Arc<FakeLinks>,
     module_credentials: Arc<ModuleCredentials>,
     t0: Instant,
+    /// The hub's clock.
     clock: Arc<AtomicI64>,
+    /// The seconds since this computer started, sleep included.
+    uptime: Arc<AtomicU64>,
     store_dir: tempfile::TempDir,
 }
 
@@ -402,8 +405,11 @@ impl Fixture {
             link_poll: Duration::ZERO,
             ..Timing::default()
         };
-        let area_clock = clock.clone();
-        let area = LeafArea::with_clock(deps, timing, move || area_clock.load(Ordering::SeqCst));
+        let uptime = Arc::new(AtomicU64::new(0));
+        let area_uptime = uptime.clone();
+        let area = LeafArea::with_uptime(deps, timing, move || {
+            Duration::from_secs(area_uptime.load(Ordering::SeqCst))
+        });
         module_credentials.area.set(Arc::downgrade(&area)).unwrap();
         Self {
             area,
@@ -414,6 +420,7 @@ impl Fixture {
             module_credentials,
             t0: Instant::now(),
             clock,
+            uptime,
             store_dir,
         }
     }
@@ -421,6 +428,7 @@ impl Fixture {
     async fn at(&self, seconds: u64) {
         self.clock
             .store(WALL_START + seconds as i64, Ordering::SeqCst);
+        self.uptime.store(seconds, Ordering::SeqCst);
         self.connect().await;
         self.area.step(self.t0 + Duration::from_secs(seconds)).await;
     }
@@ -496,24 +504,136 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn wall_clock_jump_refuses_leaf_signature_and_renews_without_monotonic_advance() {
+async fn sleep_refuses_leaf_signature_and_renews_without_a_timer_running() {
     let fixture = Fixture::new();
     fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
     fixture.at(0).await;
     let first = fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
 
-    fixture
-        .clock
-        .store(WALL_START + JWT_LIFE - 60, Ordering::SeqCst);
+    // Timers stand still while the computer sleeps.
+    fixture.uptime.store(JWT_LIFE as u64 - 60, Ordering::SeqCst);
     let refused = fixture.area.sign(&name(&fixture), NONCE).await.unwrap_err();
     assert_eq!(refused.code, sign_code::NO_CREDENTIAL);
-    fixture
-        .clock
-        .store(WALL_START + JWT_LIFE + 1, Ordering::SeqCst);
+    fixture.uptime.store(JWT_LIFE as u64 + 1, Ordering::SeqCst);
     fixture.area.step(fixture.t0).await;
     let renewed = fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
     assert_ne!(first["jwt"], renewed["jwt"]);
     assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+}
+
+/// This computer's clock is never asked, so a JWT whose times lie hours before or after it
+/// is used and renewed as usual.
+#[tokio::test]
+async fn a_hub_whose_clock_is_hours_off_gets_the_usual_renewals() {
+    for hours in [-30, 30] {
+        let fixture = Fixture::new();
+        let hub_time = unix_now() + hours * 3_600;
+        fixture.area.apply_hub(peer(&[]));
+        fixture.clock.store(hub_time, Ordering::SeqCst);
+        fixture.area.step(fixture.t0).await;
+        fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
+        let mut issued = Vec::new();
+        for second in [1, HALF_LIFE - 1, HALF_LIFE, HALF_LIFE + 1] {
+            fixture
+                .clock
+                .store(hub_time + second as i64, Ordering::SeqCst);
+            fixture.uptime.store(second, Ordering::SeqCst);
+            fixture
+                .area
+                .step(fixture.t0 + Duration::from_secs(second))
+                .await;
+            issued.push(fixture.issuer.calls.lock().unwrap().len());
+        }
+        assert_eq!(issued, [1, 1, 2, 2], "{hours} hours");
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The hub's clock was set, so it takes no JWT from before. The bridges open, but no link
+/// comes up on them.
+#[tokio::test]
+async fn a_hub_that_lets_the_bridge_in_but_not_the_link_is_asked_for_a_new_jwt() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Ok(NEW_PORT), Ok(NEW_PORT + 1), Ok(NEW_PORT + 2)]);
+    // The first new bridge says nothing: the old link may just have broken.
+    fixture.at(3_600).await;
+    fixture.at(3_610).await;
+    assert_eq!((fixture.bridges(), calls()), (2, 1));
+    fixture.at(3_620).await;
+    fixture.at(3_621).await;
+    assert_eq!((fixture.bridges(), calls()), (3, 2));
+    // The new JWT is young, so it isn't replaced again and again.
+    for second in 3_622..3_700 {
+        fixture.at(second).await;
+    }
+    assert_eq!(calls(), 2);
+}
+
+/// Without a connection to the hub computer the question costs nothing and is asked every
+/// five seconds, so the link comes back soon after the connection, however long it was away.
+#[tokio::test]
+async fn the_bridge_opens_within_five_seconds_after_hours_without_a_connection() {
+    super::area::LOGGED.with_borrow_mut(Vec::clear);
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let mut link = fixture.area.subscribe_link();
+    assert!(*link.borrow_and_update());
+    fixture.links.up.store(false, Ordering::SeqCst);
+    let away = "callosum.leaf_bridge_open on callosum: fed_bridge_unsupported: no session";
+    fixture.next_bridges(&vec![Err(away); 5_000]);
+    let two_hours = 7_200;
+    let mut opens = fixture.bridges();
+    for second in 2..two_hours {
+        fixture.at(second).await;
+    }
+    assert!(!*link.borrow_and_update());
+    opens = fixture.bridges() - opens;
+    assert!((1_400..=1_450).contains(&opens), "{opens} tries");
+    let logged = super::area::LOGGED.with_borrow(|logged| {
+        let failures = |line: &&Value| line["event"] == "ckbus.federation.bridge_unavailable";
+        logged.iter().filter(failures).count()
+    });
+    assert_eq!(logged, 1);
+
+    // The connection is back.
+    fixture.callosum.bridge_results.lock().unwrap().clear();
+    fixture.links.reconnected(49152);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    for second in two_hours..two_hours + 6 {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+    assert!(link.has_changed().unwrap() && *link.borrow());
+}
+
+/// Any other failure costs a try over the network, so the wait grows, but not beyond 30
+/// seconds. News about the hub ends it.
+#[tokio::test]
+async fn other_bridge_failures_wait_at_most_thirty_seconds_and_news_ends_the_wait() {
+    let fixture = Fixture::new();
+    fixture.next_bridges(&vec![Err("the relay didn't answer"); 1_000]);
+    fixture.area.apply_hub(peer(&[]));
+    let mut tries = Vec::new();
+    for second in 0..200 {
+        let before = fixture.bridges();
+        fixture.at(second).await;
+        if fixture.bridges() > before {
+            tries.push(second);
+        }
+    }
+    assert_eq!(tries, [0, 1, 3, 7, 15, 31, 61, 91, 121, 151, 181]);
+    fixture.area.apply_hub(peer(&[("10.0.0.2", 7422)]));
+    fixture.at(200).await;
+    assert_eq!(fixture.bridges(), tries.len() + 1);
 }
 
 fn peer(candidates: &[(&str, u16)]) -> HubView {

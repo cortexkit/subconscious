@@ -31,12 +31,21 @@ impl LeafKey {
     }
 }
 
+const EXPIRY_MARGIN: Duration = Duration::from_secs(599);
+const DOUBT_AFTER: Duration = Duration::from_secs(600);
+
 /// A leaf user JWT the hub issued, and when to replace it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeafCredential {
     pub jwt: String,
-    pub issued_at: i64,
     pub expires_at: i64,
+    /// How long it is good for, from the two times the hub wrote into it. This computer's
+    /// clock can differ from the hub's and can be set, so it has no say in that.
+    life: Duration,
+    /// When it arrived, as time since the computer started.
+    arrived: Duration,
+    /// The hub doesn't let this computer in with it, so a new one is due.
+    doubted: bool,
     /// The leaf key the JWT names. A signature by any other key would not match it.
     pub key_id: String,
     /// The hub (fingerprint) that issued it.
@@ -48,9 +57,9 @@ pub struct LeafCredential {
 
 impl LeafCredential {
     /// Checks a JWT the hub returned for `key` and reads its lifetime. A JWT for another
-    /// key, without an expiry, or already expired is refused: presenting it would only
-    /// fail at the hub.
-    pub fn accept(jwt: &str, key: &LeafKey, hub: &str, now: i64) -> Result<Self, String> {
+    /// key or without a lifetime is refused: presenting it would only fail at the hub.
+    /// `uptime` is the time since the computer started, sleep included.
+    pub fn accept(jwt: &str, key: &LeafKey, hub: &str, uptime: Duration) -> Result<Self, String> {
         let jwt = jwt.trim();
         let claims = decode_claims(jwt).ok_or("the issued leaf JWT does not decode")?;
         if claims["sub"].as_str() != Some(key.nkey.as_str()) {
@@ -62,10 +71,12 @@ impl LeafCredential {
         let expires_at = claims["exp"]
             .as_i64()
             .ok_or("the issued leaf JWT has no expiry")?;
-        let issued_at = claims["iat"].as_i64().unwrap_or(now).min(now);
-        if expires_at <= now {
-            return Err(format!("the issued leaf JWT expired at {expires_at}"));
-        }
+        let life = claims["iat"]
+            .as_i64()
+            .and_then(|issued_at| u64::try_from(expires_at.checked_sub(issued_at)?).ok())
+            .filter(|life| *life > 0)
+            .map(Duration::from_secs)
+            .ok_or("the issued leaf JWT has no lifetime")?;
         let prefix = format!(
             "{}.STREAM.PURGE.",
             cortexkit_bus_naming::federation::HUB_API_PREFIX
@@ -94,8 +105,10 @@ impl LeafCredential {
         purge_streams.dedup();
         Ok(Self {
             jwt: jwt.to_string(),
-            issued_at,
             expires_at,
+            life,
+            arrived: uptime,
+            doubted: false,
             key_id: key.key_id.clone(),
             hub: hub.to_string(),
             purge_streams,
@@ -103,14 +116,30 @@ impl LeafCredential {
         })
     }
 
-    /// Seconds until the wall-clock renewal point. Renew at half-life or when fewer
-    /// than ten minutes remain, whichever comes first.
-    pub fn renew_in(&self, now: i64) -> u64 {
-        let midpoint = self
-            .issued_at
-            .saturating_add(self.expires_at.saturating_sub(self.issued_at) / 2);
-        let expiry_margin = self.expires_at.saturating_sub(599);
-        u64::try_from(midpoint.min(expiry_margin).saturating_sub(now)).unwrap_or(0)
+    /// How long until the renewal. Renew at half-life or when fewer than ten minutes
+    /// remain, whichever comes first.
+    pub fn renew_in(&self, uptime: Duration) -> Duration {
+        if self.doubted {
+            return Duration::ZERO;
+        }
+        let renew_after = (self.life / 2).min(self.life.saturating_sub(EXPIRY_MARGIN));
+        renew_after.saturating_sub(self.age(uptime))
+    }
+
+    fn age(&self, uptime: Duration) -> Duration {
+        uptime.saturating_sub(self.arrived)
+    }
+
+    /// Asks for a new one, because no link came up with this one. A clock that was set on
+    /// the hub computer can end it early. One that is hardly older than `DOUBT_AFTER` is
+    /// kept: then something else is wrong, and asking again and again wouldn't help.
+    pub fn doubt(&mut self, uptime: Duration) {
+        self.doubted = self.age(uptime) >= DOUBT_AFTER;
+    }
+
+    /// When it expires, as time since the computer started.
+    pub fn expires_at_uptime(&self) -> Duration {
+        self.arrived + self.life
     }
 }
 
@@ -184,37 +213,56 @@ mod tests {
             &jwt(json!({"sub": "UKEY", "iat": 1_000, "exp": 1_000 + 86_400})),
             &key(),
             "hub",
-            1_000,
+            // This computer's clock may be days away from the hub's; only the time that
+            // has passed counts.
+            Duration::from_secs(70),
         )
         .unwrap();
-        assert_eq!(credential.renew_in(1_000), 43_200);
-        assert_eq!(credential.renew_in(1_000 + 43_199), 1);
-        assert_eq!(credential.renew_in(1_000 + 80_000), 0);
-        let short = LeafCredential {
-            expires_at: 1_800,
+        let renew_in = |credential: &LeafCredential, after: u64| {
+            credential
+                .renew_in(Duration::from_secs(70 + after))
+                .as_secs()
+        };
+        assert_eq!(renew_in(&credential, 0), 43_200);
+        assert_eq!(renew_in(&credential, 43_199), 1);
+        assert_eq!(renew_in(&credential, 80_000), 0);
+        let mut short = LeafCredential {
+            life: Duration::from_secs(800),
             ..credential
         };
-        assert_eq!(short.renew_in(1_200), 1);
-        assert_eq!(short.renew_in(1_201), 0);
+        assert_eq!(renew_in(&short, 200), 1);
+        assert_eq!(renew_in(&short, 201), 0);
+
+        short.life = Duration::from_secs(86_400);
+        short.doubt(Duration::from_secs(70 + 599));
+        assert_eq!(renew_in(&short, 599), 43_200 - 599);
+        short.doubt(Duration::from_secs(70 + 600));
+        assert_eq!(renew_in(&short, 600), 0);
     }
 
     #[test]
-    fn refuses_a_jwt_for_another_key_or_already_expired() {
+    fn refuses_a_jwt_for_another_key_or_without_a_lifetime() {
         assert!(LeafCredential::accept(
             &jwt(json!({"sub": "UOTHER", "iat": 1, "exp": 10_000})),
             &key(),
             "hub",
-            5
+            Duration::ZERO
         )
         .is_err());
         assert!(LeafCredential::accept(
-            &jwt(json!({"sub": "UKEY", "iat": 1, "exp": 4})),
+            &jwt(json!({"sub": "UKEY", "iat": 5, "exp": 5})),
             &key(),
             "hub",
-            5
+            Duration::ZERO
         )
         .is_err());
-        assert!(LeafCredential::accept(&jwt(json!({"sub": "UKEY"})), &key(), "hub", 5).is_err());
+        for claims in [
+            json!({"sub": "UKEY"}),
+            json!({"sub": "UKEY", "exp": 10_000}),
+        ] {
+            let accepted = LeafCredential::accept(&jwt(claims), &key(), "hub", Duration::ZERO);
+            assert!(accepted.is_err());
+        }
     }
 
     #[test]

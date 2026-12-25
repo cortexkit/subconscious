@@ -15,6 +15,7 @@ use std::{
 };
 
 use serde_json::json;
+use subc_uptime::suspend_inclusive_now;
 use tokio::task::JoinHandle;
 
 use super::{
@@ -81,7 +82,8 @@ async fn run(credentials: Arc<Credentials>, renewal: OwnRenewal, mut issued_at: 
     let retry = (lifetime.lifetime.saturating_sub(lifetime.renew_after) / 10)
         .clamp(Duration::from_millis(100), Duration::from_secs(5));
     loop {
-        wait_for_renewal(issued_at, lifetime.renew_delay(), SystemTime::now).await;
+        let delay = lifetime.renew_delay();
+        wait_for_renewal(issued_at, delay, SystemTime::now, suspend_inclusive_now).await;
         loop {
             let now = unix_now();
             let signed = sign_user_jwt(
@@ -130,11 +132,22 @@ async fn run(credentials: Arc<Credentials>, renewal: OwnRenewal, mut issued_at: 
     }
 }
 
-/// Monotonic sleeps can pause during suspend, so recheck the wall clock between sleeps.
-async fn wait_for_renewal(issued_at: i64, delay: Duration, now: impl Fn() -> SystemTime) {
+/// Waits until the JWT issued just now, at `issued_at`, is `delay` old. The server judges a
+/// JWT by the clock, so one that a clock set forward made old is renewed too. A clock that
+/// was set back doesn't make the wait longer: `uptime` counts what has really passed, sleep
+/// included. Sleeping timers can pause while the computer sleeps, so look at both often.
+async fn wait_for_renewal(
+    issued_at: i64,
+    delay: Duration,
+    now: impl Fn() -> SystemTime,
+    uptime: impl Fn() -> Duration,
+) {
     let issued = UNIX_EPOCH + Duration::from_secs(issued_at.max(0) as u64);
+    let begun = uptime();
     loop {
-        let remaining = (issued + delay).duration_since(now()).unwrap_or_default();
+        let by_clock = (issued + delay).duration_since(now()).unwrap_or_default();
+        let by_uptime = (begun + delay).saturating_sub(uptime());
+        let remaining = by_clock.min(by_uptime);
         if remaining.is_zero() {
             return;
         }
@@ -169,13 +182,30 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn wall_clock_jump_rechecks_own_jwt_within_thirty_seconds() {
         let clock = Arc::new(AtomicU64::new(100_000));
-        let mut renewal = Box::pin(wait_for_renewal(100_000, Duration::from_secs(600), || {
-            UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst))
-        }));
+        let mut renewal = Box::pin(wait_for_renewal(
+            100_000,
+            Duration::from_secs(600),
+            || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)),
+            || Duration::ZERO,
+        ));
         assert!(futures_util::poll!(&mut renewal).is_pending());
         clock.store(101_000, Ordering::SeqCst);
         assert!(tokio::time::timeout(Duration::from_secs(30), &mut renewal)
             .await
             .is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clock_set_back_by_hours_does_not_delay_the_renewal() {
+        let begun = tokio::time::Instant::now();
+        let three_hours_back = UNIX_EPOCH + Duration::from_secs(100_000 - 3 * 3_600);
+        wait_for_renewal(
+            100_000,
+            Duration::from_secs(600),
+            || three_hours_back + begun.elapsed(),
+            || Duration::from_secs(5) + begun.elapsed(),
+        )
+        .await;
+        assert_eq!(begun.elapsed(), Duration::from_secs(600));
     }
 }

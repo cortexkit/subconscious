@@ -1322,7 +1322,7 @@ async fn hub_status_tells_a_paired_computer_the_digest_of_its_own_grant() {
             key_id: "k".to_string(),
         },
         HUB_FP,
-        0,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(digest, json!(credential.grant_digest));

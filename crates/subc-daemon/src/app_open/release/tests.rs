@@ -103,10 +103,10 @@ fn kept_app_release_shipped_floor_starts_at_the_first_public_version() {
     }
     let digest = "a".repeat(64);
     for (version, accepted) in [
-        ("0.1.9", false),
-        ("0.2.0-rc.1", false),
-        ("0.2.0", true),
+        ("0.2.0", false),
+        ("0.2.1-rc.1", false),
         ("0.2.1", true),
+        ("0.2.2", true),
         ("1.0.0", true),
     ] {
         fixture.set_current(&fixture.generation(version, &digest, None, true));

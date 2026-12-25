@@ -95,7 +95,7 @@ impl Rig {
             "executable_sha256":format!("{:x}", Sha256::digest(image)),
         });
         let index = serde_json::to_vec(&json!({"schema":1,"channel":"test","generated_at_ms":0,
-            "components":{LINUX_APP_ID:{"version":"0.2.0","release":"test","assets":{
+            "components":{LINUX_APP_ID:{"version":"0.2.1","release":"test","assets":{
                 "linux-x64":{LINUX_APP_ID:asset}, "linux-arm64":{LINUX_APP_ID:asset},
             }}}
         }))

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.42
+
+- On Windows, `ck upgrade --undo` takes an update back again, and `ck stack stop` succeeds. After Third-Party Harnesses had ended, `ck` waited until its time was up for a proof that none of the programs it had started still ran, and then undid nothing. On Windows they always end with the service.
+
 ## 0.25.41
 
 - With Settings protection on, sharing between your computers works after a restart of the computer. Several parts could say "hub_unavailable" until the message bus was restarted.

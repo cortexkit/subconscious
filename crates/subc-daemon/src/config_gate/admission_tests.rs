@@ -3035,15 +3035,14 @@ fn config_admission_program_refusal_limit_never_releases_a_held_module() {
             subc_config::raw_digest(b"first refused program"),
         )
         .unwrap();
-    for identity in 0..limit {
-        owner
-            .record_program_refusal(
-                "b",
-                &base_b,
-                subc_config::raw_digest(identity.to_string().as_bytes()),
-            )
-            .unwrap();
-    }
+    owner
+        .lock()
+        .unwrap()
+        .store
+        .fill_program_refusals_for_test("b", &base_b);
+    owner
+        .record_program_refusal("b", &base_b, subc_config::raw_digest(b"the one too many"))
+        .unwrap();
     assert_eq!(
         owner
             .check_module_hold("a")
@@ -5103,6 +5102,13 @@ async fn registration_declaration_stamp_restarts_nonce_spawn_before_completing_c
     use crate::control::claims::tests::Net;
     let rig = rig();
     wire_fixture_document(&rig, json!(["600"]));
+    // The old connection stays open and never answers, so the cutover waits for
+    // it as long as the entry allows.
+    let path = rig.path.join("subc.jsonc");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    document["modules"]["a"]["drain_timeout_ms"] = json!(200);
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     let owner = Arc::new(rig.owner("nonce-cutover"));
     let handle = channel_handle();
     let registry = Arc::new(crate::Registry::default());

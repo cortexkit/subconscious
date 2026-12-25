@@ -2232,19 +2232,31 @@ fn fleet_tombstones_keep_only_the_current_and_previous_fleet() {
 #[test]
 fn fleet_tombstones_stay_within_their_byte_bound_oldest_first() {
     let fleet = "f".repeat(128);
+    let subject = |index: usize| format!("{index:032x}");
+    let size =
+        |tomb: &crate::config_store::FleetTombstone| serde_json::to_vec(tomb).unwrap().len() + 1;
     let mut rows = FleetSettings::default();
-    for index in 0..5000u64 {
-        rows.bury_rank(&fleet, &format!("{index:032x}"), u64::MAX, &id('f'));
+    rows.bury_rank(&fleet, &subject(0), u64::MAX, &id('f'));
+    // Every tombstone here is as large as this one. Fill the list to its bound
+    // at once: burying each of them reads the whole list again.
+    let full = crate::config_store::MAX_TOMBSTONE_BYTES / size(&rows.tombstones[0]);
+    let first = rows.tombstones[0].clone();
+    rows.tombstones
+        .extend((1..full).map(|index| crate::config_store::FleetTombstone {
+            subject_key: subject(index),
+            ..first.clone()
+        }));
+    for index in full..full + 3 {
+        rows.bury_rank(&fleet, &subject(index), u64::MAX, &id('f'));
     }
-    let bytes: usize = rows
+    let bytes: usize = rows.tombstones.iter().map(size).sum();
+    assert!(bytes <= crate::config_store::MAX_TOMBSTONE_BYTES, "{bytes}");
+    let kept: Vec<_> = rows
         .tombstones
         .iter()
-        .map(|tomb| serde_json::to_vec(tomb).unwrap().len() + 1)
-        .sum();
-    assert!(bytes <= crate::config_store::MAX_TOMBSTONE_BYTES, "{bytes}");
-    assert!(rows.tombstones.len() < 5000);
-    assert!(rows.tombstone(&fleet, &format!("{:032x}", 0)).is_none());
-    assert!(rows.tombstone(&fleet, &format!("{:032x}", 4999)).is_some());
+        .map(|tomb| tomb.subject_key.clone())
+        .collect();
+    assert_eq!(kept, (3..full + 3).map(subject).collect::<Vec<_>>());
 }
 
 #[test]

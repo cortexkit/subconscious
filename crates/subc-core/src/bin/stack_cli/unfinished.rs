@@ -126,7 +126,7 @@ async fn vault(connection: &Path) -> Seen {
     let mut client = CkClient::connect(found).await.ok()?;
     match vault_lock::answer(&mut client).await? {
         Vault::Locked => Some(Some(LeftOver::VaultLocked)),
-        Vault::Open => Some(
+        Vault::Open | Vault::New => Some(
             recovery::what_is_missing(&program, connection)
                 .await
                 .map(LeftOver::RecoveryKey),

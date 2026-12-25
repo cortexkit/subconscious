@@ -1212,7 +1212,10 @@ fn config_owner_raw_credential_reference_survives_commit_restart_and_get_byte_ex
         .err()
         .expect("an enabled entry must declare channel support");
     assert_eq!(refused.code, subc_control::REGISTRATION_CHANNEL_UNSUPPORTED);
-    assert!(refused.detail.ends_with(": a"), "{}", refused.detail);
+    assert_eq!(
+        refused.detail,
+        "a can't start with Settings protection on: its entry in subc.jsonc has no line \"registration_channel\": true. Add the line if the module supports it, or switch it off: ck module stop a."
+    );
     std::fs::write(path, declared).unwrap();
     assert_eq!(rig.stamp(&owner), 1);
     let reply = owner

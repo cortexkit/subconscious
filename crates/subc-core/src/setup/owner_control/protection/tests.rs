@@ -438,6 +438,27 @@ fn a_refused_rescan_becomes_an_approval() {
     assert_eq!(reply.unwrap()["added"], json!([]));
 }
 
+/// The service makes no plan then, so its refusal is the only place that says why.
+#[test]
+fn a_module_of_ones_own_that_keeps_protection_off_is_named() {
+    let why = "word-guard can't start with Settings protection on: why.";
+    let refusal = || {
+        (
+            json!({"op": "config.stamp"}),
+            FrameType::Error,
+            json!({"code": subc_control::REGISTRATION_CHANNEL_UNSUPPORTED, "message": why}),
+        )
+    };
+    let outcome = against(vec![never_on(), refusal()], |connection| {
+        turn_on_at(connection, None)
+    });
+    assert_eq!(outcome, TurnOn::NotStandard(vec![why.into()]));
+    let standing = against(vec![never_on(), refusal()], |connection| {
+        with_client(Some(connection), |client| Box::pin(client.standing(None))).unwrap()
+    });
+    assert_eq!(standing, Standing::NotStandard(vec![why.into()]));
+}
+
 #[test]
 fn doctor_looks_and_leaves_no_plan_behind() {
     let standing = |exchanges| {

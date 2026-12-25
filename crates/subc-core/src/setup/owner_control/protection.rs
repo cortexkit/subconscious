@@ -274,6 +274,13 @@ impl Client {
                     let rows = error.detail.map(|detail| detail["not_standard"].clone());
                     return Ok(judgement(&rows.unwrap_or_default()));
                 }
+                // A module that the person added keeps protection off, and the
+                // service names it. No plan exists then that could say so.
+                Err(RpcError::Refusal(Some(error), _))
+                    if error.code == subc_control::REGISTRATION_CHANNEL_UNSUPPORTED =>
+                {
+                    return Ok(Judgement::NotStandard(vec![error.message]));
+                }
                 reply => reply?,
             };
             let view = &reply["view"];

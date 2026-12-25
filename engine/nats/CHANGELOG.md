@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- The message server writes far less to the disk while messages flow. It saves how far each reader has read once a second instead of ten times. After a crash, a reader can get the messages of the last second a second time, where it was a tenth of a second; none is lost. A normal stop still saves everything.
+
 ## 0.1.7
 
 - Windows shows this program as "Message Bus Engine", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name. On the other systems nothing changes.

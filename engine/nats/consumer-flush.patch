@@ -1,0 +1,7 @@
+--- a/server/filestore.go
++++ b/server/filestore.go
+@@ -13784,2 +13784,2 @@
+-	// Maintain approximately 10 updates per second per consumer under load.
+-	const minTime = 100 * time.Millisecond
++	// Maintain approximately 1 update per second per consumer under load.
++	const minTime = time.Second

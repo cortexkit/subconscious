@@ -40,16 +40,16 @@ first argument overrides the output path. Run the binary with `-c server.conf`.
 Cross-builds are static (`CGO_ENABLED=0`); signing and distribution are separate.
 
 The script downloads the committed module graph, verifies its checksums, copies
-the pinned upstream module into a temporary build directory, applies the single
-`reload-signaturecb.patch` with zero fuzz, and builds through a temporary module
+the pinned upstream module into a temporary build directory, applies
+`reload-signaturecb.patch` and `consumer-flush.patch` with zero fuzz, and builds through a temporary module
 replacement. It never modifies the module cache or commits upstream source.
-Tests must use the same script so they exercise the carried patch.
+Tests must use the same script so they exercise the carried patches.
 Release hosts without the pinned Go version can run
 `bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh` (or append
 `--test` and the test filter). The helper downloads the official toolchain into
 `target/`, verifies a pinned SHA-256, and changes `PATH` only for that command.
 
-The patch only excludes `SignatureCB` from remote reload equality: Go callbacks
+`reload-signaturecb.patch` only excludes `SignatureCB` from remote reload equality: Go callbacks
 cannot be compared with `reflect.DeepEqual`, even when they are unchanged.
 Remote names are mapped to synthetic `Nkey` identities (`ck-bus:<name>`), never
 to credentials files. The callback takes precedence over upstream seed handling.
@@ -57,6 +57,13 @@ Changing the account, deny lists or pin requires a new name; renaming removes th
 old remote and adds the new one. Peer pins authenticate the leaf SPKI directly;
 hosted pins trust only the presented pinned CA and require a valid chain and DNS
 name.
+
+`consumer-flush.patch` writes each reader's position to disk at most once a second,
+instead of ten times. NATS replaces a whole file for each write, which was nearly
+everything the server wrote. A stop writes every position. After a crash of the
+server, a reader gets the messages it confirmed in the last second again, instead
+of those of the last tenth of a second. NATS doesn't force positions to the disk, so
+after a power cut the operating system's own delay comes on top, as before.
 
 With `--hub`, the engine waits for `state.hub_listener` before starting NATS.
 It does not read `server.conf` while idle: ck-bus writes that file during hub

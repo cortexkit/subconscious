@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.7"
-const patchID = "reload-signaturecb-1"
+const version = "0.1.8"
+const patchID = "reload-signaturecb-1+consumer-flush-1"
 
 type terminal struct {
 	code    int

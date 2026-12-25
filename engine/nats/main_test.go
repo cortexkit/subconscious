@@ -44,7 +44,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.7\n" {
+	if string(output) != "ck-nats-engine 0.1.8\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }
@@ -54,6 +54,7 @@ type engineChild struct {
 	frames chan map[string]any
 	exit   chan error
 	stderr *bytes.Buffer
+	kill   func() error
 }
 
 func startEngine(t *testing.T) engineChild {
@@ -118,7 +119,7 @@ func launchEngine(t *testing.T, hub bool, config string) engineChild {
 		_ = input.Close()
 		_ = cmd.Process.Kill()
 	})
-	return engineChild{input, frames, exit, stderr}
+	return engineChild{input, frames, exit, stderr, cmd.Process.Kill}
 }
 
 func (c engineChild) next(t *testing.T, kind string) map[string]any {
@@ -217,7 +218,7 @@ func TestReservationsDoNotDependOnFreeDiskSpace(t *testing.T) {
 func TestEngineLifecycle(t *testing.T) {
 	c := startEngine(t)
 	ready := c.next(t, "ready")
-	if ready["version"] != version || ready["nats_version"] != "2.15.3" || ready["patch"] != "reload-signaturecb-1" {
+	if ready["version"] != version || ready["nats_version"] != "2.15.3" || ready["patch"] != "reload-signaturecb-1+consumer-flush-1" {
 		t.Fatalf("unexpected ready: %+v", ready)
 	}
 	status := c.next(t, "status")

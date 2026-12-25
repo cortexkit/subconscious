@@ -4,7 +4,8 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::{
-    encode_container, fingerprint, signing_input, Record, Setting, SettingSubject, Signer,
+    encode_container, encode_list_container, fingerprint, list_signing_input, signing_input,
+    Record, Setting, SettingSubject, Signer,
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use sha2::{Digest as _, Sha256};
@@ -71,6 +72,42 @@ impl TestDevice {
             container_b64url: URL_SAFE_NO_PAD.encode(container),
             payload_b64url: URL_SAFE_NO_PAD.encode(payload),
         }
+    }
+
+    /// The containers of several settings that this device signed with one signature.
+    pub(crate) fn sign_together(&self, settings: &[(Setting, Vec<u8>)]) -> Vec<FleetDeliverRecord> {
+        let records: Vec<Record> = settings
+            .iter()
+            .map(|(setting, _)| Record::Setting(setting.clone()))
+            .collect();
+        let mut digests: Vec<String> = records
+            .iter()
+            .map(|record| format!("{:x}", Sha256::digest(record.canonical_bytes().unwrap())))
+            .collect();
+        digests.sort();
+        let signer = Signer::Device {
+            fingerprint: self.fingerprint.clone(),
+        };
+        let signature: Signature = self
+            .key
+            .sign(&list_signing_input(&digests, &signer).expect("valid test list"));
+        records
+            .iter()
+            .zip(settings)
+            .map(|(record, (_, payload))| FleetDeliverRecord {
+                container_b64url: URL_SAFE_NO_PAD.encode(
+                    encode_list_container(
+                        record,
+                        &signer,
+                        &digests,
+                        signature.to_der().as_bytes(),
+                        None,
+                    )
+                    .expect("valid test list"),
+                ),
+                payload_b64url: URL_SAFE_NO_PAD.encode(payload),
+            })
+            .collect()
     }
 
     /// Sign the record a `config.plan` reply returned, as the app does.

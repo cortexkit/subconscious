@@ -2884,12 +2884,14 @@ fn server_describe_default_build_advertises_no_config_capability() {
             config, allowed,
             "a default build must not announce configuration authority: {capabilities:?}"
         );
-        // Without a runtime there is nothing to turn on.
-        assert_eq!(
-            capabilities.contains(&Value::from("settings-protection/v1")),
-            !allowed.is_empty(),
-            "{capabilities:?}"
-        );
+        // Without a runtime there is nothing to turn on and no shared setting to read.
+        for capability in ["settings-protection/v1", "fleet-setting-list/v1"] {
+            assert_eq!(
+                capabilities.contains(&Value::from(capability)),
+                !allowed.is_empty(),
+                "{capabilities:?}"
+            );
+        }
     };
     assert_default(&ControlHandler::new(Arc::new(Registry::default())), &[]);
     #[cfg(unix)]

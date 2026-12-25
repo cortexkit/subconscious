@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.15
+
+- Add `fleet_settings::FLEET_SETTING_LIST_CAPABILITY` (`fleet-setting-list/v1`): the daemon reads shared settings that one signature covers together.
+
 ## 0.40.14
 
 - Add approval cards without an end: a surface that lists `CONSENT_WAITS_V1` (`consent.waits/v1`) in its `control_ops` gets `ConsentRequest::waits` set to `true` and keeps the card until somebody answers. `ConsentRequest::replaces` names the waiting card whose place a new one takes. Requests without the members have the same bytes as before.

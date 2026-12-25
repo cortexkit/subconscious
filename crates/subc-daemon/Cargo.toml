@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.75.1"
+version = "0.75.2"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -67,7 +67,7 @@ rlimit = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_jcs = "0.2"
-cortexkit-fleet-records = "0.2.0"
+cortexkit-fleet-records = "0.2.7"
 semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"

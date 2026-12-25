@@ -30,6 +30,8 @@ const WAIT: Duration = Duration::from_secs(24);
 const CARRY: &str = "carried-stub";
 const AUTO: &str = "auto-stub";
 const MANUAL: &str = "manual-stub";
+const FAILED: &str = "failed-module";
+const SWITCHED_OFF: &str = "switched-off-module";
 const NONCE_CONSUMER: &str = "nonce-consumer-stub";
 const NATS_SERVER: &str = "nats-server";
 const NATS_HUB: &str = "nats-hub";
@@ -61,6 +63,9 @@ struct Rig {
 
 enum UpgradeFixture {
     Standard,
+    /// One module that fails until the file `repaired` exists, and one that runs.
+    /// Neither speaks the wire protocol.
+    FailedModule,
     ResumeBindGate,
     NonceConsumer,
     ChannelNonceConsumer,
@@ -146,6 +151,21 @@ impl Rig {
                 MANUAL:module("plain", false, true),
             }),
             UpgradeFixture::ResumeBindGate => json!({}),
+            UpgradeFixture::FailedModule => {
+                let shell = |script: String| {
+                    let mut module = module("plain", true, false);
+                    module["program"] = json!("/bin/sh");
+                    module["args"] = json!(["-c", script]);
+                    module["protocol"] = json!("none");
+                    module["reserved"] = json!(false);
+                    module
+                };
+                let repaired = root.join("repaired");
+                json!({
+                    FAILED:shell(format!("[ -e '{}' ] && exec sleep 300; exit 17", repaired.display())),
+                    SWITCHED_OFF:shell("exec sleep 300".into()),
+                })
+            }
             UpgradeFixture::NonceConsumer => json!({
                 NONCE_CONSUMER:module("nonce-consumer", true, false),
             }),
@@ -1280,6 +1300,51 @@ async fn live_upgrade_retained_nonce_consumer_opens_routes_as_the_reserved_modul
             bind["identity"],
             serde_json::to_value(BindIdentity::new(phase, "live-upgrade")).unwrap()
         );
+    }
+}
+
+/// A module that failed isn't handed over. The new service tries it at once, and
+/// an update that worked is a success also if the module fails again. A module
+/// that a person stopped stays stopped.
+#[tokio::test]
+async fn live_upgrade_tries_a_failed_module_again_and_leaves_a_stopped_one_off() {
+    async fn row(rig: &Rig, module: &str) -> Value {
+        let output = rig.ck().args(["--json", "module", "list"]).output().await;
+        report(output.unwrap(), 0)["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["module_id"] == module)
+            .unwrap()
+            .clone()
+    }
+    async fn wait_for_state(rig: &Rig, module: &str, state: &str) {
+        timeout(WAIT, async {
+            while row(rig, module).await["state"] != state {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{module} isn't {state}: {}", rig.logs()));
+    }
+
+    let rig = Rig::start_with(UpgradeFixture::FailedModule).await;
+    wait_for_state(&rig, FAILED, "failed").await;
+    let stop = ["--json", "module", "stop", SWITCHED_OFF];
+    report(rig.ck().args(stop).output().await.unwrap(), 0);
+    rig.stage().await;
+    for repaired in [false, true] {
+        if repaired {
+            fs::write(rig.root.join("repaired"), "").unwrap();
+        }
+        let result = report(rig.upgrade_when_idle().await, 0);
+        assert_eq!(result["outcome"], "upgraded");
+        assert_eq!(result["restarted"], json!([]));
+        assert_eq!(result["stopped"], json!([SWITCHED_OFF]));
+        let state = if repaired { "running" } else { "failed" };
+        wait_for_state(&rig, FAILED, state).await;
+        assert_eq!(row(&rig, FAILED).await["enabled"], true);
+        assert_eq!(row(&rig, SWITCHED_OFF).await["state"], "disabled");
     }
 }
 

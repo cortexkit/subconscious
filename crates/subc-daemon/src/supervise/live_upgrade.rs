@@ -841,6 +841,8 @@ mod unix {
 
     #[derive(Debug)]
     pub(in crate::supervise) enum ActorRequest {
+        /// `None` keeps the module out of the handover. The new image then
+        /// treats it as at a cold start: it follows the settings.
         Select(oneshot::Sender<io::Result<Option<Selection>>>),
         Stop(oneshot::Sender<io::Result<()>>),
         Park(oneshot::Sender<io::Result<output::Park>>),
@@ -1331,11 +1333,13 @@ mod unix {
                         _ => Selection::Restarting,
                     })
                     .or_else(|| {
-                        lock_snapshot(snapshot).ok().map(|state| {
+                        lock_snapshot(snapshot).ok().and_then(|state| {
                             if state.enabled && state.respawn_pending {
-                                Selection::Restarting
+                                Some(Selection::Restarting)
+                            } else if state.waits_to_start_later() {
+                                None
                             } else {
-                                Selection::Stopped
+                                Some(Selection::Stopped)
                             }
                         })
                     });
@@ -5212,6 +5216,88 @@ mod unix {
             drop((out, err));
             wait_for_log(&path, "ordinary stdout").await;
             wait_for_log(&path, "ordinary stderr").await;
+        }
+
+        /// The new image treats a module that the handover file doesn't list as at
+        /// a cold start: only the settings decide, also if a person had started a
+        /// module that the settings have disabled.
+        #[tokio::test]
+        async fn a_failed_module_that_waits_for_its_retry_is_left_out_of_a_handover() {
+            let scratch = ScratchDir::new("upgrade-failed-module");
+            let handle = SupervisorHandle::new();
+            let supervisor = Supervisor::new_for_test(
+                Arc::new(Registry::default()),
+                RestartPolicy::new(0, Duration::ZERO),
+            )
+            .with_handle(handle.clone());
+            let crashing = ModuleSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "exit 17".into()],
+                ..spec("sample", &scratch)
+            };
+            let module = supervisor.supervise_configured(crashing, true).unwrap();
+            wait_until(|| module.state().unwrap() == ModuleState::Failed).await;
+            let retry = module.retry_deadline_for_test();
+            assert!(retry.is_some());
+
+            let attempt = handle.begin_upgrade().unwrap();
+            let selected = attempt.select().await.unwrap();
+            assert!(selected.stopped.is_empty() && selected.restarting.is_empty());
+            assert!(selected.config_enabled.is_empty());
+            drop(attempt);
+            // An upgrade that ends here leaves the module and its retry alone.
+            assert_eq!(module.state().unwrap(), ModuleState::Failed);
+            assert_eq!(module.retry_deadline_for_test(), retry);
+
+            // A person's stop counts, whatever the module waited for.
+            module.set_enabled(false).await.unwrap();
+            let attempt = handle.begin_upgrade().unwrap();
+            assert_eq!(attempt.select().await.unwrap().stopped, ["sample"]);
+        }
+
+        #[tokio::test]
+        async fn a_module_waiting_for_its_approval_still_waits_for_it_after_an_upgrade() {
+            let (_store, owner, supervisor, _, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            let supervisor = supervisor.with_handle(handle.clone());
+            std::fs::remove_file(&spec.program).unwrap();
+            std::fs::write(&spec.program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            let parked = |module: &SupervisedModule| {
+                let state = lock_snapshot(&module.inner.snapshot).unwrap();
+                state.config_hold_parked && state.enabled && !state.process_alive
+            };
+            let module = supervisor.supervise_configured(spec.clone(), true).unwrap();
+            assert!(parked(&module), "{:?}", module.status());
+            let attempt = handle.begin_upgrade().unwrap();
+            let selected = attempt.select().await.unwrap();
+            assert!(selected.stopped.is_empty() && selected.restarting.is_empty());
+            drop(attempt);
+            assert!(parked(&module));
+
+            // The new image starts a module that the handover file doesn't list
+            // as at a cold start.
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(SupervisorHandle::new())
+                    .with_config_runtime(owner);
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            let module = supervisor
+                .start_registered_configured_async(registered, None, true)
+                .await
+                .unwrap();
+            assert!(parked(&module), "{:?}", module.status());
+            assert_eq!(module.status().unwrap().spawn_generation, 0);
         }
 
         #[tokio::test]

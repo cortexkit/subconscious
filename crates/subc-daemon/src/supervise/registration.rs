@@ -812,6 +812,42 @@ impl SupervisorHandle {
         connection: ConnectionId,
         nonce: Option<&str>,
     ) -> bool {
+        self.registration_matches_launch(
+            registry,
+            module,
+            connection,
+            nonce,
+            SupervisedModule::current_launch,
+        )
+    }
+
+    /// The same without waiting, for the reader of a connection, which mustn't
+    /// hold up the module's next request. `false` can also mean that somebody
+    /// else had the launch record at that moment.
+    pub(crate) fn registration_is_seen_live(
+        &self,
+        registry: &Registry,
+        module: &str,
+        connection: ConnectionId,
+        nonce: Option<&str>,
+    ) -> bool {
+        self.registration_matches_launch(
+            registry,
+            module,
+            connection,
+            nonce,
+            SupervisedModule::resource_launch,
+        )
+    }
+
+    fn registration_matches_launch(
+        &self,
+        registry: &Registry,
+        module: &str,
+        connection: ConnectionId,
+        nonce: Option<&str>,
+        launch: impl FnOnce(&SupervisedModule) -> Option<ResourceLaunch>,
+    ) -> bool {
         if !registry
             .get_module(module)
             .ok()
@@ -823,7 +859,7 @@ impl SupervisorHandle {
         let Some(child) = self.get(module) else {
             return false;
         };
-        let Some(launch) = child.resource_launch() else {
+        let Some(launch) = launch(&child) else {
             return false;
         };
         if !launch.enabled || !launch.alive {

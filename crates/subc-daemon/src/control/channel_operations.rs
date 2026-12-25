@@ -194,12 +194,10 @@ impl ControlHandler {
         current_nonce: Option<&str>,
     ) -> LaunchStanding {
         if let Some(spawn) = self.supervisor.registration_spawn(connection) {
-            if self.supervisor.registration_snapshot_is_current_live(
-                &self.registry,
-                owner,
-                connection,
-                None,
-            ) {
+            if self
+                .supervisor
+                .registration_is_seen_live(&self.registry, owner, connection, None)
+            {
                 return LaunchStanding::Current;
             }
             let serving = spawn.module_id == owner

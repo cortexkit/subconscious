@@ -165,7 +165,8 @@ fn a_program_that_changes_while_it_is_read_is_not_remembered() {
             Ok(())
         })
         .unwrap();
-    assert!(rig.digests.known(&file).is_none());
+    // Not under the version from before the change either.
+    assert!(rig.digests.entries().known.is_empty());
 }
 
 #[test]

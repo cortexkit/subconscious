@@ -805,7 +805,7 @@ impl SupervisorHandle {
         let refused = || {
             crate::config_gate::GateError::new(
                 "program_refused",
-                "review requires the current admitted supervised channel",
+                format!("{module} can't check its settings now: it's starting or ending"),
             )
         };
         let spawn = self.registration_spawn(connection).ok_or_else(refused)?;

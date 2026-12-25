@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.73.3
+
+- Shared settings live on after a new approval key. A computer that joined after the old key was removed refused the values that this key had signed, so it could miss a spending limit without a word. The new operation `config.fleet_renew` prepares exactly these values as new records for the app: the person checks them, signs them with the new key, and every computer takes them. The value itself can't change on the way, and an edit that the person makes at the same time wins.
+
 ## 0.73.2
 
 - The service starts again after one module didn't take its settings when Settings protection went on. Until now that one module spoiled the approval for the service itself: the next start found nothing approved, started no module and said that the approved settings can't be read. The module's failure stays with the module. A computer that is in this state already starts again with this version. Approved settings whose restart failed are still never started again.

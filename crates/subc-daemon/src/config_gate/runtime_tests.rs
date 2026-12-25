@@ -166,6 +166,8 @@ async fn config_recovery_allowlist_precedes_probed_and_legacy_ops() {
     };
     for op in [
         "config.plan",
+        "config.fleet_status",
+        "config.fleet_renew",
         "supervisor.set_enabled",
         "supervisor.rescan",
         "supervisor.rescan_checked",

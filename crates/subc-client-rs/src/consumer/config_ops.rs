@@ -15,13 +15,13 @@ use subc_control::config::{
 };
 pub use subc_control::config::{
     ConfigApproval, ConfigDifference, ConfigEdit, ConfigEditAction, ConfigFileError,
-    ConfigFileErrorLayer, ConfigFleetPlan, ConfigFleetSubject, ConfigModule, ConfigModuleSet,
-    ConfigNewProgram, ConfigPlanRefusal, ConfigPlanView, ConfigProgram, ConfigProgramChange,
-    ConfigProgramCheck, ConfigProgramOrigin, ConfigProgramSigner, ConfigProgramVerdict,
-    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote, ConfigSettingsLayer,
-    ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState,
-    SafetyLevel,
+    ConfigFileErrorLayer, ConfigFleetPlan, ConfigFleetRenewal, ConfigFleetSubject, ConfigModule,
+    ConfigModuleSet, ConfigNewProgram, ConfigPlanRefusal, ConfigPlanView, ConfigProgram,
+    ConfigProgramChange, ConfigProgramCheck, ConfigProgramOrigin, ConfigProgramSigner,
+    ConfigProgramVerdict, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
+    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote,
+    ConfigSettingsLayer, ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest,
+    FleetRecordState, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -445,6 +445,29 @@ impl SubcConsumer {
         {
             ConfigControlResponse::FleetStatus { subjects } => Ok(subjects),
             _ => Err(unexpected("config.fleet_status")),
+        }
+    }
+
+    /// Prepare the shared values that the device key `signer` signed for
+    /// signing with a new key (`config.fleet_renew`). `signer` is the old
+    /// key's fingerprint. The service lists the values that apply on this
+    /// computer, in several replies when there are many: call again with the
+    /// second item of the result as `after` until it is `None`. Each call makes
+    /// new record ids, so sign what one round of calls returned, and only the
+    /// values that the person confirmed. Nothing changes on this computer. An
+    /// older service answers `unknown_control_op`.
+    pub async fn config_fleet_renew(
+        &self,
+        signer: impl Into<String>,
+        after: Option<String>,
+    ) -> Result<(Vec<ConfigFleetRenewal>, Option<String>), CallError> {
+        let request = ConfigControlRequest::FleetRenew {
+            signer: signer.into(),
+            after,
+        };
+        match self.config_request(request, true).await? {
+            ConfigControlResponse::FleetRenew { renewals, next } => Ok((renewals, next)),
+            _ => Err(unexpected("config.fleet_renew")),
         }
     }
 
@@ -1181,6 +1204,43 @@ mod tests {
         respond(&shared, &req, plan["reply"].clone()).await;
         let req = request(&mut rx, status["request"].clone()).await;
         respond(&shared, &req, status["reply"].clone()).await;
+        call.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn config_fleet_renew_replays_the_daemon_sample() {
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../../../vectors/config-settings-v1/fleet-renew.json"
+        ))
+        .unwrap();
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let expected = sample.clone();
+        let call = tokio::spawn(async move {
+            let signer = expected["request"]["signer"].as_str().unwrap();
+            let mut after = None;
+            for reply in ["reply", "next_reply"] {
+                let (renewals, next) = consumer.config_fleet_renew(signer, after).await.unwrap();
+                assert_eq!(
+                    serde_json::to_value(&renewals).unwrap(),
+                    expected[reply]["renewals"]
+                );
+                assert_eq!(next.as_deref(), expected[reply]["next"].as_str());
+                after = next;
+            }
+            assert_eq!(after, None);
+            let other = expected["empty_request"]["signer"].as_str().unwrap();
+            let empty = consumer.config_fleet_renew(other, None).await.unwrap();
+            assert_eq!(empty, (Vec::new(), None));
+        });
+        for (body, reply) in [
+            ("request", "reply"),
+            ("next_request", "next_reply"),
+            ("empty_request", "empty_reply"),
+        ] {
+            let req = request(&mut rx, sample[body].clone()).await;
+            respond(&shared, &req, sample[reply].clone()).await;
+        }
         call.await.unwrap();
     }
 

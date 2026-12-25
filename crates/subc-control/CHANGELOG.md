@@ -3,6 +3,7 @@
 ## 0.52.22
 
 - Add `StoppedReason::store_unreadable()`: the one sentence for a service that can't read its approved settings.
+- Add `config.fleet_renew` (`ConfigControlRequest::FleetRenew`, `ConfigControlResponse::FleetRenew`): the shared values that one device key signed and that apply on this computer, each as a `ConfigFleetRenewal` with an unsigned record for a new key. A service before 0.73.3 answers `unknown_control_op`.
 
 ## 0.52.21
 

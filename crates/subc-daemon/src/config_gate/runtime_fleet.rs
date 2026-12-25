@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use subc_config::{ApprovalChannel, Generation, GenerationState, Layer, Schema};
 use subc_control::config::{
-    ConfigEdit, ConfigEditAction, ConfigFleetPending, ConfigFleetPlan, ConfigFleetSubject,
+    ConfigEdit, ConfigEditAction, ConfigFleetPending, ConfigFleetPlan, ConfigFleetRenewal,
+    ConfigFleetSubject,
 };
 use subc_protocol::config::{ConfigDeclareRequest, ConfigLayer, ConfigView};
 use subc_protocol::fleet_settings::{FleetDeliverRequest, FleetDeliverResponse, FleetRecordState};
@@ -427,12 +428,7 @@ impl RuntimeOwner {
         let fleet_id = held
             .as_ref()
             .map(|held| held.fleet_id.clone())
-            .ok_or_else(|| {
-                GateError::new(
-                    "fleet_unavailable",
-                    "this computer has not received the fleet's records yet",
-                )
-            })?;
+            .ok_or_else(fleet_unavailable)?;
         check_planned_value(module, pointer, &value, &current.schema)?;
         plan::plan(
             plan::PlannedSetting {
@@ -678,6 +674,42 @@ impl RuntimeOwner {
         drop(state);
         Ok(subjects)
     }
+
+    /// `config.fleet_renew`: the values that apply here and that the key
+    /// `signer` signed, as unsigned records for another key, and where the
+    /// next call goes on; see [`plan::renewals`]. Nothing is stored.
+    pub(crate) fn fleet_renew(
+        &self,
+        signer: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<ConfigFleetRenewal>, Option<String>)> {
+        for (name, value, digits) in [("signer", Some(signer), 64), ("after", after, 32)] {
+            let valid = |value: &str| {
+                value.len() == digits
+                    && value
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            };
+            if !value.is_none_or(valid) {
+                return Err(GateError::new(
+                    "invalid_params",
+                    format!("{name} must be {digits} lowercase hex digits"),
+                ));
+            }
+        }
+        let (state, modules) = self.fleet_facts_locked()?;
+        let held = state.store.loaded_fleet_settings().cloned();
+        drop(state);
+        let held = held.ok_or_else(fleet_unavailable)?;
+        plan::renewals(&held, &modules, signer, after, now_ms())
+    }
+}
+
+fn fleet_unavailable() -> GateError {
+    GateError::new(
+        "fleet_unavailable",
+        "this computer has not received the fleet's records yet",
+    )
 }
 
 /// The subjects `config.fleet_status` reports: every held subject, or those

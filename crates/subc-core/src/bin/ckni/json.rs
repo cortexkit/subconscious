@@ -616,6 +616,7 @@ mod tests {
             "ProgramCheck",
             "PlanProgram",
             "FleetStatus",
+            "FleetRenew",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");
         for name in outside_ck_config {

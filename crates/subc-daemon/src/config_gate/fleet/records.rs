@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::{
-    fingerprint, verify, Context, DeviceKey, KeyBook, Kind, Record, Refusal, Setting,
+    fingerprint, verify, Context, DeviceKey, KeyBook, Kind, Record, Refusal, Setting, Signer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -28,6 +28,17 @@ pub(super) fn record_digest(setting: &Setting) -> Result<Output<Sha256>, Refusal
 pub(crate) fn held_record_digest(row: &FleetSettingRow) -> Option<String> {
     let decoded = Delivered::decode(&row.container_b64url, &row.payload_b64url).ok()?;
     Some(format!("{:x}", record_digest(&decoded.record).ok()?))
+}
+
+/// The fingerprint of the device key that signed a held record. The signature
+/// was checked when the record arrived.
+pub(super) fn held_signer(row: &FleetSettingRow) -> Option<String> {
+    let bytes = URL_SAFE_NO_PAD.decode(&row.container_b64url).ok()?;
+    let container: Container<'_> = serde_json::from_slice(&bytes).ok()?;
+    match serde_json::from_str(container.signer.get()).ok()? {
+        Signer::Device { fingerprint } => Some(fingerprint),
+        _ => None,
+    }
 }
 
 /// Device keys from one delivery, indexed by fingerprint.

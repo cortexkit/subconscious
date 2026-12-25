@@ -49,6 +49,7 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.schema"
             | "config.show"
             | "config.fleet_status"
+            | "config.fleet_renew"
             | "config.watch"
             | "config.safety_levels"
             | "config.safety_question"
@@ -1323,6 +1324,9 @@ impl ControlHandler {
             }
             ConfigControlRequest::FleetStatus { module_id } => {
                 self.execute_fleet_status(runtime, module_id).await
+            }
+            ConfigControlRequest::FleetRenew { signer, after } => {
+                self.execute_fleet_renew(runtime, signer, after).await
             }
             ConfigControlRequest::Plan {
                 edits: Some(edits), ..

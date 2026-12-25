@@ -2115,6 +2115,11 @@ held one, so the value can't change on the way. The app shows the person the
 settings with their values and signs only what the person confirms: a lost
 device may have signed something that the person never wanted.
 
+The `id` of a renewal starts with eight zero digits, and its other 96 bits are
+random. Of two records with the same generation the one with the higher `id`
+counts, so that a newer edit made at the same time wins over a renewal. A reader
+must not treat such an `id` as special.
+
 Renewals come in the order of `subject_key`. A reply holds at most 64 of them
 and at most 2 MiB. `next` is there when more follow; send it as `after`. Each
 call makes new record ids, so sign what one round of calls returned. Refusals:
@@ -2122,8 +2127,10 @@ call makes new record ids, so sign what one round of calls returned. Refusals:
 `fleet_unavailable` (no fleet records have been delivered yet) and
 `config_unavailable`. A daemon before 0.73.3 answers `unknown_control_op`.
 
-A shared value for a module that isn't installed here isn't listed, because it
-doesn't apply here. A computer that has the module lists it.
+The state is the one that `config.fleet_status` shows, so a value that applied
+stays listed when its module was removed later or isn't connected. A record that
+arrived while its module was missing here (`waiting`) isn't listed. A computer
+that has the module lists it.
 
 ### Fonso policy trust root
 

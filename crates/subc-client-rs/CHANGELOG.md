@@ -5,6 +5,7 @@
 - A dead connection is also noticed when opening a route gets no answer in time, also while the next call is already waiting or a subscription such as `catalog_watch` is running. The next call then runs on a new connection. Before, every call waited out its whole time. A module that is only slow doesn't cost the connection.
 - A call or subscription whose route was still being opened when the connection was lost opens it again on the new connection, within its own time. Before, it ended with `NotSent`, although nothing had reached the module.
 - Add `SubcConsumer::trust_keys_get` behind the `key-list` feature: a program that isn't a module gets the signed list of CortexKit signing keys with the same `TrustKeysReply` and `TrustKeysError` as `ModuleHandle::trust_keys_get`. `TrustKeysError::Unsupported` means that the service doesn't know the operation.
+- Add `SubcConsumer::config_fleet_renew`: when a person's device gets a new approval key, an app gets the shared settings that the old key signed as unsigned records, shows them to the person and signs them with the new key. It needs `subc-daemon` 0.73.3; an older service answers `unknown_control_op`.
 
 ## 0.52.28
 

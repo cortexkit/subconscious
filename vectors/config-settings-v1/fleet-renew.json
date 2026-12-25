@@ -1,0 +1,72 @@
+{
+  "empty_reply": {
+    "op": "config.fleet_renew",
+    "renewals": []
+  },
+  "empty_request": {
+    "op": "config.fleet_renew",
+    "signer": "0735884133ee179d62473c50965fbbe85c0fe43d9500faec8559c510f183fff0"
+  },
+  "next_reply": {
+    "op": "config.fleet_renew",
+    "renewals": [
+      {
+        "module_id": "a",
+        "payload_b64url": "eyJzZXQiOiJzaGFyZWQifQ",
+        "pointer": "/note",
+        "record": {
+          "fleet_id": "fleet-test",
+          "generation": 4,
+          "id": "00000000dddddddddddddddddddddddd",
+          "issued_at_ms": 1700000000000,
+          "issuer": "subc",
+          "kind": "fleet-setting/v1",
+          "subject": {
+            "guard": "a",
+            "key": "/note"
+          },
+          "supersedes": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "value_digest": "311f51c9cd3e8ee64eb55c99d62da0367050506501b452de12c017d9feae8ec1"
+        },
+        "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjo0LCJpZCI6IjAwMDAwMDAwZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiJzdWJjIiwia2luZCI6ImZsZWV0LXNldHRpbmcvdjEiLCJzdWJqZWN0Ijp7Imd1YXJkIjoiYSIsImtleSI6Ii9ub3RlIn0sInN1cGVyc2VkZXMiOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsInZhbHVlX2RpZ2VzdCI6IjMxMWY1MWM5Y2QzZThlZTY0ZWI1NWM5OWQ2MmRhMDM2NzA1MDUwNjUwMWI0NTJkZTEyYzAxN2Q5ZmVhZThlYzEifQ",
+        "subject_key": "d487724eff6e7fa74f3f4e0539efcb4e"
+      }
+    ]
+  },
+  "next_request": {
+    "after": "46002466ced20c024f7a55f0e7fa06c6",
+    "op": "config.fleet_renew",
+    "signer": "729627b215a2e363de231f087652407ed987137a2386708a48988ff5ef2f927d"
+  },
+  "reply": {
+    "next": "46002466ced20c024f7a55f0e7fa06c6",
+    "op": "config.fleet_renew",
+    "renewals": [
+      {
+        "module_id": "a",
+        "payload_b64url": "eyJzZXQiOjl9",
+        "pointer": "/limit",
+        "record": {
+          "fleet_id": "fleet-test",
+          "generation": 2,
+          "id": "00000000cccccccccccccccccccccccc",
+          "issued_at_ms": 1700000000000,
+          "issuer": "subc",
+          "kind": "fleet-setting/v1",
+          "subject": {
+            "guard": "a",
+            "key": "/limit"
+          },
+          "supersedes": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "value_digest": "c2cbf08ad26bcf93a2219df136bce4d221f7b5d4925759ccecdf64c4e7373c10"
+        },
+        "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjoyLCJpZCI6IjAwMDAwMDAwY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiJzdWJjIiwia2luZCI6ImZsZWV0LXNldHRpbmcvdjEiLCJzdWJqZWN0Ijp7Imd1YXJkIjoiYSIsImtleSI6Ii9saW1pdCJ9LCJzdXBlcnNlZGVzIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJ2YWx1ZV9kaWdlc3QiOiJjMmNiZjA4YWQyNmJjZjkzYTIyMTlkZjEzNmJjZTRkMjIxZjdiNWQ0OTI1NzU5Y2NlY2RmNjRjNGU3MzczYzEwIn0",
+        "subject_key": "46002466ced20c024f7a55f0e7fa06c6"
+      }
+    ]
+  },
+  "request": {
+    "op": "config.fleet_renew",
+    "signer": "729627b215a2e363de231f087652407ed987137a2386708a48988ff5ef2f927d"
+  }
+}

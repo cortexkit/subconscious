@@ -7,6 +7,9 @@ use subc_control::config::{ConfigControlRequest, ConfigEdit, ConfigFleetPlan, Co
 use subc_protocol::config::ConfigLayer;
 use subc_protocol::fleet_settings::{FleetDeliverResponse, FleetRecordState};
 
+#[path = "fleet/renew_tests.rs"]
+mod renew;
+
 fn rig() -> Rig {
     let mut rig = Rig::new();
     let properties = rig.declaration.schema["properties"]

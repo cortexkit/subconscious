@@ -316,7 +316,7 @@ pub(super) async fn upgrade_command(
 /// password.
 async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
     let prompt = vault_lock::upgrade_prompt();
-    match vault_lock::open(subc, prompt.as_ref()).await {
+    match vault_lock::open(subc, prompt.as_ref(), None).await {
         Ok(_) => Ok(()),
         Err(vault_lock::Refusal::Say(sentence)) => Err(CkError::rejected(sentence)),
         Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::locked())),

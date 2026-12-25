@@ -3,6 +3,7 @@ use std::{
     ffi::OsString,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
 };
 
 use subc_control::config::SafetyLevel;
@@ -83,6 +84,10 @@ pub(super) enum Extra {
     Join { yes: bool },
 }
 
+/// Said instead of "Nothing was changed." when the person stops a run that has
+/// already put an empty vault in place of the old one.
+const NEW_VAULT_NOT_FINISHED: &str =
+    "Your vault is new and empty. Run `ck setup` again, so that your modules can use it.";
 const PLAN_CHANGED: &str =
     "The installation changed while the question was open. Run setup again to review the new plan.";
 const UPDATED_INTO_ANOTHER_PLAN: &str = "refusal: the setup plan changed while waiting for confirmation; the update left another plan than the confirmed one";
@@ -287,11 +292,21 @@ async fn run_setup(
     let password_prompt = (may_ask && !json)
         .then(|| session.password_prompt())
         .flatten();
+    // The offer to start again with an empty vault, for the same person.
+    let question_prompt = password_prompt
+        .as_ref()
+        .filter(|_| setup::renews_vault(request))
+        .and_then(|_| session.question_prompt());
+    let start_again = |control| {
+        question_prompt
+            .clone()
+            .map(|ask| vault_lock::StartAgain { ask, control })
+    };
     // A preview changes nothing, and uninstalling must work without the password.
     let needs_vault = !request.dry_run && !request.uninstall;
     let mut vault = Vault::Unknown;
     if needs_vault {
-        vault = vault_lock::open(connection, password_prompt.as_ref())
+        vault = vault_lock::open(connection, password_prompt.as_ref(), start_again(None))
             .await
             .map_err(|refusal| locked_vault_error(session, refusal))?;
     }
@@ -314,12 +329,16 @@ async fn run_setup(
     })?;
     // The step above can have started the service, and the vault with it.
     if needs_vault && vault == Vault::Unknown {
-        vault_lock::open(connection, password_prompt.as_ref())
+        let start_again = start_again(backend.vault_recovery_control());
+        vault = vault_lock::open(connection, password_prompt.as_ref(), start_again)
             .await
             .map_err(|refusal| locked_vault_error(session, refusal))?;
     }
     if let Some(prompt) = password_prompt {
         backend.set_password_prompt(prompt);
+    }
+    if let Some(prompt) = question_prompt {
+        backend.set_question_prompt(prompt);
     }
     backend.set_rescan_preview(preview_rescan_restart_required);
     if stream.is_none() {
@@ -367,6 +386,7 @@ async fn run_setup(
                 request,
                 ckni,
                 (stdin_terminal, stdout_terminal),
+                vault == Vault::New,
             );
         }
         let (digest, rows) = match update_first::review(program, connection).await {
@@ -449,8 +469,9 @@ async fn run_setup(
         backend.vault_recovery_control(),
         may_ask && !json && !request.dry_run && !request.uninstall,
     );
-    let vault_installed =
-        observed.component_state(setup::Component::Claustrum) != setup::ComponentState::Missing;
+    // The recovery key's step treats a vault that this run made as a first one.
+    let vault_installed = vault != Vault::New
+        && observed.component_state(setup::Component::Claustrum) != setup::ComponentState::Missing;
 
     if plan.mutation_count() == 0 && request.uninstall {
         if !request.dry_run {
@@ -667,6 +688,9 @@ async fn run_setup(
             },
         )?;
     if !confirmed {
+        if vault == Vault::New {
+            return Err(CkError::Message(NEW_VAULT_NOT_FINISHED.into()));
+        }
         presentation::emit(SetupEvent::NothingChanged);
         return session
             .check()
@@ -689,8 +713,10 @@ async fn run_setup(
         recovery.note_only(vault_installed);
     }
     let mut recovered_before_join = false;
+    let replaced = backend.vault_replaced();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
-        recovered_before_join = recovery.at_vault_boundary(vault_installed, joining)?;
+        let existing = vault_installed && !replaced.load(Ordering::Relaxed);
+        recovered_before_join = recovery.at_vault_boundary(existing, joining)?;
         Ok(())
     }) {
         presentation::log(format!("setup stopped: {error}"));
@@ -873,7 +899,8 @@ async fn run_choice_setup(
     let mut update_rows = Vec::new();
     if let Some(needed) = &update {
         if stream.is_none() && !request.dry_run {
-            let offered = update_first::offer(session, needed, &request, false, (true, true))?;
+            let offered =
+                update_first::offer(session, needed, &request, false, (true, true), false)?;
             if let Some(answer) = answer {
                 *answer = Some(chosen);
             }

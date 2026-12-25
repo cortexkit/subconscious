@@ -147,7 +147,7 @@ pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
-pub use conversion::is_bare_setup;
+pub use conversion::{is_bare_setup, renews_vault};
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};
 #[doc(hidden)]

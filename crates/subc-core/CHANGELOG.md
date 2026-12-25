@@ -2,6 +2,8 @@
 
 ## 0.25.37
 
+- Linux: when you forgot the password of a vault that was never used, plain `ck setup` offers to start again with an empty one, for example after a setup that was cut off before the recovery key. It asked for the password again and again. Nothing happens without your yes. The old vault moves aside, and setup goes on as on a new computer. An older Credential Vault doesn't say whether it was ever used, and then setup makes no offer.
+- After a wrong password, `ck setup` and `ck upgrade` say what helps when you forgot it: your recovery key, with the commands to copy, or `ck setup` for a vault that was never used.
 - Linux: setup and `ck setup operator-prompt` offer to change `kernel.yama.ptrace_scope` on every computer where it is 0, also on a server without Alfonso. Red Hat, Rocky Linux, AlmaLinux and Debian start with it. Without the change, your Fonsos' commands can't use your saved keys, and until now nobody said so. The page, its result and the printed commands name saved keys, and Alfonso only where it is installed.
 - `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Code Tools finds the same (`aft.saved_keys`), it stands in the report once.
 - `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished`: each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.

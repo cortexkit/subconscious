@@ -34,6 +34,22 @@ Until then, your Fonsos on this computer wait, and your phone can't reach it. Th
 
 CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup shows you that key when it creates the vault.
 
+### If you forgot the password
+
+If nothing was ever kept in the vault, for example because `ck setup` was cut off right after you chose the password, run `ck setup` in a terminal. After a wrong password, it offers to start again with an empty vault. The old one moves aside.
+
+Otherwise you need your recovery key. Stop the vault, open it with the key, and start it again:
+
+```sh
+ck module stop claustrum
+ck auth recover --data-dir ~/.local/share/cortexkit/claustrum
+ck module start claustrum
+```
+
+`ck auth recover` asks for the 24 words, and then for a new password if this computer needs one. If you set `XDG_DATA_HOME`, the folder is `$XDG_DATA_HOME/cortexkit/claustrum`.
+
+If you removed CortexKit and `ck setup` asks for the password of the vault that it kept, leave that question open. Run only the middle command, in another terminal, then type the new password in Setup.
+
 ## Who may read what
 
 A module never gets the whole vault. It asks for a credential, and the vault decides whether to hand it out.

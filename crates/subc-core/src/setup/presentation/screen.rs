@@ -28,7 +28,9 @@ use super::{
     TerminalSession, MODEL_DOWNLOAD_CONTINUES,
 };
 use crate::setup::{
-    model::Component, vault_password::PasswordPrompt, SetupChecklist, SetupChoiceError,
+    model::Component,
+    vault_password::{PasswordPrompt, QuestionPrompt},
+    SetupChecklist, SetupChoiceError,
 };
 
 /// Whether `ck setup` shows the full screen: only when a person can both
@@ -844,6 +846,20 @@ impl SetupSession {
             Self::Screen(screen) => {
                 let shared = Arc::clone(&screen.shared);
                 Some(Arc::new(move |form| shared.screen.ask_password(form)))
+            }
+            Self::Stream(_) => None,
+        }
+    }
+
+    /// Asks a question in the same places as [`Self::password_prompt`]. `None`
+    /// for the stream.
+    #[doc(hidden)]
+    pub fn question_prompt(&self) -> Option<QuestionPrompt> {
+        match self {
+            Self::Plain(plain) => Some(plain.question_prompt()),
+            Self::Screen(screen) => {
+                let shared = Arc::clone(&screen.shared);
+                Some(Arc::new(move |question| shared.screen.ask(question)))
             }
             Self::Stream(_) => None,
         }

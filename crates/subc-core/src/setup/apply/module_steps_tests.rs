@@ -862,6 +862,59 @@ fn new_steps_follow_component_order_and_defer_list_when_vault_bootstrap_is_pendi
     assert!(!operations.contains(&SetupOperation::RegisterCerebellumNativeHost));
 }
 
+/// Somebody may start again with an empty vault only in a run whose plan gives
+/// that vault everything back that setup had put into the old one.
+#[test]
+fn a_run_that_may_replace_the_vault_plans_everything_that_was_in_it() {
+    let bare = SetupRequest::install(Vec::new());
+    let one = SetupRequest::install(vec![Component::Claustrum]);
+    let mut choose = SetupRequest::install(Vec::new());
+    choose.choose = true;
+    assert!(crate::setup::renews_vault(&bare));
+    assert!(!crate::setup::renews_vault(&one));
+    assert!(!crate::setup::renews_vault(&choose));
+
+    // The vault is installed and was locked, or setup is just placing it.
+    for vault in [ComponentState::Correct, ComponentState::Missing] {
+        for request in [&bare, &one] {
+            let root = ScratchDir::new("setup-renews-vault");
+            let mut backend = tests::backend_without_user_manager(&root);
+            backend.runner = Box::new(Fake {
+                answers: VecDeque::from([(0, r#"{"v":1,"credentials":[]}"#)]),
+                ..Default::default()
+            });
+            let mut observed = installed_observation();
+            observed.components.insert(Component::Claustrum, vault);
+            observed.claustrum_release = Some(("claustrum-v0.5.0".into(), "0.5.0".parse().ok()));
+            let index = backend.artifacts.cloned_index().unwrap();
+            backend.observe_module_steps(request, &index, &mut observed);
+            let plan = crate::setup::plan_setup(&observed, request);
+            assert!(plan.is_authorized(), "{}", plan.render());
+            let has = |wanted: SetupOperation| plan.operations.contains(&wanted);
+            let every_permission = Component::ALL
+                .into_iter()
+                .filter(|component| !vault::component_grants(*component).is_empty())
+                .all(|component| has(SetupOperation::GrantComponentVault { component }));
+            let deployment_key = plan
+                .operations
+                .iter()
+                .any(|op| matches!(op, SetupOperation::EnsureBrocaKey { .. }));
+            let everything = every_permission
+                && deployment_key
+                && has(SetupOperation::GrantMessageKeys)
+                && has(SetupOperation::ConfigureMessageBus)
+                // The recovery key's step follows the vault's.
+                && plan.validation.contains(&Component::Claustrum);
+            assert_eq!(
+                everything,
+                crate::setup::renews_vault(request),
+                "{vault:?}: {}",
+                plan.render()
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {

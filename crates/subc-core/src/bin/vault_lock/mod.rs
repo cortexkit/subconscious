@@ -3,23 +3,25 @@
 //!
 //! Both need the vault open: they give permissions, make keys and wait for
 //! modules that read it. With a person at the terminal they ask for the vault's
-//! password and hand it to `ck auth unlock`. Without one they stop.
+//! password and hand it to `ck auth unlock`. Without one they stop. After a
+//! wrong password they say what helps, and a plain `ck setup` offers to put an
+//! empty vault in place of one that was never used.
 
 use std::{
-    future::Future,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
 
-use ck_ui::setup::{PasswordAnswer, PasswordForm, PASSWORD_WRONG};
+use ck_ui::setup::{Password, PasswordAnswer, PasswordForm, PASSWORD_TOO_SHORT, PASSWORD_WRONG};
 use serde_json::Value;
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
     self,
     left_over::VAULT_LOCKED,
     presentation,
-    vault_password::{self, PasswordPrompt},
+    vault_password::{self, PasswordPrompt, QuestionPrompt, Replaced},
+    CommandRunner, ModuleControl,
 };
 
 use super::{discover_connection_file, find_module, supervisor_list, CkClient};
@@ -32,6 +34,11 @@ pub(super) fn locked() -> String {
 }
 const STILL_LOCKED: &str =
     "The vault took the password but is still locked. Run `ck health claustrum` to check it, then run this again.";
+
+const NOT_REPLACED: &str =
+    "Setup could not start again with an empty vault. See the log, then run `ck setup` again.";
+const NOT_STARTED: &str =
+    "The vault didn't start again. Run `ck module start claustrum`, then run `ck setup` again.";
 
 /// How often the person may enter the password.
 const TRIES: usize = 3;
@@ -48,6 +55,8 @@ pub(super) enum Vault {
     /// The vault isn't locked. It can have other problems.
     Open,
     Locked,
+    /// This run put it in place of one that was never used. It's open and empty.
+    New,
 }
 
 /// The vault's program in this installation. A `ck-auth` from anywhere else must
@@ -117,70 +126,200 @@ pub(super) enum Refusal {
     Unanswered,
 }
 
+/// How a run offers to start again with an empty vault. Only one where
+/// [`setup::renews_vault`] is true may have it.
+pub(super) struct StartAgain {
+    pub(super) ask: QuestionPrompt,
+    /// Stops and starts the vault. Without one, a new connection does.
+    pub(super) control: Option<ModuleControl>,
+}
+
 /// Opens the vault if it is locked, before anything changes. `prompt` is there
 /// only when a person can answer it.
 pub(super) async fn open(
     subc: Option<&Path>,
     prompt: Option<&PasswordPrompt>,
+    start_again: Option<StartAgain>,
 ) -> Result<Vault, Refusal> {
     let seen = look(subc).await;
     if seen != Vault::Locked {
         return Ok(seen);
     }
-    ask_and_unlock(
-        prompt,
-        |password| {
-            let program = vault_program().ok_or("the vault's program is gone")?;
-            let mut command = Command::new(&program);
-            if let Some(path) = subc {
-                command.env("SUBC_CONNECTION_FILE", path);
-            }
-            command.args(["unlock", "--password-stdin"]);
-            presentation::log(format!("$ {} unlock --password-stdin", program.display()));
-            vault_password::run_with_password(&mut command, password)
-                .map(|status| status.code())
-                .map_err(|error| error.to_string())
-        },
-        || async move { look(subc).await != Vault::Locked },
-    )
-    .await
-    .map(|()| Vault::Open)
+    let (ask, control) = start_again
+        .map(|start_again| (start_again.ask, start_again.control))
+        .unzip();
+    let mut vault = Installed {
+        subc,
+        control: control.flatten(),
+    };
+    ask_and_unlock(prompt, ask.as_ref(), &mut vault).await
 }
 
-async fn ask_and_unlock<F: Future<Output = bool>>(
+/// What the question for the password does with the vault.
+trait LockedVault {
+    /// The exit code of `ck auth unlock`.
+    fn unlock(&mut self, password: &Password) -> Result<Option<i32>, String>;
+    /// The answer of `ck auth key status --json`.
+    fn key_status(&mut self) -> Option<Value>;
+    /// Stops the vault, has it replaced if it was never used, and starts it. An
+    /// error is a sentence for the person.
+    fn replace(&mut self, password: &Password) -> Result<Replaced, &'static str>;
+    /// Whether the running vault says that it isn't locked any more.
+    async fn is_open(&mut self) -> bool;
+    fn recovery(&self, waiting: bool) -> Vec<String>;
+}
+
+struct Installed<'a> {
+    subc: Option<&'a Path>,
+    control: Option<ModuleControl>,
+}
+
+impl LockedVault for Installed<'_> {
+    fn unlock(&mut self, password: &Password) -> Result<Option<i32>, String> {
+        let program = vault_program().ok_or("the vault's program is gone")?;
+        let mut command = Command::new(&program);
+        if let Some(path) = self.subc {
+            command.env("SUBC_CONNECTION_FILE", path);
+        }
+        command.args(["unlock", "--password-stdin"]);
+        presentation::log(format!("$ {} unlock --password-stdin", program.display()));
+        vault_password::run_with_password(&mut command, password)
+            .map(|status| status.code())
+            .map_err(|error| error.to_string())
+    }
+
+    fn key_status(&mut self) -> Option<Value> {
+        let answer = setup::SystemCommandRunner
+            .run(
+                &vault_program()?.to_string_lossy(),
+                &["key", "status", "--json"].map(str::to_owned),
+            )
+            .ok()
+            .filter(|answer| answer.success)?;
+        serde_json::from_str(&answer.stdout).ok()
+    }
+
+    fn replace(&mut self, password: &Password) -> Result<Replaced, &'static str> {
+        fn because<E: std::fmt::Display>(sentence: &'static str) -> impl FnOnce(E) -> &'static str {
+            move |error| {
+                presentation::log(format!("starting again with an empty vault: {error}"));
+                sentence
+            }
+        }
+
+        let program = vault_program().ok_or(NOT_REPLACED)?;
+        if self.control.is_none() {
+            let control = ModuleControl::for_vault(self.subc).map_err(because(NOT_REPLACED))?;
+            self.control = Some(control);
+        }
+        let control = self.control.as_ref().ok_or(NOT_REPLACED)?;
+        let stopped = control.set_vault_recovery_running(false);
+        let replaced = stopped
+            .is_ok()
+            .then(|| vault_password::replace_empty(&program, password));
+        // The vault may have stopped even if the answer to that got lost.
+        let started = control.set_vault_recovery_running(true);
+        stopped.map_err(because(NOT_REPLACED))?;
+        started.map_err(because(NOT_STARTED))?;
+        replaced.ok_or(NOT_REPLACED)?.map_err(because(NOT_REPLACED))
+    }
+
+    async fn is_open(&mut self) -> bool {
+        look(self.subc).await != Vault::Locked
+    }
+
+    fn recovery(&self, waiting: bool) -> Vec<String> {
+        let Ok(data) = setup::data_directory() else {
+            return Vec::new();
+        };
+        vault_password::recovery_of_running_vault(&data.join(VAULT), waiting)
+    }
+}
+
+async fn ask_and_unlock(
     prompt: Option<&PasswordPrompt>,
-    mut unlock: impl FnMut(&ck_ui::setup::Password) -> Result<Option<i32>, String>,
-    mut is_open: impl FnMut() -> F,
-) -> Result<(), Refusal> {
+    start_again: Option<&QuestionPrompt>,
+    vault: &mut impl LockedVault,
+) -> Result<Vault, Refusal> {
     let Some(prompt) = prompt else {
         return Err(Refusal::Say(locked()));
     };
     let mut form = PasswordForm::unlock_vault();
+    let mut holds_something = false;
+    let mut help = Vec::new();
     for _ in 0..TRIES {
         let password = prompt(form).ok_or(Refusal::Unanswered)?;
-        match unlock(&password) {
-            Ok(Some(0)) => {
-                let deadline = Instant::now() + OPEN_TIMEOUT;
-                while !is_open().await {
-                    if Instant::now() >= deadline {
-                        return Err(Refusal::Say(STILL_LOCKED.into()));
-                    }
-                    tokio::time::sleep(POLL_INTERVAL).await;
-                }
-                return Ok(());
+        let unlocked = vault.unlock(&password);
+        if unlocked == Ok(Some(0)) {
+            return wait_until_open(vault).await.map(|()| Vault::Open);
+        }
+        let key_status = vault.key_status();
+        if vault_password::is_open(key_status.as_ref()) {
+            // The person has recovered it in another terminal meanwhile.
+            return wait_until_open(vault).await.map(|()| Vault::Open);
+        }
+        if unlocked != Ok(Some(vault_password::WRONG_PASSWORD)) {
+            presentation::log(format!(
+                "ck auth unlock didn't open the vault: {unlocked:?}"
+            ));
+            return Err(Refusal::Say(locked()));
+        }
+        form = PasswordForm::unlock_vault();
+        help.clear();
+        if holds_something || !vault_password::never_used(key_status.as_ref()) {
+            form = form
+                .with_status(PASSWORD_WRONG)
+                .with_note(&vault.recovery(true));
+            help = vault.recovery(false);
+            continue;
+        }
+        let Some(ask) = start_again else {
+            help.push(vault_password::START_AGAIN_IN_SETUP.to_owned());
+            form = form.with_status(PASSWORD_WRONG).with_note(&help);
+            continue;
+        };
+        if vault_password::offer_to_start_again(ask) {
+            if replace(prompt, vault)? {
+                return wait_until_open(vault).await.map(|()| Vault::New);
             }
-            Ok(Some(vault_password::WRONG_PASSWORD)) => {
-                form = PasswordForm::unlock_vault().with_status(PASSWORD_WRONG);
-            }
-            other => {
-                presentation::log(format!("ck auth unlock didn't open the vault: {other:?}"));
-                return Err(Refusal::Say(locked()));
-            }
+            holds_something = true;
+            form = form.with_note(&vault.recovery(true));
+            help = vault.recovery(false);
         }
     }
-    Err(Refusal::Say(format!(
+    let mut lines = vec![format!(
         "{PASSWORD_WRONG} Run `ck auth unlock`, then run this again."
-    )))
+    )];
+    lines.append(&mut help);
+    Err(Refusal::Say(lines.join("\n")))
+}
+
+async fn wait_until_open(vault: &mut impl LockedVault) -> Result<(), Refusal> {
+    let deadline = Instant::now() + OPEN_TIMEOUT;
+    while !vault.is_open().await {
+        if Instant::now() >= deadline {
+            return Err(Refusal::Say(STILL_LOCKED.into()));
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    Ok(())
+}
+
+/// Asks for a new password and has the vault replaced. False when the vault
+/// holds something after all, and then nothing was changed.
+fn replace(prompt: &PasswordPrompt, vault: &mut impl LockedVault) -> Result<bool, Refusal> {
+    let mut form = PasswordForm::choose_for_vault();
+    loop {
+        let password = prompt(form).ok_or(Refusal::Unanswered)?;
+        match vault.replace(&password) {
+            Ok(Replaced::Yes) => return Ok(true),
+            Ok(Replaced::HoldsSomething) => return Ok(false),
+            Ok(Replaced::TooShort) => {
+                form = PasswordForm::choose_for_vault().with_status(PASSWORD_TOO_SHORT);
+            }
+            Err(sentence) => return Err(Refusal::Say(sentence.into())),
+        }
+    }
 }
 
 /// How `ck upgrade` asks: on the terminal where it asks about the backup.
@@ -211,10 +350,7 @@ pub(super) fn upgrade_prompt() -> Option<PasswordPrompt> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::{
-        cell::RefCell,
-        sync::{Arc, Mutex},
-    };
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn only_the_health_metric_says_that_the_vault_is_locked() {
@@ -228,67 +364,201 @@ mod tests {
         assert_eq!(state_in(&report("unknown", Value::Null)), None);
     }
 
-    /// Runs the question with one typed password per exit code of
-    /// `ck auth unlock`. Returns the result, what the question said each time and
-    /// the passwords that reached the vault.
-    async fn unlocking(codes: &[i32]) -> (Result<(), Refusal>, Vec<String>, Vec<String>) {
+    /// A vault that answers from a script and writes down what is done with it.
+    #[derive(Default)]
+    struct Scripted {
+        unlock: Vec<i32>,
+        key_status: Value,
+        replace: Vec<Replaced>,
+        taken: Vec<String>,
+        polls: usize,
+    }
+
+    fn typed(password: &Password) -> String {
+        String::from_utf8(password.as_bytes().to_vec()).unwrap()
+    }
+
+    impl LockedVault for Scripted {
+        fn unlock(&mut self, password: &Password) -> Result<Option<i32>, String> {
+            self.taken.push(typed(password));
+            Ok(Some(self.unlock.remove(0)))
+        }
+
+        fn key_status(&mut self) -> Option<Value> {
+            Some(self.key_status.clone())
+        }
+
+        fn replace(&mut self, password: &Password) -> Result<Replaced, &'static str> {
+            self.taken.push(format!("replace: {}", typed(password)));
+            Ok(self.replace.remove(0))
+        }
+
+        async fn is_open(&mut self) -> bool {
+            self.polls += 1;
+            self.polls > 2
+        }
+
+        fn recovery(&self, waiting: bool) -> Vec<String> {
+            vault_password::recovery_of_running_vault(Path::new("/srv/claustrum"), waiting)
+        }
+    }
+
+    /// Asks with one typed password per question. `offer` is the answer to the
+    /// offer to start again, or `None` for a run that may not offer it. Returns
+    /// the result, what each question said besides its usual text, and how often
+    /// the offer came.
+    async fn asking(
+        vault: &mut Scripted,
+        offer: Option<Option<usize>>,
+    ) -> (Result<Vault, Refusal>, Vec<String>, usize) {
         let said = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&said);
         let prompt: PasswordPrompt = Arc::new(move |mut form| {
             let page = form.page();
             let mut said = seen.lock().unwrap();
-            assert_eq!(
-                page.body,
-                ["Your vault is locked since this computer started. Enter its password."]
-            );
-            said.push(page.status);
+            let usual = if page.fields.len() == 2 {
+                PasswordForm::choose_for_vault().page().body
+            } else {
+                vec!["Your vault is locked since this computer started. Enter its password.".into()]
+            };
+            assert_eq!(page.body[..usual.len()], usual);
+            let mut extra = page.body[usual.len()..].to_vec();
+            extra.insert(0, page.status);
+            said.push(extra.join("\n"));
             form.paste(&format!("password {}", said.len()));
             Some(form.into_password())
         });
-        let taken = RefCell::new(Vec::new());
-        let polls = RefCell::new(0);
-        let result = ask_and_unlock(
-            Some(&prompt),
-            |password| {
-                let mut taken = taken.borrow_mut();
-                taken.push(String::from_utf8(password.as_bytes().to_vec()).unwrap());
-                Ok(Some(codes[taken.len() - 1]))
-            },
-            || {
-                *polls.borrow_mut() += 1;
-                let open = *polls.borrow() > 2;
-                async move { open }
-            },
-        )
-        .await;
+        let offers = Arc::new(Mutex::new(0));
+        let ask = offer.map(|answer| {
+            let offers = Arc::clone(&offers);
+            let ask: QuestionPrompt = Arc::new(move |_| {
+                *offers.lock().unwrap() += 1;
+                answer
+            });
+            ask
+        });
+        let result = ask_and_unlock(Some(&prompt), ask.as_ref(), vault).await;
         if result.is_ok() {
-            assert_eq!(*polls.borrow(), 3, "it waits until the vault is open");
+            assert_eq!(vault.polls, 3, "it waits until the vault is open");
         } else {
-            assert_eq!(*polls.borrow(), 0);
+            assert_eq!(vault.polls, 0);
         }
         let said = said.lock().unwrap().clone();
-        (result, said, taken.into_inner())
+        let offers = *offers.lock().unwrap();
+        (result, said, offers)
     }
+
+    const NEEDS_RECOVERY_KEY: &str =
+        "Forgot it? You need your recovery key. In another terminal, run:
+  ck module stop claustrum
+  ck auth recover --data-dir /srv/claustrum
+  ck module start claustrum";
+    const STILL_WRONG: &str = "That's not the password. Run `ck auth unlock`, then run this again.
+Forgot it? You need your recovery key. Run:
+  ck module stop claustrum
+  ck auth recover --data-dir /srv/claustrum
+  ck module start claustrum";
 
     #[tokio::test]
     async fn the_right_password_opens_the_vault_also_after_a_wrong_one() {
-        let (result, said, taken) = unlocking(&[52, 0]).await;
-        assert_eq!(result, Ok(()));
-        assert_eq!(said, ["", "That's not the password."]);
-        assert_eq!(taken, ["password 1", "password 2"]);
+        let mut vault = Scripted {
+            unlock: vec![52, 0],
+            ..Scripted::default()
+        };
+        let (result, said, _) = asking(&mut vault, None).await;
+        assert_eq!(result, Ok(Vault::Open));
+        assert_eq!(said[0], "");
+        assert!(said[1].starts_with("That's not the password."), "{said:?}");
+        assert_eq!(vault.taken, ["password 1", "password 2"]);
     }
 
     #[tokio::test]
-    async fn three_wrong_passwords_end_the_run() {
-        let (result, said, taken) = unlocking(&[52, 52, 52, 0]).await;
+    async fn a_vault_that_may_hold_something_is_never_replaced() {
+        for key_status in [
+            json!({"key_source": "password", "open": false}),
+            json!({"key_source": "password", "open": false, "never_used": false}),
+        ] {
+            let mut vault = Scripted {
+                unlock: vec![52, 52, 52, 0],
+                key_status,
+                ..Scripted::default()
+            };
+            // The answer would be a yes.
+            let (result, said, offers) = asking(&mut vault, Some(Some(1))).await;
+            assert_eq!(result, Err(Refusal::Say(STILL_WRONG.into())));
+            assert_eq!(offers, 0);
+            let wrong = format!("That's not the password.\n\n{NEEDS_RECOVERY_KEY}");
+            assert_eq!(said, ["", &wrong, &wrong]);
+            assert_eq!(vault.taken, ["password 1", "password 2", "password 3"]);
+        }
+    }
+
+    fn never_used(unlock: Vec<i32>, replace: Vec<Replaced>) -> Scripted {
+        Scripted {
+            unlock,
+            key_status: json!({"key_source": "password", "open": false, "never_used": true}),
+            replace,
+            ..Scripted::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yes_puts_an_empty_vault_in_place_of_one_that_was_never_used() {
+        let mut vault = never_used(vec![52], vec![Replaced::TooShort, Replaced::Yes]);
+        let (result, said, offers) = asking(&mut vault, Some(Some(1))).await;
+        assert_eq!(result, Ok(Vault::New));
+        assert_eq!(offers, 1);
+        assert_eq!(said, ["", "", "Use at least 12 characters."]);
+        assert_eq!(
+            vault.taken,
+            ["password 1", "replace: password 2", "replace: password 3"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_no_changes_nothing_and_other_runs_point_to_setup() {
+        for answer in [Some(0), None] {
+            let mut vault = never_used(vec![52, 52, 52], Vec::new());
+            let (result, said, offers) = asking(&mut vault, Some(answer)).await;
+            assert_eq!(
+                result,
+                Err(Refusal::Say(
+                    "That's not the password. Run `ck auth unlock`, then run this again.".into()
+                ))
+            );
+            assert_eq!(offers, 3);
+            assert_eq!(said, ["", "", ""]);
+        }
+        let hint = "Forgot it? Run `ck setup`. There you can start again with an empty vault.";
+        let mut vault = never_used(vec![52, 52, 52], Vec::new());
+        let (result, said, _) = asking(&mut vault, None).await;
         assert_eq!(
             result,
-            Err(Refusal::Say(
-                "That's not the password. Run `ck auth unlock`, then run this again.".into()
-            ))
+            Err(Refusal::Say(format!(
+                "That's not the password. Run `ck auth unlock`, then run this again.\n{hint}"
+            )))
         );
-        assert_eq!(said.len(), 3);
-        assert_eq!(taken.len(), 3);
+        assert_eq!(said[1], format!("That's not the password.\n\n{hint}"));
+    }
+
+    #[tokio::test]
+    async fn a_vault_that_holds_something_after_all_is_not_offered_again() {
+        let mut vault = never_used(vec![52, 52, 52], vec![Replaced::HoldsSomething]);
+        let (result, said, offers) = asking(&mut vault, Some(Some(1))).await;
+        assert_eq!(result, Err(Refusal::Say(STILL_WRONG.into())));
+        assert_eq!(offers, 1);
+        assert_eq!(said[2], format!("\n\n{NEEDS_RECOVERY_KEY}"));
+        assert_eq!(said.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_vault_recovered_in_another_terminal_is_open() {
+        let mut vault = Scripted {
+            unlock: vec![1],
+            key_status: json!({"key_source": "system-credential", "open": true}),
+            ..Scripted::default()
+        };
+        assert_eq!(asking(&mut vault, None).await.0, Ok(Vault::Open));
     }
 
     #[tokio::test]
@@ -296,21 +566,18 @@ mod tests {
         let refusal = Err(Refusal::Say(
             "Your vault is locked since this computer started. Run `ck auth unlock`, then run this again.".into(),
         ));
-        assert_eq!(unlocking(&[2]).await.0, refusal);
-        let nobody = ask_and_unlock(
-            None,
-            |_| panic!("there is no password"),
-            || async { panic!("nothing was unlocked") },
-        )
-        .await;
+        let mut other = Scripted {
+            unlock: vec![2],
+            ..Scripted::default()
+        };
+        assert_eq!(asking(&mut other, None).await.0, refusal);
+        let mut untouched = never_used(Vec::new(), Vec::new());
+        let ask: QuestionPrompt = Arc::new(|_| panic!("nobody can answer"));
+        let nobody = ask_and_unlock(None, Some(&ask), &mut untouched).await;
         assert_eq!(nobody, refusal);
         let left: PasswordPrompt = Arc::new(|_| None);
-        let left = ask_and_unlock(
-            Some(&left),
-            |_| panic!("there is no password"),
-            || async { panic!("nothing was unlocked") },
-        )
-        .await;
+        let left = ask_and_unlock(Some(&left), Some(&ask), &mut untouched).await;
         assert_eq!(left, Err(Refusal::Unanswered));
+        assert!(untouched.taken.is_empty());
     }
 }

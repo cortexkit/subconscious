@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+  Looking at this computer…                                                     
+                                                                                
+                                                                                
+  ╭─ Credential Vault ───────────────────────────────────────────────────────╮  
+  │                                                                          │  
+  │  Your vault is locked since this computer started. Enter its password.   │  
+  │                                                                          │  
+  │  Forgot it? You need your recovery key. In another terminal, run:        │  
+  │    ck module stop claustrum                                              │  
+  │    ck auth recover --data-dir ~/.local/share/cortexkit/claustrum         │  
+  │    ck module start claustrum                                             │  
+  │                                                                          │  
+  │  ❯ Password:                                                             │  
+  │                                                                          │  
+  │  That's not the password.                                                │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ⏎  continue    ctrl-c  stop                                                   

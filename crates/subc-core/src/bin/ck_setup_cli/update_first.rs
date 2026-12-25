@@ -91,6 +91,7 @@ pub(super) fn offer(
     request: &setup::SetupRequest,
     ckni: bool,
     terminals: (bool, bool),
+    vault_is_new: bool,
 ) -> Result<SetupCompletion, CkError> {
     interaction::ckni_refuses_to_ask(ckni, request, terminals.0, terminals.1)?;
     let sentence = update.sentence(false);
@@ -107,6 +108,9 @@ pub(super) fn offer(
         return Ok(SetupCompletion::UpdateFirst);
     }
     session.important("Setup needs this update. Run `ck setup` again when you want to go on.");
+    if vault_is_new {
+        return Err(CkError::Message(super::NEW_VAULT_NOT_FINISHED.into()));
+    }
     presentation::emit(SetupEvent::NothingChanged);
     session
         .check()

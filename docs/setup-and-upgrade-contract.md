@@ -423,6 +423,20 @@ The command surface is:
     asks for that password as often as the person wants, and hands it to
     `ck auth unlock --password-stdin`. After an empty field the vault's part
     fails and the vault stays locked.
+  - A forgotten password: after a wrong one, setup reads `never_used` from
+    `ck auth key status --json`. Only `true` means that nothing in the vault can
+    come from a person. Then setup offers to start again with an empty vault.
+    After a yes it asks for a new password and hands it to
+    `ck auth bootstrap --replace-empty --password-stdin`, which moves the old
+    vault aside. The line with its folder goes into the setup log. Exit 53 means
+    that the vault holds something after all and that nothing was changed. For
+    that, for `false`, and for an older vault that leaves the member out, setup
+    names `ck auth recover` instead.
+  - Only a plain `ck setup` makes that offer, because only its plan gives a new
+    vault every module's permissions, Model Runner's deployment key and the
+    message bus's keys, and only it has the recovery key's step. A run for
+    single modules, `--choose` and `ck upgrade` point to `ck setup`. Without a
+    person nothing is offered, and the stream has no question for it.
   - Everything else, also a `key_source` that setup doesn't know and an older
     vault that doesn't know `--check`: the plain `ck auth bootstrap`. If that
     exits with 50, setup asks for a new password only if the check said that
@@ -447,10 +461,13 @@ The command surface is:
   `--choose`) and `ck upgrade` need it open, so they look before they change
   anything. With a person at the terminal they ask for the password, up to three
   times, hand it to `ck auth unlock --password-stdin` and wait until the vault
-  isn't locked any more. Without one they stop with a sentence that names
+  isn't locked any more. Without a person they stop with a sentence that names
   `ck auth unlock`, and have changed nothing; a stream ends with the error code
   `vault_locked`. A dry run, `ck setup --uninstall`, `ck upgrade --check` and
-  `ck upgrade --undo` work with a locked vault.
+  `ck upgrade --undo` work with a locked vault. For a forgotten password the
+  rules above hold here, too. This vault runs, so setup stops it for the
+  replacement and starts it again. If the person then declines the plan, setup
+  says that the vault is new and that `ck setup` has to run again.
   Per-module settings (such as `broca.jsonc` and `cerebellum.jsonc`) live
   under the config home's `cortexkit/` directory, alongside `subc.jsonc`.
   Setup does not overwrite existing settings files. On every platform a new

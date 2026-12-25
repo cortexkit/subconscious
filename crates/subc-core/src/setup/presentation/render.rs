@@ -969,6 +969,29 @@ impl TerminalSession {
         })
     }
 
+    /// How this terminal asks a question in the middle of a part, with the rows
+    /// as they are from then on.
+    pub(super) fn question_prompt(&self) -> crate::setup::vault_password::QuestionPrompt {
+        let renderer = Arc::clone(&self.renderer);
+        Arc::new(move |question| {
+            renderer
+                .lock()
+                .expect("setup renderer lock poisoned")
+                .freeze();
+            let columns = terminal_size::terminal_size().map_or(80, |(width, _)| width.0);
+            ask_paragraph_question(
+                &question,
+                columns,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            )
+            .unwrap_or_else(|error| {
+                log(format!("could not ask: {error}"));
+                None
+            })
+        })
+    }
+
     pub(super) fn ask_model_download(&self, question: &Question) -> io::Result<Option<usize>> {
         let answer = if self.choice_input.is_some() {
             ask_model_download_with(

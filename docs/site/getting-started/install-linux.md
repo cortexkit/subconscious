@@ -149,7 +149,7 @@ After every restart of the computer, and after your last logout unless you [keep
 ck auth unlock
 ```
 
-Until then, your Fonsos on this computer wait, and your phone can't reach it. `ck doctor` tells you when the vault is locked. CortexKit doesn't store the password anywhere. If you forget it, only your recovery key helps.
+Until then, your Fonsos on this computer wait, and your phone can't reach it. `ck doctor` tells you when the vault is locked. CortexKit doesn't store the password anywhere. If you forget it, only your recovery key helps, unless the vault was never used: see [If you forgot the password](../how-it-works/vault.md#if-you-forgot-the-password).
 
 ## Keep it running on a server
 

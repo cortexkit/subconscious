@@ -350,6 +350,17 @@ impl Service {
         assert!(!self.owner.stamp_channel_cutover_pending());
     }
 
+    /// The service refuses an upgrade while it still works on a registration.
+    async fn begin_upgrade(&self) -> crate::supervise::live_upgrade::UpgradeAttempt {
+        let mut upgrade = None;
+        until(|| {
+            upgrade = self.handle.begin_upgrade().ok();
+            upgrade.is_some()
+        })
+        .await;
+        upgrade.unwrap()
+    }
+
     async fn turn_on(&self) -> bool {
         self.apply(PlanKind::Stamp, || {}).await
     }
@@ -984,7 +995,7 @@ async fn an_upgrade_carries_the_process_under_its_approval() {
         .start_all()
         .await;
     service.turn_on().await;
-    let upgrade = service.handle.begin_upgrade().unwrap();
+    let upgrade = service.begin_upgrade().await;
     let selected = upgrade.select().await.unwrap();
     for id in RUNNING {
         let carried = &selected.carried[id];
@@ -1011,7 +1022,7 @@ async fn an_upgrade_does_not_vouch_for_a_module_that_uses_its_nonce() {
         service.handle.attest_spawned_consumer(AFT_ID, &nonce),
         crate::supervise::NonceAttestation::Spawn(_)
     ));
-    let upgrade = service.handle.begin_upgrade().unwrap();
+    let upgrade = service.begin_upgrade().await;
     let selected = upgrade.select().await.unwrap();
     for id in RUNNING {
         let start = selected.carried[id].start_digest;

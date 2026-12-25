@@ -40,6 +40,14 @@ fn exec_sleep() -> ! {
     panic!("exec-sleep is a Unix-only fixture mode");
 }
 
+/// Starts a child that sleeps, and waits for it.
+fn parent_of_sleep() {
+    std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .status()
+        .expect("a child that sleeps");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).expect("fixture mode") {
@@ -48,6 +56,7 @@ fn main() {
         "exit17" => std::process::exit(17),
         "exit121" => std::process::exit(121),
         "exec-sleep" => exec_sleep(),
+        "parent-of-sleep" => parent_of_sleep(),
         "wait-exec" => {
             wait_for(&args[1]);
             exec_sleep();

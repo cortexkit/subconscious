@@ -955,8 +955,14 @@ async fn gated_channel_agent_commands_commit_through_the_channel_spawn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gated_channel_deferred_agent_commands_retain_starts_then_commit() {
     use crate::control::claims::tests::request;
-    let mut fixture =
-        gated_claim_fixture_with_program(None, "/bin/sh", json!(["-c", "sleep 600 & wait"])).await;
+    // The fixture copies its program, and macOS 15 ends a copy of its own shell at once.
+    let program = crate::config_gate::program::native_fixture_for_test();
+    let mut fixture = gated_claim_fixture_with_program(
+        None,
+        program.to_str().unwrap(),
+        json!(["parent-of-sleep"]),
+    )
+    .await;
     fixture
         .owner
         .set_agent_validation_window_for_test(Duration::from_millis(200));
@@ -979,7 +985,7 @@ async fn gated_channel_deferred_agent_commands_retain_starts_then_commit() {
         }
     })
     .await
-    .expect("the gated shell must spawn its command child");
+    .expect("the gated program must start its command child");
     let tracker = &fixture.handler.resource_tracker;
     // Force the unchanged validation deadline to expire with a real child
     // start. Unlike an empty batch, it must retain pending roots on the channel.

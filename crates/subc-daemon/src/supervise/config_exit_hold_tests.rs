@@ -229,7 +229,7 @@ async fn stale_config_exit_hold_keeps_reload_work_and_answers_its_caller() {
             Default::default(),
             None,
             Default::default(),
-            DEFAULT_REGISTER_TIMEOUT,
+            Duration::from_secs(1),
         )
         .unwrap();
     update_snapshot(&module.inner.snapshot, Some("a"), |state| {

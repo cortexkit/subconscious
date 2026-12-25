@@ -344,12 +344,16 @@ pub(super) async fn finish_reload_child(
 
     let wait_outcome = {
         let active_child = child.as_mut().expect("new reload child was just stored");
+        if active_child.protocol == ModuleProtocol::None {
+            // Such a program never registers: running is all that a start asks of it.
+            return Ok(());
+        }
         wait_for_registration_after_reload(
             registry,
             &spec.module_id,
             snapshot,
             active_child,
-            REGISTRY_RELEASE_TIMEOUT,
+            runtime.register_timeout,
         )
         .await?
     };
@@ -443,7 +447,7 @@ pub(super) async fn finish_reload_child(
                     cleanup_detail: timed_out_child.exit_cleanup_detail(None),
                     reason: format!(
                         "new child did not register within {:?}",
-                        REGISTRY_RELEASE_TIMEOUT
+                        runtime.register_timeout
                     ),
                 },
             )

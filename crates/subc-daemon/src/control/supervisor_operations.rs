@@ -1223,11 +1223,17 @@ impl ControlHandler {
         module_id: String,
         requester: Principal,
     ) -> Result<Vec<Frame>, RouterError> {
-        let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
-            Ok(guard) => guard,
-            Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
+        // As for a swap, the daemon-wide operation lock isn't held while the new
+        // process gets its time to register: other modules must stay operable.
+        let module = {
+            let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await
+            {
+                Ok(guard) => guard,
+                Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
+            };
+            self.supervisor.get(&module_id)
         };
-        let Some(module) = self.supervisor.get(&module_id) else {
+        let Some(module) = module else {
             return Ok(vec![control_error_frame(
                 &frame,
                 "unknown_module",

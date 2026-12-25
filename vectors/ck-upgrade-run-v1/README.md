@@ -36,6 +36,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `plan-stale.jsonl` | The release list changed after the review. |
 | `plan-stale-finished.jsonl`, `plan-stale-put-back.jsonl` | The same, after the run finished or undid what an earlier update had left. |
 | `recovered-and-updated.jsonl` | The run first dealt with an update that was cut off, and then went on. The plan comes after the prompt. |
+| `put-back-and-updated.jsonl` | The same from a later `ck`. A `notice` after the plan says that the last update was cut off and what became of the part at which it stopped. |
 | `finished-last-and-updated.jsonl` | The update before stopped between two parts. The run first completes the undo record of that update and says so. |
 | `recovery-failed.jsonl` | An update that was cut off couldn't be finished or undone. |
 | `backup-not-possible.jsonl` | There isn't enough free space for the backup. |

@@ -210,6 +210,8 @@ pub use upgrade_executor::{
     execute_upgrade, RollbackDecision, UpgradeEvidence, UpgradeExecutionBackend,
     UpgradeExecutionFailure, UpgradeExecutionReport,
 };
+#[doc(hidden)]
+pub use upgrade_verification::destination_inode;
 pub mod app_protection;
 pub mod left_over;
 pub mod operator_prompt;

@@ -414,6 +414,23 @@ pub enum Recovered {
     PutBack,
 }
 
+impl Recovered {
+    /// What the person reads before the update goes on. `update` says that it was
+    /// an update that had been cut off, and not a setup.
+    pub fn sentence(self, update: bool) -> String {
+        let what = if update {
+            "The last update"
+        } else {
+            "The last change to CortexKit"
+        };
+        let part = match self {
+            Self::Finished => "is finished now",
+            Self::PutBack => "has its old version again",
+        };
+        format!("{what} was cut off. The part at which it stopped {part}. The update goes on now.")
+    }
+}
+
 fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
@@ -453,6 +470,9 @@ fn recover_upgrade_with_control(
         &super::model::PlatformObservation::current().to_string(),
     )?;
     super::install_journal::bootstrap::refuse_legacy(&manifest, &inventory)?;
+    if let Some(recovered) = recovered {
+        super::messages::notice(recovered.sentence(finished.is_some()));
+    }
     Ok(finished)
 }
 

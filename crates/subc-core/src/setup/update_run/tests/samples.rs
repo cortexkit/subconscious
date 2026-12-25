@@ -454,6 +454,18 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.succeed("waiting", false, false);
     samples.insert("recovered-and-updated", rig.stream());
 
+    // The same from a later `ck`, which says what it did.
+    let mut rig = Rig::new();
+    rig.run.start(Some(DIGEST), None);
+    rig.ask(false, PromptEvent::Approved);
+    rig.run.plan(&rig.preview);
+    rig.run.notice(&Recovered::PutBack.sentence(true));
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloaded_before();
+    rig.all_parts();
+    rig.succeed("waiting", false, false);
+    samples.insert("put-back-and-updated", rig.stream());
+
     // The update before it stopped between two parts, with a backup.
     let mut rig = Rig::planned();
     rig.run.notice(FINISHING_LAST);

@@ -356,12 +356,12 @@ pub(in crate::setup) fn recover_with_module_control(
             runner,
             paths,
         };
-        outcome = Some(bootstrap::recover_open(
-            manifest,
-            journal,
-            &mut recovery,
-            false,
-        )?);
+        // Only an update passes its decision, and it goes on after this.
+        outcome = Some(if decision.is_some() {
+            bootstrap::recover_unsaid(manifest, journal, &mut recovery, false)?.0
+        } else {
+            bootstrap::recover_open(manifest, journal, &mut recovery, false)?
+        });
         if lifecycle.person_stopped() {
             crate::setup::messages::notice(crate::setup::protected::NEXT_START.into());
         }

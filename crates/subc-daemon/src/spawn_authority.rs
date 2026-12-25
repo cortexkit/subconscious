@@ -256,6 +256,11 @@ enum ImageProof {
     /// of the daemon doesn't carry this state over, so such a module is
     /// recognised at its next start.
     ProvenWithoutList,
+    /// The program runs the code of others, so it never gets an origin. That
+    /// the child runs the hashed program is proven all the same, because
+    /// Settings protection goes on only when every module does.
+    PendingWithoutOrigin,
+    ProvenWithoutOrigin,
 }
 
 #[derive(Debug)]
@@ -274,7 +279,9 @@ impl LaunchEvidence {
     pub(crate) fn image_proof_pending(&self) -> bool {
         matches!(
             self.image_proof,
-            ImageProof::Pending(_) | ImageProof::PendingWithoutList
+            ImageProof::Pending(_)
+                | ImageProof::PendingWithoutList
+                | ImageProof::PendingWithoutOrigin
         )
     }
 
@@ -634,6 +641,17 @@ impl SpawnAuthorityRecord {
         }
     }
 
+    /// The program can't have an origin, because it runs the code of others.
+    /// Its running image is proven all the same. Called before the child
+    /// starts, after [`Self::record_launch_origin`].
+    pub(crate) fn prove_program_without_origin(&self) {
+        let mut state = self.lock();
+        let launch = &mut state.launch;
+        if !launch.eligible_for_origin && matches!(launch.image_proof, ImageProof::Other) {
+            launch.image_proof = ImageProof::PendingWithoutOrigin;
+        }
+    }
+
     /// The program that this spawn is proven to run, as it was hashed at the
     /// launch, while the spawn waits for the first kept release list.
     pub(crate) fn program_awaiting_first_list(&self) -> Option<CapturedProgram> {
@@ -647,11 +665,19 @@ impl SpawnAuthorityRecord {
     }
 
     /// The program that this process was proven to run, as it was hashed at
-    /// the launch. `None` for a program that is neither a release nor a placed
-    /// build, or one that isn't proven yet.
+    /// the launch. `None` for a program that isn't proven yet, or that is
+    /// neither a release, nor a placed build, nor one that runs the code of
+    /// others. The answer says nothing about where the program comes from.
     pub(crate) fn proven_program(&self) -> Option<CapturedProgram> {
         let state = self.lock();
-        (state.alive && state.launch_origin() != CallerOrigin::Other)
+        let without_origin = matches!(state.launch.image_proof, ImageProof::ProvenWithoutOrigin)
+            && state.launch.admitted
+            && state.stage != MarkStage::Lowered
+            && !matches!(
+                state.hello,
+                Some(FrozenHello::LegacyPendingPublication | FrozenHello::LegacyPublished { .. })
+            );
+        (state.alive && (without_origin || state.launch_origin() != CallerOrigin::Other))
             .then(|| state.launch.program.clone())
             .flatten()
     }
@@ -843,6 +869,7 @@ impl SpawnAuthorityRecord {
         let proven = match state.launch.image_proof {
             ImageProof::Pending(origin) => ImageProof::Verified(origin),
             ImageProof::PendingWithoutList => ImageProof::ProvenWithoutList,
+            ImageProof::PendingWithoutOrigin => ImageProof::ProvenWithoutOrigin,
             _ => return false,
         };
         if !state.alive || !state.launch.admitted {

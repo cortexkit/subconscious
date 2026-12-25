@@ -20,6 +20,9 @@ pub(super) struct OriginDerivation {
     /// The program could be a release, but there is no kept release list to
     /// compare it with. An update by an old `ck` (0.24.99) leaves none.
     pub(super) awaits_first_list: bool,
+    /// The program runs the code of others, so it can't have an origin. Only
+    /// that the child runs this file is proven.
+    pub(super) runs_others_code: bool,
 }
 
 impl OriginDerivation {
@@ -27,7 +30,7 @@ impl OriginDerivation {
     /// possible only at the launch, so a program that can be compared with a
     /// release list only later needs it as well.
     pub(super) fn needs_image_proof(&self) -> bool {
-        self.candidate.is_some() || self.awaits_first_list
+        self.candidate.is_some() || self.awaits_first_list || self.runs_others_code
     }
 }
 
@@ -39,6 +42,8 @@ pub(super) fn derive(
     rule: ReleaseRule,
 ) -> OriginDerivation {
     use crate::program_origin::unstamped::{self, ReleaseLookup};
+    let runs_others_code =
+        !script && loaders.is_empty() && program.as_ref().is_some_and(unstamped::runs_others_code);
     let eligible =
         unstamped::eligible_for_origin(&spec.module_id, script, program.as_ref(), loaders);
     let (release, no_list) = match eligible
@@ -72,6 +77,7 @@ pub(super) fn derive(
         development,
         candidate,
         awaits_first_list: no_list && candidate.is_none(),
+        runs_others_code,
     }
 }
 
@@ -210,6 +216,7 @@ pub(super) fn derive_resumed(
         development,
         candidate: Some(candidate),
         awaits_first_list: false,
+        runs_others_code: false,
     })
 }
 

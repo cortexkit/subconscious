@@ -354,6 +354,10 @@ impl DeliveryState {
             .is_some_and(|record| record.launched_from_release())
     }
     #[cfg(all(test, feature = "test-support"))]
+    pub(super) fn spawn_on(&self, connection: ConnectionId) -> Option<&DeliverySpawn> {
+        self.children.get(&connection)
+    }
+    #[cfg(all(test, feature = "test-support"))]
     pub(super) fn run_for_test(&mut self, connection: ConnectionId, spawn: DeliverySpawn) {
         self.children.insert(connection, spawn);
     }

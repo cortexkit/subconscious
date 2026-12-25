@@ -2369,6 +2369,9 @@ pub(super) fn prepare_child_in_slot(
                         if derived.awaits_first_list {
                             spawn.authority.await_first_release_list();
                         }
+                        if derived.runs_others_code {
+                            spawn.authority.prove_program_without_origin();
+                        }
                     }
                 }
                 handle.record_nonce_launch(&spawn);

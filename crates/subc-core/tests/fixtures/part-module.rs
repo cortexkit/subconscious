@@ -10,7 +10,10 @@ mod vault_cli;
 use subc_client_rs::{
     async_trait, HandlerOutcome, HealthReport, ModuleHandler, RequestCtx, ServeOptions,
 };
-use subc_protocol::manifest::{Concurrency, ModuleManifest, ProviderRole};
+use subc_protocol::{
+    manifest::{Concurrency, ModuleManifest, ProviderRole},
+    session::HealthStatus,
+};
 
 struct Module;
 
@@ -21,6 +24,15 @@ impl ModuleHandler for Module {
     }
 
     async fn health(&self) -> HealthReport {
+        let program = std::env::current_exe().unwrap();
+        let installation = program.parent().unwrap().parent().unwrap();
+        if program.ends_with("ck-claustrum") && installation.join("claustrum/locked").exists() {
+            return HealthReport {
+                status: HealthStatus::Degraded,
+                metrics: Some(serde_json::json!({"locked": "password_needed"})),
+                ..HealthReport::ok()
+            };
+        }
         HealthReport::ok()
     }
 }

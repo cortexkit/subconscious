@@ -10,13 +10,13 @@
   │  Forgot it? You need your recovery key. Run this in another terminal     │  
   │  while Setup waits here:                                                 │  
   │    ck auth recover --data-dir ~/.local/share/cortexkit/claustrum         │  
+  │  No recovery key? Run `ck setup` in a terminal. There you can start      │  
+  │  from the beginning.                                                     │  
   │                                                                          │  
   │  ❯ Password:                                                             │  
   │                                                                          │  
   │  That's not the password.                                                │  
   ╰──────────────────────────────────────────────────────────────────────────╯  
-                                                                                
-                                                                                
                                                                                 
                                                                                 
                                                                                 

@@ -32,6 +32,8 @@ pub(crate) mod file_modes;
 #[doc(hidden)]
 pub mod first_app;
 #[doc(hidden)]
+pub mod fresh_start;
+#[doc(hidden)]
 pub mod in_place;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;

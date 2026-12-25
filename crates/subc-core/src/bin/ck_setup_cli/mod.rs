@@ -7,6 +7,7 @@ use std::{
 };
 
 use subc_control::config::SafetyLevel;
+use subc_core::setup::fresh_start::FreshStart;
 use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
@@ -97,6 +98,9 @@ const UPDATED_INTO_ANOTHER_PLAN: &str = "refusal: the setup plan changed while w
 pub(super) enum SetupCompletion {
     Completed,
     Skipped,
+    /// The person can't open the vault any more and starts from the beginning.
+    /// The command does that, so no caller outside this module gets this.
+    FreshStart,
     /// Nothing was done yet: an installed part is too old, and the update may
     /// run now. The command does that and starts setup over, so no caller
     /// outside this module gets this.
@@ -164,6 +168,7 @@ async fn setup_command_inner(
     }
     .map_err(CkError::Message)?;
     let mut updated = None;
+    let mut fresh_start = None;
     let result = loop {
         let _lender = if super::ck_terminal_confirm::asks_here_first() {
             Some(session.lend_terminal_to_questions())
@@ -190,10 +195,26 @@ async fn setup_command_inner(
                     expected_archive: None,
                     updated: updated.as_ref(),
                     chosen: Some(&mut chosen),
+                    fresh_start: Some(&mut fresh_start),
                 },
             )
             .await
         };
+        if let Some(fresh_start) = fresh_start.take() {
+            drop(_lender);
+            let terminal = session.release_terminal().map_err(CkError::Message)?;
+            println!(
+                "CortexKit stops now, and its old folder moves to {}. This can take a minute.",
+                fresh_start.moves_to().display()
+            );
+            let sentence = {
+                // The log gets the reason if it doesn't work.
+                let _events = session.event_scope();
+                start_from_the_beginning(program, connection, &fresh_start)
+            };
+            drop(terminal);
+            break Err(CkError::Message(sentence));
+        }
         if !matches!(result, Ok(SetupCompletion::UpdateFirst)) {
             break result;
         }
@@ -217,6 +238,21 @@ async fn setup_command_inner(
     };
     session.finish(error.as_deref());
     result
+}
+
+/// Move the old data folder aside and become `ck setup` with the arguments of
+/// this run. Returns only when that didn't work, with the reason.
+fn start_from_the_beginning(
+    program: &Path,
+    connection: Option<&Path>,
+    fresh_start: &FreshStart,
+) -> String {
+    // While somebody listens for Ctrl-C, it doesn't end this process between the
+    // steps. The setup that follows has its usual way with it.
+    #[cfg(unix)]
+    let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+    let args = std::env::args_os().skip(1).collect();
+    tokio::task::block_in_place(|| fresh_start.run(program, args, connection))
 }
 
 /// Ask on the terminal, in setup's screen or as numbered lines.
@@ -272,6 +308,9 @@ struct SetupRunOptions<'a> {
     updated: Option<&'a update_first::Updated>,
     /// Where a checklist run leaves its answer for the run after an update.
     chosen: Option<&'a mut Option<BTreeSet<setup::Component>>>,
+    /// Where a run leaves it that the person starts from the beginning. Without
+    /// it nobody is asked about that.
+    fresh_start: Option<&'a mut Option<FreshStart>>,
 }
 
 async fn run_setup(
@@ -290,6 +329,7 @@ async fn run_setup(
         expected_archive,
         updated,
         chosen,
+        fresh_start,
     } = options;
     if updated.is_none() && !request.uninstall {
         if let Some(line) = setup::unreadable_macos() {
@@ -312,18 +352,16 @@ async fn run_setup(
         .as_ref()
         .filter(|_| setup::renews_vault(request))
         .and_then(|_| session.question_prompt());
-    let start_again = |control| {
-        question_prompt
-            .clone()
-            .map(|ask| vault_lock::StartAgain { ask, control })
-    };
+    let mut wanted = None;
     // A preview changes nothing, and uninstalling must work without the password.
     let needs_vault = !request.dry_run && !request.uninstall;
     let mut vault = Vault::Unknown;
     if needs_vault {
-        vault = vault_lock::open(connection, password_prompt.as_ref(), start_again(None))
-            .await
-            .map_err(|refusal| locked_vault_error(session, refusal))?;
+        let start_again = start_again(&question_prompt, None, &mut wanted);
+        vault = match vault_lock::open(connection, password_prompt.as_ref(), start_again).await {
+            Ok(vault) => vault,
+            Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
+        };
     }
     let mut backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
@@ -344,10 +382,12 @@ async fn run_setup(
     })?;
     // The step above can have started the service, and the vault with it.
     if needs_vault && vault == Vault::Unknown {
-        let start_again = start_again(backend.vault_recovery_control());
-        vault = vault_lock::open(connection, password_prompt.as_ref(), start_again)
-            .await
-            .map_err(|refusal| locked_vault_error(session, refusal))?;
+        let control = backend.vault_recovery_control();
+        let start_again = start_again(&question_prompt, control, &mut wanted);
+        vault = match vault_lock::open(connection, password_prompt.as_ref(), start_again).await {
+            Ok(vault) => vault,
+            Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
+        };
     }
     if let Some(prompt) = password_prompt {
         backend.set_password_prompt(prompt);
@@ -379,6 +419,7 @@ async fn run_setup(
                 expected_archive,
                 updated: Some(&update),
                 chosen: None,
+                fresh_start: None,
             },
         ))
         .await;
@@ -447,6 +488,7 @@ async fn run_setup(
                     expected_archive,
                     updated: Some(&update),
                     chosen: None,
+                    fresh_start: None,
                 },
             ))
             .await;
@@ -738,6 +780,10 @@ async fn run_setup(
         Ok(())
     }) {
         presentation::log(format!("setup stopped: {error}"));
+        if let (Some(wanted), Some(slot)) = (backend.take_fresh_start(), fresh_start) {
+            *slot = Some(wanted);
+            return Ok(SetupCompletion::FreshStart);
+        }
         session.freeze();
         presentation::emit(SetupEvent::Summary { settings_path });
         session.check().map_err(CkError::Message)?;
@@ -821,7 +867,36 @@ async fn run_setup(
         .map_err(CkError::Message)
 }
 
-/// Ends a run that found the vault locked, before it changed anything.
+fn start_again<'a>(
+    ask: &Option<setup::vault_password::QuestionPrompt>,
+    control: Option<setup::ModuleControl>,
+    fresh_start: &'a mut Option<FreshStart>,
+) -> Option<vault_lock::StartAgain<'a>> {
+    ask.clone().map(|ask| vault_lock::StartAgain {
+        ask,
+        fresh_start,
+        control,
+    })
+}
+
+/// The end of a run that found the vault locked. It changed nothing. `wanted`
+/// is there when the person starts from the beginning, and `slot` takes it.
+fn locked_vault(
+    session: &setup::presentation::SetupSession,
+    refusal: vault_lock::Refusal,
+    wanted: Option<FreshStart>,
+    slot: Option<&mut Option<FreshStart>>,
+) -> Result<SetupCompletion, CkError> {
+    match (wanted, slot) {
+        (Some(wanted), Some(slot)) => {
+            *slot = Some(wanted);
+            Ok(SetupCompletion::FreshStart)
+        }
+        _ => Err(locked_vault_error(session, refusal)),
+    }
+}
+
+/// What a run that found the vault locked says, and to whom.
 fn locked_vault_error(
     session: &setup::presentation::SetupSession,
     refusal: vault_lock::Refusal,

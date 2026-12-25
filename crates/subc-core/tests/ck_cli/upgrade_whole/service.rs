@@ -101,7 +101,7 @@ pub(super) fn module(version: &str) -> Vec<u8> {
 
 /// The installed service, which writes down its version when it is started. As
 /// on a busy computer, it takes a second until it can answer.
-fn service_program(version: &str) -> Vec<u8> {
+pub(super) fn service_program(version: &str) -> Vec<u8> {
     format!(
         "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'ck-subc {version}'; exit 0; }}\n\
          [ \"$1\" = --build-info ] || {{ echo '{version}' > \"$HOME/running-service\"; sleep 1; }}\n\
@@ -260,9 +260,12 @@ start() {
   if [ "$(uname)" = Darwin ]; then set -- $(cat "$s/registered")
   else set -- $(sed -n 's/^ExecStart=//p' "$definition" | tr -d '"')
   fi
+  # The service's own data is elsewhere, and `ck` finds it through this link.
+  [ -e '@ROOT@/run' ] || ln -s "$s/cortexkit/run" '@ROOT@/run'
   [ -x "$1" ] || { echo "the service's program $1 is missing" >&2; return 1; }
   cd /
-  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" TMPDIR="$s/tmp" \
+  # A service doesn't end with the terminal in which somebody starts it.
+  $(command -v setsid) env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" TMPDIR="$s/tmp" \
     XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$s" XDG_RUNTIME_DIR="$s/runtime" \
     SUBC_CONNECTION_FILE="$s/runtime/subc-connection.json" SUBC_PORT=0 \
     SUBC_CGROUP_PLACEMENT=disabled SUBC_TEST_CONFIG_GATE=1 \
@@ -491,6 +494,7 @@ impl Service {
         let script = MANAGER
             .replace("@SHORT@", self.folder.path().to_str().unwrap())
             .replace("@HOME@", self.fixture.home.to_str().unwrap())
+            .replace("@ROOT@", self.root.to_str().unwrap())
             .replace(
                 "@DEFINITION@",
                 runtime_definition(&self.fixture.home).to_str().unwrap(),

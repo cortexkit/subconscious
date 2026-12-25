@@ -8,6 +8,9 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "upgrade_whole/fresh_start.rs"]
+mod fresh_start;
 #[path = "upgrade_whole/service.rs"]
 mod service;
 

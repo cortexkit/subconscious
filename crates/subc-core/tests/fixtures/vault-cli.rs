@@ -147,6 +147,15 @@ fn password_vault(folder: &Path, args: &[String]) -> Option<i32> {
         fs::write(path, format!("{before}{line}")).unwrap();
     };
     let call = args.join(" ");
+    if call == "--ck-domain" {
+        // So that `ck auth` runs this program.
+        println!("Manage the vault");
+        return Some(0);
+    }
+    if !folder.exists() {
+        // Setup from the beginning finds no vault here.
+        fs::create_dir_all(folder).unwrap();
+    }
     let code = match call.as_str() {
         // A vault that has its key is provisioned, also while it is locked.
         "bootstrap" if folder.join("chosen").exists() => 0,

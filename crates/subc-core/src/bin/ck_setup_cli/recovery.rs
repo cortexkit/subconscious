@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use subc_core::setup::{
     callosum,
     left_over::{LeftOver, RecoveryKey, MAKE_RECOVERY_KEY},
-    presentation, ModuleControl, SetupComputer,
+    presentation,
+    vault_password::{has_password, WITHOUT_RECOVERY_KEY},
+    ModuleControl, SetupComputer,
 };
 
 use presentation::{SetupEvent, SetupSession};
@@ -222,6 +224,15 @@ impl Summary {
         }
     }
 
+    /// Whether this computer ends up with a recovery key.
+    fn has_key(self) -> bool {
+        match self {
+            Self::Created | Self::Imported | Self::Kept => true,
+            Self::Pending { kept } => kept,
+            Self::NotNow | Self::NotSetUp | Self::Conflict => false,
+        }
+    }
+
     fn stream_note(self) -> SetupEvent {
         let (kind, line) = match self {
             Self::Created | Self::Imported | Self::Kept => ("text", self.line().into()),
@@ -246,6 +257,18 @@ impl Summary {
     }
 }
 
+/// The last page's line where a password locks the vault and nothing else opens
+/// it: for the terminal and for the stream.
+fn with_warning(summary: Summary) -> (SetupEvent, SetupEvent) {
+    let mut stream = summary.stream_note();
+    if let SetupEvent::StreamNote { line, .. } = &mut stream {
+        line.push(' ');
+        line.push_str(WITHOUT_RECOVERY_KEY);
+    }
+    let line = format!("{}. {WITHOUT_RECOVERY_KEY}", summary.line());
+    (SetupEvent::SummaryNote { line }, stream)
+}
+
 fn vault_intro() -> Question {
     Question::paragraphs(
         "Your Credential Vault",
@@ -258,20 +281,26 @@ fn vault_intro() -> Question {
 }
 
 /// `passkeys` is true on macOS, where the app can keep the key as a passkey file.
-fn recovery_question(passkeys: bool) -> Question {
+/// `password` is true where a password locks the vault. Nothing but this key helps
+/// somebody who forgets it, so the page says that right above the choices.
+fn recovery_question(passkeys: bool, password: bool) -> Question {
     let later = "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create.";
     let later = if passkeys {
         format!("{later} The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.")
     } else {
         later.to_owned()
     };
+    let mut text = vec![
+        "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
+        "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
+        &later,
+    ];
+    if password {
+        text.push(WITHOUT_RECOVERY_KEY);
+    }
     Question::paragraphs(
         "Your recovery key",
-        &[
-            "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
-            "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
-            &later,
-        ],
+        &text,
         &["Show my recovery key", "Skip for now"],
     )
 }
@@ -289,11 +318,12 @@ fn import_question() -> Question {
 }
 
 fn offer_create<T, E>(
+    password: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
     create: impl FnOnce() -> Result<T, E>,
 ) -> Result<Option<T>, E> {
     if ask(vault_intro())? == Some(0)
-        && ask(recovery_question(cfg!(target_os = "macos")))? == Some(0)
+        && ask(recovery_question(cfg!(target_os = "macos"), password))? == Some(0)
     {
         create().map(Some)
     } else {
@@ -544,7 +574,7 @@ impl<'a> Offer<'a> {
             Decision::Import(id) => self.ask_if_healthy(Some(id), membership)?,
             decision => self.report_decision(decision, membership),
         };
-        self.summarize(summary);
+        self.summarize_run(summary);
         Ok(())
     }
 
@@ -582,6 +612,27 @@ impl<'a> Offer<'a> {
             SetupEvent::Notice { line: line.into() },
             SetupEvent::Log { line: line.into() },
         );
+    }
+
+    /// The last page's line about the recovery key, after a run that could have
+    /// made one.
+    fn summarize_run(&self, summary: Summary) {
+        if summary.has_key() || !self.vault_has_password() {
+            self.summarize(summary);
+        } else {
+            let (terminal, stream) = with_warning(summary);
+            presentation::emit_with_stream(terminal, stream);
+        }
+    }
+
+    /// Whether a password locks the vault. Only Linux has such vaults.
+    fn vault_has_password(&self) -> bool {
+        cfg!(target_os = "linux")
+            && has_password(
+                self.read(&["auth", "key", "status", "--json"], STATUS_TIMEOUT)
+                    .and_then(|answer| serde_json::from_slice(&answer).ok())
+                    .as_ref(),
+            )
     }
 
     fn summarize(&self, summary: Summary) {
@@ -680,6 +731,7 @@ impl<'a> Offer<'a> {
         let session = self.session;
         let Some(id) = id else {
             let summary = offer_create(
+                self.vault_has_password(),
                 |question| Self::ask_on_terminal(session, question),
                 || {
                     // The person has read a page meanwhile, and another computer may have
@@ -746,12 +798,12 @@ impl<'a> Offer<'a> {
         };
         self.interrupted = attempt.interrupted;
         if let Some(error) = attempt.restart_error {
-            self.summarize(attempt.summary);
+            self.summarize_run(attempt.summary);
             self.session.important(&error);
             return Err(error);
         }
         if attempt.interrupted {
-            self.summarize(attempt.summary);
+            self.summarize_run(attempt.summary);
             self.session.important(
                 "Recovery key setup was interrupted. The Credential Vault is running again.",
             );

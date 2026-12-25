@@ -20,6 +20,7 @@ use super::{
     config,
     conversion::selected_components,
     file_modes,
+    fresh_start::{self, FreshStart},
     inventory::Inventory,
     model::{
         Component, ComponentState, CoreVersion, PartialInstall, PlanOutcome, PlatformObservation,
@@ -29,7 +30,7 @@ use super::{
     runtime::{self, CommandRunner, RuntimePlatform, RuntimeStatus, SystemCommandRunner},
     text, uninstall,
     validation::{self, Validator},
-    vault_password::{self, BootstrapCheck, PasswordPrompt, QuestionPrompt},
+    vault_password::{self, BootstrapCheck, Helps, PasswordPrompt, QuestionPrompt},
 };
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
@@ -48,6 +49,7 @@ mod module_steps_tests;
 mod proxy_setting;
 mod repair;
 mod settings;
+pub(super) use broca::keep_named_key as keep_named_broca_key;
 pub(super) mod share_keys;
 #[cfg(all(test, unix))]
 mod synapse_tests;
@@ -95,6 +97,9 @@ pub struct SetupBackend {
     question_prompt: Option<QuestionPrompt>,
     /// This run replaced a vault that was never used.
     vault_replaced: Arc<AtomicBool>,
+    /// The person starts from the beginning, so this run ends without a failure
+    /// to talk about.
+    fresh_start: Option<FreshStart>,
     /// This run created the vault's key, so the last page says where it is.
     created_vault_key: bool,
     /// Something of this run didn't work, even if setup itself succeeds.
@@ -591,6 +596,7 @@ impl SetupBackend {
             vault_replaced: Arc::default(),
             created_vault_key: false,
             unfinished: false,
+            fresh_start: None,
             told: false,
         })
     }
@@ -606,6 +612,13 @@ impl SetupBackend {
     /// where [`super::renews_vault`] is true.
     pub fn set_question_prompt(&mut self, prompt: QuestionPrompt) {
         self.question_prompt = Some(prompt);
+    }
+
+    /// Whether the run ended because the person starts from the beginning. The
+    /// caller does that once this backend is gone.
+    #[doc(hidden)]
+    pub fn take_fresh_start(&mut self) -> Option<FreshStart> {
+        self.fresh_start.take()
     }
 
     /// Becomes true when this run replaces a vault that was never used. The
@@ -2067,9 +2080,24 @@ impl SetupBackend {
             form = PasswordForm::unlock_kept_vault();
             let never_used = !holds_something && vault_password::never_used(key_status.as_ref());
             if !never_used {
-                form = form
-                    .with_status(PASSWORD_WRONG)
-                    .with_note(&self.recovery_while_waiting());
+                let ask = self.question_prompt.as_ref();
+                let Some(ask) = ask.filter(|_| fresh_start::AVAILABLE) else {
+                    let mut note = self.recovery_while_waiting();
+                    note.push(vault_password::FRESH_START_IN_SETUP.to_owned());
+                    form = form.with_status(PASSWORD_WRONG).with_note(&note);
+                    continue;
+                };
+                match vault_password::what_helps(ask, FreshStart::plan) {
+                    Helps::EnterAgain => {}
+                    Helps::RecoveryKey => {
+                        form = form.with_note(&self.recovery_while_waiting());
+                    }
+                    Helps::FreshStart(fresh_start) => {
+                        self.fresh_start = Some(fresh_start);
+                        self.told = true;
+                        return Err(still_locked());
+                    }
+                }
                 continue;
             }
             let Some(ask) = &self.question_prompt else {
@@ -3289,6 +3317,29 @@ mod tests {
     ) -> Forgotten {
         use std::sync::Mutex;
 
+        let offers = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&offers);
+        let ask = offer.map(|answer| -> QuestionPrompt {
+            Arc::new(move |_| {
+                *counted.lock().unwrap() += 1;
+                answer
+            })
+        });
+        let mut run = forgotten_asking(never_used, holds_something, ask, answers);
+        run.offers = *offers.lock().unwrap();
+        run
+    }
+
+    /// The same with what answers the questions between the passwords.
+    #[cfg(unix)]
+    fn forgotten_asking(
+        never_used: Option<bool>,
+        holds_something: bool,
+        ask: Option<QuestionPrompt>,
+        answers: &'static [&'static str],
+    ) -> Forgotten {
+        use std::sync::Mutex;
+
         let root = ScratchDir::new("setup-vault-forgotten");
         let mut backend = backend_without_user_manager(&root);
         backend.platform = RuntimePlatform::Linux;
@@ -3319,26 +3370,20 @@ mod tests {
             form.paste(answer);
             Some(form.into_password())
         }));
-        let offers = Arc::new(Mutex::new(0));
-        if let Some(answer) = offer {
-            let offers = Arc::clone(&offers);
-            backend.set_question_prompt(Arc::new(move |_| {
-                *offers.lock().unwrap() += 1;
-                answer
-            }));
+        if let Some(ask) = ask {
+            backend.set_question_prompt(ask);
         }
         let mut result = Ok(());
         let (log, _) = setup_log_of(&root, || result = backend.bootstrap_claustrum(None));
         let calls = fs::read_to_string(root.join("arguments")).unwrap();
         let notes = notes.lock().unwrap().clone();
-        let offers = *offers.lock().unwrap();
         Forgotten {
             root,
             backend,
             result,
             calls: calls.lines().map(str::to_owned).collect(),
             notes,
-            offers,
+            offers: 0,
             log,
         }
     }
@@ -3430,15 +3475,47 @@ mod tests {
     #[test]
     fn a_vault_that_does_not_say_never_used_is_never_replaced() {
         for never_used in [Some(false), None] {
-            // The answer would be a yes.
+            // For a vault that was never used this answer is a yes. Here it asks
+            // for the way with the recovery key.
             let run = forgotten(never_used, false, Some(Some(1)), &["wrong", "wrong", ""]);
             assert_eq!(
                 run.result,
                 Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
             );
-            assert_eq!((run.offers, run.replacements()), (0, 0));
+            assert_eq!((run.offers, run.replacements()), (2, 0));
             run.assert_says_that_the_recovery_key_is_needed(1);
             run.assert_says_that_the_recovery_key_is_needed(2);
+        }
+    }
+
+    /// A run that can't offer a fresh start names the one that does.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_for_single_modules_points_to_setup_for_a_used_vault() {
+        let run = forgotten(Some(false), false, None, &["wrong", ""]);
+        assert!(run.result.is_err());
+        assert_eq!(
+            run.notes[1].last().unwrap(),
+            "No recovery key? Run `ck setup` in a terminal. There you can start from the beginning."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_start_ends_the_run_without_a_failure_to_read() {
+        use std::sync::Mutex;
+        for (answers, wanted) in [(vec![2, 1], true), (vec![2, 0, 0], false)] {
+            let answers = Mutex::new(answers);
+            let ask: QuestionPrompt = Arc::new(move |question| {
+                assert_eq!(question.selected, 0);
+                Some(answers.lock().unwrap().remove(0))
+            });
+            let mut run = forgotten_asking(Some(false), false, Some(ask), &["wrong", ""]);
+            assert!(run.result.is_err(), "the vault's part is taken back");
+            assert_eq!(run.backend.told, wanted);
+            assert_eq!(run.backend.take_fresh_start().is_some(), wanted);
+            assert_eq!(run.notes.len(), if wanted { 1 } else { 2 });
+            assert_eq!(run.replacements(), 0);
         }
     }
 
@@ -3455,7 +3532,8 @@ mod tests {
             run.result,
             Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
         );
-        assert_eq!((run.offers, run.replacements()), (1, 1));
+        // The second page is the one about the recovery key.
+        assert_eq!((run.offers, run.replacements()), (2, 1));
         run.assert_says_that_the_recovery_key_is_needed(2);
         run.assert_says_that_the_recovery_key_is_needed(3);
         assert!(!run.backend.vault_replaced().load(Ordering::Relaxed));
@@ -3944,6 +4022,7 @@ mod tests {
             vault_replaced: Arc::default(),
             created_vault_key: false,
             unfinished: false,
+            fresh_start: None,
             told: false,
         }
     }
@@ -4073,6 +4152,7 @@ mod adoption_tests {
             vault_replaced: Arc::default(),
             created_vault_key: false,
             unfinished: false,
+            fresh_start: None,
             told: false,
         };
 
@@ -4159,6 +4239,7 @@ mod adoption_tests {
             vault_replaced: Arc::default(),
             created_vault_key: false,
             unfinished: false,
+            fresh_start: None,
             told: false,
         };
 

@@ -1,0 +1,24 @@
+ ◆ CortexKit setup
+────────────────────────────────────────────────────────────────────────────────
+
+  Installing CortexKit Stack
+
+  ✓ Credential Vault  ready
+
+  ╭─ That's not the password. ───────────────────────────────────────────────╮
+  │                                                                          │
+  │  Your vault stays locked until you enter its password or use your        │
+  │  recovery key.                                                           │
+  │                                                                          │
+  │  ❯ Enter the password again                                              │
+  │    Open it with the recovery key                                         │
+  │    I have neither: start from the beginning                              │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select

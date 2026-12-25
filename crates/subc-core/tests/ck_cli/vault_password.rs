@@ -4,7 +4,7 @@
 use super::*;
 
 const LOCKED: &str =
-    "Your vault is locked since this computer started. Run `ck auth unlock`, then run this again.";
+    "Your vault is locked since this computer started. Run `ck auth unlock`, then run this again. Forgot the password? Run `ck setup` in a terminal.";
 const PASSWORD: &str = "correct horse battery";
 
 /// One answer of the vault to the question how it is.
@@ -28,6 +28,15 @@ fn vault_health(locked: bool) -> Vec<ScriptedControlStep> {
 /// Runs `command` in a real terminal and types each answer once its text is
 /// there. Returns the exit code and everything the terminal showed.
 pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, String) {
+    in_terminal_within(command, answers, Duration::from_secs(60))
+}
+
+/// The same for a program that may take longer.
+pub(super) fn in_terminal_within(
+    command: &Command,
+    answers: &[(&str, &str)],
+    within: Duration,
+) -> (u32, String) {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::{
         io::{Read, Write},
@@ -68,7 +77,7 @@ pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, 
             }
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + within;
     let mut shown = Vec::new();
     let mut read = 0;
     let mut answers = answers.iter();
@@ -195,7 +204,12 @@ fn setup_asks_for_a_password_and_creates_the_vault_with_it() {
     assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
     assert_eq!(
         vault.read("calls"),
-        "bootstrap --check --json\nbootstrap --password-stdin\nkey status --json\n"
+        "bootstrap --check --json\nbootstrap --password-stdin\nkey status --json\nkey status --json\n"
+    );
+    // Without a recovery key only the password opens the vault.
+    assert!(
+        shown.contains("Recovery key: not set up. If you forget your password, everything saved in CortexKit on this computer is lost."),
+        "{shown}"
     );
     vault.assert_kept(&shown);
     let log = setup_logs(&state);
@@ -286,7 +300,8 @@ fn setup_opens_a_kept_vault_with_its_own_password() {
             &[
                 ("Continue? [y/N]", "y\n"),
                 ("Password: ", "wrong horse\r"),
-                ("That's not the password.", &last),
+                ("Choose an answer [1]:", "\n"),
+                ("Password: ", &last),
             ],
         );
         assert!(shown.contains("Your vault is still here"), "{shown}");
@@ -390,6 +405,7 @@ fn setup_replaces_no_vault_without_a_yes_or_with_something_in_it() {
         ("Again: ", "a new staple horse\r"),
         leave,
     ];
+    let with_key = [("Choose an answer [1]:", "2\n"), leave];
     let after_wrong = [("That's not the password.", "\r")];
     type Case<'a> = (
         &'a [&'a str],
@@ -404,12 +420,12 @@ fn setup_replaces_no_vault_without_a_yes_or_with_something_in_it() {
         (
             &["setup"],
             &[("never-used", "false")],
-            &after_wrong,
+            &with_key,
             Some(recovery),
             false,
             0,
         ),
-        (&["setup"], &[], &after_wrong, Some(recovery), false, 0),
+        (&["setup"], &[], &with_key, Some(recovery), false, 0),
         (
             &["setup"],
             &[("never-used", "true"), ("holds-something", "")],
@@ -445,13 +461,85 @@ fn setup_replaces_no_vault_without_a_yes_or_with_something_in_it() {
     }
 }
 
+/// An uninstall kept the vault. The question comes in the middle of a setup that
+/// has just installed the service again, so the folder moves from there.
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_after_an_uninstall_starts_from_the_beginning() {
+    let fixture = SetupFixture::fresh("setup-fresh-start");
+    let state = fixture._root.path().join("state");
+    write_executable(
+        &fixture.tools.join("systemctl"),
+        r#"#!/bin/sh
+case "$2" in
+  is-enabled) echo enabled ;;
+  is-active) [ -e "$HOME/active" ] && echo active || { echo inactive; exit 3; } ;;
+  start|restart) : > "$HOME/active" ;;
+  stop) rm -f "$HOME/active"; echo stopped >> "$HOME/stopped" ;;
+  show) echo "FragmentPath=$XDG_CONFIG_HOME/systemd/user/cortexkit-subc.service" ;;
+esac
+"#,
+    );
+    let folder = fixture.data_home.join("cortexkit/claustrum");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, content) in [("chosen", PASSWORD), ("never-used", "false")] {
+        fs::write(folder.join(name), content).unwrap();
+    }
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let mut command = fixture.command(&index, &["setup"]);
+    command
+        .env("CK_TEST_VAULT_PASSWORD", &folder)
+        .env("XDG_STATE_HOME", &state);
+    let new = "a new staple horse\r";
+    let (code, shown) = in_terminal_within(
+        &command,
+        &[
+            ("Continue? [y/N]", "y\n"),
+            ("Password: ", "wrong horse\r"),
+            ("Choose an answer [1]:", "3\n"),
+            ("Choose an answer [1]:", "2\n"),
+            ("Continue? [y/N]", "y\n"),
+            ("Password: ", new),
+            ("Again: ", new),
+        ],
+        // Two setups, and the first one takes everything back.
+        Duration::from_secs(240),
+    );
+    assert_eq!(code, 0, "{shown}");
+    let mut asides: Vec<_> = fs::read_dir(&fixture.data_home)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path != &fixture.data_home.join("cortexkit"))
+        .collect();
+    assert_eq!(asides.len(), 1, "{asides:?}\n{shown}");
+    let aside = asides.remove(0);
+    assert!(shown.contains(aside.to_str().unwrap()), "{shown}");
+    let chosen = |folder: &Path| fs::read_to_string(folder.join("chosen")).unwrap();
+    assert_eq!(chosen(&aside.join("claustrum")), PASSWORD);
+    assert_eq!(chosen(&folder), "a new staple horse\n");
+    assert!(fixture.home.join("stopped").exists(), "{shown}");
+    let log = setup_logs(&state);
+    assert!(
+        log.contains(&format!("moves to {}", aside.display())),
+        "{log}"
+    );
+    assert!(!log.contains("horse") && !shown.contains("horse"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kept_vault_stays_locked_without_a_person() {
+    // Nothing is offered, neither an empty vault nor a fresh start.
+    for never_used in ["true", "false"] {
+        a_kept_vault_stays_locked(never_used);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn a_kept_vault_stays_locked(never_used: &str) {
     let fixture = SetupFixture::fresh("setup-kept-vault-nobody");
     let vault = Vault::with_password("setup-kept-vault-nobody-folder");
-    // Even this one isn't replaced, and nothing offers it.
-    fs::write(vault.0.join("never-used"), "true").unwrap();
+    fs::write(vault.0.join("never-used"), never_used).unwrap();
     let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
     let output = fixture
         .command(&index, &["setup", "--yes"])
@@ -466,7 +554,9 @@ fn a_kept_vault_stays_locked_without_a_person() {
         shown.contains("Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password."),
         "{shown}"
     );
-    assert!(!shown.contains("Forgot it?"), "{shown}");
+    for offer in ["Forgot it?", "start from the beginning"] {
+        assert!(!shown.contains(offer), "{shown}");
+    }
     assert_eq!(
         vault.read("calls"),
         "bootstrap --check --json\nkey status --json\n"
@@ -710,7 +800,9 @@ async fn setup_replaces_a_running_vault_that_was_never_used() {
         if holds_something {
             answers.extend([
                 ("Password: ", "second horse\r"),
-                ("That's not the password.", "third horse\r"),
+                // The question for a vault that holds something.
+                ("I have neither: start from the beginning", "1\n"),
+                ("Password: ", "\u{3}"),
             ]);
         } else {
             answers.push(("Continue? [y/N]", "n\n"));

@@ -231,13 +231,13 @@ impl ReleaseUpgradeAssetFetcher {
     }
 
     pub fn accepts_reported_version(&self, target: UpgradeTarget, platform: AlphaTarget) -> bool {
-        let (component, binary) = upgrade_target_index_path(target);
-        self.index
-            .components
-            .get(component)
-            .and_then(|entry| entry.assets.get(platform.label()))
-            .and_then(|assets| assets.get(binary))
+        self.asset(target, platform)
             .is_some_and(|asset| asset.reports.is_none())
+    }
+
+    /// The text that the program's `--version` must contain, if the list names one.
+    pub(super) fn reports(&self, target: UpgradeTarget, platform: AlphaTarget) -> Option<String> {
+        self.asset(target, platform)?.reports.clone()
     }
 }
 

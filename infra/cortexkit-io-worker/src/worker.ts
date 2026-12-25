@@ -2,6 +2,7 @@ import { rebuildHealth, rebuildStatus, requestRebuild } from "./coordinator";
 import type { Env } from "./env";
 import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
+import { indexResponse } from "./index-response";
 import { serveKeyList } from "./key-list";
 import { KV_REFUSALS, loadIndexBundle } from "./rebuild";
 import privacy from "./pages/privacy.html";
@@ -142,23 +143,7 @@ async function serveIndex(env: Env, view: "json" | "sig"): Promise<Response> {
       headers: { "content-type": "application/json" },
     });
   }
-  if (view === "sig") {
-    return new Response(loaded.sig, {
-      status: 200,
-      headers: {
-        "content-type": "text/plain",
-        "cache-control": "public, max-age=60",
-      },
-    });
-  }
-  return new Response(loaded.body, {
-    status: 200,
-    headers: {
-      "content-type": "application/json",
-      "cache-control": "public, max-age=60",
-      "X-CortexKit-Signature-Ed25519": loaded.sig,
-    },
-  });
+  return indexResponse(loaded, view);
 }
 
 async function serveHealth(method: string, env: Env): Promise<Response> {

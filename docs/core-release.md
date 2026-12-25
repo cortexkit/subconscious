@@ -38,6 +38,26 @@ Don't repeat jobs of a candidate run after you have tested it. The run would kee
 but have newly built files, and the tag would refuse them. If something has to be built
 again, start a new candidate run.
 
+### Try the candidate before the tag
+
+The files can be installed on other computers before they are public, through a signed
+release list that this computer serves. The code of the public list makes it, so this also
+shows whether the public list will accept every package. Write a config that names
+`candidate` as the folder of `core` and `subc-core-v<version>` as its tag, and the other
+components to try. The [worker's README](../infra/cortexkit-io-worker/README.md#candidate-list)
+describes it.
+
+```sh
+<command that prints the signing key> | node infra/cortexkit-io-worker/scripts/candidate-list.ts build config.json out
+node infra/cortexkit-io-worker/scripts/candidate-list.ts serve out --host <address of this computer> --port 8765
+```
+
+On the other computer, set `CK_RELEASE_INDEX_URL` to
+`http://<address of this computer>:8765/index.json` for the install script and `ck`. `ck`
+accepts the list only if it's signed with the key that it knows. An installer that accepts only a
+test list on its own computer needs a forwarder there from `127.0.0.1:8765` to this computer,
+and `http://127.0.0.1:8765/loopback/index.json`.
+
 ## 3. Set the tag
 
 The tag must be annotated, on exactly the commit that the candidate was built from. Its

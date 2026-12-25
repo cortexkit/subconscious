@@ -145,6 +145,48 @@ release page per component. The seven KV operations bring that path to at most
 are 50 subrequests per invocation on Workers Free and 10,000 by default on
 Workers Paid, configurable up to 10 million; each redirect counts separately.
 
+## Candidate list
+
+`scripts/candidate-list.ts` makes the list that this Worker would serve if the
+packages in some local folders were already released, so that they can be
+installed and tested before anything is public. It runs `src/rebuild.ts` itself
+and only answers its GitHub requests from the folders. A package that the Worker
+would refuse is therefore an error here. It needs Node 24 and no `npm ci`.
+
+```json
+{
+  "base_url": "http://<address of this computer>:8765",
+  "public_key": "<base64 of the expected key's 32 bytes; optional>",
+  "core": { "folder": "~/candidate", "tag": "subc-core-v0.3.0" },
+  "aft": { "folder": "../aft/release", "tag": "v0.1.0" }
+}
+```
+
+Every other key is a component id of `src/components.ts` with the folder of its
+release files and the tag that the release will have. Relative folders start at
+the config file. Files are also taken from subfolders; two files with one name
+are refused, because a release has no folders. A component that isn't named isn't
+in the list. `alfonso-desktop` is accepted even while
+`ALFONSO_DESKTOP_RELEASE_PUBLISHED` is `false`.
+
+```sh
+<command that prints the signing key> | node scripts/candidate-list.ts build config.json out
+node scripts/candidate-list.ts serve out --host <address of this computer> --port 8765
+```
+
+`build` takes the PKCS#8 Ed25519 PEM only from standard input and prints its
+public key. It exits with 1 and writes nothing if a component is refused or
+missing, or if a `.zip` file isn't in the list. Otherwise it writes `index.json`,
+`index.json.sig` and `files.json`, which names the local file and SHA-256 behind
+each archive's address. The archives aren't copied.
+
+`serve` first compares every archive with its SHA-256 and refuses to start if one
+changed. `/loopback/index.json` and `/loopback/index.json.sig` are the same list
+with `http://127.0.0.1:<port>` in every address, for a computer that reaches this
+one through a forwarder on its own loopback address.
+
+`npm test` also runs the tool's tests, with Node's own test runner.
+
 ## Release index health
 
 `GET /releases/v1/health` is public and read-only. It returns JSON cached for up

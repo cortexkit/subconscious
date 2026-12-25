@@ -498,7 +498,7 @@ pub struct ConfigWaitingModule {
     pub state: String,
     /// The changed files that are left out.
     pub files: Vec<std::path::PathBuf>,
-    /// The same as one sentence for a person.
+    /// One sentence for a person that says why the changed settings wait.
     pub message: String,
 }
 

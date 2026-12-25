@@ -732,14 +732,21 @@ async fn callers_other_than_prefrontal_are_refused_through_the_daemon() {
         );
     }
     // ck-bus's log names the principal it observed for each refusal.
-    let answers = bus::events(live.run.root.path(), "ckbus.membership.answer");
-    for principal in [format!("reserved:{PARTICIPANT}"), "direct".to_string()] {
-        assert!(
-            answers.iter().any(|event| event["principal"] == principal
-                && event["outcome"] == membership::code::CALLER_NOT_PERMITTED),
-            "no refusal logged for {principal}: {answers:?}"
-        );
-    }
+    let refused = [format!("reserved:{PARTICIPANT}"), "direct".to_string()];
+    bus::wait_events(
+        live.run.root.path(),
+        "ckbus.membership.answer",
+        Duration::from_secs(5),
+        |answers| {
+            refused.iter().all(|principal| {
+                answers.iter().any(|event| {
+                    event["principal"] == *principal
+                        && event["outcome"] == membership::code::CALLER_NOT_PERMITTED
+                })
+            })
+        },
+    )
+    .await;
     passed();
     live.stop().await;
 }

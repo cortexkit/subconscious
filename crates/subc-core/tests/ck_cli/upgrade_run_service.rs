@@ -14,6 +14,8 @@ use rusqlite::Connection;
 pub(super) struct Service {
     pub(super) folder: ShortRoot,
     pub(super) install: Install,
+    /// How long an update waits for a module that it started.
+    module_wait_ms: std::cell::Cell<u32>,
 }
 
 /// A service that runs from the installed program, as on a person's computer.
@@ -170,7 +172,12 @@ esac
                 updates = install.root.join("updates").display(),
             ),
         );
-        let service = Self { folder, install };
+        let service = Self {
+            folder,
+            install,
+            // A module that doesn't start never gets ready.
+            module_wait_ms: 15_000.into(),
+        };
         assert!(Command::new(service.folder.join("start"))
             .status()
             .unwrap()
@@ -189,8 +196,10 @@ esac
         command
             .env("PATH", path)
             .env("CK_TEST_CK_VERSION", CORE)
-            // A module that doesn't start never gets ready.
-            .env("CK_TEST_MODULE_RESTART_WAIT_MS", "15000")
+            .env(
+                "CK_TEST_MODULE_RESTART_WAIT_MS",
+                self.module_wait_ms.get().to_string(),
+            )
             .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CK_TEST_SUBC_MCP_VERSION", CORE)
             .env_remove("CK_TEST_SETUP_MODULES");
@@ -615,6 +624,9 @@ fn upgrade_run_never_starts_an_old_version_on_data_that_a_newer_one_updated() {
         };
         let journal = service.install.root.join("installer.journal");
         let mut story = String::new();
+        // No module gets ready in the next two runs, so waiting longer for one
+        // only takes time.
+        let usual = service.module_wait_ms.replace(6_000);
         run(&index, &mut story);
         assert!(journal.exists(), "{story}");
         // The next run finishes the last one. The new version still doesn't work.
@@ -644,6 +656,7 @@ fn upgrade_run_never_starts_an_old_version_on_data_that_a_newer_one_updated() {
         kept(&undo.to_string());
 
         let repaired = service_release(&module(NEW_MODULE), format);
+        service.module_wait_ms.set(usual);
         run(&repaired, &mut story);
         service.until_module_runs();
         assert!(fs::read(&program).unwrap().ends_with(NEW_MODULE), "{story}");

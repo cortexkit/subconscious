@@ -271,12 +271,16 @@ impl RuntimeOwner {
     }
 
     /// How many starts were tried since the owner exists.
+    // Only the Unix tests need it.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn start_tries_for_test(&self) -> usize {
         self.starts.prepared.load(SeqCst)
     }
 
+    // Only the Unix tests need it.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn put_off_reasons_for_test(&self) -> Vec<String> {
         self.starts.reasons.lock().unwrap().clone()
     }

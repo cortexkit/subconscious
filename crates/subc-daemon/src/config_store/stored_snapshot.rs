@@ -76,7 +76,9 @@ impl StoredSnapshot {
         }
     }
 
+    // Only the Unix tests need it.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn shares(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

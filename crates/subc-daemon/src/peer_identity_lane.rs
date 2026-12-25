@@ -183,7 +183,9 @@ impl PeerIdentityLane {
         lane
     }
 
+    // Only the Unix tests need it.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn with_probe(mut self, probe: impl Fn() + Send + Sync + 'static) -> Self {
         self.probe = Some(Arc::new(probe));
         self

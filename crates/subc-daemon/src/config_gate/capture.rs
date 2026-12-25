@@ -1307,7 +1307,9 @@ impl ProgramReads {
         self.earlier(&version).map(|bytes| bytes.raw)
     }
 
+    // Only the Unix tests need it.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn fresh_reads(&self) -> usize {
         self.kept().fresh
     }
